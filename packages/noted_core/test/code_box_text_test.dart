@@ -6,7 +6,6 @@ import 'dart:convert';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:noted_core/noted_core_read.dart';
-import 'package:noted_core/src/format/byte_size.dart';
 
 // New behaviour: the readers of the code block and the text file box.
 

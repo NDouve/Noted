@@ -293,8 +293,12 @@ final class NotedToolbox {
   Future<ToolOutput> readPage(String pageId, {String? code}) =>
       _pageTool(code, AiLinkAction.readPage, pageId, (tools) => tools.readPage(pageId));
 
-  Future<ToolOutput> search(String query, {String? code}) =>
-      _pageTool(code, AiLinkAction.search, query, (tools) => tools.search(query));
+  /// A query that is refused asks for no grant, so none is logged.
+  Future<ToolOutput> search(String query, {String? code}) async {
+    final (parsed, refusal) = NotedTools.parseSearch(query);
+    if (parsed == null) return _error(refusal!);
+    return _pageTool(code, AiLinkAction.search, query, (tools) => tools.searchParsed(query, parsed));
+  }
 
   /// [pageId] narrows a read of an Open or granted page (box ids are only
   /// unique per page); a box code ignores it. [range] is a part of a Sheet box.
