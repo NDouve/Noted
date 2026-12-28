@@ -302,8 +302,8 @@ E = mc^2
     }));
 
     test('a name is cut to 255 characters, a description is kept whole', () => says({
-      'img': ('noted.image', image(1, 2, alt: 'a' * 300), '[image: -e] (1 × 2 px)'),
-      'file': ('noted.file', file(9, name: 'b' * 300), '[file: -e…] (9 B)'),
+      'img': ('noted.image', image(1, 2, alt: 'a' * 300), '[image: ${'a' * 300}] (1 × 2 px)'),
+      'file': ('noted.file', file(9, name: 'b' * 300), '[file: ${'b' * 254}…] (9 B)'),
     }));
 
     test('a link to a page the AI can\'t read never reaches it from a description or name', () async {
