@@ -65,6 +65,10 @@ final class WorkBudget {
 
   final int limit;
 
+  /// An allowance as large again for what wasn't asked for, such as a repeated
+  /// header: its work takes nothing from the rest.
+  late final WorkBudget extra = WorkBudget(limit);
+
   /// The units used so far. The last formula may pass [limit] by the work on
   /// one cell or one text.
   int used = 0;
