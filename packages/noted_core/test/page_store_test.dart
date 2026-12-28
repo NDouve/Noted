@@ -198,7 +198,9 @@ void main() {
       expect(store.pathFor('p1'), named);
       String? during;
       await store.scan(stamps: true, afterFileRead: (_) => during = store.pathFor('p1'));
-      expect((during, store.pathFor('p1')), (named, named));
+      // Read from the folder now, which on Windows spells it with '\'.
+      String? spelled(String? path) => path?.replaceAll(RegExp(r'[/\\]+'), '/');
+      expect((spelled(during), spelled(store.pathFor('p1'))), (spelled(named), spelled(named)));
       expect(store.adoptionOf('p1'), isNull, reason: 'placed, not chosen');
     });
 
