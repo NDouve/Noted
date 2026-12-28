@@ -701,12 +701,32 @@ class AiLinkAuthority {
 
   /// Answers [request]. [clientOpen] says whether the client is still
   /// connected; a write is not applied once it isn't.
+  ///
+  /// A request that rests on the grants of this computer stops the same way once
+  /// they aren't at the revision it names: every check right before a change
+  /// asks `open` first (discovery R-3).
   Future<AiLinkResponse> handle(AiLinkRequest request, {bool Function()? clientOpen}) async {
+    final client = clientOpen ?? () => true;
+    if (request.grants == null) return _handle(request, client);
+    final r = await _handle(request, () => client() && _grantsStand(request));
+    if (r is AiLinkError && r.code == AiLinkCode.busy && r.message == AiLinkCode.busy.defaultMessage && !_grantsStand(request)) {
+      return AiLinkResponse.error(AiLinkCode.busy, localGrantsChangedText);
+    }
+    return r;
+  }
+
+  // Whether the grants file still has the revision [request] rests on. One that
+  // can't be read has none.
+  bool _grantsStand(AiLinkRequest request) {
+    final dir = service.aliases?.dir;
+    return request.grants == null || (dir != null && LocalGrantStore(dir).read().grants?.revision == request.grants);
+  }
+
+  Future<AiLinkResponse> _handle(AiLinkRequest request, bool Function() open) async {
     if (request is AiLinkMalformed) {
       return AiLinkResponse.error(AiLinkCode.badRequest, request.message);
     }
     final deadline = DateTime.now().add(timings.deadline);
-    final open = clientOpen ?? () => true;
     if (request is AiLinkSteward) return _steward(request, deadline, open);
     final first = await _verify(request.code);
     // An Organize code reads as a binder Reader (0239): the pages its steward
@@ -1145,7 +1165,10 @@ class AiLinkAuthority {
       for (final p in mine) {
         // The cutoff passed, or the client is gone: this box and the rest are
         // not started (busy in the answer).
-        if (abandoned || recheck() != null) return;
+        if (abandoned || recheck() != null) {
+          if (!_grantsStand(req)) p.refusal ??= AiLinkError(AiLinkCode.busy, localGrantsChangedText);
+          continue;
+        }
         try {
           final r = await host.aiStewardWrite(
             'request_writer_code',
@@ -1154,7 +1177,9 @@ class AiLinkAuthority {
             recheck: recheck,
             writerCode: p,
           );
-          if (r is AiLinkError && p.recordedToken == null) p.refusal ??= r;
+          if (r is AiLinkError && p.recordedToken == null) {
+            p.refusal ??= r.code == AiLinkCode.busy && !_grantsStand(req) ? AiLinkError(AiLinkCode.busy, localGrantsChangedText) : r;
+          }
         } on Object catch (e, s) {
           // A job that throws, in time or after the answer: a refusal for the
           // box unless a code was recorded (that one stays). Ids only.
