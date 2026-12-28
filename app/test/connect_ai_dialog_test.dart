@@ -274,6 +274,7 @@ void main() {
     await tap(t, 'connect-ai-save');
     expect(t.takeException(), isNull);
     expect(w.onDisk.single.binding!.fallback, LocalGrantFallback.readOnly);
+    expect(key('connect-ai-message').hitTestable(), findsOneWidget, reason: 'how it ended is in sight');
     expect(find.bySemanticsLabel(RegExp('Access to Work')), findsOneWidget);
     expect(find.byTooltip('Show phrase'), findsOneWidget);
     handle.dispose();

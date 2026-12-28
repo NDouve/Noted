@@ -52,7 +52,7 @@ class _Draft {
 
 class _ConnectAiDialogState extends State<ConnectAiDialog> {
   final Map<String, _Draft> _drafts = {};
-  final ScrollController _scroll = ScrollController();
+  final GlobalKey _top = GlobalKey();
   String? _message;
   bool _failed = false;
 
@@ -67,7 +67,6 @@ class _ConnectAiDialogState extends State<ConnectAiDialog> {
   @override
   void dispose() {
     _forget();
-    _scroll.dispose();
     ai.dispose();
     super.dispose();
   }
@@ -91,7 +90,10 @@ class _ConnectAiDialogState extends State<ConnectAiDialog> {
       // A phrase is never shown again; after a failure the user can go on.
       if (error == null) _forget();
     });
-    if (_scroll.hasClients) _scroll.jumpTo(0);
+    // How it ended is said at the top, which Save may have left out of sight.
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (_top.currentContext case final top?) Scrollable.ensureVisible(top);
+    });
   }
 
   Future<void> _save() => _change(
@@ -156,7 +158,7 @@ class _ConnectAiDialogState extends State<ConnectAiDialog> {
           width: 560,
           child: ScrollCue(
             cueKey: const ValueKey('connect-ai-cue'),
-            child: SingleChildScrollView(controller: _scroll, child: _body(context, canSet)),
+            child: _body(context, canSet),
           ),
         ),
         actions: [
@@ -187,6 +189,7 @@ class _ConnectAiDialogState extends State<ConnectAiDialog> {
       children: [
         if (_message case final text?) ...[
           Semantics(
+            key: _top,
             liveRegion: true,
             child: Text(text, key: const ValueKey('connect-ai-message'), style: _failed ? red : muted),
           ),
