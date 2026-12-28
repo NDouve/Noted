@@ -2,6 +2,7 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
+import 'dart:async';
 import 'dart:io';
 import 'dart:math';
 
@@ -45,18 +46,23 @@ enum PageReplace {
 }
 
 /// The narrow writer (invariant 4, wording of run 2026-11-01-03): the only
-/// code in the MCP server that writes a file. It can do exactly three things:
+/// code in the MCP server that writes a file. It can do exactly four things:
 ///
 /// 1. append one line to the server's own access log, `ai-mcp-log.jsonl`
-///    beside `ai-access.json` ([appendLog]);
+///    beside `ai-access.json` ([appendLog], and [holdLog] for several in one
+///    hold of its lock);
 /// 2. replace a page file (`*.canvas`) that is directly inside one of the
 ///    folders it was given, by move-aside publication: the new text goes to a
 ///    temporary file, the page file is moved to a conflict-copy-named file
 ///    beside it and the temporary file is published exclusively at the page's
 ///    path ([replacePage]). If another writer got there first, the aside is
-///    kept as a conflict copy, never deleted; and
+///    kept as a conflict copy, never deleted;
 /// 3. create a new page file for a steward (invariant 4 (3), 0241)
-///    ([createPage]): published exclusively, never over a file.
+///    ([createPage]): published exclusively, never over a file; and
+/// 4. the same with one more name, `Inbox.md` directly inside a folder it was
+///    given (invariant 4 (4)): replace it ([replaceInbox]), create it when it is
+///    missing ([createInbox]), and put back the one an interrupted replacement
+///    left moved aside ([restoreInbox]).
 ///
 /// It never creates a folder, never deletes or renames anything but its own
 /// temporary file and aside (the aside is deleted only after being renamed to a
@@ -124,52 +130,95 @@ final class ClosedWriter {
 
   File get _log => File('${dataDir.path}$_sep$aiMcpLogFileName');
 
+  // Whose turn it is at each log in this process: on POSIX a lock belongs to the
+  // process, so it keeps out no other user of the file here, and closing any
+  // handle on the file gives it up.
+  static final Map<String, Future<void>> _logTurns = {};
+
+  static Future<void Function()> _logTurn(Directory dataDir) async {
+    final key = _norm(dataDir.absolute.path);
+    final before = _logTurns[key];
+    final turn = Completer<void>();
+    _logTurns[key] = turn.future;
+    await before;
+    return () {
+      if (identical(_logTurns[key], turn.future)) _logTurns.remove(key);
+      turn.complete();
+    };
+  }
+
+  /// Runs [read], which opens the access log in [dataDir] and closes it, while
+  /// no writer of this process holds the log.
+  static Future<T> readingLog<T>(Directory dataDir, Future<T> Function() read) async {
+    final done = await _logTurn(dataDir);
+    try {
+      return await read();
+    } finally {
+      done();
+    }
+  }
+
   /// Appends [line] (one JSON object, no newline in it) and a newline to the
   /// access log, creating the file if it is not there. Never rewrites what is
   /// already in it. Returns false if it could not (the data folder is gone,
   /// say); a failed log never fails the request it records.
   Future<bool> appendLog(String line) async {
-    if (line.contains('\n') || line.contains('\r')) return false;
-    // The app may hold the file locked while it trims it: a few tries over
-    // about a second, then give up quietly (the log is best effort).
-    for (var attempt = 0; attempt < 5; attempt++) {
-      if (attempt > 0) await Future<void>.delayed(const Duration(milliseconds: 250));
-      try {
-        if (!await dataDir.exists()) return false;
-        // Never through a link: the log is a plain file or not there yet.
-        final kind = await FileSystemEntity.type(_log.path, followLinks: false);
-        if (kind != FileSystemEntityType.file && kind != FileSystemEntityType.notFound) return false;
-        final raf = await _log.open(mode: FileMode.append);
-        try {
-          // The app's trim holds this same lock while it rewrites the file. A
-          // non-blocking try, so a held lock never hangs the caller.
-          await raf.lock(FileLock.exclusive);
-          // The app may have shortened the file between the open and the
-          // lock: write at its end now, not where it ended at open time.
-          final length = await raf.length();
-          // A torn last line (a crash mid-write) has no newline: start a new
-          // line first so this entry never joins it. Only ever appends.
-          var lead = '';
-          if (length > 0) {
-            await raf.setPosition(length - 1);
-            if (await raf.readByte() != 0x0A) lead = '\n';
-          }
-          await raf.setPosition(length);
-          await raf.writeString('$lead$line\n');
-          await raf.flush();
-          await raf.unlock();
-        } finally {
-          await raf.close();
-        }
-        return true;
-      } on FileSystemException catch (e) {
-        // Only a lock or sharing violation is worth another try.
-        if (!_isLockViolation(e)) return false;
-      } on Object {
-        return false;
-      }
+    final held = await holdLog();
+    if (held == null) return false;
+    try {
+      return held.append(line);
+    } finally {
+      await held.release();
     }
-    return false;
+  }
+
+  /// Holds the access log, created if it is not there: until it is released, no
+  /// other server and no trim by the app gets between its lines. The app or
+  /// another server may hold it now: [tries] tries, a quarter of a second apart,
+  /// then null, as when it can't be opened.
+  Future<LogHold?> holdLog({int tries = 5}) async {
+    final done = await _logTurn(dataDir);
+    LogHold? held;
+    try {
+      for (var attempt = 0; attempt < tries && held == null; attempt++) {
+        if (attempt > 0) await Future<void>.delayed(const Duration(milliseconds: 250));
+        try {
+          if (!await dataDir.exists()) return null;
+          // Never through a link: the log is a plain file or not there yet.
+          final kind = await FileSystemEntity.type(_log.path, followLinks: false);
+          if (kind != FileSystemEntityType.file && kind != FileSystemEntityType.notFound) return null;
+          final raf = await _log.open(mode: FileMode.append);
+          try {
+            // The app's trim holds this same lock while it rewrites the file. A
+            // non-blocking try, so a held lock never hangs the caller.
+            await raf.lock(FileLock.exclusive);
+          } on Object {
+            await raf.close();
+            rethrow;
+          }
+          held = LogHold._(raf, () async {
+            try {
+              await raf.unlock();
+            } on FileSystemException {
+              // Closing it gives the lock up too.
+            }
+            try {
+              await raf.close();
+            } finally {
+              done();
+            }
+          });
+        } on FileSystemException catch (e) {
+          // Only a lock or sharing violation is worth another try.
+          if (!_isLockViolation(e)) return null;
+        }
+      }
+      return held;
+    } on Object {
+      return null;
+    } finally {
+      if (held == null) done();
+    }
   }
 
   // Windows: 32 sharing violation, 33 lock violation. POSIX: EAGAIN (11 Linux,
@@ -220,16 +269,53 @@ final class ClosedWriter {
     bool Function()? mayCommit,
     void Function()? abandonCommit,
     bool Function()? stillRedundant,
+  }) => _replace(
+    path,
+    pageExtension,
+    expected: expected,
+    text: text,
+    alive: alive,
+    mayCommit: mayCommit,
+    abandonCommit: abandonCommit,
+    stillRedundant: stillRedundant,
+  );
+
+  /// Replaces `Inbox.md` of [folder] by the steps of [replacePage], with an aside
+  /// named `Inbox-NOTED-MCP-<random>.md`. [mayCommit] is asked right before the
+  /// file is moved aside, each time that is tried, and again right before the new
+  /// text is published: false then puts the file back ([PageReplace.busy]).
+  ///
+  /// Beyond [replacePage], a failure on the way puts the file back too, and one
+  /// that leaves open whether the text was published is
+  /// [PageReplace.unconfirmed].
+  Future<PageReplace> replaceInbox(
+    String folder, {
+    required List<int> expected,
+    required List<int> text,
+    required bool Function() mayCommit,
+  }) => _replace('$folder$_sep$inboxFileName', _inboxExtension, expected: expected, text: text, mayCommit: mayCommit);
+
+  // Both of the above, for a file name that ends with [extension].
+  Future<PageReplace> _replace(
+    String path,
+    String extension, {
+    required List<int> expected,
+    required List<int> text,
+    bool Function()? alive,
+    bool Function()? mayCommit,
+    void Function()? abandonCommit,
+    bool Function()? stillRedundant,
   }) async {
     bool up() => alive == null || alive();
-    File? tmp;
+    final inbox = extension == _inboxExtension;
+    File? tmp, away;
     try {
-      final file = await _checked(path);
+      final file = await _checked(path, extension);
       if (file == null) {
         // A page that is missing with its stub beside it is there, not
         // downloaded: busy, never absent.
         final missing = await FileSystemEntity.type(path, followLinks: false) == FileSystemEntityType.notFound;
-        return missing && path.endsWith(pageExtension) && hasStub(path) ? PageReplace.busy : PageReplace.refused;
+        return missing && path.endsWith(extension) && hasStub(path) ? PageReplace.busy : PageReplace.refused;
       }
       if (!up()) return PageReplace.busy;
       // A page that is not downloaded is never read.
@@ -238,7 +324,7 @@ final class ClosedWriter {
       if (!up()) return PageReplace.busy;
       if (!_same(first, expected)) return PageReplace.changed;
       final name = path.split(RegExp(r'[\\/]')).last;
-      final stem = name.substring(0, name.length - pageExtension.length);
+      final stem = name.substring(0, name.length - extension.length);
       // A random name, created exclusively: two writers never share a file.
       final made = File('${file.parent.path}$_sep.$name.noted_mcp-$pid-${_suffix()}.tmp');
       await made.create(exclusive: true);
@@ -255,7 +341,7 @@ final class ClosedWriter {
       if (!await publish(tmp, probe.path)) return PageReplace.refused;
       tmp = probe;
       if (!up()) return PageReplace.busy;
-      final aside = File('${file.parent.path}$_sep$stem-NOTED-MCP-${_suffix()}$pageExtension');
+      final aside = File('${file.parent.path}$_sep$stem-NOTED-MCP-${_suffix()}$extension');
       if (beforeAside != null) await beforeAside!();
       // Another process may hold the page for a moment (a Windows sharing
       // violation): the move aside is tried again, each time from the top.
@@ -287,6 +373,7 @@ final class ClosedWriter {
       }
       // From here the aside holds the page's previous bytes: it is removed
       // only after the new text is published, and otherwise put back or kept.
+      if (inbox) away = aside;
       // An aside that is not downloaded is not read: put it back, then busy.
       if (isDataless(aside.path)) {
         await _putBack(aside, file);
@@ -297,12 +384,17 @@ final class ClosedWriter {
         return await _putBack(aside, file) ? PageReplace.changed : PageReplace.busy;
       }
       if (beforePublish != null) await beforePublish!();
+      if (inbox && !mayCommit!()) {
+        await _putBack(aside, file);
+        return PageReplace.busy;
+      }
       final bool published;
+      away = null;
       try {
         published = await publish(tmp, file.path);
       } on Object {
-        await _putBack(aside, file);
-        return PageReplace.refused;
+        final back = await _putBack(aside, file);
+        return back || !inbox ? PageReplace.refused : PageReplace.unconfirmed;
       }
       // A file is at the page's path: it stays, and so does the aside.
       if (!published) return PageReplace.busy;
@@ -352,6 +444,7 @@ final class ClosedWriter {
       }
       return PageReplace.done;
     } on Object {
+      if (away != null) await _putBack(away, File(path));
       return PageReplace.refused;
     } finally {
       if (tmp != null) {
@@ -405,23 +498,17 @@ final class ClosedWriter {
     }
   }
 
-  // The file at [path] if it may be replaced: a page file name, a plain file
-  // (not a link), directly in a listed folder, judged by real paths.
-  Future<File?> _checked(String path) async {
-    if (!path.endsWith(pageExtension)) return null;
+  // The file at [path] if it may be replaced: a page file name or exactly the
+  // inbox's, a plain file (not a link), directly in a listed folder, judged by
+  // real paths.
+  Future<File?> _checked(String path, String extension) async {
+    final inbox = extension == _inboxExtension;
+    if (inbox ? !(await inboxNames(File(path).parent.path)).isExact : !path.endsWith(pageExtension)) return null;
     if (await FileSystemEntity.type(path, followLinks: false) != FileSystemEntityType.file) return null;
     // A hard link to the running-lock file (POSIX): never opened by this server.
     if (await (await LockIdentity.of(dataDir)).isLock(path)) return null;
     final file = File(path);
-    final realParent = _norm(await file.parent.resolveSymbolicLinks());
-    for (final f in folders) {
-      try {
-        if (_norm(await Directory(f).resolveSymbolicLinks()) == realParent) return file;
-      } on FileSystemException {
-        continue;
-      }
-    }
-    return null;
+    return await _isListed(file.parent.path) ? file : null;
   }
 
   /// Creates the page file `<id>.canvas` holding [text] directly inside
@@ -439,27 +526,90 @@ final class ClosedWriter {
     bool Function()? alive,
     bool Function()? mayCommit,
   }) async {
-    bool up() => alive == null || alive();
     if (!RegExp(r'^[0-9a-f]{16}$').hasMatch(id)) return PageCreate.refused;
+    return _create(folder, '$id$pageExtension', text, alive: alive, mayCommit: mayCommit);
+  }
+
+  static const String _inboxExtension = '.md';
+  static final RegExp _inboxAside = RegExp(r'^Inbox-NOTED-MCP-[0-9a-f]{16}\.md$');
+
+  /// The names in [folder] that are the inbox's: exactly `Inbox.md` and nothing
+  /// else, or also one in another case, and the files a replacement moved aside.
+  /// Throws when the folder can't be listed.
+  static Future<InboxNames> inboxNames(String folder) async {
+    final found = <String>{}, asides = <String>[];
+    await for (final e in Directory(folder).list(followLinks: false)) {
+      final name = e.path.split(RegExp(r'[\\/]')).last;
+      if (name.toLowerCase() == inboxFileName.toLowerCase()) found.add(name);
+      if (_inboxAside.hasMatch(name)) asides.add(name);
+    }
+    return InboxNames._(isExact: found.length == 1 && found.single == inboxFileName, isMissing: found.isEmpty, asides: asides);
+  }
+
+  /// Creates `Inbox.md` holding [text] in [folder], as [createPage] does a page:
+  /// never over a file, and not while one in another case or one moved aside is
+  /// there ([PageCreate.taken]).
+  Future<PageCreate> createInbox(String folder, List<int> text, {required bool Function() mayCommit}) async {
+    try {
+      final names = await inboxNames(folder);
+      if (!names.isMissing || names.asides.isNotEmpty) return PageCreate.taken;
+    } on FileSystemException {
+      return PageCreate.busy;
+    }
+    return _create(folder, inboxFileName, text, mayCommit: mayCommit);
+  }
+
+  /// Puts the one `Inbox-NOTED-MCP-<random>.md` of [folder] back as `Inbox.md`,
+  /// which a writer that ended between its two steps had moved aside. Never over
+  /// a file. False when there isn't exactly one, `Inbox.md` is there in any
+  /// case, or the file may not or can't be moved.
+  Future<bool> restoreInbox(String folder, {required bool Function() mayCommit}) async {
+    try {
+      final names = await inboxNames(folder);
+      if (!names.isMissing || names.asides.length != 1) return false;
+      final aside = File('$folder$_sep${names.asides.single}'), file = File('$folder$_sep$inboxFileName');
+      if (await FileSystemEntity.type(aside.path, followLinks: false) != FileSystemEntityType.file) return false;
+      if (hasStub(file.path) || isDataless(aside.path) || !await _isListed(folder)) return false;
+      if (await (await LockIdentity.of(dataDir)).isLock(aside.path)) return false;
+      return mayCommit() && await _putBack(aside, file);
+    } on Object {
+      return false;
+    }
+  }
+
+  // Whether [folder] is one the writer was given, by real path. Throws when it
+  // isn't there.
+  Future<bool> _isListed(String folder) async {
+    final real = _norm(await Directory(folder).resolveSymbolicLinks());
+    for (final f in folders) {
+      try {
+        if (_norm(await Directory(f).resolveSymbolicLinks()) == real) return true;
+      } on FileSystemException {
+        continue;
+      }
+    }
+    return false;
+  }
+
+  // Creates the file [name] in [folder] for [createPage] and [createInbox].
+  Future<PageCreate> _create(
+    String folder,
+    String name,
+    List<int> text, {
+    bool Function()? alive,
+    bool Function()? mayCommit,
+  }) async {
+    bool up() => alive == null || alive();
     File? tmp;
     try {
       final dir = Directory(folder);
-      final real = _norm(await dir.resolveSymbolicLinks());
-      var listed = false;
-      for (final f in folders) {
-        try {
-          if (_norm(await Directory(f).resolveSymbolicLinks()) == real) listed = true;
-        } on FileSystemException {
-          continue;
-        }
-      }
-      if (!listed) return PageCreate.refused;
-      final target = '${dir.path}$_sep$id$pageExtension';
+      if (!await _isListed(folder)) return PageCreate.refused;
+      final target = '${dir.path}$_sep$name';
       if (await FileSystemEntity.type(target, followLinks: false) != FileSystemEntityType.notFound || hasStub(target)) {
         return PageCreate.taken;
       }
       if (!up()) return PageCreate.busy;
-      final made = File('${dir.path}$_sep.$id$pageExtension.noted_mcp-$pid-${_suffix()}.tmp');
+      final made = File('${dir.path}$_sep.$name.noted_mcp-$pid-${_suffix()}.tmp');
       await made.create(exclusive: true);
       tmp = made;
       await made.writeAsBytes(text, flush: true);
@@ -535,6 +685,64 @@ final class ClosedWriter {
     }
     return true;
   }
+}
+
+/// The access log, held by [ClosedWriter.holdLog].
+final class LogHold {
+  LogHold._(this._raf, this._release);
+
+  final RandomAccessFile _raf;
+  final Future<void> Function() _release;
+
+  /// All of it, read through the handle that holds the lock. Throws when it
+  /// can't be read.
+  List<int> read() {
+    final length = _raf.lengthSync();
+    _raf.setPositionSync(0);
+    final bytes = _raf.readSync(length);
+    if (bytes.length != length) throw const FileSystemException('The access log ended early');
+    return bytes;
+  }
+
+  /// Appends [line] and a newline. It is on the disk when this returns true.
+  bool append(String line) {
+    if (line.contains('\n') || line.contains('\r')) return false;
+    try {
+      // The app may have shortened the file between the open and the lock: write
+      // at its end now, not where it ended at open time.
+      final length = _raf.lengthSync();
+      // A torn last line (a crash mid-write) has no newline: start a new line
+      // first so this entry never joins it. Only ever appends.
+      var lead = '';
+      if (length > 0) {
+        _raf.setPositionSync(length - 1);
+        if (_raf.readByteSync() != 0x0A) lead = '\n';
+      }
+      _raf.setPositionSync(length);
+      _raf.writeStringSync('$lead$line\n');
+      _raf.flushSync();
+      return true;
+    } on FileSystemException {
+      return false;
+    }
+  }
+
+  /// Gives the log up. The hold is used no more.
+  Future<void> release() => _release();
+}
+
+/// What [ClosedWriter.inboxNames] found.
+final class InboxNames {
+  const InboxNames._({required this.isExact, required this.isMissing, required this.asides});
+
+  /// Whether `Inbox.md` is there and no other spelling of it.
+  final bool isExact;
+
+  /// Whether no spelling of it is there.
+  final bool isMissing;
+
+  /// The names of the files moved aside.
+  final List<String> asides;
 }
 
 /// How [ClosedWriter.createPage] ended.

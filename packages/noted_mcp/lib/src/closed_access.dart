@@ -1078,7 +1078,7 @@ final class ClosedAccess {
     while (true) {
       try {
         // Never the running-lock file itself (a synced link to it).
-        final bytes = await (await LockIdentity.of(dataDir)).readBytes(path);
+        final bytes = await ClosedWriter.readingLog(dataDir, () async => (await LockIdentity.of(dataDir)).readBytes(path));
         if (bytes != null) return parseAiEntryRows(utf8.decode(bytes, allowMalformed: true));
         if (await FileSystemEntity.type(path) == FileSystemEntityType.notFound) return const [];
       } on Object {

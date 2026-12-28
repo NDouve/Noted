@@ -169,7 +169,7 @@ final class RemoteTools {
     if (definition == null) return _refused(connectionId, tool, 'no_such_tool');
     final key = arguments['project_key'];
     final args = {...arguments}..remove('project_key');
-    var problem = _argumentProblem(definition, key, args, snapshot.connection.label);
+    var problem = argumentProblem(definition, key, args, snapshot.connection.label);
     SearchQuery? query;
     if (problem == null && tool == 'search') (query, problem) = NotedTools.parseSearch(args['query']! as String);
     if (problem != null) return _refused(connectionId, tool, 'invalid_arguments', problem);
@@ -216,7 +216,10 @@ final class RemoteTools {
   // Revoked or changed since [before] was read: its answer isn't given out.
   Future<bool> _stillGranted(GrantSnapshot before) async => (await _grantsOf(before.connection.id))?.revision == before.revision;
 
-  static String? _argumentProblem(Tool tool, Object? key, Map<String, Object?> args, String label) {
+  /// Why a call of [tool] with [args] and the project key [key] can't be, as a
+  /// fixed text that repeats nothing of them, or null. [label] is what an entry's
+  /// heading would name.
+  static String? argumentProblem(Tool tool, Object? key, Map<String, Object?> args, String label) {
     if (key != null && key is! String) return 'project_key must be text.';
     // Neither the value nor an unknown name is repeated: either may be a key.
     if (tool.inputSchema.validate(args).isNotEmpty) return 'The arguments don\'t fit the tool. See its schema.';
