@@ -25,7 +25,7 @@ Future<void> main(List<String> args) async {
   }
 
   filing
-    ..lockTries = 200
+    ..lockWait = const Duration(seconds: 50)
     ..afterReceipt = (state) {
       if (step == state.name) exit(9);
     }

@@ -566,7 +566,9 @@ void main() {
         },
       );
       expect(debugFileIdError, 5);
-      expect(out.isError, isFalse, reason: out.text);
+      // The live page's folder can't be told then either: not counted as saved.
+      expect(out.isError, isTrue);
+      expect(out.text, contains('may have been saved'));
       expect(strays(livePage), hasLength(1));
     });
 

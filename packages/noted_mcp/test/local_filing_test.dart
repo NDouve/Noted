@@ -398,7 +398,7 @@ void main() {
     test('held by another process: not_filed for a new entry, and for one that may have landed unknown', () async {
       await f.crash('may', 'drop');
       await b().connect();
-      f.filing.lockTries = 2;
+      f.filing.lockWait = const Duration(milliseconds: 300);
       final lock = await RunningLock.holdLog(b().data);
       final now = f.inbox.readAsStringSync();
       expect(await f.file('may'), ('unknown', LocalFiling.logBusy));

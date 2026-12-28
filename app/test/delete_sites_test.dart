@@ -196,9 +196,10 @@ const List<Site> deleteSites = [
   ),
   (
     'packages/noted_mcp/lib/src/closed_writer.dart',
-    'if (await tmp.exists()) await tmp.delete();',
-    // The replacement's temporary file and the steward's new page's (0241).
-    2,
+    // The replacement's temporary file or the new page's (0241), in the folder it
+    // was made in only.
+    'if (await home.standsSoon() && tmp.existsSync()) tmp.deleteSync();',
+    1,
     _unique,
   ),
   (

@@ -45,9 +45,8 @@ final class LocalFiling {
   /// Test seam: the clock (default: the real one).
   DateTime Function()? clock;
 
-  /// Test seam: how often the log's lock is tried for, a quarter of a second
-  /// apart.
-  int lockTries = 20;
+  /// Test seam: how long a call waits for the log, whoever uses it.
+  Duration lockWait = const Duration(seconds: 5);
 
   /// Test seam: makes the writer of one folder.
   ClosedWriter Function(Directory dataDir, List<String> folders) makeWriter = (dataDir, folders) =>
@@ -82,7 +81,7 @@ final class LocalFiling {
   Future<InboxAnswer> file(Map<String, Object?> args, {required String label, String? phrase}) async {
     final entryId = args['entry_id']! as String;
     final writer = ClosedWriter(dataDir: _toolbox.dataDir, folders: const []);
-    final hold = await writer.holdLog(tries: lockTries);
+    final hold = await writer.holdLog(within: lockWait);
     if (hold == null) return (status: await _unheld(entryId), data: logBusy);
     try {
       return await _held(hold, args, entryId, label, phrase);
@@ -105,7 +104,12 @@ final class LocalFiling {
   Future<String> _unheld(String entryId) async {
     final file = File('${_toolbox.dataDir.path}${Platform.pathSeparator}$aiMcpLogFileName');
     try {
-      final bytes = await ClosedWriter.readingLog(_toolbox.dataDir, () async => await file.exists() ? await file.readAsBytes() : const <int>[]);
+      // Not opened while this process holds it: on POSIX that would end the hold.
+      final bytes = await ClosedWriter.readingLog(
+        _toolbox.dataDir,
+        () async => await file.exists() ? await file.readAsBytes() : const <int>[],
+        within: Duration.zero,
+      );
       final receipts = _Receipts.parse(bytes, _now());
       return (receipts.mayHold(entryId) ? InboxOutcome.unknown : InboxOutcome.notFiled).wire;
     } on Object {

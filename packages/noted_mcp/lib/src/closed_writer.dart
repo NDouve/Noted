@@ -10,11 +10,11 @@ import 'package:noted_core/noted_core_read.dart';
 // The core's read-only barrel leaves out storage code; two storage files are
 // imported directly (invariant_test.dart allows exactly these two).
 // ignore: implementation_imports
-import 'package:noted_core/src/storage/exclusive_publish.dart' show publicationStamp, publishExclusive;
+import 'package:noted_core/src/storage/exclusive_publish.dart' show folderIdentity, publicationStamp, publishExclusive;
 // ignore: implementation_imports
 import 'package:noted_core/src/storage/dataless.dart' show hasStub, isDataless;
 // ignore: implementation_imports
-import 'package:noted_core/src/storage/drop_verified.dart' show dropVerified, isSharingViolation, verifiedSuffix;
+import 'package:noted_core/src/storage/drop_verified.dart' show dropVerified, isSharingViolation, noStampsHere, verifiedSuffix;
 
 import 'running_probe.dart' show LockGate, LockIdentity;
 
@@ -28,13 +28,15 @@ enum PageReplace {
   changed,
 
   /// The path is not a page file in a folder the writer was given, or the
-  /// file could not be read or written. Nothing was changed.
+  /// file could not be read or written. Nothing was changed, or the page was
+  /// put back.
   refused,
 
   /// Another writer put a file at the page's path while the replacement was
-  /// under way, so the new text was not published. That file is untouched;
-  /// the page's previous bytes are kept as a conflict copy beside it. The
-  /// caller may retry later.
+  /// under way, another folder took the place of the page's, or the page could
+  /// not be put back, so the new text was not published. That file or folder is
+  /// untouched; the page's previous bytes are kept as a conflict copy where it
+  /// was. The caller may retry later.
   busy,
 
   /// The new text was published, but the page's path could not be confirmed
@@ -68,7 +70,8 @@ enum PageReplace {
 /// temporary file and aside (the aside is deleted only after being renamed to a
 /// fresh name and found, twice, to still hold the page's previous bytes, while
 /// the page still holds the new text; in any doubt it stays for Noted's
-/// sweep), and never follows a link out of the folders: the page file
+/// sweep; and once another folder is where its own was it touches nothing
+/// there), and never follows a link out of the folders: the page file
 /// must itself be a plain file (not a link) whose real folder is one of the
 /// given folders' real paths. The invariant test checks that no other file in
 /// the server (or the core it imports) calls a file-writing API.
@@ -123,6 +126,13 @@ final class ClosedWriter {
   /// A test seam: called after the first look at the page, before it is moved aside.
   Future<void> Function()? beforeAside;
 
+  /// A test seam: called once the file is moved aside, before it is read there.
+  Future<void> Function(File aside)? afterAside;
+
+  /// A test seam: called once the text of a new file is written, before it is
+  /// published.
+  Future<void> Function()? beforeCreate;
+
   /// The extension of a page file.
   static const String pageExtension = '.canvas';
 
@@ -135,22 +145,35 @@ final class ClosedWriter {
   // handle on the file gives it up.
   static final Map<String, Future<void>> _logTurns = {};
 
-  static Future<void Function()> _logTurn(Directory dataDir) async {
+  // Null when it wasn't given within [limit]; the next one then waits for the
+  // turn before this one.
+  static Future<void Function()?> _logTurn(Directory dataDir, [Duration? limit]) async {
     final key = _norm(dataDir.absolute.path);
     final before = _logTurns[key];
     final turn = Completer<void>();
     _logTurns[key] = turn.future;
-    await before;
-    return () {
+    void done() {
       if (identical(_logTurns[key], turn.future)) _logTurns.remove(key);
       turn.complete();
-    };
+    }
+
+    if (before != null) {
+      if (limit == null) {
+        await before;
+      } else if (!await before.then((_) => true).timeout(limit, onTimeout: () => false)) {
+        unawaited(before.then((_) => done()));
+        return null;
+      }
+    }
+    return done;
   }
 
   /// Runs [read], which opens the access log in [dataDir] and closes it, while
-  /// no writer of this process holds the log.
-  static Future<T> readingLog<T>(Directory dataDir, Future<T> Function() read) async {
-    final done = await _logTurn(dataDir);
+  /// no writer of this process holds the log. Throws a [TimeoutException] when one
+  /// still does after [within].
+  static Future<T> readingLog<T>(Directory dataDir, Future<T> Function() read, {Duration? within}) async {
+    final done = await _logTurn(dataDir, within);
+    if (done == null) throw TimeoutException('the access log is in use', within);
     try {
       return await read();
     } finally {
@@ -174,14 +197,23 @@ final class ClosedWriter {
 
   /// Holds the access log, created if it is not there: until it is released, no
   /// other server and no trim by the app gets between its lines. The app or
-  /// another server may hold it now: [tries] tries, a quarter of a second apart,
-  /// then null, as when it can't be opened.
-  Future<LogHold?> holdLog({int tries = 5}) async {
-    final done = await _logTurn(dataDir);
+  /// another server may hold it now: it is tried for again each quarter of a
+  /// second, then null, as when it can't be opened. [within] is the limit of the
+  /// whole wait. Null: as long as this process uses the log, and a second more.
+  Future<LogHold?> holdLog({Duration? within}) async {
+    final waited = Stopwatch()..start();
+    final done = await _logTurn(dataDir, within);
+    if (done == null) return null;
+    if (within == null) waited.reset();
+    final limit = within ?? const Duration(seconds: 1);
+    const pause = Duration(milliseconds: 250);
     LogHold? held;
     try {
-      for (var attempt = 0; attempt < tries && held == null; attempt++) {
-        if (attempt > 0) await Future<void>.delayed(const Duration(milliseconds: 250));
+      for (var first = true; held == null; first = false) {
+        if (!first) {
+          if (waited.elapsed + pause > limit) break;
+          await Future<void>.delayed(pause);
+        }
         try {
           if (!await dataDir.exists()) return null;
           // Never through a link: the log is a plain file or not there yet.
@@ -250,7 +282,13 @@ final class ClosedWriter {
   /// [PageReplace.busy]. The server never deletes a kept copy; after a
   /// successful publish it deletes the aside only if it still verifies. If publishing
   /// fails, the aside is put back the same exclusive way (kept as a conflict
-  /// copy if that is not possible) and the answer is [PageReplace.refused].
+  /// copy if that is not possible) and the answer is [PageReplace.refused]. Any
+  /// other failure after the move aside puts it back too; if that is not possible
+  /// the answer is [PageReplace.busy].
+  ///
+  /// The page's folder is checked, by its identity, right before each of these
+  /// steps: nothing is moved, published or deleted in another folder that took
+  /// its place.
   ///
   /// [stillRedundant] (rollover, task 8) is asked synchronously right before the
   /// verified aside is unlinked; false or a throw keeps it as a conflict copy,
@@ -285,9 +323,8 @@ final class ClosedWriter {
   /// file is moved aside, each time that is tried, and again right before the new
   /// text is published: false then puts the file back ([PageReplace.busy]).
   ///
-  /// Beyond [replacePage], a failure on the way puts the file back too, and one
-  /// that leaves open whether the text was published is
-  /// [PageReplace.unconfirmed].
+  /// Beyond [replacePage], a failure that leaves open whether the text was
+  /// published is [PageReplace.unconfirmed].
   Future<PageReplace> replaceInbox(
     String folder, {
     required List<int> expected,
@@ -309,6 +346,7 @@ final class ClosedWriter {
     bool up() => alive == null || alive();
     final inbox = extension == _inboxExtension;
     File? tmp, away;
+    _Home? home;
     try {
       final file = await _checked(path, extension);
       if (file == null) {
@@ -320,6 +358,9 @@ final class ClosedWriter {
       if (!up()) return PageReplace.busy;
       // A page that is not downloaded is never read.
       if (isDataless(path) || hasStub(path)) return PageReplace.busy;
+      final at = home = _Home.of(file.parent.path);
+      // Which folder it is can't be told now, on a volume that would say.
+      if (!at.isKnown && publicationStamp(path) != noStampsHere) return PageReplace.busy;
       final first = await file.readAsBytes();
       if (!up()) return PageReplace.busy;
       if (!_same(first, expected)) return PageReplace.changed;
@@ -357,6 +398,7 @@ final class ClosedWriter {
           }
           // The last step before the page changes: the caller says whether the hold still stands.
           if (mayCommit != null && !mayCommit()) return PageReplace.busy;
+          if (!at.stands) return PageReplace.busy;
           await file.rename(aside.path);
           break;
         } on FileSystemException catch (e) {
@@ -373,27 +415,32 @@ final class ClosedWriter {
       }
       // From here the aside holds the page's previous bytes: it is removed
       // only after the new text is published, and otherwise put back or kept.
-      if (inbox) away = aside;
+      away = aside;
+      if (afterAside != null) await afterAside!(aside);
       // An aside that is not downloaded is not read: put it back, then busy.
       if (isDataless(aside.path)) {
-        await _putBack(aside, file);
+        away = null;
+        await _putBack(aside, file, at);
         return PageReplace.busy;
       }
       if (!_same(await aside.readAsBytes(), expected)) {
         // The page changed after the first look: put it back, as it was.
-        return await _putBack(aside, file) ? PageReplace.changed : PageReplace.busy;
+        away = null;
+        return await _putBack(aside, file, at) ? PageReplace.changed : PageReplace.busy;
       }
       if (beforePublish != null) await beforePublish!();
+      away = null;
       if (inbox && !mayCommit!()) {
-        await _putBack(aside, file);
+        await _putBack(aside, file, at);
         return PageReplace.busy;
       }
+      // Another folder is there now: the aside stays where it was moved.
+      if (!at.stands) return PageReplace.busy;
       final bool published;
-      away = null;
       try {
         published = await publish(tmp, file.path);
       } on Object {
-        final back = await _putBack(aside, file);
+        final back = await _putBack(aside, file, at);
         return back || !inbox ? PageReplace.refused : PageReplace.unconfirmed;
       }
       // A file is at the page's path: it stays, and so does the aside.
@@ -433,10 +480,15 @@ final class ClosedWriter {
           // identities the bytes decide.
           publicationPath: path,
           stampOf: stampOf ?? publicationStamp,
+          stillAllowed: () => at.stands,
         );
+        // An inbox kept under the name of its last check: Noted looks for
+        // conflict copies there and for nothing else.
+        if (dropped.file case final kept? when inbox && kept.path != aside.path) await _nameAsCopy(kept, aside, at);
         // Not confirmed: the aside stays for Noted, and the write is neither
-        // counted as landed nor as not landed.
-        if (dropped.publicationHeld == false) return PageReplace.unconfirmed;
+        // counted as landed nor as not landed. In another folder than the page
+        // was in, what it holds confirms nothing.
+        if (dropped.publicationHeld == false || !await at.standsSoon()) return PageReplace.unconfirmed;
       } on Object {
         // Published; the aside stays as a conflict copy. Its bytes alone don't
         // confirm the publication.
@@ -444,16 +496,21 @@ final class ClosedWriter {
       }
       return PageReplace.done;
     } on Object {
-      if (away != null) await _putBack(away, File(path));
+      // Not put back: nothing was published, and the aside is a conflict copy.
+      if (away != null && !await _putBack(away, File(path), home!)) return PageReplace.busy;
       return PageReplace.refused;
     } finally {
-      if (tmp != null) {
-        try {
-          if (await tmp.exists()) await tmp.delete();
-        } on Object {
-          // Left behind at worst; it is not a page file.
-        }
-      }
+      if (tmp != null) await _cleanUp(tmp, home!);
+    }
+  }
+
+  // Removes this writer's temporary file, while the folder is the one it was
+  // made in. Left behind at worst; it is not a page file.
+  static Future<void> _cleanUp(File tmp, _Home home) async {
+    try {
+      if (await home.standsSoon() && tmp.existsSync()) tmp.deleteSync();
+    } on FileSystemException {
+      // Left behind.
     }
   }
 
@@ -487,14 +544,33 @@ final class ClosedWriter {
     }
   }
 
-  // Puts [aside] back as [file] without replacing anything. False if it could
-  // not be (a file is at the path, or the move failed): the aside then stays
-  // beside the page as a conflict copy.
-  Future<bool> _putBack(File aside, File file) async {
+  // Puts [aside] back as [file] without replacing anything, in the folder [home]
+  // was made of. False if it could not be (a file is at the path, another folder
+  // is there, or the move failed): the aside then stays beside the page as a
+  // conflict copy. One another process holds for a moment is tried again.
+  Future<bool> _putBack(File aside, File file, _Home home) async {
+    for (var attempt = 0; ; attempt++) {
+      try {
+        return await home.standsSoon() && await publish(aside, file.path);
+      } on FileSystemException catch (e) {
+        if (!isSharingViolation(e, windows: sharingAsWindows) || attempt >= sharingRetryDelays.length) return false;
+        await Future<void>.delayed(sharingRetryDelays[attempt]);
+      } on Object {
+        return false;
+      }
+    }
+  }
+
+  // Gives [kept], left by the drop under a name of its own, the name of [aside]
+  // again, or a new one like it when a file has taken that. Never over a file.
+  Future<void> _nameAsCopy(File kept, File aside, _Home home) async {
     try {
-      return await publish(aside, file.path);
+      final folder = aside.parent.path;
+      for (final name in [aside.path, '$folder${_sep}Inbox-NOTED-MCP-${_suffix()}$_inboxExtension']) {
+        if (!await home.standsSoon() || await publish(kept, name)) return;
+      }
     } on Object {
-      return false;
+      // It keeps its name; [restoreInbox] knows it.
     }
   }
 
@@ -531,7 +607,8 @@ final class ClosedWriter {
   }
 
   static const String _inboxExtension = '.md';
-  static final RegExp _inboxAside = RegExp(r'^Inbox-NOTED-MCP-[0-9a-f]{16}\.md$');
+  // Also under the name its last check gave it, where a writer that ended left it.
+  static final RegExp _inboxAside = RegExp(r'^Inbox-NOTED-MCP-[0-9a-f]{16}\.md(\.[0-9]+-[0-9a-f]+-[0-9a-f]+\.cas-verified)?$');
 
   /// The names in [folder] that are the inbox's: exactly `Inbox.md` and nothing
   /// else, or also one in another case, and the files a replacement moved aside.
@@ -565,13 +642,15 @@ final class ClosedWriter {
   /// case, or the file may not or can't be moved.
   Future<bool> restoreInbox(String folder, {required bool Function() mayCommit}) async {
     try {
+      final home = _Home.of(folder);
+      if (!home.isKnown) return false;
       final names = await inboxNames(folder);
       if (!names.isMissing || names.asides.length != 1) return false;
       final aside = File('$folder$_sep${names.asides.single}'), file = File('$folder$_sep$inboxFileName');
       if (await FileSystemEntity.type(aside.path, followLinks: false) != FileSystemEntityType.file) return false;
       if (hasStub(file.path) || isDataless(aside.path) || !await _isListed(folder)) return false;
       if (await (await LockIdentity.of(dataDir)).isLock(aside.path)) return false;
-      return mayCommit() && await _putBack(aside, file);
+      return mayCommit() && await _putBack(aside, file, home);
     } on Object {
       return false;
     }
@@ -601,6 +680,7 @@ final class ClosedWriter {
   }) async {
     bool up() => alive == null || alive();
     File? tmp;
+    final home = _Home.of(folder);
     try {
       final dir = Directory(folder);
       if (!await _isListed(folder)) return PageCreate.refused;
@@ -613,20 +693,17 @@ final class ClosedWriter {
       await made.create(exclusive: true);
       tmp = made;
       await made.writeAsBytes(text, flush: true);
+      if (beforeCreate != null) await beforeCreate!();
       if (!up()) return PageCreate.busy;
       if (mayCommit != null && !mayCommit()) return PageCreate.busy;
+      // Another folder is there now, or which one can't be told.
+      if (home.isKnown ? !home.stands : publicationStamp(made.path) != noStampsHere) return PageCreate.busy;
       if (!await publish(made, target)) return PageCreate.taken;
       return PageCreate.done;
     } on Object {
       return PageCreate.refused;
     } finally {
-      if (tmp != null) {
-        try {
-          if (await tmp.exists()) await tmp.delete();
-        } on Object {
-          // Left behind at worst; it is not a page file.
-        }
-      }
+      if (tmp != null) await _cleanUp(tmp, home);
     }
   }
 
@@ -684,6 +761,40 @@ final class ClosedWriter {
       if (a[i] != b[i]) return false;
     }
     return true;
+  }
+}
+
+// The folder a write is in, by its identity: a sync may put another one, with the
+// same files, in its place.
+final class _Home {
+  _Home.of(this._path) : _identity = _now(_path);
+
+  final String _path;
+  final String? _identity;
+
+  /// Whether the folder has an identity. Not where the volume gives none (FAT,
+  /// exFAT): a replaced folder isn't noticed there.
+  bool get isKnown => _identity != null;
+
+  /// Whether the folder at the path is still that one.
+  bool get stands => !isKnown || _now(_path) == _identity;
+
+  /// [stands], asked a few times when it can't be told.
+  Future<bool> standsSoon() async {
+    for (var attempt = 0; isKnown && attempt < 4; attempt++) {
+      if (_now(_path) case final now?) return now == _identity;
+      await Future<void>.delayed(Duration(milliseconds: 25 * (attempt + 1)));
+    }
+    return stands;
+  }
+
+  static String? _now(String path) {
+    if (folderIdentity(path) case final own?) return own;
+    try {
+      return folderIdentity(Directory(path).resolveSymbolicLinksSync());
+    } on FileSystemException {
+      return null;
+    }
   }
 }
 

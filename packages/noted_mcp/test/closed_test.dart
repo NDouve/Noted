@@ -1108,9 +1108,11 @@ void main() {
       writeStore(data, [writer()], allowClosed());
       final path = aiOpenPath();
       final before = File(path).readAsStringSync();
-      debugFileIdError = error;
+      // In doubt from the start, nothing is begun (closed_writer_folder_test).
+      if (error == 87) debugFileIdError = error;
       addTearDown(() => debugFileIdError = null);
       final access = ClosedAccess(data, app: 'Test App');
+      if (error != 87) access.beforeAsideDelete = (_) async => debugFileIdError = error;
       if (rival) access.beforeAsideDelete = (_) async => File(path).writeAsStringSync('$before ');
       final r = await access.write(
         token: token(idWriter),

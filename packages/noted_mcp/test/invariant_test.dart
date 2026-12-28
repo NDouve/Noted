@@ -308,7 +308,13 @@ void main() {
     expect(src, contains('await file.rename(aside.path);'));
     expect(RegExp(r'\bpublishExclusive(If)?\s*\(').hasMatch(src), isFalse, reason: 'only through the `publish` seam, defaulting to it');
     expect(src, contains('publish = publish ?? publishExclusive'));
-    expect(count(RegExp(r'\bpublish\(')), 4, reason: 'the exclusivity probe; publish the new text; put the aside back; publish a new page');
+    expect(
+      count(RegExp(r'\bpublish\(')),
+      5,
+      reason: 'the exclusivity probe; publish the new text; put the aside back; give a kept inbox a copy\'s name again; publish a new page',
+    );
+    expect(src, contains('await home.standsSoon() && await publish(aside, file.path);'), reason: 'put back in its own folder only');
+    expect(src, contains('if (!await home.standsSoon() || await publish(kept, name)) return;'));
     // A new page is published only at a name nothing holds, after the hold's check.
     expect(src, contains('if (!await publish(made, target)) return PageCreate.taken;'));
     expect(src.indexOf('if (mayCommit != null && !mayCommit()) return PageCreate.busy;'), lessThan(src.indexOf('publish(made, target)')));
@@ -316,14 +322,13 @@ void main() {
     // The exclusivity probe comes before anything moves.
     expect(src.indexOf('publish(tmp, probe.path)'), lessThan(src.indexOf('await file.rename(aside.path);')));
     expect(src, contains('published = await publish(tmp, file.path);'));
-    expect(src, contains('return await publish(aside, file.path);'));
-    // Deletes: the temporary files here (a replacement's, a new page's); the
-    // aside only through the checked drop.
-    expect(count(writes['delete']!), 2);
-    expect(count(RegExp(r'\btmp\.delete\(\)')), 2);
+    // Deletes: a temporary file here (a replacement's or a new page's, in the
+    // folder it was made in); the aside only through the checked drop.
+    expect(count(writes['delete']!), 1);
+    expect(src, contains('if (await home.standsSoon() && tmp.existsSync()) tmp.deleteSync();'));
     expect(count(RegExp(r'\baside\.delete\(\)')), 0);
     expect(count(RegExp(r'\bdropVerified\(')), 1);
-    expect(src, contains("import 'package:noted_core/src/storage/drop_verified.dart' show dropVerified, isSharingViolation, verifiedSuffix;"));
+    expect(src, contains("import 'package:noted_core/src/storage/drop_verified.dart' show dropVerified, isSharingViolation, noStampsHere, verifiedSuffix;"));
     final afterAside = src.substring(src.indexOf('await file.rename(aside.path);'), src.indexOf('Future<bool> _putBack'));
     // The aside is dropped only once the new text is published, never in a
     // changed or busy branch; the temporary file only in the final clause.
@@ -343,7 +348,7 @@ void main() {
       ([for (final e in sources.entries) if (RegExp(r'\bdropVerified\b').hasMatch(e.value)) e.key]..sort()),
       [dropVerifiedLib, closedWriter],
     );
-    expect(afterAside.indexOf('tmp.delete()'), greaterThan(afterAside.indexOf('finally')));
+    expect(afterAside.indexOf('_cleanUp(tmp'), greaterThan(afterAside.indexOf('finally')));
     // Nothing is written at the page's path after the move aside.
     expect(RegExp(r'writeAs|\.create\(|\.open\(|FileMode').hasMatch(afterAside), isFalse);
     // A kept copy is a conflict-copy name the core's scanner reads.
@@ -391,7 +396,7 @@ void main() {
     // Beside page files it touches one more name, `Inbox.md` in exactly this case,
     // and its own moved-aside form of it (invariant 4 (4)).
     expect(src, contains('!(await inboxNames(File(path).parent.path)).isExact'));
-    expect(src, contains(r"RegExp(r'^Inbox-NOTED-MCP-[0-9a-f]{16}\.md$')"));
+    expect(src, contains(r"RegExp(r'^Inbox-NOTED-MCP-[0-9a-f]{16}\.md(\.[0-9]+-[0-9a-f]+-[0-9a-f]+\.cas-verified)?$')"));
     expect(RegExp(r"'\.\w+'").allMatches(src).map((m) => m.group(0)).toSet(), {"'.canvas'", "'.md'"}, reason: 'no other kind of file');
     // Nothing else in the package reaches the writer's methods except the
     // closed-app access, and for the inbox and the log it holds meanwhile the
