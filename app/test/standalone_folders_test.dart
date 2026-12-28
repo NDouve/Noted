@@ -282,6 +282,7 @@ void main() {
         await tester.pump(const Duration(milliseconds: 50));
         await tester.runAsync(() => realIoPause(30));
       }
+      if (!done()) fail('Gave up waiting for the condition.');
       await settle(tester);
     }
 

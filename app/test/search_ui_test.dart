@@ -86,6 +86,7 @@ void main() {
       await t.pump(const Duration(milliseconds: 50));
       await t.runAsync(() => realIoPause(30));
     }
+    if (!done()) fail('Gave up waiting for the condition.');
     await t.pump(const Duration(milliseconds: 50));
   }
 

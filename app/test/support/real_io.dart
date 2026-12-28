@@ -77,6 +77,14 @@ Future<void> realIoUntil(
   }
 }
 
+/// One round of a loop that waits for file work of a widget test: 1 ms of the test clock
+/// and 10 ms of real time. Not scaled by [realIoScale], unlike the loop's limit: work of
+/// many small steps takes a round for each, however fast the disk is.
+Future<void> pumpIoRound(WidgetTester t) async {
+  await t.pump(const Duration(milliseconds: 1));
+  await t.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 10)));
+}
+
 /// [realIoUntil] for a widget test, not inside `runAsync`: real time and frames in
 /// turns until [done], which looks at the widgets. For what is to come; a fixed pause
 /// ([realIoPause]) only shows that something does not.
