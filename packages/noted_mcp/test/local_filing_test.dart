@@ -425,7 +425,12 @@ void main() {
     test('a receipt counts for 90 days once finished', () async {
       await f.file('one');
       f.now = DateTime.now().add(const Duration(days: 89));
+      f.inbox.writeAsStringSync(before);
       expect(await f.file('one'), ('already_filed', null));
+      expect(f.entries, ['kept']);
+      // Then the id is as good as new.
+      f.now = DateTime.now().add(const Duration(days: 91));
+      expect(await f.file('one'), ('filed', null));
     });
   });
 
