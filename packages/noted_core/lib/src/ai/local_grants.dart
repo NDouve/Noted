@@ -21,6 +21,13 @@ const String localGrantsFileName = 'local-grants.json';
 /// The `format` this build reads and writes.
 const int localGrantsFormat = 1;
 
+/// The name setup saves a Reader code under ([LocalGrant.readerAlias]), with a
+/// random [id] (`newId`). The server never offers such a name to an AI.
+String localReaderAlias(String id) => 'Local reader $id';
+
+/// Whether [name] is one [localReaderAlias] makes.
+bool isLocalReaderAlias(String name) => RegExp(r'^Local reader [0-9a-f]{16}$').hasMatch(name);
+
 /// What the AI apps may do in a chosen binder.
 enum LocalGrantPermission { read, readAndFile }
 

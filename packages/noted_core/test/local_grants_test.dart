@@ -26,6 +26,15 @@ void main() {
   );
   final bound = LocalGrantBinding(bindingSalt, hash, LocalGrantFallback.readOnly);
 
+  test('the names setup gives its Reader codes are saved names, known by their form', () {
+    final name = localReaderAlias('00112233445566ff');
+    expect(cleanAiAliasName(name), name);
+    expect(isLocalReaderAlias(name), isTrue);
+    for (final other in ['Local reader', 'Local reader mine', 'My $name', '$name 2']) {
+      expect(isLocalReaderAlias(other), isFalse, reason: other);
+    }
+  });
+
   group('the parse', () {
     Map<String, Object?> file() =>
         jsonDecode(LocalGrants(revision: revision, salt: salt, grants: [grant('a', binding: bound), grant('b')]).write())
