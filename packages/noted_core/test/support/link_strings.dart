@@ -27,7 +27,10 @@ const int linkStringCount = 100000;
 /// [linkStringCount] short texts of the pieces a link is made of, the same
 /// every time.
 Iterable<String> linkStrings() sync* {
-  const pieces = ['[', ']', '(', ')', '](', '](', '](', '[', ' ', '\n', '\r\n', 'noted:', 'NOTED:', 'a', 'b', 'c'];
+  const pieces = [
+    ...['[', '[', '[', ']', '(', ')', ')', '](', '](', '](', '](', '](', 'noted:', 'NOTED:', 'a', 'b', 'c'],
+    ...[' ', '\t', '\u00a0', '\u2028', '\n', '\r\n'],
+  ];
   final random = Random(20261227);
   for (var i = 0; i < linkStringCount; i++) {
     yield [for (var n = random.nextInt(32); n >= 0; n--) pieces[random.nextInt(pieces.length)]].join();
