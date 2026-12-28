@@ -41,16 +41,21 @@ const _mapBox = 'b100000000000004';
 
 const _damaged = "That page can't be opened: its file is damaged.";
 const _locked = "That page can't be opened: its file can't be read (Access is denied).";
+const _otherPage = "That page can't be opened: the page file holds a different page.";
+const _downloading = 'That page is still downloading. Try again in a moment.';
 
-/// A store that can't read the pages in [locked].
+/// A store that can't read the pages in [locked], nor those in [online], which
+/// the cloud's client hasn't downloaded.
 class _Store extends FailStore {
   _Store(super.directory);
 
   final Set<String> locked = {};
+  final Set<String> online = {};
 
   @override
   Future<String> readText(String pageId) async {
     if (locked.contains(pageId)) throw accessDenied(pathFor(pageId));
+    if (online.contains(pageId)) throw StorageBusy(StorageBusyReason.dataless, [pathFor(pageId)]);
     return super.readText(pageId);
   }
 }
@@ -269,13 +274,22 @@ void main() {
     },
   };
 
+  final harms = <String, (String, VoidCallback)>{
+    'damaged': (_damaged, () => damage(_bad)),
+    'locked': (_locked, () => store.locked.add(_bad)),
+    'swapped': (_otherPage, () => file(_bad).writeAsStringSync(file(_other).readAsStringSync())),
+    'downloading': (_downloading, () => store.online.add(_bad)),
+  };
+
   for (final MapEntry(key: place, value: go) in places.entries) {
-    for (final (kind, message) in [('damaged', _damaged), ('locked', _locked)]) {
+    for (final MapEntry(key: kind, value: (message, harm)) in harms.entries) {
+      // The other two are read the same way from everywhere.
+      if (place != 'a note link' && !const {'damaged', 'locked'}.contains(kind)) continue;
       testWidgets('$place to a $kind page tells it, and the page left is back with its edits', (t) async {
         await start(t);
         const edit = _edited;
         nb.current!.insertBox(shellNote(edit, 'Edited', at: const Bounds(600, 40, 300, 40)));
-        await go(t, () => kind == 'damaged' ? damage(_bad) : store.locked.add(_bad));
+        await go(t, harm);
         final said = place == 'a pin' ? ActivePlan.linkNotice : message;
         await until(t, () => nb.currentId == _here && find.text(said).evaluate().isNotEmpty);
         expect(find.text(said), findsOneWidget);

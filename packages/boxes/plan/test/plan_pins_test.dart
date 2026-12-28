@@ -180,10 +180,6 @@ void main() {
     final moved = planOf(walls: rectangle(1, 1, 5, 3), pins: [pin('p', 3, 3)]);
     // The event, and what the page has for the box after it: null for none.
     final events = <(String, void Function(PlanRig rig), PlanData? Function())>[
-      ('an outside change', (rig) => rig
-        ..outside(moved)
-        ..plan.load(rig.saved), () => moved),
-      ('an outside change the view hasn\'t seen', (rig) => rig.outside(moved), () => moved),
       ('leaving Focus view', (rig) => rig.canvas.leaveFocusView(), _pinned),
       ('the end of the edit', (rig) => rig.plan.leave(), _pinned),
       ('a page that is read-only', (rig) => rig.canvas.readOnly = true, _pinned),
@@ -227,7 +223,6 @@ void main() {
       ('a page that is read-only', (w) => w.c.readOnly = true),
       ('the type disallowed', (w) => w.c.disallowedTypes = {PlanCodec.id}),
       ('the box deleted by sync', (w) => w.c.applyExternal(w.c.page.removeNode(w.id), save: false)),
-      ('an outside change', (w) => w.outside(moved)),
     ]) {
       testWidgets('after $name goes nowhere in the window', (t) async {
         final w = await _open(t, _pinned());
@@ -298,16 +293,27 @@ void main() {
       expect(rig.canvas.page, same(then));
     });
 
-    test('is dropped with a notice when the plan changes elsewhere', () async {
-      final rig = PlanRig(_pinned())..plan.setTool(PlanTool.pin);
-      rig
-        ..click(3, 2)
-        ..outside(moved)
-        ..plan.load(rig.saved);
-      expect(rig.plan.notice!.text, 'The plan changed, so the page you were choosing isn\'t linked.');
-      await rig.pages.pick(garden);
-      expect(rig.plan.notice!.text, contains('isn\'t linked'));
-    });
+    for (final isSeen in [true, false]) {
+      test('is linked after an outside change${isSeen ? '' : ' the view hasn\'t seen'}', () async {
+        for (final isNew in [true, false]) {
+          final rig = PlanRig(_pinned());
+          if (isNew) {
+            rig
+              ..plan.setTool(PlanTool.pin)
+              ..click(3, 2);
+          } else {
+            rig.plan.select(['p']);
+            rig.plan.changePage();
+          }
+          rig.outside(moved);
+          if (isSeen) rig.plan.load(rig.saved);
+          await rig.pages.pick(garden);
+          expect((rig.saved['p']! as PlanPin).at, const PlanPoint(3, 3), reason: 'the other change is there');
+          expect([for (final pin in rig.saved.pins) pin.href], isNew ? [pageLink, _gardenLink] : [_gardenLink]);
+          expect(rig.canvas.hasConflicts, isFalse);
+        }
+      });
+    }
 
     test('is still taken after the app lost the focus', () async {
       final rig = PlanRig(furnished)..plan.setTool(PlanTool.pin);

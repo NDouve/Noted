@@ -449,7 +449,7 @@ final class PlanCommands {
         lists: {
           PlanList.walls: walls,
           PlanList.openings: withCopies<PlanOpening>(PlanList.openings, (opening) {
-            final wall = copies[opening.wall];
+            final wall = selected[opening.wall] is PlanWall ? copies[opening.wall] : null;
             if (wall != null) return {'id': copyOf(opening.id), 'wall': wall};
             return selected.containsKey(opening.id)
                 ? {'id': copyOf(opening.id), 'offset': _numberJson(opening.far)}
@@ -476,7 +476,8 @@ final class PlanCommands {
       _open(place.list == PlanList.symbols ? item.layer : PlanLayer.structure);
       unusable.add(item);
     }
-    bool goesWithWall(PlanItem item) => item is PlanOpening && selected.containsKey(item.wall);
+    // What it names can be another item, in a file.
+    bool goesWithWall(PlanItem item) => item is PlanOpening && selected[item.wall] is PlanWall;
     bool isGone(PlanItem item) => switch (item) {
       UnusableItem() => unusable.contains(item),
       UsableItem(:final id) => selected.containsKey(id) || goesWithWall(item),
