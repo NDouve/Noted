@@ -612,26 +612,41 @@ void endedTests(List<String> thens) {
   }
 }
 
-/// The disk is slow at each restart, and answers: that is not a folder that hangs, so
-/// recovery is not given up, neither its list nor the keep of a copy that is merged.
+/// The disk is slow at a restart, and answers: that is not a folder that hangs, so
+/// recovery is not given up. Its list is slow while the last words are only there; the
+/// keep of a copy that is merged, while the page has them and what a save had set aside
+/// is still beside it.
 void slowRestartTest() {
-  test('two entries, and a restart on a slow disk that answers', () => clock.run(() async {
-    var lists = 0;
-    final r = await killedAnywhere(Stop.write, ['undo', 'delete', 'word 1.'], 'typed, returns', 'both', (1, 4), onRestart: (nb) {
-      var listed = false;
-      nb.recoveryStoreForTest!.hook = (point) async {
-        final merging = point == 'tmp-written' && w.pages.listSync().any((f) => f.path.contains('-conflict-'));
-        if (!merging && (point != 'list' || listed)) return;
-        if (point == 'list') {
-          listed = true;
-          if (++lists > 3) return;
-        }
-        await realIoPause(1500);
-      };
-    });
-    expect(lists, greaterThan(3), reason: 'set-up');
-    expect(r.bad, isEmpty);
-  }), timeout: const Timeout(Duration(minutes: 9)));
+  for (final slow in ['list', 'keep']) {
+    test('two entries, and a restart on a disk that is slow at the $slow, and answers', () => clock.run(() async {
+      var restarts = 0, paused = 0;
+      final r = await killedAnywhere(Stop.write, ['undo', 'delete', 'word 1.'], 'typed, returns', 'both', (1, 4), onRestart: (nb) {
+        final done = [
+          for (final f in w.pages.listSync().whereType<File>())
+            if (f.path.endsWith('.canvas') && live(readPage(f.readAsStringSync())).length == 3) f,
+        ].firstOrNull;
+        // An older version set aside brings its words back when it is merged late (0128).
+        final aside = w.pages.listSync().any((f) => f.path.contains('.cas-'));
+        if ((done == null) != (slow == 'list') || done != null && aside || restarts == 3) return;
+        restarts++;
+        done?.copySync('${done.path}.1-2-3.cas-verified');
+        var waits = true;
+        nb.recoveryStoreForTest!.hook = (point) async {
+          final keeps = point == 'tmp-written' && w.rec.listSync().whereType<File>().any((f) => f.path.endsWith('.tmp') && f.readAsStringSync().contains('"consumed"'));
+          if (!waits || (keeps ? 'keep' : point) != slow) return;
+          waits = false;
+          paused++;
+          // Of real time, and not longer on CI: far from recovery's 10 s. The 10 s of the
+          // test clock last about 0.5 s; with CI=true four times that, so there this
+          // would not show that the clock is the wrong one.
+          await realIoPause(900 ~/ realIoScale);
+        };
+      });
+      expect(restarts, greaterThan(0), reason: 'set-up');
+      expect(paused, restarts, reason: 'set-up: a pause at each');
+      expect(r.bad, isEmpty);
+    }), timeout: const Timeout(Duration(minutes: 9)));
+  }
 }
 
 /// A file that is moved while the model looks at the disk is found where it is then.
