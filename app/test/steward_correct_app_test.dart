@@ -187,6 +187,23 @@ void main() {
       expect(records(), hasLength(2));
     });
 
+    test('the steward\'s own old text put back over the user\'s is still not marked as its own', () async {
+      await boot();
+      final made = await nb.handleAiLink(
+        AiLinkSteward(code: code, session: 's', app: 'Test', stewardOp: 'create_box', args: {'page_id': p1, 'type': 'note', 'content': newText}),
+      );
+      final box = (made as AiLinkStewardDone).result['box']! as String;
+      expect(BoxSettings.read(nb.current!.boxSettingsOf(box))!.stewardText, isNotNull);
+      nb.current!.replaceBoxData({
+        box: noteCodec().decode({...dataOf(shown(box)), 'document': documentOf(oldText)}, 1),
+      });
+      await nb.setStewardReplacesOthers(box, codeId, true);
+      await nb.flush();
+      expect((await replace(p1, box)).ok, isTrue);
+      expect(BoxSettings.read(nb.current!.boxSettingsOf(box))!.stewardText, isNull);
+      refused(await replace(p1, box, text: 'again', rev: null), AiLinkCode.badRequest, p1, box, text: newText, left: 1);
+    });
+
     test('a page that is not open', () async {
       await boot();
       final box = await note();
@@ -358,6 +375,23 @@ void main() {
       refused(r, AiLinkCode.busy, p1, box, text: 'synced');
     });
 
+    test('another version of the page arrives after the last check: it stays', () async {
+      await boot();
+      final box = await note();
+      final p2 = await nb.createPage(binderPath: nb.binderOfPage(p1)!);
+      await nb.open(p2);
+      final file = File(nb.pageFileForTest(p1)!);
+      for (final store in gates) {
+        store.beforeReplaceOnce = () async {
+          final p = readPage(file.readAsStringSync());
+          final b = p.node(box)! as BoxRecord;
+          file.writeAsStringSync(writePage(p.replaceNode(commitBox(b, noteCodec(), noteCodec().decode({...dataOf(b), 'document': documentOf('synced')}, 1)))));
+        };
+      }
+      final r = await replace(p1, box);
+      refused(r, AiLinkCode.busy, p1, box, text: 'synced');
+    });
+
     test('the right taken away, and the code revoked, between keeping and replacing', () async {
       await boot();
       final box = await note();
@@ -458,6 +492,32 @@ void main() {
       final r = await replace(p1, box);
       expect((r as AiLinkError).code, AiLinkCode.saveFailed);
       expect(r.message, anyOf(aiReplaceUnsureText, aiPublicationUnsureText));
+      expect(records(), hasLength(1));
+    });
+
+    // The publication's final check fails once, as in steward_app_test's R-3.
+    test('an unconfirmed publication keeps the record and says so', () async {
+      await boot();
+      final box = await note();
+      final p2 = await nb.createPage(binderPath: nb.binderOfPage(p1)!);
+      await nb.open(p2);
+      addTearDown(() {
+        storedReadObserver = null;
+        noFileStampsForTest = false;
+      });
+      final rev = revision(p1, box);
+      nb.asideFinalReadHookForTest = (_) async {
+        nb.asideFinalReadHookForTest = null;
+        noFileStampsForTest = true;
+        storedReadObserver = (_) {
+          storedReadObserver = null;
+          noFileStampsForTest = false;
+        };
+      };
+      final r = await replace(p1, box, rev: rev);
+      expect(nb.asideFinalReadHookForTest, isNull, reason: 'the final check was failed');
+      expect((r as AiLinkError).code, AiLinkCode.saveFailed);
+      expect(r.message, aiPublicationUnsureText);
       expect(records(), hasLength(1));
     });
 
@@ -582,7 +642,13 @@ void main() {
       final restore = tester.widget<FilledButton>(find.byKey(const ValueKey('versions-restore')));
       await tester.runAsync(() async {
         restore.onPressed!();
-        await realIoUntil(() => textOf(inFile(p1, box)) == oldText, 'the restored text in the file');
+        await realIoUntil(() {
+          try {
+            return textOf(inFile(p1, box)) == oldText;
+          } on FileSystemException {
+            return false; // between the two steps of the replace
+          }
+        }, 'the restored text in the file');
       });
       await settle(() => find.byType(AlertDialog).evaluate().isEmpty);
       expect(find.byType(AlertDialog), findsNothing);
