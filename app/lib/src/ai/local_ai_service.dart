@@ -11,11 +11,16 @@ import 'package:noted_core/noted_core.dart';
 
 import '../notebook.dart' show BinderSection, Notebook;
 import 'ai_access_service.dart';
+import 'local_server.dart';
 
 /// Whether the screen offers "Read and file to Inbox". The AI server has no tool
 /// that files yet; everything else is in place for
 /// [LocalGrantPermission.readAndFile].
 const bool localFilingOffered = false;
+
+/// The label of every Reader code Connect an AI makes. The name it is saved under
+/// is another one: a label is shown and logged, a name never.
+const String localReaderLabel = 'AI apps on this computer';
 
 /// Derives a phrase's key; a test passes a cheap one.
 typedef LocalKeyDerive = Future<Uint8List> Function(String phrase, String salt);
@@ -52,6 +57,7 @@ final class LocalBinderRow {
     this.identity,
     this.grant,
     this.moved = false,
+    this.renamed = false,
     this.readerGone = false,
     this.guarded = false,
   });
@@ -76,6 +82,10 @@ final class LocalBinderRow {
   /// The folder isn't the one that was chosen: the grant gives nothing.
   final bool moved;
 
+  /// The folder is the one that was chosen, under another name: the grant holds,
+  /// and gets the new path at the next change.
+  final bool renamed;
+
   /// The Reader code behind the Privileged pages can't be used.
   final bool readerGone;
 
@@ -95,14 +105,16 @@ final class LocalBinderRow {
     final phrase = switch (g.binding?.fallback) {
       null => '',
       LocalGrantFallback.nothing => '. Without the project phrase: nothing, not even Open pages',
-      LocalGrantFallback.readOnly => '. Without the project phrase: read only',
+      LocalGrantFallback.readOnly => '. Without the project phrase: read, no changes',
     };
     return 'Allowed now: $base$phrase';
   }
 
   /// What the user has to know or do about it; null: nothing.
   String? get problemText {
-    if (state == LocalBinderState.gone) return 'This binder is no longer in Noted.';
+    if (state == LocalBinderState.gone) {
+      return 'This binder is no longer in Noted. Choose Nothing and Save to remove it.';
+    }
     if (state == LocalBinderState.locked) return "A locked binder can't be read by an AI.";
     if (state == LocalBinderState.twice) return 'Two folders hold this binder. Remove one from Noted first.';
     if (state == LocalBinderState.unavailable) return "This folder can't be read now.";
@@ -110,9 +122,9 @@ final class LocalBinderRow {
       return "This drive can't tell Noted whether the folder is still the same one, so it can't be allowed here. "
           'Open pages and codes work as before.';
     }
-    if (moved) return 'This folder was moved, renamed or replaced since you chose it.';
+    if (moved) return 'This folder was moved or replaced since you chose it.';
     if (readerGone) return "Its Reader code can't be used now. Save makes a new one.";
-    if (guarded) return 'This binder is Guarded: an AI reads nothing in it until you change its AI access.';
+    if (guarded) return 'Guarded: AI reads nothing here. To change that, open Binder settings, AI access.';
     return null;
   }
 
@@ -152,9 +164,9 @@ class LocalAiService extends ChangeNotifier {
     required this.grants,
     required this._binders,
     LocalKeyDerive? derive,
-    String? Function()? findServer,
+    Future<LocalServer> Function()? findServer,
   }) : _derive = derive ?? _deriveInIsolate,
-       _findServer = findServer ?? (() => installedServer(access.aliasNotice == null ? access.aliases?.dir : null));
+       _findServer = findServer ?? (() => findLocalServer(access.aliasNotice == null ? access.aliases?.dir : null));
 
   /// Over [notebook]'s binders and AI codes; null where there are none (mobile).
   static LocalAiService? of(Notebook notebook) {
@@ -174,7 +186,7 @@ class LocalAiService extends ChangeNotifier {
   final LocalGrantStore? grants;
   final List<BinderSection> Function() _binders;
   final LocalKeyDerive _derive;
-  final String? Function() _findServer;
+  final Future<LocalServer> Function() _findServer;
 
   static Future<Uint8List> _deriveInIsolate(String phrase, String salt) =>
       Isolate.run(() => deriveProjectKey(phrase, salt));
@@ -186,8 +198,25 @@ class LocalAiService extends ChangeNotifier {
   /// there is none yet.
   LocalGrantsProblem? problem;
 
-  /// The path of the AI server on this computer; null: not installed.
-  String? server;
+  /// The path of this Noted's AI server on this computer; null: [serverText]
+  /// says why not.
+  String? get server => _server.path;
+  LocalServer _server = (state: LocalServerState.missing, path: null);
+
+  /// What to do about a server that isn't offered; null when it is.
+  String? get serverText {
+    final said = switch (_server.state) {
+      LocalServerState.ready => null,
+      LocalServerState.missing => "The Noted server isn't installed on this computer.",
+      LocalServerState.unconfirmed => "The Noted server on this computer isn't confirmed as this Noted's version.",
+    };
+    if (said == null) return null;
+    return Platform.isWindows ? "$said Run register-mcp.ps1 from Noted's folder, then open this again." : said;
+  }
+
+  /// Whether the last change stopped because the list, the binders or their
+  /// folders changed meanwhile: what the user had set was about other rows.
+  bool outdated = false;
 
   bool loaded = false;
   bool busy = false;
@@ -196,9 +225,6 @@ class LocalAiService extends ChangeNotifier {
 
   /// Whether something is allowed, so there is something to disconnect.
   bool get anyAllowed => _current?.grants.isNotEmpty ?? false;
-
-  /// Whether a binder asks for a project phrase.
-  bool get anyPhrase => _current?.grants.any((g) => g.binding != null) ?? false;
 
   /// What to say in the place of the binders; null: they can be set.
   String? get problemText => grants == null
@@ -214,8 +240,8 @@ class LocalAiService extends ChangeNotifier {
             "The list of allowed binders can't be read now. Close this and try again in a moment.",
         };
 
-  /// The client configuration that starts the server, as JSON; null when it
-  /// isn't installed.
+  /// The client configuration that starts the server, as JSON; null when none is
+  /// offered.
   String? get configuration => server == null
       ? null
       : const JsonEncoder.withIndent('  ').convert({
@@ -223,17 +249,6 @@ class LocalAiService extends ChangeNotifier {
             'noted': {'command': server, 'args': <String>[]},
           },
         });
-
-  /// The installed AI server: in [folder] (where its installer puts it, beside
-  /// the saved names), else beside this app. Only looked for, never started.
-  static String? installedServer(Directory? folder, {String? app}) {
-    final name = Platform.isWindows ? 'noted_mcp.exe' : 'noted_mcp';
-    for (final dir in [?folder, File(app ?? Platform.resolvedExecutable).parent]) {
-      final f = File('${dir.path}${Platform.pathSeparator}$name');
-      if (f.existsSync()) return f.path;
-    }
-    return null;
-  }
 
   @override
   void dispose() {
@@ -245,28 +260,69 @@ class LocalAiService extends ChangeNotifier {
     if (!_disposed) notifyListeners();
   }
 
-  /// Reads the grants file and the binders' folders again.
+  /// Reads the grants file and the binders' folders again. A folder that only has
+  /// another name gets its new path in the file.
   Future<void> refresh() async {
-    final store = grants;
-    if (store != null) {
-      final file = store.read();
-      problem = file.problem;
-      _current = file.grants;
-    }
-    server = _findServer();
+    _read();
+    _server = await _findServer();
     rows = await _rows();
+    if (_followRenames()) {
+      _read();
+      rows = await _rows();
+    }
     loaded = true;
     _notify();
   }
+
+  void _read() {
+    final file = grants?.read();
+    problem = file?.problem;
+    _current = file?.grants;
+  }
+
+  // Whether the file has to be read again. A failure changes nothing: the server
+  // follows the new name by itself, and the next save writes it.
+  bool _followRenames() {
+    final (store, cur) = (grants, _current);
+    if (store == null || cur == null || !rows.any((r) => r.renamed)) return false;
+    final paths = {
+      for (final r in rows)
+        if (r.renamed) r.grant!.binderId: r.folderId!,
+    };
+    try {
+      store.publish(
+        [for (final g in cur.grants) _at(g, paths[g.binderId] ?? g.folderId)],
+        salt: cur.salt,
+        replaces: cur.revision,
+      );
+    } on Object {
+      // The disk says how far it came.
+    }
+    return true;
+  }
+
+  static LocalGrant _at(LocalGrant g, String folderId) => LocalGrant(
+    binderId: g.binderId,
+    folderId: folderId,
+    identity: g.identity,
+    permission: g.permission,
+    readerAlias: g.readerAlias,
+    binding: g.binding,
+  );
 
   Future<List<LocalBinderRow>> _rows() async {
     final left = [...?_current?.grants];
     final sections = _binders();
     final ids = [for (final s in sections) s.binder?.id];
+    final folders = [for (final s in sections) await _folderOf(s.path)];
+    final known = [
+      for (final (i, f) in folders.indexed)
+        if (f.folderId case final path?) (path: path, binderId: ids[i], identity: f.identity),
+    ];
     final out = <LocalBinderRow>[];
-    for (final s in sections) {
-      final id = s.binder?.id;
-      final (:folderId, :identity) = await _folderOf(s.path);
+    for (final (i, s) in sections.indexed) {
+      final id = ids[i];
+      final (:folderId, :identity) = folders[i];
       final here = s.available && s.other == null && s.hold == null && !s.missing && folderId != null;
       final twice = id != null && ids.where((i) => i == id).length > 1;
       final state = twice
@@ -283,6 +339,8 @@ class LocalAiService extends ChangeNotifier {
         (g) => id == null || twice ? _samePath(g.folderId, folderId ?? s.path) : g.binderId == id,
       );
       final grant = at < 0 ? null : left.removeAt(at);
+      final samePath = grant != null && _samePath(grant.folderId, folderId ?? s.path);
+      final renamed = grant != null && !samePath && folderId != null && renamedGrantFolder(grant, known) == folderId;
       out.add(
         LocalBinderRow(
           key: s.path,
@@ -293,7 +351,8 @@ class LocalAiService extends ChangeNotifier {
           folderId: folderId,
           identity: identity,
           grant: grant,
-          moved: grant != null && (grant.identity != identity || !_samePath(grant.folderId, folderId ?? s.path)),
+          moved: grant != null && !renamed && (grant.identity != identity || !samePath),
+          renamed: renamed,
           readerGone: grant != null && !_readerStands(grant.readerAlias, grant.binderId),
           guarded: (s.binder?.aiAccess ?? defaultAiAccess) == AiAccess.guarded,
         ),
@@ -378,6 +437,7 @@ class LocalAiService extends ChangeNotifier {
     if (busy) return 'Noted is still saving.';
     if (grants == null) return problemText;
     busy = true;
+    outdated = false;
     _notify();
     try {
       return await change();
@@ -395,13 +455,33 @@ class LocalAiService extends ChangeNotifier {
     }
   }
 
+  String _outdated() {
+    outdated = true;
+    return saveText(LocalGrantSave.changed);
+  }
+
   Future<String?> _save(Map<String, LocalChoice> choices) async {
     if (!loaded) return 'Noted is still reading the list.';
     final store = grants!;
     final before = _current;
     // What is on the screen is what the user decided on.
-    if (store.read().grants?.revision != before?.revision) return saveText(LocalGrantSave.changed);
+    if (store.read().grants?.revision != before?.revision) return _outdated();
     if (problemText case final text?) return text;
+    // The binders as they are now: one taken off Noted's list, or a folder that is
+    // another one, isn't what the user decided on.
+    final seen = {for (final r in rows) r.key: r};
+    rows = await _rows();
+    final now = {for (final r in rows) r.key: r};
+    for (final MapEntry(:key, value: choice) in choices.entries) {
+      final (was, row) = (seen[key], now[key]);
+      // Null: it couldn't be read, now or then.
+      bool same(String? a, String? b) => a == b || a == null || b == null;
+      if (row == null ||
+          !same(was?.binderId, row.binderId) ||
+          (choice.permission != null && !same(was?.identity, row.identity))) {
+        return _outdated();
+      }
+    }
     final salt = before?.salt ?? newProjectSalt();
 
     // Everything that can be refused is, and the slow keys are made, before
@@ -409,6 +489,7 @@ class LocalAiService extends ChangeNotifier {
     final next = <LocalGrant>[];
     final needReader = <String>{};
     final keys = <String, Uint8List>{};
+    final added = <LocalBinderRow>[];
     for (final row in rows) {
       final old = row.grant;
       final choice = choices[row.key];
@@ -431,13 +512,14 @@ class LocalAiService extends ChangeNotifier {
           binding = LocalGrantBinding(binding.salt, binding.hash, fallback);
         }
       }
+      if (fresh) added.add(row);
       final binderId = fresh ? row.binderId! : old.binderId;
       // A Reader isn't made for a folder that can't be allowed now.
       if (old == null || (!_readerStands(old.readerAlias, old.binderId) && row.canAllow)) needReader.add(binderId);
       next.add(
         LocalGrant(
           binderId: binderId,
-          folderId: fresh ? row.folderId! : old.folderId,
+          folderId: fresh || row.renamed ? row.folderId! : old.folderId,
           identity: fresh ? row.identity! : old.identity,
           permission: choice?.permission ?? old!.permission,
           readerAlias: old?.readerAlias ?? '',
@@ -449,10 +531,22 @@ class LocalAiService extends ChangeNotifier {
     // What needs no new Reader first: something taken away is gone even when a
     // step after this fails.
     var revision = before?.revision;
+    // The keys and the codes take a while: what is newly allowed must still be in
+    // Noted's list right before each publication.
+    bool stillListed() {
+      final sections = _binders();
+      return added.every((r) => sections.any((s) => s.path == r.key && s.binder?.id == r.binderId));
+    }
+
     LocalGrantSave publish(List<LocalGrant> set) {
+      if (!stillListed()) {
+        outdated = true;
+        return LocalGrantSave.changed;
+      }
       try {
         final r = store.publish(set, salt: salt, replaces: revision);
-        if (r == LocalGrantSave.saved) revision = store.read().grants?.revision;
+        if (r == LocalGrantSave.changed) outdated = true;
+        if (r == LocalGrantSave.saved) revision = store.wrote;
         return r;
       } on Object {
         // It isn't known how far it came: the disk says.
@@ -476,6 +570,7 @@ class LocalAiService extends ChangeNotifier {
 
     final made = <String>[];
     String? failure;
+    var unsure = false;
     try {
       for (final (i, g) in next.indexed) {
         if (!needReader.contains(g.binderId)) continue;
@@ -496,21 +591,32 @@ class LocalAiService extends ChangeNotifier {
     if (failure == null && made.isNotEmpty) {
       final r = publish(next);
       if (r != LocalGrantSave.saved) failure = saveText(r);
+      unsure = r == LocalGrantSave.unconfirmed;
     }
-    if (failure != null && first) {
+    // Unconfirmed, they may be allowed: only the rows can say.
+    if (failure != null && first && !unsure) {
       failure = "Your other changes were saved, but the binders you added aren't allowed yet. Save again.";
     }
     // By what the disk holds now, whatever the steps above answered.
     final left = await _revokeLeftovers(made: made);
+    if (failure == null) {
+      // Another window's clean-up can have taken a new Reader before the grant
+      // that names it was there.
+      final lost = [
+        for (final g in next)
+          if (needReader.contains(g.binderId) && !_readerStands(g.readerAlias, g.binderId))
+            rows.firstWhere((r) => r.binderId == g.binderId).title,
+      ];
+      if (lost.isNotEmpty) failure = "The Reader code for ${lost.join(', ')} can't be used now. Save again.";
+    }
     return failure ?? left;
   }
 
   // A Reader code for the binder, saved under a name of Noted's own and approved.
-  // Its id goes in [made] as soon as it exists. Its label is the same name, so one
-  // that never got its name is found too.
+  // Its id goes in [made] as soon as it exists.
   Future<String> _makeReader(String binderId, List<String> made) async {
     final name = localReaderAlias(newId());
-    final code = await access.issue(AiCodeTarget.binder(binderId), role: AiCodeRole.reader, label: name);
+    final code = await access.issue(AiCodeTarget.binder(binderId), role: AiCodeRole.reader, label: localReaderLabel);
     final id = parseAiToken(code)!.id;
     made.add(id);
     final saved = access.aliases!.save(name, code);
@@ -522,7 +628,9 @@ class LocalAiService extends ChangeNotifier {
   }
 
   // Revokes the Reader codes of Noted's own that no grant on disk names, and those
-  // just [made] when the disk can't say. Null when none is left.
+  // just [made] that none names or when the disk can't say. A code is Noted's own
+  // only by its name, its label, its role and its target together. Null when none
+  // is left.
   Future<String?> _revokeLeftovers({List<String> made = const []}) async {
     final file = grants!.read();
     final ids = <String>{};
@@ -531,15 +639,24 @@ class LocalAiService extends ChangeNotifier {
       ids.addAll(made);
     } else {
       final used = {for (final g in file.grants?.grants ?? const <LocalGrant>[]) g.readerAlias};
-      bool leftover(String name) => isLocalReaderAlias(name) && !used.contains(name);
-      final held = <String>{};
-      for (final a in access.aliases!.read().aliases) {
-        if (a.codeId case final id?) (leftover(a.name) ? ids : held).add(id);
-      }
+      final names = {
+        for (final a in access.aliases!.read().aliases)
+          ?a.codeId: a.name,
+      };
       try {
-        for (final c in access.store.codes()) {
-          if (!c.isRevoked && leftover(c.label) && !held.contains(c.id)) ids.add(c.id);
+        final store = access.store.read();
+        for (final MapEntry(key: id, value: name) in names.entries) {
+          final c = store.code(id);
+          if (isLocalReaderAlias(name) &&
+              !used.contains(name) &&
+              c != null &&
+              c.label == localReaderLabel &&
+              c.role == AiCodeRole.reader &&
+              c.target.kind == AiCodeTargetKind.binder) {
+            ids.add(id);
+          }
         }
+        ids.addAll(made.where((id) => !names.containsKey(id)));
       } on AiAccessUnreadable {
         done = false;
       }

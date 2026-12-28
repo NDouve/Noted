@@ -8,9 +8,23 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:noted_canvas/noted_canvas.dart' show NotedMetrics, ScrollCue;
 import 'package:noted_core/noted_core.dart' show LocalGrantFallback, LocalGrantPermission, LocalGrantsProblem;
+import 'package:url_launcher/url_launcher.dart';
 
 import 'ai/local_ai_service.dart';
 import 'notebook.dart';
+
+/// Opens docs/mcp.md in the browser; false when nothing did. Replaced in tests.
+@visibleForTesting
+Future<bool> Function() openServerGuide = () async {
+  try {
+    return await launchUrl(
+      Uri.parse('https://github.com/NDouve/Noted/blob/main/docs/mcp.md'),
+      mode: LaunchMode.externalApplication,
+    );
+  } on Object {
+    return false;
+  }
+};
 
 /// Settings, Connect an AI, over [notebook]. Nothing on mobile, which has no AI
 /// server.
@@ -35,24 +49,38 @@ class ConnectAiDialog extends StatefulWidget {
   State<ConnectAiDialog> createState() => _ConnectAiDialogState();
 }
 
-// What the user has set for one binder and not saved.
+// What one binder's controls show: its row, until the user sets something.
 class _Draft {
-  _Draft(LocalBinderRow row)
-    : permission = row.grant?.permission,
-      phraseNeeded = row.grant?.binding != null,
-      fallback = row.grant?.binding?.fallback ?? LocalGrantFallback.nothing;
-
+  // Set by the user, so it is sent at Save and no longer follows the row.
+  bool touched = false;
   LocalGrantPermission? permission;
-  bool phraseNeeded;
-  LocalGrantFallback fallback;
+  bool phraseNeeded = false;
+  LocalGrantFallback fallback = LocalGrantFallback.nothing;
   bool again = false;
   bool shown = false;
+
+  void follow(LocalBinderRow row) {
+    if (touched) return;
+    permission = row.grant?.permission;
+    phraseNeeded = row.grant?.binding != null;
+    fallback = row.grant?.binding?.fallback ?? LocalGrantFallback.nothing;
+  }
+
+  bool differs(LocalBinderRow row) =>
+      touched &&
+      (permission != row.grant?.permission ||
+          again ||
+          permission != null &&
+              (phraseNeeded != (row.grant?.binding != null) ||
+                  phraseNeeded && (phrase.text.isNotEmpty || fallback != row.grant?.binding?.fallback)));
+
   final TextEditingController phrase = TextEditingController();
 }
 
 class _ConnectAiDialogState extends State<ConnectAiDialog> {
   final Map<String, _Draft> _drafts = {};
-  final GlobalKey _top = GlobalKey();
+  final FocusNode _saveFocus = FocusNode();
+  final FocusNode _closeFocus = FocusNode();
   String? _message;
   bool _failed = false;
 
@@ -67,6 +95,8 @@ class _ConnectAiDialogState extends State<ConnectAiDialog> {
   @override
   void dispose() {
     _forget();
+    _saveFocus.dispose();
+    _closeFocus.dispose();
     ai.dispose();
     super.dispose();
   }
@@ -78,28 +108,34 @@ class _ConnectAiDialogState extends State<ConnectAiDialog> {
     _drafts.clear();
   }
 
-  _Draft _draft(LocalBinderRow row) => _drafts[row.key] ??= _Draft(row);
+  _Draft _draft(LocalBinderRow row) => (_drafts[row.key] ??= _Draft())..follow(row);
 
-  Future<void> _change(Future<String?> Function() change, String done) async {
+  bool get _canSave => ai.loaded && ai.problemText == null && ai.rows.isNotEmpty;
+
+  bool get _unsaved => ai.rows.any((r) => _drafts[r.key]?.differs(r) ?? false);
+
+  // [all]: the change was about every binder, so nothing set before it is left.
+  Future<void> _change(Future<String?> Function() change, String done, {bool all = false}) async {
     setState(() => _message = null);
     final error = await change();
     if (!mounted) return;
     setState(() {
       _failed = error != null;
       _message = error ?? done;
-      // A phrase is never shown again; after a failure the user can go on.
-      if (error == null) _forget();
+      // A phrase is never shown again; after a failure the user can go on, unless
+      // the rows are others now.
+      if (error == null || all || ai.outdated) _forget();
     });
-    // How it ended is said at the top, which Save may have left out of sight.
+    // The button that was pressed was disabled, and may be gone.
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (_top.currentContext case final top?) Scrollable.ensureVisible(top);
+      if (mounted) (_canSave ? _saveFocus : _closeFocus).requestFocus();
     });
   }
 
   Future<void> _save() => _change(
     () => ai.save({
       for (final row in ai.rows)
-        if (_drafts[row.key] case final d?)
+        if (_drafts[row.key] case final d? when d.touched)
           row.key: LocalChoice(
             permission: d.permission,
             fallback: d.phraseNeeded ? d.fallback : null,
@@ -111,29 +147,61 @@ class _ConnectAiDialogState extends State<ConnectAiDialog> {
   );
 
   Future<void> _disconnect() async {
-    if (ai.anyPhrase) {
-      final sure = await showDialog<bool>(
-        context: context,
-        builder: (context) => AlertDialog(
-          key: const ValueKey('connect-ai-confirm'),
-          title: const Text('Disconnect all?'),
-          content: const Text(
-            'The project phrases go too: pages set to Open, and codes, then work in those binders without one.',
+    final sure = await _ask(
+      'connect-ai-confirm',
+      'Disconnect all?',
+      'AI apps lose this access. Project phrases are removed, so Open pages and codes work without them.',
+      yes: 'Disconnect all',
+      no: 'Cancel',
+    );
+    if (sure) await _change(ai.disconnectAll, 'Disconnected. No binder is allowed.', all: true);
+  }
+
+  Future<void> _close() async {
+    final sure = await _ask(
+      'connect-ai-unsaved',
+      'Close without saving?',
+      "What you changed isn't saved.",
+      yes: "Don't save",
+      no: 'Keep editing',
+    );
+    if (sure && mounted) Navigator.pop(context);
+  }
+
+  // Whether the user chose [yes], the destructive answer, and the dialog is still
+  // there.
+  Future<bool> _ask(String key, String title, String text, {required String yes, required String no}) async {
+    final sure = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        key: ValueKey(key),
+        title: Text(title),
+        content: Text(text),
+        actions: [
+          OutlinedButton(
+            key: ValueKey('$key-yes'),
+            style: OutlinedButton.styleFrom(foregroundColor: Theme.of(context).colorScheme.error),
+            onPressed: () => Navigator.pop(context, true),
+            child: Text(yes),
           ),
-          actions: [
-            TextButton(onPressed: () => Navigator.pop(context, false), child: const Text('Cancel')),
-            OutlinedButton(
-              key: const ValueKey('connect-ai-confirm-disconnect'),
-              style: OutlinedButton.styleFrom(foregroundColor: Theme.of(context).colorScheme.error),
-              onPressed: () => Navigator.pop(context, true),
-              child: const Text('Disconnect all'),
-            ),
-          ],
-        ),
-      );
-      if (sure != true || !mounted) return;
-    }
-    await _change(ai.disconnectAll, 'Disconnected. No binder is allowed.');
+          FilledButton(
+            key: ValueKey('$key-no'),
+            autofocus: true,
+            onPressed: () => Navigator.pop(context, false),
+            child: Text(no),
+          ),
+        ],
+      ),
+    );
+    return sure == true && mounted;
+  }
+
+  Future<void> _guide() async {
+    if (await openServerGuide() || !mounted) return;
+    setState(() {
+      _failed = true;
+      _message = "Noted couldn't open docs/mcp.md in the browser.";
+    });
   }
 
   Future<void> _copy() async {
@@ -151,32 +219,72 @@ class _ConnectAiDialogState extends State<ConnectAiDialog> {
     listenable: ai,
     builder: (context, _) {
       final canSet = ai.loaded && ai.problemText == null;
-      return AlertDialog(
-        key: const ValueKey('connect-ai'),
-        title: const Text('Connect an AI'),
-        content: SizedBox(
-          width: 560,
-          child: ScrollCue(
-            cueKey: const ValueKey('connect-ai-cue'),
-            child: _body(context, canSet),
-          ),
-        ),
-        actions: [
-          TextButton(
-            key: const ValueKey('connect-ai-close'),
-            onPressed: () => Navigator.pop(context),
-            child: const Text('Close'),
-          ),
-          if (canSet && ai.rows.isNotEmpty)
-            FilledButton(
-              key: const ValueKey('connect-ai-save'),
-              onPressed: ai.busy ? null : _save,
-              child: Text(ai.busy ? 'Saving…' : 'Save'),
+      return PopScope(
+        // While it saves, what was set is on its way.
+        canPop: ai.busy || !_unsaved,
+        onPopInvokedWithResult: (popped, _) {
+          if (!popped) unawaited(_close());
+        },
+        child: AlertDialog(
+          key: const ValueKey('connect-ai'),
+          title: const Text('Connect an AI'),
+          content: SizedBox(
+            width: 560,
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Flexible(
+                  child: ScrollCue(
+                    cueKey: const ValueKey('connect-ai-cue'),
+                    child: _body(context, canSet),
+                  ),
+                ),
+                if (_message case final text?) _result(context, text),
+              ],
             ),
-        ],
+          ),
+          actions: [
+            TextButton(
+              key: const ValueKey('connect-ai-close'),
+              focusNode: _closeFocus,
+              onPressed: () => Navigator.maybePop(context),
+              child: const Text('Close'),
+            ),
+            if (_canSave)
+              FilledButton(
+                key: const ValueKey('connect-ai-save'),
+                focusNode: _saveFocus,
+                onPressed: ai.busy ? null : _save,
+                child: Text(ai.busy ? 'Saving…' : 'Save'),
+              ),
+          ],
+        ),
       );
     },
   );
+
+  // How the last change ended: always in sight, over the buttons.
+  Widget _result(BuildContext context, String text) {
+    final theme = Theme.of(context);
+    final color = _failed ? theme.colorScheme.error : theme.colorScheme.onSurfaceVariant;
+    return Padding(
+      padding: EdgeInsets.only(top: NotedMetrics.of(context).space2),
+      child: ConstrainedBox(
+        constraints: BoxConstraints(maxHeight: MediaQuery.sizeOf(context).height / 4),
+        child: SingleChildScrollView(
+          child: Semantics(
+            liveRegion: true,
+            child: Text(
+              text,
+              key: const ValueKey('connect-ai-message'),
+              style: theme.textTheme.bodySmall?.copyWith(color: color),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
 
   Widget _body(BuildContext context, bool canSet) {
     final m = NotedMetrics.of(context);
@@ -187,24 +295,13 @@ class _ConnectAiDialogState extends State<ConnectAiDialog> {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        if (_message case final text?) ...[
-          Semantics(
-            key: _top,
-            liveRegion: true,
-            child: Text(text, key: const ValueKey('connect-ai-message'), style: _failed ? red : muted),
-          ),
-          gap,
-        ],
         Semantics(header: true, child: Text('This computer', style: theme.textTheme.titleSmall)),
         SizedBox(height: m.space1),
         Text("Every AI app using this computer's Noted server gets this access.", style: theme.textTheme.bodyMedium),
         gap,
         Text('Reading includes Privileged pages. Guarded pages stay private.', style: muted),
         Text('Pages set to Open can be read in every binder, as before.', style: muted),
-        Text(
-          'Existing codes can allow other changes, and while Noted is closed only those you allowed for that.',
-          style: muted,
-        ),
+        Text('Codes you already made keep working.', style: muted),
         if (ai.access.aliasNotice case final notice?) Text(notice, style: red),
         gap,
         if (!ai.loaded)
@@ -217,21 +314,13 @@ class _ConnectAiDialogState extends State<ConnectAiDialog> {
               key: const ValueKey('connect-ai-start-over'),
               onPressed: ai.busy
                   ? null
-                  : () => _change(ai.startOver, 'The new list is empty. The damaged file was kept.'),
+                  : () => _change(ai.startOver, 'The new list is empty. The damaged file was kept.', all: true),
               child: const Text('Start over'),
             ),
           ],
         ] else ...[
           if (ai.rows.isEmpty) Text('There are no binders in Noted.', style: muted),
           for (final row in ai.rows) _binder(context, row, muted, red),
-        ],
-        if (canSet && ai.rows.isNotEmpty) ...[
-          const Divider(),
-          Text(
-            'Save makes and approves a Reader code for each binder you allow, and revokes it when you take the binder '
-            'away.',
-            style: muted,
-          ),
         ],
         if (canSet && ai.anyAllowed) ...[
           gap,
@@ -254,12 +343,10 @@ class _ConnectAiDialogState extends State<ConnectAiDialog> {
             child: const Text('Copy configuration'),
           ),
           Text("Add it to the AI app's MCP servers.", style: muted),
-        ] else if (ai.loaded)
-          Text(
-            "The Noted server isn't installed on this computer. docs/mcp.md says how to install it.",
-            key: const ValueKey('connect-ai-no-server'),
-            style: muted,
-          ),
+        ] else if (ai.loaded) ...[
+          Text(ai.serverText!, key: const ValueKey('connect-ai-no-server'), style: muted),
+          TextButton(key: const ValueKey('connect-ai-guide'), onPressed: _guide, child: const Text('How to set it up')),
+        ],
       ],
     );
   }
@@ -271,11 +358,15 @@ class _ConnectAiDialogState extends State<ConnectAiDialog> {
     final id = row.key;
     final keeps = row.grant != null;
     final free = !ai.busy;
+    void set(VoidCallback change) => setState(() {
+      d.touched = true;
+      change();
+    });
     ChoiceChip chip(String key, String label, bool selected, VoidCallback? onTap) => ChoiceChip(
       key: ValueKey('connect-ai-$key-$id'),
       label: Text(label, softWrap: true, maxLines: 4, overflow: TextOverflow.visible),
       selected: selected,
-      onSelected: onTap == null || !free ? null : (_) => setState(onTap),
+      onSelected: onTap == null || !free ? null : (_) => set(onTap),
     );
     // What stands can be kept; anything new needs a folder that can be allowed.
     final canRead = row.canAllow || keeps;
@@ -299,7 +390,7 @@ class _ConnectAiDialogState extends State<ConnectAiDialog> {
                 controlAffinity: ListTileControlAffinity.leading,
                 title: const Text('Allow the folder as it is now'),
                 value: d.again,
-                onChanged: free ? (v) => setState(() => d.again = v ?? false) : null,
+                onChanged: free ? (v) => set(() => d.again = v ?? false) : null,
               ),
             SizedBox(height: m.space1),
             Wrap(
@@ -323,7 +414,7 @@ class _ConnectAiDialogState extends State<ConnectAiDialog> {
               ],
             ),
             if (d.permission == null && row.grant?.binding != null) Text('Its project phrase goes too.', style: muted),
-            if (d.permission != null) ..._phrase(row, d, muted, chip, free),
+            if (d.permission != null) ..._phrase(row, d, muted, chip, set, free),
           ],
         ),
       ),
@@ -335,32 +426,35 @@ class _ConnectAiDialogState extends State<ConnectAiDialog> {
     _Draft d,
     TextStyle? muted,
     ChoiceChip Function(String key, String label, bool selected, VoidCallback? onTap) chip,
+    void Function(VoidCallback change) set,
     bool free,
   ) {
     final m = NotedMetrics.of(context);
-    final set = row.grant?.binding != null;
+    final kept = row.grant?.binding != null;
     return [
       CheckboxListTile(
         key: ValueKey('connect-ai-phrase-needed-${row.key}'),
         contentPadding: EdgeInsets.zero,
         controlAffinity: ListTileControlAffinity.leading,
         title: const Text('Require a project phrase'),
+        subtitle: const Text(
+          "A phrase you choose and put in a project's instructions; only chats that send it get this access.",
+        ),
         value: d.phraseNeeded,
-        onChanged: free ? (v) => setState(() => d.phraseNeeded = v ?? false) : null,
+        onChanged: free ? (v) => set(() => d.phraseNeeded = v ?? false) : null,
       ),
       if (d.phraseNeeded) ...[
         TextField(
           key: ValueKey('connect-ai-phrase-${row.key}'),
           controller: d.phrase,
           enabled: free,
+          onChanged: (_) => set(() {}),
           obscureText: !d.shown,
           autocorrect: false,
           enableSuggestions: false,
           decoration: InputDecoration(
-            labelText: set ? 'New project phrase' : 'Project phrase',
-            helperText: set
-                ? 'Leave this empty to keep the one you set.'
-                : "Put it in the project's instructions too. Noted doesn't show it again.",
+            labelText: kept ? 'New project phrase' : 'Project phrase',
+            helperText: kept ? 'Leave this empty to keep the one you set.' : "Noted doesn't show it again.",
             helperMaxLines: 6,
             suffixIcon: IconButton(
               key: ValueKey('connect-ai-show-${row.key}'),
@@ -371,7 +465,7 @@ class _ConnectAiDialogState extends State<ConnectAiDialog> {
           ),
         ),
         SizedBox(height: m.space2),
-        Text('Without the phrase:', style: muted),
+        Text('Without the phrase', style: muted),
         SizedBox(height: m.space1),
         Wrap(
           spacing: m.space2,
@@ -385,7 +479,7 @@ class _ConnectAiDialogState extends State<ConnectAiDialog> {
             ),
             chip(
               'without-read',
-              'Read only',
+              'Read, no changes',
               d.fallback == LocalGrantFallback.readOnly,
               () => d.fallback = LocalGrantFallback.readOnly,
             ),

@@ -8,6 +8,7 @@ import 'dart:typed_data';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:noted/src/ai/ai_access_service.dart';
 import 'package:noted/src/ai/local_ai_service.dart';
+import 'package:noted/src/ai/local_server.dart';
 import 'package:noted/src/notebook.dart' show BinderSection;
 import 'package:noted_core/noted_core.dart';
 
@@ -18,7 +19,7 @@ import 'alias_world.dart';
 class LocalAiWorld {
   LocalAiWorld._(this.world, this.second) {
     access = BreakableAccess(world.data, BreakableAliases(world.aliasDir));
-    grants = LocalGrantStore(
+    grants = RacedGrants(
       world.aliasDir,
       restrict: (_) => true,
       restrictFolder: (_) => mayRestrict,
@@ -40,11 +41,14 @@ class LocalAiWorld {
   final String second;
 
   late final BreakableAccess access;
-  late final LocalGrantStore grants;
+  late final RacedGrants grants;
   late LocalAiService ai;
 
   bool mayRestrict = true;
   void Function(String step)? onStep;
+
+  /// Runs while a key is made.
+  void Function()? onDerive;
 
   /// How many keys were derived.
   int derived = 0;
@@ -55,11 +59,12 @@ class LocalAiWorld {
     grants: grants,
     binders: binders ?? () => world.nb.binders,
     derive: derive,
-    findServer: () => null,
+    findServer: () async => (state: LocalServerState.missing, path: null),
   );
 
   Future<Uint8List> derive(String phrase, String salt) async {
     derived++;
+    onDerive?.call();
     return deriveProjectKey(phrase, salt, iterations: 1);
   }
 
@@ -67,11 +72,15 @@ class LocalAiWorld {
   List<LocalGrant> get onDisk => grants.read().grants?.grants ?? const [];
   LocalBinderRow row(String key) => ai.rows.singleWhere((r) => r.key == key);
 
-  /// The Reader codes of Noted's own that still work, by their label.
-  Set<String> get liveReaders => {
-    for (final c in access.store.codes())
-      if (!c.isRevoked && isLocalReaderAlias(c.label)) c.label,
-  };
+  /// The Reader codes of Noted's own that still work, by the name each is saved
+  /// under, or by id when it has none.
+  Set<String> get liveReaders {
+    final names = {for (final a in access.aliases!.read().aliases) a.codeId: a.name};
+    return {
+      for (final c in access.store.codes())
+        if (!c.isRevoked && c.label == localReaderLabel) names[c.id] ?? c.id,
+    };
+  }
 
   /// The saved names of Noted's own.
   Set<String> get readerNames => {
@@ -93,6 +102,22 @@ class LocalAiWorld {
     ai.dispose();
     access.dispose();
     await world.close();
+  }
+}
+
+/// The grants file, with what another window does right after a publication, when
+/// its lock is free again.
+class RacedGrants extends LocalGrantStore {
+  RacedGrants(super.dir, {super.restrict, super.restrictFolder, super.onStep});
+
+  void Function(int publication)? onPublished;
+  int _publications = 0;
+
+  @override
+  LocalGrantSave publish(List<LocalGrant> grants, {required String salt, required String? replaces}) {
+    final r = super.publish(grants, salt: salt, replaces: replaces);
+    onPublished?.call(++_publications);
+    return r;
   }
 }
 

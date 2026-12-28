@@ -9,6 +9,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:noted/src/ai/local_ai_service.dart';
+import 'package:noted/src/ai/local_server.dart';
 import 'package:noted/src/app_settings.dart';
 import 'package:noted/src/app_theme.dart';
 import 'package:noted/src/connect_ai_dialog.dart';
@@ -66,6 +67,30 @@ void main() {
     await settle(t);
   }
 
+  // Over a page, as Settings opens it.
+  Future<void> open(WidgetTester t) async {
+    t.view.physicalSize = const Size(900, 1600);
+    t.view.devicePixelRatio = 1;
+    addTearDown(t.view.reset);
+    await t.pumpWidget(
+      MaterialApp(
+        theme: buildNotedTheme(Brightness.light),
+        home: Builder(
+          builder: (context) => TextButton(
+            onPressed: () => showDialog<void>(
+              context: context,
+              builder: (_) => ConnectAiDialog(service: w.ai),
+            ),
+            child: const Text('open'),
+          ),
+        ),
+      ),
+    );
+    await t.tap(find.text('open'));
+    await t.pumpAndSettle();
+    await settle(t);
+  }
+
   Finder key(String k) => find.byKey(ValueKey(k));
 
   Future<void> tap(WidgetTester t, String k) async {
@@ -90,8 +115,8 @@ void main() {
     ]) {
       expect(find.text(said), findsOneWidget);
     }
-    expect(find.textContaining('Existing codes can allow other changes'), findsOneWidget);
-    expect(find.textContaining('revokes it when you take the binder away'), findsOneWidget);
+    expect(find.text('Codes you already made keep working.'), findsOneWidget);
+    expect(find.textContaining('Reader code'), findsNothing);
     expect(find.text('Read and file to Inbox'), findsNothing);
     expect(key('connect-ai-disconnect'), findsNothing);
     expect(selected(t, 'connect-ai-none-${w.first}'), isTrue);
@@ -130,6 +155,13 @@ void main() {
     expect(key(phrase), findsNothing);
     await tap(t, 'connect-ai-phrase-needed-${w.first}');
     expect(find.text('This applies to Open pages and to calls with a code too.'), findsOneWidget);
+    expect(
+      find.text("A phrase you choose and put in a project's instructions; only chats that send it get this access."),
+      findsOneWidget,
+    );
+    expect(find.text('Without the phrase'), findsOneWidget);
+    Text label(String k) => t.widget<ChoiceChip>(key('connect-ai-without-$k-${w.first}')).label as Text;
+    expect((label('nothing').data, label('read').data), ('Nothing', 'Read, no changes'));
     await tap(t, 'connect-ai-save');
     expect(text(t, 'connect-ai-message'), 'Type the project phrase for Work.');
     await t.enterText(key(phrase), 'quiet harbour 41');
@@ -146,7 +178,7 @@ void main() {
     await tap(t, 'connect-ai-without-read-${w.first}');
     await tap(t, 'connect-ai-save');
     expect((w.onDisk.single.binding!.fallback, w.onDisk.single.binding!.hash), (LocalGrantFallback.readOnly, hash));
-    expect(now(t, w.first), endsWith('Without the project phrase: read only'));
+    expect(now(t, w.first), endsWith('Without the project phrase: read, no changes'));
   });
 
   testWidgets("an unavailable folder can't be chosen, and says so", (t) async {
@@ -218,23 +250,168 @@ void main() {
     }
   });
 
-  testWidgets('Disconnect all works at once, and asks first only when phrases go too', (t) async {
+  testWidgets('Disconnect all always asks first, in the error colour, and then nothing is allowed', (t) async {
     await boot(t);
     await t.runAsync(() => w.allow([w.first, w.second]));
     await show(t);
+    final red = buildNotedTheme(Brightness.light).colorScheme.error;
+    Color? colour(String k) => t.widget<OutlinedButton>(key(k)).style!.foregroundColor!.resolve({});
+    expect(colour('connect-ai-disconnect'), red);
     await tap(t, 'connect-ai-disconnect');
+    expect(
+      find.text('AI apps lose this access. Project phrases are removed, so Open pages and codes work without them.'),
+      findsOneWidget,
+    );
+    expect(colour('connect-ai-confirm-yes'), red);
+    await tap(t, 'connect-ai-confirm-no');
+    expect(w.onDisk, hasLength(2));
+    await tap(t, 'connect-ai-disconnect');
+    await tap(t, 'connect-ai-confirm-yes');
     expect(w.onDisk, isEmpty);
     expect(text(t, 'connect-ai-message'), 'Disconnected. No binder is allowed.');
     expect(key('connect-ai-disconnect'), findsNothing);
+  });
 
-    w.ai = w.service();
-    await t.runAsync(() => w.allow([w.first], fallback: LocalGrantFallback.nothing, phrase: 'p1'));
+  testWidgets('Save after a Disconnect all that failed in part allows nothing again', (t) async {
+    for (final unconfirmed in [false, true]) {
+      await boot(t);
+      await t.runAsync(() => w.allow([w.first, w.second]));
+      await show(t);
+      await tap(t, 'connect-ai-phrase-needed-${w.first}');
+      w.access.failRevoke = !unconfirmed;
+      if (unconfirmed) w.onStep = (s) => s == 'renamed' ? throw StateError('stopped') : null;
+      await tap(t, 'connect-ai-disconnect');
+      await tap(t, 'connect-ai-confirm-yes');
+      w.access.failRevoke = false;
+      w.onStep = null;
+      expect(text(t, 'connect-ai-message'), isNot(startsWith('Disconnected')));
+      expect(selected(t, 'connect-ai-none-${w.first}'), isTrue);
+      await tap(t, 'connect-ai-save');
+      expect(w.onDisk, isEmpty, reason: 'unconfirmed: $unconfirmed');
+    }
+  });
+
+  testWidgets('only what the user touched is sent, and nothing set before another window changed the list', (t) async {
+    await boot(t);
+    await t.runAsync(() => w.allow([w.first]));
     await show(t);
-    await tap(t, 'connect-ai-disconnect');
-    expect(find.textContaining('The project phrases go too'), findsOneWidget);
-    expect(w.onDisk, hasLength(1));
-    await tap(t, 'connect-ai-confirm-disconnect');
+    final other = w.service();
+    addTearDown(other.dispose);
+    Future<void> elsewhere(LocalChoice choice) => t.runAsync(() async {
+      await other.refresh();
+      expect(await other.save({w.first: choice}), isNull);
+    });
+
+    // A phrase was added there; here Read was pressed for the same binder.
+    await elsewhere(
+      const LocalChoice(permission: LocalGrantPermission.read, fallback: LocalGrantFallback.nothing, phrase: 'p1'),
+    );
+    await tap(t, 'connect-ai-read-${w.first}');
+    await tap(t, 'connect-ai-save');
+    expect(text(t, 'connect-ai-message'), contains('changed meanwhile'));
+    await tap(t, 'connect-ai-read-${w.second}');
+    await tap(t, 'connect-ai-save');
+    expect(text(t, 'connect-ai-message'), 'Saved.');
+    expect(w.onDisk, hasLength(2));
+    expect(w.onDisk.first.binding, isNotNull);
+
+    // Taken away there; the binder wasn't touched here.
+    await elsewhere(const LocalChoice(permission: null));
+    await tap(t, 'connect-ai-none-${w.second}');
+    await tap(t, 'connect-ai-save');
+    expect(selected(t, 'connect-ai-none-${w.first}'), isTrue);
+    await tap(t, 'connect-ai-none-${w.second}');
+    await tap(t, 'connect-ai-save');
     expect(w.onDisk, isEmpty);
+  });
+
+  testWidgets("an untouched binder follows the disk while the user's own changes wait", (t) async {
+    await boot(t);
+    await show(t);
+    await tap(t, 'connect-ai-read-${w.second}');
+    await t.runAsync(() async {
+      final other = w.service();
+      await other.refresh();
+      expect(await other.save({w.first: const LocalChoice(permission: LocalGrantPermission.read)}), isNull);
+      other.dispose();
+      await w.ai.refresh();
+    });
+    await t.pumpAndSettle();
+    expect(selected(t, 'connect-ai-read-${w.first}'), isTrue);
+    await tap(t, 'connect-ai-save');
+    expect(w.onDisk, hasLength(2));
+  });
+
+  testWidgets('closing asks first while something set is not saved', (t) async {
+    await boot(t);
+    await open(t);
+    await tap(t, 'connect-ai-read-${w.first}');
+    await tap(t, 'connect-ai-none-${w.first}');
+    expect(t.widget<PopScope>(find.byWidgetPredicate((x) => x is PopScope).first).canPop, isTrue, reason: 'as it was');
+    await tap(t, 'connect-ai-read-${w.first}');
+    await tap(t, 'connect-ai-phrase-needed-${w.first}');
+    await t.enterText(key('connect-ai-phrase-${w.first}'), 'p1');
+    await tap(t, 'connect-ai-close');
+    expect(key('connect-ai-unsaved'), findsOneWidget);
+    await tap(t, 'connect-ai-unsaved-no');
+    expect(selected(t, 'connect-ai-read-${w.first}'), isTrue);
+    // Escape and a click beside it too.
+    await t.sendKeyEvent(LogicalKeyboardKey.escape);
+    await t.pumpAndSettle();
+    expect(key('connect-ai-unsaved'), findsOneWidget);
+    await tap(t, 'connect-ai-unsaved-no');
+    await t.tapAt(const Offset(5, 5));
+    await t.pumpAndSettle();
+    await tap(t, 'connect-ai-unsaved-yes');
+    expect(key('connect-ai'), findsNothing);
+    expect(w.onDisk, isEmpty);
+    w.ai = w.service();
+    await t.tap(find.text('open'));
+    await t.pumpAndSettle();
+    await settle(t);
+    await tap(t, 'connect-ai-close');
+    expect(key('connect-ai'), findsNothing, reason: 'nothing set: no question');
+  });
+
+  testWidgets('the keyboard is on Save, or Close without one, after a change took its button away', (t) async {
+    await boot(t);
+    await t.runAsync(() => w.allow([w.first]));
+    await show(t);
+    bool focused(String k) => Focus.of(t.element(find.descendant(of: key(k), matching: find.byType(Text)))).hasFocus;
+    Future<void> press(String k) async {
+      Focus.of(t.element(find.descendant(of: key(k), matching: find.byType(Text)))).requestFocus();
+      await t.pump();
+      await t.sendKeyEvent(LogicalKeyboardKey.enter);
+      await t.pump();
+      await settle(t);
+    }
+
+    await press('connect-ai-save');
+    expect(focused('connect-ai-save'), isTrue);
+    await press('connect-ai-disconnect');
+    await press('connect-ai-confirm-yes');
+    expect(key('connect-ai-disconnect'), findsNothing);
+    expect(focused('connect-ai-save'), isTrue);
+
+    w.ai = w.service(binders: () => const []);
+    w.file.writeAsStringSync('{broken');
+    await show(t);
+    await press('connect-ai-start-over');
+    expect(key('connect-ai-save'), findsNothing);
+    expect(focused('connect-ai-close'), isTrue);
+  });
+
+  testWidgets('how to install the server is a link; one that does not open says so', (t) async {
+    await boot(t);
+    final was = openServerGuide;
+    addTearDown(() => openServerGuide = was);
+    var opened = 0;
+    openServerGuide = () async => ++opened == 1;
+    await show(t);
+    await tap(t, 'connect-ai-guide');
+    expect((opened, key('connect-ai-message').evaluate().length), (1, 0));
+    await tap(t, 'connect-ai-guide');
+    expect(text(t, 'connect-ai-message'), "Noted couldn't open docs/mcp.md in the browser.");
   });
 
   testWidgets('the server and its configuration: copied, or said to be missing', (t) async {
@@ -252,7 +429,7 @@ void main() {
       access: w.access,
       grants: w.grants,
       binders: () => w.world.nb.binders,
-      findServer: () => '/apps/noted_mcp',
+      findServer: () async => (state: LocalServerState.ready, path: '/apps/noted_mcp'),
     );
     await show(t);
     await tap(t, 'connect-ai-copy');
@@ -275,6 +452,13 @@ void main() {
     expect(t.takeException(), isNull);
     expect(w.onDisk.single.binding!.fallback, LocalGrantFallback.readOnly);
     expect(key('connect-ai-message').hitTestable(), findsOneWidget, reason: 'how it ended is in sight');
+    await t.ensureVisible(key('connect-ai-guide'));
+    await t.pumpAndSettle();
+    expect(key('connect-ai-message').hitTestable(), findsOneWidget, reason: 'wherever the list is scrolled');
+    expect(
+      t.getBottomLeft(key('connect-ai-message')).dy,
+      lessThanOrEqualTo(t.getTopLeft(key('connect-ai-save')).dy),
+    );
     expect(find.bySemanticsLabel(RegExp('Access to Work')), findsOneWidget);
     expect(find.byTooltip('Show phrase'), findsOneWidget);
     handle.dispose();

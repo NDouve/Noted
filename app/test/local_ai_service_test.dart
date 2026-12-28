@@ -8,7 +8,8 @@ import 'dart:io';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:noted/src/ai/ai_access_service.dart';
 import 'package:noted/src/ai/local_ai_service.dart';
-import 'package:noted/src/notebook.dart' show BinderSection;
+import 'package:noted/src/ai/local_server.dart';
+import 'package:noted/src/notebook.dart' show BinderHold, BinderSection;
 import 'package:noted_core/noted_core.dart';
 import 'package:noted_core/src/storage/exclusive_publish.dart' show debugFileIdError;
 
@@ -16,6 +17,28 @@ import 'support/local_ai_world.dart';
 
 const _read = LocalChoice(permission: LocalGrantPermission.read);
 const _nothing = LocalChoice(permission: null);
+
+// A binder of Noted's list whose folder is now at [path].
+class _At implements BinderSection {
+  _At(this.section, this.path);
+  final BinderSection section;
+  @override
+  final String path;
+  @override
+  String get title => section.title;
+  @override
+  Binder? get binder => section.binder;
+  @override
+  bool get available => true;
+  @override
+  bool get missing => false;
+  @override
+  Binder? get other => null;
+  @override
+  BinderHold? get hold => null;
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
 
 LocalChoice _bound(String? phrase, [LocalGrantFallback fallback = LocalGrantFallback.nothing]) =>
     LocalChoice(permission: LocalGrantPermission.read, fallback: fallback, phrase: phrase);
@@ -149,18 +172,138 @@ void main() {
     }
   });
 
-  test('Readers of Noted\'s own that no grant names go at the next save; the user\'s own codes stay', () async {
-    final target = AiCodeTarget.binder(w.row(w.first).binderId!);
-    final mine = await w.access.issue(target, role: AiCodeRole.reader, label: 'Mine');
-    w.access.names.save('Mine', mine);
-    final lone = localReaderAlias(newId()), named = localReaderAlias(newId());
-    await w.access.issue(target, role: AiCodeRole.reader, label: lone);
-    w.access.names.save(named, await w.access.issue(target, role: AiCodeRole.reader, label: 'x'));
+  test("a Reader's label is plain, and isn't the name it is saved under", () async {
+    await w.allow([w.first]);
+    final name = w.onDisk.single.readerAlias;
+    final id = w.access.aliases!.read().named(name)!.codeId!;
+    expect(w.access.store.read().code(id)!.label, 'AI apps on this computer');
+    expect(w.access.store.codes().where((c) => isLocalReaderAlias(c.label)), isEmpty);
+  });
+
+  test('only a code with the name, the label, the role and the target of a setup Reader is cleaned up', () async {
+    final binder = AiCodeTarget.binder(w.row(w.first).binderId!);
+    Future<String> make(
+      String? name, {
+      String label = localReaderLabel,
+      AiCodeRole role = AiCodeRole.reader,
+      AiCodeTarget? target,
+    }) async {
+      final code = await w.access.issue(target ?? binder, role: role, label: label);
+      if (name != null) w.access.names.save(name, code);
+      return parseAiToken(code)!.id;
+    }
+
+    String own() => localReaderAlias(newId());
+    final leftover = await make(own());
+    final kept = {
+      'another name': await make('Mine'),
+      'no name': await make(null),
+      'another label': await make(own(), label: 'x'),
+      'a label like the name': await make(null, label: own()),
+      'another role': await make(own(), role: AiCodeRole.writer, target: AiCodeTarget.box(newId())),
+      'another target': await make(own(), target: AiCodeTarget.page(newId())),
+    };
     expect(await w.ai.save({w.second: _read}), isNull);
-    expect(w.liveReaders, {w.onDisk.single.readerAlias});
-    expect(w.readerNames, {w.onDisk.single.readerAlias});
-    expect(w.access.names.read().named('Mine'), isNotNull);
-    expect(w.access.store.read().code(parseAiToken(mine)!.id)!.isRevoked, isFalse);
+    final codes = w.access.store.read();
+    expect(codes.code(leftover)!.isRevoked, isTrue);
+    for (final MapEntry(key: what, value: id) in kept.entries) {
+      expect(codes.code(id)!.isRevoked, isFalse, reason: what);
+    }
+    expect(w.row(w.second).readerGone, isFalse, reason: 'the one a grant uses');
+  });
+
+  test('a folder renamed in its parent keeps its grant, and opening the screen writes the new path', () async {
+    await w.allow([w.first, w.second], fallback: LocalGrantFallback.nothing, phrase: 'p1');
+    final [other, was] = w.onDisk;
+    final sections = w.world.nb.binders;
+    final to = '${w.second}-renamed';
+    Directory(w.second).renameSync(to);
+    addTearDown(() => Directory(to).renameSync(w.second));
+    final ai = w.ai = w.service(binders: () => [sections.first, _At(sections.last, to)]);
+    w.mayRestrict = false;
+    await ai.refresh();
+    expect(w.onDisk.last, was, reason: 'not written');
+    expect((w.row(to).moved, w.row(to).readerGone), (false, false));
+    w.mayRestrict = true;
+    await ai.refresh();
+    final now = w.onDisk.last;
+    expect(now.folderId, w.row(to).folderId);
+    expect(
+      (now.identity, now.binding, now.readerAlias, now.permission),
+      (was.identity, was.binding, was.readerAlias, was.permission),
+    );
+    expect(w.onDisk.first, other);
+  });
+
+  test('a save writes the new path of a folder renamed while the screen was open', () async {
+    await w.allow([w.second]);
+    final sections = w.world.nb.binders;
+    final to = '${w.second}-renamed';
+    var renamed = false;
+    final ai = w.ai = w.service(
+      binders: () => [sections.first, renamed ? _At(sections.last, to) : sections.last],
+    );
+    await ai.refresh();
+    Directory(w.second).renameSync(to);
+    addTearDown(() => Directory(to).renameSync(w.second));
+    renamed = true;
+    List<String>? first;
+    w.grants.onPublished = (_) => first ??= [for (final g in w.onDisk) g.folderId];
+    expect(await ai.save({}), isNull);
+    expect(first, [w.row(to).folderId]);
+  });
+
+  test('a second publication that is not confirmed is said as that', () async {
+    await w.allow([w.first]);
+    var written = 0;
+    w.onStep = (s) => s == 'renamed' && ++written == 2 ? throw StateError('stopped') : null;
+    expect(await w.ai.save({w.first: _nothing, w.second: _read}), LocalAiService.saveText(LocalGrantSave.unconfirmed));
+    expect(w.onDisk.single.binderId, w.row(w.second).binderId);
+    expect(w.row(w.second).readerGone, isFalse);
+  });
+
+  test('what another window writes between the two publications is not overwritten', () async {
+    await w.allow([w.first]);
+    final other = LocalGrantStore(w.world.aliasDir, restrict: (_) => true, restrictFolder: (_) => true);
+    String? theirs;
+    w.grants.onPublished = (_) {
+      if (theirs != null) return;
+      final now = other.read().grants!;
+      other.publish(now.grants, salt: now.salt, replaces: now.revision);
+      theirs = w.file.readAsStringSync();
+    };
+    expect(await w.ai.save({w.first: _bound('p1'), w.second: _read}), contains("aren't allowed yet"));
+    expect(theirs, isNotNull);
+    expect(w.file.readAsStringSync(), theirs);
+    expect(w.ai.outdated, isTrue);
+  });
+
+  test('a binder taken off Noted meanwhile is not allowed', () async {
+    for (final when in ['before the save', 'while its Reader is made', 'while the key is made']) {
+      var sections = w.world.nb.binders;
+      final ai = w.ai = w.service(binders: () => sections);
+      await ai.refresh();
+      void leave() => sections = [sections.first];
+      if (when == 'before the save') leave();
+      w.access.onIssued = when == 'while its Reader is made' ? (_) => leave() : null;
+      w.onDerive = when == 'while the key is made' ? leave : null;
+      expect(await ai.save({w.second: _bound('p1')}), contains('changed meanwhile'), reason: when);
+      expect(w.onDisk, isEmpty, reason: when);
+      expect(w.liveReaders, isEmpty, reason: when);
+      expect(ai.outdated, isTrue, reason: when);
+    }
+  });
+
+  test('a new Reader another window took away before its grant was there is said', () async {
+    w.grants.onPublished = (_) {
+      for (final c in w.access.store.codes()) {
+        w.access.store.revoke(c.id);
+      }
+    };
+    expect(await w.ai.save({w.first: _read}), "The Reader code for Work can't be used now. Save again.");
+    w.grants.onPublished = null;
+    expect(await w.ai.save({}), isNull);
+    expect(w.row(w.first).nowText, 'Allowed now: read');
   });
 
   test('a phrase is kept only as a salted hash of its key, once per phrase, and trimmed', () async {
@@ -181,7 +324,7 @@ void main() {
     final hash = w.onDisk.single.binding!.hash;
     expect(await w.ai.save({w.first: _bound(null, LocalGrantFallback.readOnly)}), isNull);
     expect((w.onDisk.single.binding!.hash, w.onDisk.single.binding!.fallback), (hash, LocalGrantFallback.readOnly));
-    expect(w.row(w.first).nowText, 'Allowed now: read. Without the project phrase: read only');
+    expect(w.row(w.first).nowText, 'Allowed now: read. Without the project phrase: read, no changes');
     expect(await w.ai.save({w.first: _read}), isNull);
     expect(w.onDisk.single.binding, isNull);
   });
@@ -290,7 +433,7 @@ void main() {
     final id = w.onDisk.single.binderId;
     final ai = w.ai = w.service(binders: () => const []);
     await ai.refresh();
-    expect(w.row(id).problemText, 'This binder is no longer in Noted.');
+    expect(w.row(id).problemText, 'This binder is no longer in Noted. Choose Nothing and Save to remove it.');
     expect(await ai.save({id: _nothing}), isNull);
     expect(w.onDisk, isEmpty);
     expect(ai.rows, isEmpty);
@@ -301,7 +444,10 @@ void main() {
     await w.world.nb.setBinderAiAccess(w.first, AiAccess.guarded);
     await w.ai.refresh();
     expect(w.row(w.first).nowText, 'Allowed now: nothing');
-    expect(w.row(w.first).problemText, contains('is Guarded'));
+    expect(
+      w.row(w.first).problemText,
+      'Guarded: AI reads nothing here. To change that, open Binder settings, AI access.',
+    );
   });
 
   test('a damaged list is said, and Start over keeps it beside an empty one and revokes its Readers', () async {
@@ -340,43 +486,64 @@ void main() {
 
   test('Disconnect all empties the list first and then revokes every Reader', () async {
     await w.allow([w.first, w.second], fallback: LocalGrantFallback.readOnly, phrase: 'p1');
-    expect((w.ai.anyAllowed, w.ai.anyPhrase), (true, true));
+    expect(w.ai.anyAllowed, isTrue);
     List<LocalGrant>? atRevoke;
     w.access.onRevoke = () => atRevoke ??= w.onDisk;
     expect(await w.ai.disconnectAll(), isNull);
     expect(atRevoke, isEmpty);
     expect(w.liveReaders, isEmpty);
-    expect((w.ai.anyAllowed, w.ai.anyPhrase), (false, false));
+    expect(w.ai.anyAllowed, isFalse);
   });
 
   test('without a folder of its own Noted sets nothing up', () async {
     final access = AiAccessService(dataFolder: w.world.data);
     addTearDown(access.dispose);
-    final ai = LocalAiService(access: access, grants: null, binders: () => w.world.nb.binders, findServer: () => null);
+    final ai = LocalAiService(access: access, grants: null, binders: () => w.world.nb.binders);
     addTearDown(ai.dispose);
     await ai.refresh();
     expect(ai.problemText, contains("can't find its own folder"));
     expect(await ai.save({w.first: _read}), ai.problemText);
   });
 
-  test('the server is looked for in its folder, then beside the app, and the configuration names it', () async {
+  test('only an installed server that is the one packaged with this app is offered; the rest say why not', () async {
+    // Never started: files of a few bytes stand for the programs.
     final name = Platform.isWindows ? 'noted_mcp.exe' : 'noted_mcp';
     final own = Directory('${w.world.root.path}/own')..createSync();
     final app = Directory('${w.world.root.path}/app')..createSync();
-    String? find() => LocalAiService.installedServer(own, app: '${app.path}/noted.exe');
-    expect(find(), isNull);
-    File('${app.path}/$name').createSync();
-    expect(File(find()!).parent.path, app.path);
-    File('${own.path}/$name').createSync();
-    expect(File(find()!).parent.path, own.path);
-    final ai = LocalAiService(access: w.access, grants: w.grants, binders: () => const [], findServer: find);
+    final installed = File('${own.path}/$name'), packaged = File('${app.path}/$name');
+    final version = File('${app.path}/noted_mcp.version');
+    final ai = LocalAiService(
+      access: w.access,
+      grants: w.grants,
+      binders: () => const [],
+      findServer: () => findLocalServer(own, app: '${app.path}/noted.exe'),
+    );
     addTearDown(ai.dispose);
-    expect(ai.configuration, isNull);
-    await ai.refresh();
-    expect(jsonDecode(ai.configuration!), {
-      'mcpServers': {
-        'noted': {'command': find(), 'args': <Object?>[]},
-      },
-    });
+    Future<String?> said() async {
+      await ai.refresh();
+      expect(ai.configuration == null, ai.serverText != null);
+      return ai.serverText;
+    }
+
+    final missing = startsWith("The Noted server isn't installed on this computer.");
+    final unconfirmed = startsWith("The Noted server on this computer isn't confirmed as this Noted's version.");
+    packaged.writeAsBytesSync([1, 2, 3]);
+    version.writeAsStringSync('$notedServerVersion\r\n');
+    expect(await said(), missing, reason: 'the packaged copy is not the installation');
+    installed.writeAsBytesSync([1, 2, 4]);
+    expect(await said(), unconfirmed, reason: 'another file');
+    installed.writeAsBytesSync([1, 2, 3]);
+    version.writeAsStringSync('0.15.0');
+    expect(await said(), unconfirmed, reason: 'the package is of another version');
+    version.deleteSync();
+    expect(await said(), unconfirmed, reason: 'no version');
+    version.writeAsStringSync(notedServerVersion);
+    expect(await said(), isNull);
+    final command = ((jsonDecode(ai.configuration!) as Map)['mcpServers'] as Map)['noted'] as Map;
+    expect(File(command['command'] as String).resolveSymbolicLinksSync(), installed.resolveSymbolicLinksSync());
+    expect(command['args'], isEmpty);
+    packaged.deleteSync();
+    expect(await said(), unconfirmed, reason: 'nothing to compare it with');
+    expect((await findLocalServer(null)).state, LocalServerState.missing);
   });
 }
