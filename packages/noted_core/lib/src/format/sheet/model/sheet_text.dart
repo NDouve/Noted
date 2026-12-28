@@ -47,7 +47,8 @@ const int sheetTextRestLines = 10;
 const int sheetTextSheetLines = 50;
 
 /// The work units one call to the server may take for formulas (see
-/// [WorkBudget]): with decoding, a full 2 MiB box takes about a second.
+/// [WorkBudget]): with decoding, a full 2 MiB box takes about a second. The
+/// repeated headers have as many again.
 const int sheetTextWork = 2000000;
 
 /// The most sheets, stored cells and 256-row blocks with a cell that are read.
@@ -68,6 +69,9 @@ const int sheetSearchCharacters = 16 * 1024 * 1024;
 
 /// A text this long is filtered and cleaned once, however many cells show it.
 const int _longText = 64;
+
+/// What follows a value kept from the file a box was made of.
+const String sheetImportedMark = '(from the imported file)';
 
 /// The answer for data over one of these limits.
 const String sheetTextTooLarge = '[sheet too large to read]';
@@ -98,11 +102,14 @@ SheetAiText? sheetAiText(
   final names = _shownNames(data);
   final asked = range == null ? null : _readRange(range, data, names);
   if (range != null && asked == null) return (text: _refusal(names), isError: true);
-  final cells = _CellTexts(
-    CellEvaluator(data, clock: clock, budget: budget ?? WorkBudget(sheetTextWork)),
-    filter ?? (text) => text,
-  );
-  return (text: _Answer(data, names, cells, asked).text, isError: false);
+  final work = budget ?? WorkBudget(sheetTextWork);
+  // One moment for both evaluators, or a header and a cell reading it could differ.
+  final now = clock();
+  _CellTexts texts(WorkBudget budget) =>
+      _CellTexts(CellEvaluator(data, clock: () => now, budget: budget), filter ?? (text) => text);
+  // A header has an evaluator of its own: a formula given up in it is still to
+  // be tried for a cell asked for.
+  return (text: _Answer(data, names, texts(work), texts(work.extra), asked).text, isError: false);
 }
 
 /// The texts of a Sheet box's saved data [json] for a search, or null when it
@@ -183,7 +190,7 @@ final class SheetSearchTexts {
           final cell = stored.cells[i];
           if (!cell.isFilled) continue;
           final column = stored.columnAt(i);
-          final (:value, :formula, imported: _, :pending) = _cells.read(cell, CellAddress(sheet, row, column));
+          final (:value, :formula, :imported, :pending) = _cells.read(cell, CellAddress(sheet, row, column));
           final place = '$name!${columnLetters(column)}${row + 1}';
           final length = value.length + (formula?.length ?? 0);
           if (_characters + length > _most) {
@@ -197,6 +204,7 @@ final class SheetSearchTexts {
               place,
               pending ? '' : _cells.oneLine(value),
               formula == null ? null : _cells.oneLine(formula),
+              imported: imported,
             ),
           );
         }
@@ -221,13 +229,10 @@ final class SheetSearchRow {
 
   /// Its filled cells, from left to right.
   final List<SheetSearchCell> cells;
-
-  /// The texts of all its cells, a line each.
-  late final String text = [for (final cell in cells) cell.text].join('\n');
 }
 
 final class SheetSearchCell {
-  SheetSearchCell._(this.place, this.value, this.formula);
+  SheetSearchCell._(this.place, this.value, this.formula, {this.imported = false});
 
   /// Such as `Budget!B17`.
   final String place;
@@ -237,6 +242,10 @@ final class SheetSearchCell {
 
   /// The formula's source, on one line; null for any other cell.
   final String? formula;
+
+  /// Whether [value] is from the file the box was made of, so it can be out of
+  /// date: it is shown with [sheetImportedMark].
+  final bool imported;
 
   /// The value, and the formula on a line of its own.
   String get text => formula == null ? value : '$value\n$formula';
@@ -445,7 +454,7 @@ final class _CellTexts {
   ({String text, bool pending}) show(SheetCell cell, CellAddress at, {bool whole = false, bool formula = true}) {
     final (:value, formula: source, :imported, :pending) = read(cell, at);
     final text = StringBuffer(_cut(value, whole: whole));
-    if (imported) text.write(' (from the imported file)');
+    if (imported) text.write(' $sheetImportedMark');
     if (formula && source != null) text.write(' ⟦${_cut(source, whole: whole)}⟧');
     return (text: text.toString(), pending: pending);
   }
@@ -464,7 +473,7 @@ typedef _Line = ({String text, int last, int pending});
 /// its first rows and columns until [sheetTextBytes] are used, and lists the
 /// ranges that hold the rest.
 final class _Answer {
-  _Answer(this._data, this._names, this._texts, this._asked) {
+  _Answer(this._data, this._names, this._texts, this._headerTexts, this._asked) {
     final asked = _asked?.range ?? const CellRange(0, 0, 0, maxRows - 1, maxColumns - 1);
     final last = _asked?.lastSheet ?? _data.sheets.length - 1;
     _overview(asked.sheet, last);
@@ -493,7 +502,7 @@ final class _Answer {
 
   final SheetData _data;
   final List<String> _names;
-  final _CellTexts _texts;
+  final _CellTexts _texts, _headerTexts;
   final _Asked? _asked;
 
   final List<String> _lines = [];
@@ -539,14 +548,16 @@ final class _Answer {
     final startBytes = _bytes;
     var right = math.min(part.right, part.left + sheetTextColumns - 1);
 
-    // A heading as long as any the part can have.
-    _take(_heading(part));
-    _take(_columns(part.left, right));
+    // The empty line above, a heading as long as any the part can have, and the
+    // columns: the part is begun only when all three fit.
+    if (!_take('\n${_heading(part)}\n${_columns(part.left, right)}')) return _Shown.nothing;
     String? header;
     if (sheet.header && part.top > 0) {
       if (sheet.rowAt(0) case final row?) {
-        header = _line(row, part.sheet, 0, part.left, right, values: true).text;
-        if (utf8Bytes(header) > sheetTextHeaderBytes || !header.contains('\t') || !_take(header)) header = null;
+        // It ends at the first cell that doesn't fit; the next are not worked out.
+        final room = math.min(sheetTextHeaderBytes, sheetTextBytes - _bytes - 1);
+        final line = _line(row, part.sheet, 0, part.left, right, header: true, room: room);
+        if (line.last == right && line.text.contains('\t') && _take(line.text)) header = line.text;
       }
     }
 
@@ -580,7 +591,7 @@ final class _Answer {
     final shown = CellRange(part.sheet, part.top, part.left, bottom, right);
     _lines.addAll(['', _heading(shown), _columns(part.left, right)]);
     if (header != null) {
-      final line = _line(sheet.rowAt(0)!, part.sheet, 0, part.left, right, values: true);
+      final line = _line(sheet.rowAt(0)!, part.sheet, 0, part.left, right, header: true);
       _lines.add(line.text);
       _pending += line.pending;
     }
@@ -600,7 +611,7 @@ final class _Answer {
       [for (var column = left; column <= right; column++) '\t${columnLetters(column)}'].join();
 
   /// The cells of a row from [left] to [right], or as many as fit in [room]
-  /// bytes. [values] leaves formulas out.
+  /// bytes. A [header] is a repeated one: it leaves formulas out.
   _Line _line(
     SheetRow row,
     int sheet,
@@ -608,18 +619,22 @@ final class _Answer {
     int left,
     int right, {
     bool whole = false,
-    bool values = false,
+    bool header = false,
     int? room,
   }) {
     final line = StringBuffer('${at + 1}');
-    var bytes = 8, column = left - 1, pending = 0;
+    // A header is row 1. Another row has up to 7 digits and its line end.
+    var bytes = header ? 1 : 8, column = left - 1, pending = 0;
     for (var i = row.firstAt(left); i < row.length && row.columnAt(i) <= right; i++) {
       final cell = row.cells[i];
       if (!cell.isFilled) continue;
       final address = CellAddress(sheet, at, row.columnAt(i));
-      final shown = _texts.show(cell, address, whole: whole, formula: !values);
-      bytes += utf8Bytes(shown.text) + address.column - column;
-      if (room != null && bytes > room) return (text: line.toString(), last: address.column - 1, pending: pending);
+      _Line ended() => (text: line.toString(), last: address.column - 1, pending: pending);
+      bytes += address.column - column;
+      if (room != null && bytes > room) return ended();
+      final shown = (header ? _headerTexts : _texts).show(cell, address, whole: whole, formula: !header);
+      bytes += utf8Bytes(shown.text);
+      if (room != null && bytes > room) return ended();
       line
         ..write('\t' * (address.column - column))
         ..write(shown.text);
