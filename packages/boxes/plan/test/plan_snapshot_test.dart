@@ -498,6 +498,32 @@ Items that need repair: 3''');
       });
     }
 
+    test('and a list that is written whole or not at all is said to be left out', () {
+      // A symbol of each kind in every room, each room with a name of 100
+      // characters: 9 lines a room.
+      PlanData many(int rooms) => planOf(
+        walls: [for (var i = 0; i < rooms; i++) ...rectangle(i * 10, 0, 4, 3, prefix: 'w$i')],
+        rooms: [
+          for (var i = 0; i < rooms; i++) room('r$i', 'Room $i '.padRight(100, 'x'), ['w${i}s', 'w${i}e', 'w${i}n', 'w${i}w']),
+        ],
+        symbols: [
+          for (var i = 0; i < rooms; i++)
+            for (final kind in SymbolKind.values) symbol('y$i${kind.id}', kind.id, 'electrical', i * 10 + 1, 1),
+        ],
+      );
+      const said = 'The list of rooms with symbols without a label is too long to show.';
+      final fits = const LineSplitter().convert(codec.snapshotText(many(4)));
+      expect(fits, isNot(contains(said)));
+      expect(fits.skip(fits.indexOf('Symbols without a label:') + 1).where((line) => line.contains(', in Room ')), hasLength(36));
+
+      final text = codec.snapshotText(many(16));
+      final lines = const LineSplitter().convert(text);
+      expect(lines.last, said);
+      expect(lines, isNot(contains('Symbols without a label:')));
+      expect(lines.where((line) => line.startsWith('- Room ')), hasLength(16));
+      expect(bytesOf(text), lessThanOrEqualTo(snapshotBytes));
+    });
+
     test('and nothing is cut that fits', () {
       final data = planOf(walls: [for (var i = 0; i < 200; i++) wall('w$i', 0, i, 1, i)]);
       expect(codec.snapshotText(data), isNot(contains('…')));
