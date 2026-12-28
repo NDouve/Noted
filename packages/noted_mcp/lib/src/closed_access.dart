@@ -199,15 +199,19 @@ final class ClosedAccess {
     return t.length > max ? t.substring(0, max) : t;
   }
 
-  Future<void> _log(
-    ClosedWriter writer,
-    AiCode code,
-    AiCodeTarget target,
-    String op,
-    String result,
-  ) async {
-    if (quiet) return;
-    await writer.appendLog(
+  // Logs the refusal [e] and gives it back. Noted asks the user because of a
+  // `pending_approval` row, so "it will ask you" is said only once that row is
+  // on the disk; otherwise the answer is `busy`.
+  Future<AiLinkError> _refused(ClosedWriter writer, AiCode code, AiCodeTarget target, String op, AiLinkError e, [String? result]) async {
+    final asks = e.message == approveInNotedFirst;
+    final logged = await _log(writer, code, target, op, asks ? aiMcpResultPendingApproval : result ?? e.wireCode);
+    return asks && !logged ? _error(AiLinkCode.busy) : e;
+  }
+
+  // False: the row is not on the disk.
+  Future<bool> _log(ClosedWriter writer, AiCode code, AiCodeTarget target, String op, String result) async {
+    if (quiet) return true;
+    return writer.appendLog(
       AiMcpLogEntry(
         time: _clock().toUtc(),
         code: code.id,
@@ -266,8 +270,7 @@ final class ClosedAccess {
       return no(_error(AiLinkCode.badCode));
     }
     if (!composed.isApproved) {
-      await _log(writer, composed, composed.target, op, aiMcpResultPendingApproval);
-      return no(AiLinkError(AiLinkCode.notApproved, approveInNotedFirst));
+      return no(await _refused(writer, composed, composed.target, op, AiLinkError(AiLinkCode.notApproved, approveInNotedFirst)));
     }
     return _Checked(code: composed, view: view, hit: hit);
   }
@@ -289,8 +292,7 @@ final class ClosedAccess {
     }
     final c = verdict.code!;
     if (!c.isApproved) {
-      await _log(writer, c, c.target, op, aiMcpResultPendingApproval);
-      return no(AiLinkError(AiLinkCode.notApproved, approveInNotedFirst));
+      return no(await _refused(writer, c, c.target, op, AiLinkError(AiLinkCode.notApproved, approveInNotedFirst)));
     }
     return _Checked(code: c, view: view);
   }
@@ -721,8 +723,8 @@ final class ClosedAccess {
     final view = r.view!;
     final writer0 = ClosedWriter(dataDir: dataDir, folders: const []);
     Future<ClosedWriteResult> done(AiLinkCode c, [LibraryPage? page, String? message, String? result]) async {
-      await _log(writer0, code, AiCodeTarget.box(boxId, page: page?.id ?? code.target.page), op, result ?? c.wire);
-      return ClosedWriteResult.response(message == null ? _error(c) : AiLinkError(c, message));
+      final target = AiCodeTarget.box(boxId, page: page?.id ?? code.target.page);
+      return ClosedWriteResult.response(await _refused(writer0, code, target, op, message == null ? _error(c) : AiLinkError(c, message), result));
     }
 
     final denied = _denied(code, view, boxId, mode, null);
@@ -1544,10 +1546,7 @@ final class ClosedAccess {
     final ai = hit.code.toAiCode(local: approval?.asLocalRow, revoked: data.revoked.contains(parsed.id));
     final verdict = verifyAiCode(token, [ai], _clock());
     final target = AiCodeTarget.binder(binderId);
-    Future<AiLinkError> refuse(AiLinkError e, [String? result]) async {
-      await _log(writer, ai, target, 'steward_$op', result ?? e.wireCode);
-      return e;
-    }
+    Future<AiLinkError> refuse(AiLinkError e, [String? result]) => _refused(writer, ai, target, 'steward_$op', e, result);
 
     if (!verdict.ok) {
       if (verdict.failure == AiCodeFailure.expired) return refuse(_error(AiLinkCode.expired));
@@ -1555,7 +1554,7 @@ final class ClosedAccess {
     }
     if (effective is StewardBlocked) return refuse(AiLinkError(AiLinkCode.busy, _blockedText(effective)));
     if (approval == null || !approval.isApproved) {
-      return refuse(AiLinkError(AiLinkCode.notApproved, approveInNotedFirst), aiMcpResultPendingApproval);
+      return refuse(AiLinkError(AiLinkCode.notApproved, approveInNotedFirst));
     }
     // Validity, for every tool (N7).
     final two = _binderBoxes(library, binderId, stewardBoxTypeId).length > 1 ||
@@ -1613,17 +1612,14 @@ final class ClosedAccess {
     final ai = code.toAiCode(local: approval?.asLocalRow, revoked: effective.revoked.contains(codeId));
     final verdict = verifyAiCode(token, [ai], _clock());
     final target = AiCodeTarget.binder(binder.id);
-    Future<AiLinkError> refuse(AiLinkError e, [String? result]) async {
-      await _log(writer, ai, target, 'steward_$op', result ?? e.wireCode);
-      return e;
-    }
+    Future<AiLinkError> refuse(AiLinkError e, [String? result]) => _refused(writer, ai, target, 'steward_$op', e, result);
 
     if (!verdict.ok) {
       if (verdict.failure == AiCodeFailure.expired) return refuse(_error(AiLinkCode.expired));
       return _error(AiLinkCode.badCode);
     }
     if (approval == null || !approval.isApproved) {
-      return refuse(AiLinkError(AiLinkCode.notApproved, approveInNotedFirst), aiMcpResultPendingApproval);
+      return refuse(AiLinkError(AiLinkCode.notApproved, approveInNotedFirst));
     }
     if (isLockedBinder(binder)) return refuse(_error(AiLinkCode.locked));
     // Two boxes bound to the settings' id (a foreign box doesn't count), or two
@@ -1737,7 +1733,9 @@ final class ClosedAccess {
     final c = checked as _StewardChecked;
     final writer0 = ClosedWriter(dataDir: dataDir, folders: const []);
     Future<ClosedWriteResult> done(AiLinkResponse r) async {
-      await _log(writer0, c.ai, AiCodeTarget.binder(c.binder), 'steward_$op', r is AiLinkError ? r.wireCode : aiMcpResultOk);
+      final target = AiCodeTarget.binder(c.binder);
+      if (r is AiLinkError) return ClosedWriteResult.response(await _refused(writer0, c.ai, target, 'steward_$op', r));
+      await _log(writer0, c.ai, target, 'steward_$op', aiMcpResultOk);
       return ClosedWriteResult.response(r);
     }
 
@@ -1747,10 +1745,7 @@ final class ClosedAccess {
     // Writes while Noted is closed: only when the steward box allows them, and
     // the code was approved under that (B8).
     if (!c.data.closedWrites) return done(AiLinkError(AiLinkCode.notWritable, stewardClosedOffText));
-    if (!c.approval.grantedClosedWrites) {
-      await _log(writer0, c.ai, AiCodeTarget.binder(c.binder), 'steward_$op', aiMcpResultPendingApproval);
-      return ClosedWriteResult.response(AiLinkError(AiLinkCode.notApproved, approveInNotedFirst));
-    }
+    if (!c.approval.grantedClosedWrites) return done(AiLinkError(AiLinkCode.notApproved, approveInNotedFirst));
     final first = plan as _StewardPlan;
 
     // ---- The hold -------------------------------------------------------

@@ -70,6 +70,16 @@ List<AiMcpLogEntry> readLog(Directory data) {
   return f.existsSync() ? parseAiMcpLog(f.readAsStringSync()) : [];
 }
 
+/// The access log as one no line can be written to: a folder has its name.
+void blockLog(Directory data) {
+  final f = File('${data.path}/$aiMcpLogFileName');
+  if (f.existsSync()) f.deleteSync();
+  Directory(f.path).createSync();
+}
+
+/// How the answer starts when Noted can't be told to ask: never "it will ask you".
+const askLater = 'Noted is busy';
+
 /// The dropped aside as the writer sees it: its synchronous read runs [onRead],
 /// then fails as a lock does; the rest is forwarded.
 class _HeldFile implements File {
@@ -261,6 +271,23 @@ void main() {
       expect(log, hasLength(3));
       expect(log.every((e) => e.isPendingApproval), isTrue);
       expect([for (final e in log) e.code], [idPageCode, idPageCode, idReader]);
+    });
+
+    test('an unapproved code whose request cannot be recorded is busy, not told that Noted will ask', () async {
+      writeStore(data, [
+        codeOf(idPageCode, const AiCodeTarget.page(Ids.priv), approved: false),
+        codeOf(idReader, const AiCodeTarget.box('aiA', page: Ids.aiOpen), approved: false),
+      ]);
+      blockLog(data);
+      final t = toolbox();
+      for (final out in [
+        await t.readPage(Ids.priv, code: token(idPageCode)),
+        await t.listPages(code: token(idPageCode)),
+        await t.readBox('aiA', code: token(idReader)),
+      ]) {
+        expect(out.isError, isTrue);
+        expect(out.text, startsWith(askLater));
+      }
     });
 
     test('an expired code is refused and logged; a revoked, wrong or malformed one is bad_code and not logged', () async {

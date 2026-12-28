@@ -9,7 +9,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:noted_core/noted_core.dart';
 import 'package:noted_mcp/noted_mcp.dart';
 
-import 'closed_test.dart' show readLog, token;
+import 'closed_test.dart' show askLater, blockLog, readLog, token;
 import 'fixture.dart';
 
 // Box codes and Writer settings in the box's own record (0239): the server
@@ -167,6 +167,45 @@ void main() {
     expect(out.text, _approve);
     expect(readLog(data).single.result, aiMcpResultPendingApproval);
     expect(File(path()).readAsStringSync(), before);
+  });
+
+  group('a request for approval that cannot be recorded is busy:', () {
+    test('never approved here', () async {
+      setSettings(settingsWith());
+      writeRows([]);
+      blockLog(data);
+      expect((await write()).text, startsWith(askLater));
+    });
+
+    test('loosened since the approval', () async {
+      setSettings(settingsWith());
+      writeRows([approvedRow(grantedUnder: AiGrantedUnder.narrowest)]);
+      blockLog(data);
+      expect((await write()).text, startsWith(askLater));
+    });
+
+    test('loosened, or the approval gone, while the write waited for its hold', () async {
+      for (final rows in [
+        [approvedRow(grantedUnder: AiGrantedUnder.narrowest)],
+        <Map<String, Object?>>[],
+      ]) {
+        setSettings(settingsWith());
+        writeRows([approvedRow()]);
+        blockLog(data);
+        final before = File(path()).readAsStringSync();
+        final t = NotedToolbox(
+          data,
+          session: 's',
+          app: 'Test App',
+          greetingTimeout: const Duration(milliseconds: 500),
+          responseTimeout: const Duration(seconds: 5),
+          beforeClosedHold: (_) async => writeRows(rows),
+        );
+        final out = await t.writeBox(boxId: 'aiA', code: token(_id), mode: 'append', content: 'x');
+        expect(out.text, startsWith(askLater));
+        expect(File(path()).readAsStringSync(), before);
+      }
+    });
   });
 
   test('a loosening synced since the approval (closed writes turned on) is pending_approval', () async {
