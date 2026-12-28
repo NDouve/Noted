@@ -410,10 +410,23 @@ final class BoxSettings {
     return s.held.any((c) => on[c] == true);
   }
 
-  /// The SHA-256 of the box's document as its owning code last wrote it.
+  /// The SHA-256 of the box's document as its owning code last wrote it. It says
+  /// what was written, never by whom: see [textIsOf].
   String? get stewardText {
     final t = _steward['text'];
     return t is String ? t : null;
+  }
+
+  /// Whether [stewardText] is a mark of the steward [s]: only the steward that
+  /// owns the box leaves one. The owner's stable id decides; only where one of
+  /// the two has none does the owner's code, when [s] holds it. An owner that
+  /// can't be told (none, or a code [s] doesn't hold) is never [s].
+  bool textIsOf(StewardRef s) {
+    if (stewardText == null) return false;
+    final id = ownerStewardId;
+    if (id != null && s.id.isNotEmpty) return id == s.id;
+    final c = ownerCode;
+    return c != null && s.held.contains(c);
   }
 }
 
@@ -584,10 +597,14 @@ Map<String, Object?> boxSettingsWithReplaceOthers(Object? settings, StewardRef s
 /// [settings] with the owner set to the steward [s] made of the code [code]
 /// (task 4b, reassign): `{"kind":"steward","steward":"<id>","code":"<code>"}`,
 /// and Organize written by [boxSettingsWithStewardLevelFor]. The explicit level
-/// makes other machines and older builds confirm it before using it (0244).
+/// makes other machines and older builds confirm it before using it (0244). The
+/// text mark of another steward goes: the text stays that steward's.
 Map<String, Object?> boxSettingsReassigned(Object? settings, StewardRef s, String code) {
+  final keeps = BoxSettings.read(settings)?.textIsOf(s) ?? false;
   final owned = boxSettingsWith(settings, (m) {
     m['owner'] = {'kind': 'steward', 'steward': s.id, 'code': code};
+    if (keeps || m['steward'] is! Map) return;
+    m['steward'] = _map(m['steward'])..remove('text');
   });
   return boxSettingsWithStewardLevelFor(owned, s, StewardLevel.organize);
 }
@@ -773,9 +790,29 @@ bool mayHoldBoxSettings(String typeId) => typeId == stewardBoxTypeId || _coreSet
 /// [settings] with what the settings [version] of another version take back:
 /// its tombstones and, with [closedWrites] (a steward's, where a recorded
 /// version counts), closed writes off. Nothing else of it, so no code or level
-/// is granted. [settings] itself when it has them all; [ok] false: one of the
-/// two is a settings object this build can't read, so it isn't known.
-BoxSettingsMerge withRestrictionsOf(Object? settings, Object? version, {bool closedWrites = false}) {
+/// is granted. [replaceOthers]: also every right to replace others' text that
+/// [version] doesn't have on; only for a version the user settles now, since
+/// they may switch it on again. [settings] itself when it has them all; [ok]
+/// false: one of the two is a settings object this build can't read, so it
+/// isn't known.
+BoxSettingsMerge withRestrictionsOf(Object? settings, Object? version, {bool closedWrites = false, bool replaceOthers = false}) {
+  final r = _withRevoked(settings, version, closedWrites: closedWrites);
+  if (!r.ok || !replaceOthers) return r;
+  final rights = _map(_map(_map(r.value)['steward'])[stewardReplaceOthersKey]);
+  final theirs = _map(_map(_map(version)['steward'])[stewardReplaceOthersKey]);
+  final gone = {for (final k in rights.keys) if (theirs[k] != true) k};
+  if (gone.isEmpty) return r;
+  if (!isKnownBoxSettings(r.value)) return (ok: false, value: null);
+  final left = {for (final e in rights.entries) if (!gone.contains(e.key)) e.key: e.value};
+  final steward = {..._map(_map(r.value)['steward'])}..remove(stewardReplaceOthersKey);
+  if (left.isNotEmpty) steward[stewardReplaceOthersKey] = left;
+  final out = {..._map(r.value)}..remove('steward');
+  if (steward.isNotEmpty) out['steward'] = steward;
+  return (ok: true, value: out);
+}
+
+// The tombstones and closed writes of [withRestrictionsOf].
+BoxSettingsMerge _withRevoked(Object? settings, Object? version, {required bool closedWrites}) {
   if (version != null && !isKnownBoxSettings(version)) return (ok: false, value: null);
   final from = _map(_map(version)['access']);
   final known = settings == null || isKnownBoxSettings(settings);
@@ -1080,7 +1117,7 @@ typedef BoxSettingsMerge = ({bool ok, Object? value});
 ///   entry reads as write, so it and `steward.access` are one setting): the
 ///   side that changed it wins, the more restrictive when both did;
 /// - `steward.text` takes the side that changed it, and is removed when both
-///   changed it (so a replace is refused);
+///   changed it (so a replace is refused) or the box went to another steward;
 /// - each entry of `steward.replaceOthers` takes the side that switched it, and
 ///   is off when both did ([_mergeReplaceOthers]);
 /// - other keys take the side that changed them; a tie is broken the same way
@@ -1202,13 +1239,22 @@ Set<String> _ownerKeysOf(Object? owner) {
   };
 }
 
+// Whether the owner keys [x] and [y] name one owner (none: the user).
+bool _sameOwner(Set<String> x, Set<String> y) => x.isEmpty && y.isEmpty || x.any(y.contains);
+
 // The owner keys of the base, the two sides and the merged result.
 typedef _Owners = ({Set<String> b, Set<String> m, Set<String> t, Set<String> merged});
 
 Map<String, Object?> _mergeSteward(Map<String, Object?> b, Map<String, Object?> m, Map<String, Object?> t, _Owners owners) {
   final out = <String, Object?>{};
   _mergeLevels(out, b, m, t, true, owners);
-  _put(out, 'text', _three(_get(b, 'text'), _get(m, 'text'), _get(t, 'text'), (_, _) => _absent));
+  final text = _three(_get(b, 'text'), _get(m, 'text'), _get(t, 'text'), (_, _) => _absent);
+  // A mark stays with the steward that left it: it goes where any version that
+  // holds it has another owner than the merged one (a reassign on one side).
+  final moved = [(b, owners.b), (m, owners.m), (t, owners.t)].any(
+    (v) => _eq(_get(v.$1, 'text'), text) && !_sameOwner(v.$2, owners.merged),
+  );
+  _put(out, 'text', moved ? _absent : text);
   _mergeReplaceOthers(out, _map(b[stewardReplaceOthersKey]), m, t);
   _others(out, b, m, t, const {'autoCommit', 'access', 'text', stewardReplaceOthersKey});
   return out;

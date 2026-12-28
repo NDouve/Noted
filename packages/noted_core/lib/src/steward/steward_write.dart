@@ -297,7 +297,8 @@ const String stewardAutoCommitUnconfirmed = 'pending_approval';
 /// leaves the box readable only; both modes need the box's level Write
 /// ([BoxSettings.stewardLevel]; a box the code made is Organize), confirmed
 /// on this machine unless the code made it ([confirmedHere]); `replace` also
-/// needs the document to be the one the code last wrote (`steward.text`).
+/// needs the document to be the one that steward last wrote: the mark
+/// `steward.text` matches it and is that steward's ([BoxSettings.textIsOf]).
 String? stewardEditRefusal(
   Map<String, Object?> data,
   String code,
@@ -313,10 +314,10 @@ String? stewardEditRefusal(
   final what = mode == StewardWriteMode.replace ? 'Replacing this box' : 'Adding to this box';
   final why = stewardLevelRefusal(StewardLevel.write, levels.stored, levels.confirmed, what);
   if (why != null) return why;
-  if (mode == StewardWriteMode.replace && BoxSettings.read(raw)?.stewardText != stewardDocumentHash(data['document'])) {
-    return stewardReplaceChangedText;
-  }
-  return null;
+  if (mode != StewardWriteMode.replace) return null;
+  final s = BoxSettings.read(raw);
+  final own = s != null && s.textIsOf(_stewardOf(code, steward)) && s.stewardText == stewardDocumentHash(data['document']);
+  return own ? null : stewardReplaceChangedText;
 }
 
 /// The refusal of a replace over text that isn't the steward's own last write.

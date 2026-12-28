@@ -120,8 +120,62 @@ void main() {
     });
 
     test('its own last text is no correction, whatever the setting', () {
-      final own = _settings(text: stewardDocumentHash(_doc('mine')), replaceOthers: {_s: true});
+      final own = {
+        ..._settings(text: stewardDocumentHash(_doc('mine')), replaceOthers: {_s: true}),
+        'owner': stewardOwnerOf(_code, _s),
+      };
       expect(_verdict(own, here: false), (refusal: null, correction: false));
+    });
+
+    // R-2: the mark says what was written, the owner says by whom.
+    test('a mark is its own only in a box whose text belongs to it', () {
+      final mark = stewardDocumentHash(_doc('mine'));
+      Object? owned(Object? owner) => {..._settings(text: mark), 'owner': ?owner};
+      String? why(Object? owner, {StewardRef ref = _ref}) =>
+          stewardEditRefusal(_note(owned(owner)), ref.held.first, StewardWriteMode.replace, confirmedHere: StewardLevel.organize, steward: ref);
+      const renewed = StewardRef(id: _s, held: {'cccc0000cccc0000'}, live: {'cccc0000cccc0000'});
+
+      expect(why(stewardOwnerOf(_code, _s)), isNull);
+      expect(why(stewardOwnerOf(_code, _s), ref: renewed), isNull, reason: 'the same steward with a new code');
+      expect(why({'kind': 'steward', 'code': _code}), isNull, reason: 'the old form, a code it holds');
+      expect(why(stewardOwnerOf('bbbb0000bbbb0000', _other)), stewardReplaceChangedText, reason: "another steward's text");
+      expect(why(stewardOwnerOf(_code, _other)), stewardReplaceChangedText, reason: 'the id goes before the code');
+      expect(why({'kind': 'steward', 'code': 'bbbb0000bbbb0000'}), stewardReplaceChangedText, reason: 'a code no steward is known by');
+      expect(why(null), stewardReplaceChangedText, reason: 'whose it is cannot be told');
+      expect(why({'kind': 'later', 'steward': _s}), stewardReplaceChangedText);
+    });
+
+    test("another steward's text is a correction: it needs the right", () {
+      final theirs = {
+        ..._settings(text: stewardDocumentHash(_doc('mine')), replaceOthers: {_s: true}),
+        'owner': stewardOwnerOf('bbbb0000bbbb0000', _other),
+      };
+      expect(_verdict(theirs), (refusal: null, correction: true));
+      expect(_verdict(theirs, here: false), (refusal: stewardReplaceUnconfirmed, correction: true));
+    });
+
+    test('a box that goes to another steward loses the mark; one that stays keeps it', () {
+      final made = {'v': 1, 'owner': stewardOwnerOf('bbbb0000bbbb0000', _other), 'steward': {'text': 'h'}};
+      expect(BoxSettings.read(boxSettingsReassigned(made, _ref, _code))!.stewardText, isNull);
+      final kept = {'v': 1, 'owner': stewardOwnerOf('dddd0000dddd0000', _s), 'steward': {'text': 'h'}};
+      expect(BoxSettings.read(boxSettingsReassigned(kept, _ref, _code))!.stewardText, 'h');
+    });
+
+    test('a merge never hands a mark to another steward', () {
+      final base = {'v': 1, 'owner': stewardOwnerOf('bbbb0000bbbb0000', _other), 'steward': {'text': 'one'}};
+      final wrote = {...base, 'steward': {'text': 'two'}};
+      // As an older Noted reassigns it: the owner alone.
+      final older = {...base, 'owner': stewardOwnerOf(_code, _s)};
+      for (final moved in [older, boxSettingsReassigned(base, _ref, _code)]) {
+        for (final r in [mergeBoxSettings(base, moved, wrote), mergeBoxSettings(base, wrote, moved)]) {
+          final s = BoxSettings.read(r.value)!;
+          expect(s.ownerStewardId, _s);
+          expect(s.stewardText, isNull);
+        }
+      }
+      // The same steward, whatever else changed: kept.
+      final r = mergeBoxSettings(base, {...base, 'x': 1}, wrote);
+      expect(BoxSettings.read(r.value)!.stewardText, 'two');
     });
 
     test('settings of a newer version, and a document that does not read, are refused', () {
@@ -210,6 +264,97 @@ void main() {
       expect(_on(a), {_s: true, _other: true});
       expect(jsonEncode(_on(a)), jsonEncode(_on(b)));
       expect(_on(mergeBoxSettingsTwoWay(one, two).value), isNull);
+    });
+  });
+
+  // RA-7: an older Noted merges the key as one it doesn't know, whole.
+  test("an older Noted's merge can hand the right on, and a right that comes that way still asks here", () {
+    Map<String, Object?> renamed(Object? s, String from, String to) => {
+      ...(s! as Map).cast<String, Object?>(),
+      'steward': {
+        for (final e in ((s as Map)['steward']! as Map).entries) e.key == from ? to : '${e.key}': e.value,
+      },
+    };
+    Object? older(Object? b, Object? m, Object? t) {
+      Object? unknown(Object? s) => renamed(s, stewardReplaceOthersKey, 'later');
+      final r = mergeBoxSettings(unknown(b), unknown(m), unknown(t));
+      expect(r.ok, isTrue);
+      return renamed(r.value, 'later', stewardReplaceOthersKey);
+    }
+
+    Object? tagged(Object? s, String tag) => {...(s! as Map).cast<String, Object?>(), tag: 1};
+    Object? side(bool on, [bool other = false]) => on || other
+        ? _settings(replaceOthers: {if (on) _s: true, if (other) _other: true})
+        : _settings();
+    var handedOn = 0;
+    for (final b in [false, true]) {
+      for (final m in [false, true]) {
+        for (final t in [false, true]) {
+          for (final other in [false, true]) {
+            final merged = older(side(b), tagged(side(m), 'm'), tagged(side(t, other), 't'));
+            final on = BoxSettings.read(merged)!.replacesOthers(_ref);
+            expect(on && !m && !t, isFalse, reason: 'on nowhere, on after the merge: $b $m $t $other');
+            if (!on) continue;
+            handedOn++;
+            expect(_verdict(merged, here: false).refusal, stewardReplaceUnconfirmed);
+          }
+        }
+      }
+    }
+    expect(handedOn, isPositive, reason: 'the control');
+  });
+
+  // R-11: a version recorded inside the one that is settled, whose content
+  // another box of the page has, is dropped; what it switched off is not.
+  group('a nested version that has it off', () {
+    final on = _settings(replaceOthers: {_s: true, _other: true});
+    final off = _settings(replaceOthers: {_other: true});
+    BoxRecord recording(BoxRecord b, BoxRecord v) => b.withConflicts([BoxConflict.other(node: v.toRaw(), at: 1)]);
+    NotedPage page(Object? inner, {Object? live}) {
+      final c = _box(_note(inner, text: 'c'), rev: 'rc');
+      final b = _box(_note(on, text: 'b'), rev: 'rb');
+      return _page([recording(_box(_note(live ?? on, text: 'm'), rev: 'rm'), recording(b, c)), c.withId('y')]);
+    }
+
+    Object? left(NotedPage p) =>
+        _on(settingsOfData((jsonDecode((p.node('b1')! as BoxRecord).data!.text) as Map).cast<String, Object?>()));
+    final choices = <String, NotedPage Function(NotedPage p)>{
+      'keepMine': (p) => keepMine(p, 'b1', codec: const _NoteCodec()),
+      'keepOther': (p) => keepOther(p, 'b1', codec: const _NoteCodec()),
+      'placeBoth': (p) => placeBoth(p, 'b1', codec: const _NoteCodec()),
+      'acceptMerged': (p) => acceptMerged(p, 'b1', const _NoteCodec(), _note(on, text: 'merged')),
+    };
+    for (final MapEntry(key: name, value: choose) in choices.entries) {
+      test('$name: it is off in the box that stays, for that steward alone', () {
+        final r = choose(page(off));
+        expect((r.node('b1')! as BoxRecord).conflicts, isEmpty);
+        expect(left(r), {_other: true});
+        expect(left(choose(page(_settings()))), isNull);
+        expect(left(choose(page(on))), {_s: true, _other: true}, reason: 'the control');
+      });
+
+      test('$name: it never switches one on', () {
+        expect(left(choose(page(on, live: off))), {_other: true});
+      });
+    }
+
+    test('a right the user switches on after settling stays on when the page is merged later', () {
+      final p = page(off);
+      final settled = keepMine(p, 'b1', codec: const _NoteCodec());
+      final kept = settled.node('b1')! as BoxRecord;
+      final again = kept.withContent(
+        data: RawJson.encode(_note(on, text: 'm')),
+        dataVersion: 1,
+        snapshotText: 'x',
+        newRev: 'rn',
+      );
+      final r = withoutSettledRecords(
+        kept,
+        recordsSettledBetween(p.node('b1')! as BoxRecord, kept, settled.nodes.whereType<BoxRecord>()),
+        settled.replaceNode(again),
+        codec: const _NoteCodec(),
+      );
+      expect(r?.conflicts ?? const <BoxConflict>[], isEmpty);
     });
   });
 
