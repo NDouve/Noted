@@ -165,6 +165,13 @@ void main() {
       expect((await b.call('write_box', {'box_id': 'aiT', 'mode': 'append', 'content': 'x', 'code': token(idWriterA)})).text, storeUnreadableText);
     });
 
+    test('the same while Noted runs: not a bad code', () async {
+      b.choose([b.grant('Taxes', fallback: LocalGrantFallback.nothing)]);
+      damage();
+      await b.run((r) => AiLinkResponse.error(r.code == token(idTrips) ? AiLinkCode.busy : AiLinkCode.badCode).encode());
+      expect((await b.call('read_page', {'page_id': Ids.binderPriv, 'code': token(idTrips)})).text, storeUnreadableText);
+    });
+
     test('a call that would need one of the saved names is told so', () async {
       b.names({'Helper': idWriterA});
       b.choose([b.grant('Trips')]);
