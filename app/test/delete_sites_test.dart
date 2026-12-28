@@ -446,6 +446,12 @@ final List<Site> renameSites = [
     "its own restricted temp renamed over the grants file under the store's lock, once",
   ),
   (
+    'packages/noted_core/lib/src/ai/local_grant_store.dart',
+    "file.renameSync('\${file.path}.damaged-\${randomBytesBase64Url(8)}');",
+    1,
+    "Start over: the damaged grants file kept beside, under a new random name, under the store's lock",
+  ),
+  (
     'packages/noted_core/lib/src/ai/ai_alias_store.dart',
     'tmp.renameSync(file.path);',
     1,

@@ -115,6 +115,7 @@ export 'src/storage/exclusive_publish.dart'
         fileIdUnsupported,
         PublishRefused,
         nonLinkPublisher,
+        posixFolderIdentity,
         publicationStamp,
         publishExclusiveUncoordinated,
         windowsPath;
