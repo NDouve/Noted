@@ -403,6 +403,52 @@ void main() {
     ]);
   });
 
+  group('a repeated header takes no work from the cells asked for', () {
+    // About 6,000 units a COUNTIF; a formula may take 30,000 of the 120,000.
+    String counts(int times, [int n = 1]) => '=${List.filled(times, 'COUNTIF(A3:A2002,$n)').join('+')}';
+    Map<String, Object?> under(List<Object?> header, List<Object?> asked) => mainOf([
+      header,
+      asked,
+      for (var row = 0; row < 2000; row++) [1],
+    ], header: true);
+
+    test('when it is too long to be shown: nothing past its end is worked out', () {
+      final json = under([...List.filled(9, 'h' * 500), formula(counts(6))], [formula(counts(4)), for (var i = 0; i < 8; i++) null, 'end']);
+      final budget = WorkBudget(120000);
+      expect(rowsOf(json, range: 'A2:J2', budget: budget), ['2\t8000 ⟦${counts(4)}⟧${'\t' * 9}end']);
+      expect(budget.used, lessThan(30000), reason: 'the formula asked for');
+      expect((budget.givenUp, budget.extra.used), (0, 0));
+    });
+
+    test('nor when a tab alone is over its limit', () {
+      // The row number, 8 tabs and the texts come to 4,096 bytes.
+      final json = under([...List.filled(7, 'h' * 500), 'é' * 87 + 'h' * 413, formula('=A2')], ['x', for (var i = 0; i < 7; i++) null, 'y']);
+      final budget = WorkBudget(120000);
+      expect(rowsOf(json, range: 'A2:I2', budget: budget), ['2\tx${'\t' * 8}y']);
+      expect(budget.extra.used, 0);
+      expect(rowsOf(json, range: 'A2:H2'), [startsWith('1\thhh'), '2\tx'], reason: 'it fits to the byte');
+    });
+
+    test('when it is shown, however heavy its formulas are', () {
+      final json = under(
+        [formula(counts(6)), formula(counts(6, 2)), formula('=1+1'), 'h'],
+        [formula(counts(4)), formula(counts(4, 3)), formula('=3+4'), 'x'],
+      );
+      final lines = linesOf(json, range: 'A2:D2', budget: WorkBudget(120000));
+      expect(lines.sublist(5, 7), [
+        '1\t…\t…\t2\th',
+        '2\t8000 ⟦${counts(4)}⟧\t0 ⟦${counts(4, 3)}⟧\t7 ⟦=3+4⟧\tx',
+      ]);
+      expect(lines.last, '2 formulas show …: they take more work than one read allows.');
+    });
+
+    test('and one given up in it is still tried for a cell that reads it', () {
+      // A1 is given up first, so B1 has half as much to use, and isn't enough.
+      final json = under([formula(counts(6)), formula(counts(3))], ['x', formula('=B1+1')]);
+      expect(linesOf(json, range: 'A2:B2', budget: WorkBudget(120000)).sublist(5, 7), ['1\t…\t…', '2\tx\t6001 ⟦=B1+1⟧']);
+    });
+  });
+
   test('the filter sees each value and formula whole, before a cut', () {
     final link = RegExp(r'noted:\S+');
     final seen = <String>[];

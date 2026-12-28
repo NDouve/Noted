@@ -45,7 +45,7 @@ Every tool takes an optional `code_alias` (see "Code aliases"); `list_pages`, `r
 
 A Sheet box is a line for each sheet with its filled range, then cells: tab between columns, with column letters and row numbers, blank rows left out. A cell is as the box shows it, on one line, and its formula follows in `⟦ ⟧`. One answer has at most 16 KiB of cells and 40 columns; `Not shown:` lines name the ranges left out. `read_box` with `range` reads one: `'Budget'!A85:F400`, `'My sheet'!B2`, `A1:C9` (the first sheet) or `'First:Last'!A1:C9` (the sheets from one to the other). A cell's value and formula are cut at 500 characters each, or at 32 KiB when the range is that one cell. A range that can't be read, or of an unknown sheet, is refused with the form and the names of the sheets; for any other box the answer is `This box has no ranges.` A blank `range` is none.
 
-The page file holds no results, so the server works out the formulas it shows, with one allowance of work for all the sheets of a call. A formula past it shows `…` and is counted. A formula Noted doesn't have shows the value of the file it came from, marked `(from the imported file)`. `TODAY()` and `NOW()` use the server's clock.
+The page file holds no results, so the server works out the formulas it shows, with one allowance of work for all the sheets of a call, and another as large for the repeated headers. A formula past it shows `…` and is counted. A formula Noted doesn't have shows the value of the file it came from, marked `(from the imported file)`. `TODAY()` and `NOW()` use the server's clock.
 
 ### Places in search
 
