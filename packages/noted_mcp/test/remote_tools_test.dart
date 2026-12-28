@@ -1411,6 +1411,25 @@ void main() {
       expect(w.derived, 0);
     });
 
+    test('a search of over 32 words and phrases or 1,000 characters is refused with the limit, without the query', () async {
+      final s = _Served(_binder('Trips'), [_note(_page, 'Tents', _box, 'An $_word')]);
+      final w = _World([s]);
+      w.grants = [w.grant(s)];
+      String words(int n) => [_word, for (var i = 1; i < n; i++) '"$_word $i"'].join(' ');
+      final (all, none) = await w.call('search', {'query': words(32)});
+      expect((all, (none! as List).length), ('ok', 0));
+      final (status, hits) = await w.call('search', {'query': _word.padRight(1000)});
+      expect((status, (hits! as List).length), ('ok', 1));
+      for (final query in [words(33), _word.padRight(1001)]) {
+        expect(await w.call('search', {'query': query}), (
+          'invalid_arguments',
+          'A search takes at most 32 words and phrases, and 1,000 characters.',
+        ));
+        expect((w.log.last.op, w.log.last.result), ('search', 'invalid_arguments'));
+      }
+      expect(RemoteTools.tools.singleWhere((t) => t.name == 'search').description, contains(NotedTools.searchLimitText));
+    });
+
     test('the tools offered are the four reads and filing, each with an optional project_key and no code', () {
       expect([for (final t in RemoteTools.tools) t.name], ['list_pages', 'read_page', 'read_box', 'search', 'file_to_inbox']);
       for (final t in RemoteTools.tools) {

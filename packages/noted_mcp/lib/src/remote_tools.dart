@@ -139,6 +139,7 @@ final class RemoteTools {
       'Finds pages whose title or text holds every word (put a phrase in quotes): page ids and a snippet of each match, '
           'and in a code, text file, sheet, plan or map box where it is (a sheet\'s cell or row can be given to read_box as range). '
           'Only whole words match, ignoring case and accents (tile does not find tiles), so try other forms of a word too. '
+          '${NotedTools.searchLimitText} '
           'A line in matches that says something was not searched is not a match.',
       NotedMcpServer.searchArguments,
       const ['query'],
@@ -308,8 +309,9 @@ final class RemoteTools {
         return _Result('ok', tools.pageEntries(), all);
       case 'search':
         // Without the query, which the local tool repeats: it may hold a key.
-        final results = tools.searchEntries(args['query']! as String);
-        return results == null ? _Result('invalid_arguments', NotedTools.noSearchWords) : _Result('ok', results, all);
+        final query = args['query']! as String;
+        final results = tools.searchEntries(query);
+        return results == null ? _Result('invalid_arguments', NotedTools.searchRefusal(query)) : _Result('ok', results, all);
       case 'read_page':
         final id = args['page_id']! as String;
         final page = tools.renderPage(id);

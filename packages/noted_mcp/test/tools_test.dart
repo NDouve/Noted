@@ -271,6 +271,55 @@ E = mc^2
     test('a blank query is an error', () {
       expect(tools.search('  ').isError, isTrue);
     });
+
+    group('takes at most 32 words and phrases and 1,000 characters:', () {
+      late int decoded;
+      late NotedTools counted;
+      setUp(() {
+        decoded = 0;
+        counted = NotedTools(
+          library,
+          decode: (raw) {
+            decoded++;
+            return raw.decode();
+          },
+        );
+      });
+
+      String words(int n) => [for (var i = 0; i < n; i++) 'okapi$i'].join(' ');
+      final phrases = [for (var i = 0; i < 32; i++) '"red okapi$i"'].join(' ');
+
+      for (final (name, query) in [
+        ('32 words', words(32)),
+        ('32 phrases', phrases),
+        ('a word given 40 times', 'zebra ' * 40),
+        ('1,000 characters', 'zebra'.padRight(1000)),
+      ]) {
+        test('$name are searched for', () {
+          final out = counted.search(query);
+          expect(out.isError, isFalse);
+          expect((jsonDecode(out.text) as Map<String, Object?>)['query'], query);
+          expect(decoded, greaterThan(0));
+        });
+      }
+
+      for (final (name, query) in [
+        ('33 words', words(33)),
+        ('32 phrases and a word', '$phrases okapi'),
+        ('1,001 characters', 'zebra'.padRight(1001)),
+        ('1,001 spaces', ' ' * 1001),
+      ]) {
+        test('$name are refused with the limit, without the query and before a page is searched', () {
+          expect(counted.search(query), (text: 'A search takes at most 32 words and phrases, and 1,000 characters.', isError: true));
+          expect(counted.searchEntries(query), isNull);
+          expect(decoded, 0);
+        });
+      }
+
+      test('the tool says so', () {
+        expect(NotedMcpServer.searchTool.description, contains(NotedTools.searchLimitText));
+      });
+    });
   });
 
   // A box sealed by the encrypted box module's format (design N10). The

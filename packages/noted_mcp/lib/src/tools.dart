@@ -763,16 +763,32 @@ final class NotedTools {
   /// file, a sheet, a plan and a map. Only visible pages are looked at.
   ToolOutput search(String query) {
     final results = searchEntries(query);
-    if (results == null) return (text: noSearchWords, isError: true);
+    if (results == null) return (text: searchRefusal(query)!, isError: true);
     return (text: const JsonEncoder.withIndent('  ').convert({'query': query, 'results': results}), isError: false);
   }
 
   static const String noSearchWords = 'Give one or more words to search for.';
 
-  /// The results of [search], or null when [query] has no word.
+  /// The most words and phrases one search takes (one given twice counts once),
+  /// and the most characters of its query: every box is looked through for each.
+  static const int searchMaxTerms = 32;
+  static const int searchMaxLength = 1000;
+
+  /// The limits, as the tool's description and a refusal give them.
+  static const String searchLimitText = 'A search takes at most $searchMaxTerms words and phrases, and 1,000 characters.';
+
+  /// Why [query] isn't searched for, or null. Never repeats it.
+  static String? searchRefusal(String query) {
+    if (query.length > searchMaxLength) return searchLimitText; // before it is parsed
+    final terms = SearchQuery.parse(query).terms.length;
+    if (terms > searchMaxTerms) return searchLimitText;
+    return terms == 0 ? noSearchWords : null;
+  }
+
+  /// The results of [search], or null when [searchRefusal] refuses [query].
   List<Map<String, Object?>>? searchEntries(String query) {
+    if (searchRefusal(query) != null) return null;
     final q = SearchQuery.parse(query);
-    if (q.isEmpty) return null;
     final results = <Map<String, Object?>>[];
     for (final p in visible) {
       final matches = <String>[];
