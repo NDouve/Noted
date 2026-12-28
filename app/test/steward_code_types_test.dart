@@ -236,6 +236,12 @@ void main() {
           expect((r as AiLinkStewardDone).result.keys, ['entry']);
           await nb.flush();
           expect(recordOf(page, id), record);
+          final saved = readPage(fileOf(home).readAsStringSync()).nodes.whereType<BoxRecord>().singleWhere((b) => b.typeId == stewardInboxTypeId);
+          final entry = StewardInboxData.decode(saved.data!.decode()).entries.single;
+          expect(
+            (entry.id, entry.type, entry.json['source'], entry.json['reason'], entry.json['text']),
+            (r.result['entry'], 'delete_request', 'page:$page box:$id', 'tidy', 'tidy'),
+          );
         });
       }
 
