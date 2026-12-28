@@ -6623,8 +6623,18 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     _metas[meta.id] = meta;
     _loc[meta.id] = loc;
     if (focusTitle) requestTitleFocus(meta.id);
-    await open(meta.id);
+    await _openNew(loc, meta.id);
     return meta.id;
+  }
+
+  // Opens the page [id] just made in [loc]. It is listed also when the open is
+  // called off (the user stays on the page on screen) or fails: its file is there.
+  Future<void> _openNew(String loc, String id) async {
+    try {
+      await open(id);
+    } finally {
+      if (!_disposed && _metas.containsKey(id) && _treeOf(loc)[id] == null) _rebuildTree();
+    }
   }
 
   // The location a new page goes to; throws if it is not available.
@@ -12663,7 +12673,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       }
     }
     if (focusTitle) requestTitleFocus(page.id);
-    await open(page.id);
+    await _openNew(loc, page.id);
     return page.id;
   }
 
