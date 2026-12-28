@@ -301,6 +301,11 @@ E = mc^2
       'file': ('noted.file', file(9, name: 'a\nb\u2066.pdf'), '[file: a·b·.pdf] (9 B)'),
     }));
 
+    test('a name is cut to 255 characters, a description is kept whole', () => says({
+      'img': ('noted.image', image(1, 2, alt: 'a' * 300), '[image: -e] (1 × 2 px)'),
+      'file': ('noted.file', file(9, name: 'b' * 300), '[file: -e…] (9 B)'),
+    }));
+
     test('a link to a page the AI can\'t read never reaches it from a description or name', () async {
       final t = await holding({
         'img': ('noted.image', image(1, 2, alt: 'see [plans](noted:page/${Ids.hidden}) noted:page/${Ids.hidden}')),
