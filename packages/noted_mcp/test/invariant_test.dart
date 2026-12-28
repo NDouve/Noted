@@ -514,6 +514,47 @@ void main() {
     expect(src, isNot(contains('SecurityContext')));
   });
 
+  test('no code of the server sets a test seam of the writer or of the filing', () {
+    // The analyzer's `@visibleForTesting` comes from package:meta, which the
+    // server doesn't depend on (see the last test here).
+    final seams = <String>{};
+    for (final path in ['lib/src/closed_writer.dart', 'lib/src/local_filing.dart']) {
+      final lines = File(path).readAsLinesSync();
+      for (var i = 0; i < lines.length; i++) {
+        final doc = <String>[];
+        while (i < lines.length && lines[i].startsWith('  ///')) {
+          doc.add(lines[i++]);
+        }
+        if (!doc.join(' ').contains(RegExp(r'[Tt]est (seam|hook)'))) continue;
+        // The members right below the comment.
+        final before = seams.length;
+        for (; i < lines.length && lines[i].startsWith(RegExp(r'  \S')) && !lines[i].startsWith('  //'); i++) {
+          if (RegExp(r'(\w+)(?: = .*|;)$').firstMatch(lines[i]) case final m?) seams.add(m.group(1)!);
+        }
+        expect(seams.length, greaterThan(before), reason: 'no member found below: ${doc.first}');
+      }
+    }
+    expect(
+      seams,
+      containsAll([
+        'beforePublish', 'beforeAsideDelete', 'afterFinalRead', 'stampOf', 'sharingRetryDelays', 'afterAside', 'beforeCreate', //
+        'clock', 'lockWait', 'makeWriter', 'writeLine', 'beforeTry', 'afterReceipt', 'beforeAnswer', 'identityOf',
+      ]),
+    );
+    final set = RegExp('\\.(${seams.join('|')})\\s*\\??\\??=(?![=>])');
+    expect(set.hasMatch('w..lockWait = x'), isTrue);
+    expect(set.hasMatch('w.stampOf ??= x'), isTrue);
+    expect(set.hasMatch('if (w.stampOf == null) {}'), isFalse);
+    expect(
+      [
+        for (final MapEntry(key: lib, value: src) in notedSources().entries)
+          for (final m in set.allMatches(src)) '${lib.split('/').last}: ${m.group(1)}',
+      ],
+      // Handed on from the reader's own seam, null in production.
+      ['closed_access.dart: beforeAsideDelete'],
+    );
+  });
+
   test('only exclusive_move.dart assigns the non-link publisher, in any non-test source', () {
     // Every library of Noted's own code, not only the server's graph: the hook
     // that lets Android rename instead of link must be set in one place.

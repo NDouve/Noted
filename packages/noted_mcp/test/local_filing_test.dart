@@ -7,6 +7,7 @@ import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:noted_core/noted_core_read.dart';
+import 'package:noted_core/src/storage/dataless.dart' show debugMarkDataless, debugUnmarkDataless;
 import 'package:noted_core/src/storage/drop_verified.dart' show noStampsHere;
 import 'package:noted_mcp/noted_mcp.dart';
 
@@ -18,6 +19,23 @@ import 'running_lock.dart';
 
 // `file_to_inbox` of the local server: who may file, what it answers, and that an
 // entry is in the inbox once.
+
+/// The file at [link] told as a link to a file.
+final class _LinkAt extends IOOverrides {
+  _LinkAt(this.link);
+
+  final String link;
+
+  bool _is(String path) => File(path).absolute.path.replaceAll(r'\', '/') == File(link).absolute.path.replaceAll(r'\', '/');
+
+  @override
+  Future<FileSystemEntityType> fseGetType(String path, bool followLinks) =>
+      !followLinks && _is(path) ? Future.value(FileSystemEntityType.link) : super.fseGetType(path, followLinks);
+
+  @override
+  FileSystemEntityType fseGetTypeSync(String path, bool followLinks) =>
+      !followLinks && _is(path) ? FileSystemEntityType.link : super.fseGetTypeSync(path, followLinks);
+}
 
 void main() {
   late FilingBench f;
@@ -464,6 +482,34 @@ void main() {
     );
     unchanged('without a header and not chosen', InboxFiler.notChosen, () => f.inbox.writeAsStringSync('My own list\n'));
     unchanged('not downloaded', LocalFiling.notDownloaded, () => File('${b().folder('Trips')}/.Inbox.md.icloud').writeAsStringSync('stub'));
+
+    test('there, but its text not downloaded', () async {
+      f.inbox.writeAsStringSync(before);
+      debugMarkDataless(f.inbox.path);
+      addTearDown(() => debugUnmarkDataless(f.inbox.path));
+      expect(await f.file('one'), ('not_filed', LocalFiling.notDownloaded));
+      expect(f.inbox.readAsStringSync(), before);
+    });
+
+    test('too large: its text isn\'t read either', () async {
+      f.inbox.writeAsBytesSync([...inboxNewFileBytes(), ...List.filled(inboxFileMaxBytes, 0x61)]);
+      var looks = 0;
+      // The stamp is taken right before the text is read.
+      f.hook = (w) => w.stampOf = (_) {
+        looks++;
+        return noStampsHere;
+      };
+      expect(await f.file('one'), ('not_filed', InboxFiler.tooLarge));
+      expect(looks, 0);
+    });
+
+    // The guard alone, on every platform: a link to a file as the system tells of one.
+    test('what the system calls a link', () async {
+      f.inbox.writeAsStringSync(before);
+      final answer = await IOOverrides.runWithIOOverrides(() => f.file('one'), _LinkAt(f.inbox.path));
+      expect(answer, ('not_filed', InboxFiler.notAFile));
+      expect(f.inbox.readAsStringSync(), before);
+    });
 
     test('a link, and what it points to', () async {
       final target = File('${b().root.path}/elsewhere.md')..writeAsStringSync(before);
