@@ -342,7 +342,7 @@ enum AiLinkAction {
 
 /// A request from the MCP server to the app.
 sealed class AiLinkRequest {
-  const AiLinkRequest({required this.code, required this.session, this.app, this.grants});
+  const AiLinkRequest({required this.code, required this.session, this.app, this.grants, this.grantsFolder});
 
   /// The whole code, `noted_<id>_<key>`.
   final String code;
@@ -359,6 +359,10 @@ sealed class AiLinkRequest {
   /// [aiLinkFeatureGrants].
   final String? grants;
 
+  /// Beside [grants], when one of them gave the request its code: the identity
+  /// of the folder the user chose. The app changes nothing in another folder.
+  final String? grantsFolder;
+
   /// The `op` on the wire.
   String get op;
 
@@ -372,6 +376,7 @@ sealed class AiLinkRequest {
     'session': session,
     if (app != null) 'app': app,
     if (grants != null) 'grants': grants,
+    if (grantsFolder != null) 'grantsFolder': grantsFolder,
     ..._fields(),
   });
 
@@ -410,6 +415,10 @@ sealed class AiLinkRequest {
     if (grants != null && (grants is! String || grants.isEmpty || grants.length > 64)) {
       return const AiLinkMalformed('grants must be text of at most 64 characters.');
     }
+    final folder = json['grantsFolder'];
+    if (folder != null && (grants == null || folder is! String || folder.isEmpty || folder.length > 64)) {
+      return const AiLinkMalformed('grantsFolder must be text of at most 64 characters, beside grants.');
+    }
     switch (json['op']) {
       case 'write_box':
         final box = json['box'];
@@ -432,6 +441,7 @@ sealed class AiLinkRequest {
           session: session,
           app: app,
           grants: grants as String?,
+          grantsFolder: folder as String?,
           box: box,
           mode: mode,
           content: content,
@@ -468,6 +478,7 @@ sealed class AiLinkRequest {
           session: session,
           app: app,
           grants: grants as String?,
+          grantsFolder: folder as String?,
           stewardOp: stewardOp,
           args: args == null ? const {} : {for (final e in (args as Map).entries) '${e.key}': e.value},
         );
@@ -484,6 +495,7 @@ sealed class AiLinkRequest {
           session: session,
           app: app,
           grants: grants as String?,
+          grantsFolder: folder as String?,
           request: request,
           content: content,
         );
@@ -499,6 +511,7 @@ final class AiLinkWriteBox extends AiLinkRequest {
     required super.session,
     super.app,
     super.grants,
+    super.grantsFolder,
     required this.box,
     required this.mode,
     required this.content,
@@ -589,6 +602,7 @@ final class AiLinkProposeMerge extends AiLinkRequest {
     required super.session,
     super.app,
     super.grants,
+    super.grantsFolder,
     required this.request,
     required this.content,
   });
@@ -658,6 +672,7 @@ final class AiLinkSteward extends AiLinkRequest {
     required super.session,
     super.app,
     super.grants,
+    super.grantsFolder,
     required this.stewardOp,
     this.args = const {},
   });

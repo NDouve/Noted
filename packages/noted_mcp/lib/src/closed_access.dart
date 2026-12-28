@@ -144,8 +144,9 @@ final class ClosedAccess {
   final Future<bool> Function()? greets;
 
   /// Whether the grants of this computer a change rests on are still those it was
-  /// allowed by, asked right before each publish; null when it rests on none.
-  final bool Function()? grantsStand;
+  /// allowed by, and the folder written to the one that was chosen, asked right
+  /// before each publish; null when it rests on none.
+  final bool Function(String folder)? grantsStand;
 
   /// Nothing is logged: to look at a code when no call uses it ([probe]).
   final bool quiet;
@@ -864,7 +865,7 @@ final class ClosedAccess {
         passedExpiry = true;
         return false;
       }
-      if (grantsStand?.call() == false) {
+      if (grantsStand?.call(File(page.path!).parent.path) == false) {
         grantsGone = true;
         return false;
       }
@@ -1786,11 +1787,12 @@ final class ClosedAccess {
       }
     }
 
-    bool mayCommit() {
+    // [folder] holds the page file about to be written.
+    bool mayCommit(String folder) {
       if (expired) return false;
       final until = codeExpires;
       if (until != null && !_clock().isBefore(until)) return false;
-      if (grantsStand?.call() == false) {
+      if (grantsStand?.call(folder) == false) {
         grantsGone = true;
         return false;
       }
@@ -1841,7 +1843,7 @@ final class ClosedAccess {
         if (bytes is! List<int>) return bytes;
         final last = await _stewardLastCheck(token, op, args, plan2, null);
         if (last != null) return last;
-        return switch (await writer.createPage(plan2.folder, plan2.newId!, bytes, alive: () => !expired, mayCommit: mayCommit)) {
+        return switch (await writer.createPage(plan2.folder, plan2.newId!, bytes, alive: () => !expired, mayCommit: () => mayCommit(plan2.folder))) {
           PageCreate.done => AiLinkStewardDone(plan2.result),
           PageCreate.taken => attempt == 0 ? null : AiLinkError(AiLinkCode.busy),
           PageCreate.busy => _error(AiLinkCode.busy),
@@ -1867,7 +1869,7 @@ final class ClosedAccess {
       final last = await _stewardLastCheck(token, op, args, plan2, bytes);
       if (last != null) return last;
       if (beforeReplace != null) await beforeReplace!(attempt);
-      return switch (await writer.replacePage(plan2.path, expected: bytes, text: next, alive: () => !expired, mayCommit: mayCommit, abandonCommit: uncommit)) {
+      return switch (await writer.replacePage(plan2.path, expected: bytes, text: next, alive: () => !expired, mayCommit: () => mayCommit(File(plan2.path).parent.path), abandonCommit: uncommit)) {
         PageReplace.done => AiLinkStewardDone(plan2.result),
         PageReplace.changed => attempt == 0 ? null : _error(AiLinkCode.busy),
         PageReplace.busy => _error(AiLinkCode.busy),
@@ -2941,7 +2943,7 @@ final class ClosedAccess {
     required _StewardPlan plan,
     required int attempt,
     required bool Function() alive,
-    required bool Function() mayCommit,
+    required bool Function(String folder) mayCommit,
     required void Function() abandonCommit,
   }) async {
     final r = plan.rollover!;
@@ -3020,7 +3022,7 @@ final class ClosedAccess {
       blocks = built.blocks;
       final lastCopy = await _rolloverLastCheck(token, op, args, plan, null, checked, r, arch0.bytes, box0.typeId);
       if (lastCopy != null) return lastCopy;
-      final copied = await writer.replacePage(archivePath, expected: arch0.bytes, text: utf8.encode(out), alive: alive, mayCommit: mayCommit, abandonCommit: abandonCommit);
+      final copied = await writer.replacePage(archivePath, expected: arch0.bytes, text: utf8.encode(out), alive: alive, mayCommit: () => mayCommit(File(archivePath).parent.path), abandonCommit: abandonCommit);
       switch (copied) {
         case PageReplace.done:
           // A file has changed: from here the time limit no longer applies
@@ -3102,7 +3104,7 @@ final class ClosedAccess {
         expected: live.bytes,
         text: utf8.encode(out),
         alive: alive,
-        mayCommit: () => archiveHoldsNow() && mayCommit(),
+        mayCommit: () => archiveHoldsNow() && mayCommit(File(livePath).parent.path),
         abandonCommit: () {
           if (!archiveWritten) abandonCommit();
         },

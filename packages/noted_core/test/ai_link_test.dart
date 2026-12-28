@@ -151,10 +151,12 @@ void main() {
 
   test('grants goes with the three requests that change something, and is left out when null', () {
     AiLinkRequest again(AiLinkRequest r) => AiLinkRequest.parse(r.encode())!;
-    AiLinkRequest write(String? g) =>
-        AiLinkWriteBox(code: 'c', session: 's', box: 'b', mode: AiLinkMode.append, content: 'x', grants: g);
-    AiLinkRequest steward(String? g) => AiLinkSteward(code: 'c', session: 's', stewardOp: 'create_page', grants: g);
-    AiLinkRequest merge(String? g) => AiLinkProposeMerge(code: 'c', session: 's', request: 'r', content: 'x', grants: g);
+    AiLinkRequest write(String? g, [String? f]) =>
+        AiLinkWriteBox(code: 'c', session: 's', box: 'b', mode: AiLinkMode.append, content: 'x', grants: g, grantsFolder: f);
+    AiLinkRequest steward(String? g, [String? f]) =>
+        AiLinkSteward(code: 'c', session: 's', stewardOp: 'create_page', grants: g, grantsFolder: f);
+    AiLinkRequest merge(String? g, [String? f]) =>
+        AiLinkProposeMerge(code: 'c', session: 's', request: 'r', content: 'x', grants: g, grantsFolder: f);
     for (final make in [write, steward, merge]) {
       expect(again(make('rev1')).grants, 'rev1');
       expect(again(make(null)).grants, isNull);
@@ -162,7 +164,12 @@ void main() {
       final json = jsonDecode(make('rev1').encode()) as Map<String, Object?>;
       for (final bad in [1, '', 'x' * 65, <String>[]]) {
         expect(AiLinkRequest.parse(jsonEncode({...json, 'grants': bad})), isA<AiLinkMalformed>(), reason: '$bad');
+        expect(AiLinkRequest.parse(jsonEncode({...json, 'grantsFolder': bad})), isA<AiLinkMalformed>(), reason: 'folder $bad');
       }
+      // The chosen folder goes beside the revision, and never alone.
+      expect((again(make('rev1', 'id-1')).grants, again(make('rev1', 'id-1')).grantsFolder), ('rev1', 'id-1'));
+      expect(again(make('rev1')).grantsFolder, isNull);
+      expect(again(make(null, 'id-1')), isA<AiLinkMalformed>());
     }
   });
 

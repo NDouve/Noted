@@ -100,10 +100,13 @@ final class LocalAccess {
       } else if (!_needNoCode.contains(tool) && view.chosen.isNotEmpty) {
         final fits = await _fitting(view, tool, args);
         if (fits == null) out = _unreadable();
-        if (fits != null && fits.length > 1) out = _choose(fits);
+        if (fits != null && fits.length > 1) out = _choose([for (final (alias, _) in fits) alias]);
         if (fits?.length == 1) {
-          (token, viaAlias) = (fits!.single.code, true);
-          call.restsOnGrants = changes;
+          final (alias, grant) = fits!.single;
+          (token, viaAlias) = (alias.code, true);
+          call
+            ..restsOnGrants = changes
+            ..from = grant;
         }
       }
       Future<ToolOutput> go() => runZoned(() => run(token), zoneValues: {...call.zoneValues, viaAliasKey: viaAlias});
@@ -165,8 +168,9 @@ final class LocalAccess {
 
   // The saved names whose code would do this call: approved, not expired or
   // revoked, of the right role, its target in a chosen binder and visible. A name
-  // setup made is never one. Null: there are names, and their codes can't be read.
-  Future<List<AiAlias>?> _fitting(LocalView view, String tool, Map<String, Object?> args) async {
+  // setup made is never one. With each, the grant of its binder. Null: there are
+  // names, and their codes can't be read.
+  Future<List<(AiAlias, LocalGrant)>?> _fitting(LocalView view, String tool, Map<String, Object?> args) async {
     final setup = {for (final g in view.chosen) g.readerAlias};
     final saved = [
       for (final a in await _aliases.saved())
@@ -185,7 +189,8 @@ final class LocalAccess {
     return [
       for (final a in saved)
         if (await access.probe(a.code, tool, library) case final code?)
-          if (_fits(code, tool, args, library, open, folders)) a,
+          if (_fits(code, tool, args, library, open, folders))
+            (a, folders.chosen.entries.firstWhere((e) => code.page?.location.path == e.key || code.binderId == e.value.binderId).value),
     ];
   }
 

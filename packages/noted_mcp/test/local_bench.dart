@@ -66,11 +66,14 @@ final class LocalBench {
   late final Directory aliasDir = Directory('${root.path}/names')..createSync();
   late NotedMcpServer server;
   final String salt = newProjectSalt();
-  int derived = 0, _revision = 0;
+  int derived = 0, _revision = 0, _aside = 0;
 
   /// Called in a write while Noted is closed, with the number of its try: before
   /// it takes the running lock, and before it replaces the file.
   void Function(int attempt)? beforeHold, beforeReplace;
+
+  /// Called at each step of a rollover while Noted is closed.
+  void Function(String step)? rolloverStep;
 
   /// Every answer so far, for what must never be in one.
   final List<String> answers = [];
@@ -181,6 +184,17 @@ final class LocalBench {
 
   void list(String path) => _binders((l) => [...l, path]);
 
+  /// Puts another folder with the same files where [binder]'s folder is, as a
+  /// sync might. The one that was there is kept beside it.
+  void replaceFolder(String binder) {
+    final path = folder(binder);
+    final aside = Directory(path).renameSync('$path aside ${++_aside}');
+    Directory(path).createSync();
+    for (final f in aside.listSync().whereType<File>()) {
+      f.copySync('$path${Platform.pathSeparator}${f.uri.pathSegments.last}');
+    }
+  }
+
   /// Lists [path] as a folder of pages, beside what else it is listed as.
   void listAlone(String path) {
     final f = File('${data.path}/binders.json');
@@ -211,6 +225,7 @@ final class LocalBench {
         responseTimeout: const Duration(seconds: 2),
         beforeClosedHold: (n) async => beforeHold?.call(n),
         beforeClosedReplace: (n) async => beforeReplace?.call(n),
+        closedRolloverSeam: (step, _) async => rolloverStep?.call(step),
       ),
       deriveKey: (phrase, salt) async {
         derived++;

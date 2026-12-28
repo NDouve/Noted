@@ -336,6 +336,18 @@ String? folderIdentity(String path) {
   }
 }
 
+/// Whether the folder at [path] is now the one that has [identity], a link on
+/// the way followed. False when it can't be told. No wait between this and a
+/// step after it, so it can stand right before a write.
+bool isFolderOfIdentity(String path, String identity) {
+  if (folderIdentity(path) case final own?) return own == identity;
+  try {
+    return folderIdentity(Directory(path).resolveSymbolicLinksSync()) == identity;
+  } on FileSystemException {
+    return false;
+  }
+}
+
 /// [folderIdentity] from the raw `struct stat` of a path on [abi]: the inode of
 /// a directory, null for anything else. The device number is left out, since it
 /// can change when the computer restarts or the volume is mounted again.

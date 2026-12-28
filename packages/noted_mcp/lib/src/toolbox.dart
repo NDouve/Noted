@@ -548,6 +548,7 @@ final class NotedToolbox {
       session: session,
       app: app,
       grants: LocalCall.current?.grantsRevision,
+      grantsFolder: LocalCall.current?.grantsFolder,
       box: boxId,
       mode: m,
       content: content,
@@ -750,16 +751,21 @@ final class NotedToolbox {
     LockClass? running,
   ) async {
     final appArgs = !_labelOps.contains(op) ? args : {for (final e in args.entries) if (e.key != 'label') e.key: e.value};
-    final grants = LocalCall.current?.grantsRevision;
-    final request = AiLinkSteward(code: code, session: session, app: app, grants: grants, stewardOp: op, args: appArgs);
+    AiLinkSteward asked(String op, Map<String, Object?> args) => AiLinkSteward(
+      code: code,
+      session: session,
+      app: app,
+      grants: LocalCall.current?.grantsRevision,
+      grantsFolder: LocalCall.current?.grantsFolder,
+      stewardOp: op,
+      args: args,
+    );
+    final request = asked(op, appArgs);
     final labelFirst = args['label'] != null && (op == 'edit_box' || op == 'edit_flow_box');
     Future<({AiLinkResponse response, bool viaApp, bool labelRefused, bool labelledFirst})> toApp(LockClass r) async {
       if (labelFirst) {
         final labelArgs = {'page_id': args['page_id'], 'box_id': args['box_id'], 'label': args['label']};
-        final first = await _sendWrite(
-          AiLinkSteward(code: code, session: session, app: app, grants: grants, stewardOp: 'set_box_label', args: labelArgs),
-          r,
-        );
+        final first = await _sendWrite(asked('set_box_label', labelArgs), r);
         if (first is AiLinkError) return (response: first, viaApp: true, labelRefused: true, labelledFirst: false);
       }
       return (response: await _sendWrite(request, r), viaApp: true, labelRefused: false, labelledFirst: labelFirst);
@@ -840,6 +846,7 @@ final class NotedToolbox {
           session: session,
           app: app,
           grants: LocalCall.current?.grantsRevision,
+          grantsFolder: LocalCall.current?.grantsFolder,
           request: requestId.trim(),
           content: content,
         ),

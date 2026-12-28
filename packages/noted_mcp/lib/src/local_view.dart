@@ -7,7 +7,7 @@ import 'dart:io' show Directory, FileSystemException;
 
 import 'package:noted_core/noted_core_read.dart';
 // ignore: implementation_imports
-import 'package:noted_core/src/storage/exclusive_publish.dart' show folderIdentity;
+import 'package:noted_core/src/storage/exclusive_publish.dart' show folderIdentity, isFolderOfIdentity;
 
 import 'alias_reader.dart';
 import 'library.dart';
@@ -152,12 +152,23 @@ final class LocalCall {
   /// code, or a binding applies to where the code belongs.
   bool restsOnGrants = false;
 
-  /// What goes with such a change: the revision it was allowed by.
-  String? get grantsRevision => restsOnGrants ? view.revision : null;
+  /// The grant that gave such a change its code: it is made in the folder that
+  /// was chosen and in no other. Null for a code the call brought itself: a
+  /// binding holds wherever its binder is.
+  LocalGrant? from;
 
-  /// For such a change, whether the file still holds that revision, asked in the
-  /// step before anything is written; else null.
-  bool Function()? get grantsStandNow => restsOnGrants ? () => _grants.revisionNow() == view.revision : null;
+  /// What goes with such a change: the revision it was allowed by, and the folder.
+  String? get grantsRevision => restsOnGrants ? view.revision : null;
+  String? get grantsFolder => restsOnGrants ? from?.identity : null;
+
+  /// For such a change, whether the file still holds that revision and the folder
+  /// written to is still the chosen one, asked in the step before anything is
+  /// written; else null.
+  bool Function(String folder)? get grantsStandNow {
+    if (!restsOnGrants) return null;
+    final identity = grantsFolder;
+    return (folder) => _grants.revisionNow() == view.revision && (identity == null || isFolderOfIdentity(folder, identity));
+  }
 
   /// By saved name: the code, and whether the running app granted it.
   final Map<String, ({String code, bool byApp})> readers = {};
