@@ -7,5 +7,7 @@ import 'support/hung_save_model.dart';
 // The model of support/hung_save_model.dart: two kept entries, and more is typed.
 void main() {
   useHungModel();
+  movedWhileLookedAtTest();
+  slowRestartTest();
   endedTests(['typed, returns', 'typed, fails']);
 }
