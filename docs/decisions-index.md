@@ -332,3 +332,10 @@ One line per entry of `decisions.md`: number, status, title. Generated from `dec
 - 0328 Active: A pin in a plan holds a page link and nothing else
 - 0329 Active: A plan is exported as an image of its visible layers
 - 0330 Active: A plan has one tracing image, an attachment of the page
+- 0331 Active: The MCP server reads code blocks and text files
+- 0332 Active: The MCP server reads Sheet, Plan and Map boxes
+- 0333 Active: A search over MCP names the place
+- 0334 Active: The sheet's data model and engine are in noted_core
+- 0335 Active: A plan's text says which rooms its doors, windows and symbols are in
+- 0336 Active: An AI reads what a flow link means, a picture's size and a file's size
+- 0337 Active: A search over MCP takes at most 32 words and phrases, and 1,000 characters
