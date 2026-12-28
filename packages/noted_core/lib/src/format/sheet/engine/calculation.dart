@@ -231,34 +231,6 @@ final class CellEvaluator {
   }
 }
 
-/// Calculates only the formulas in [cells] and what they read, within what
-/// [budget] has left, and takes the work from it.
-///
-/// Unlike [evaluateWindow] it gives the results it has: [unfinished] names the
-/// formulas that were given up (see [CellEvaluator]). A cell without a formula
-/// is in neither. It doesn't find out which results are
-/// [CalculationResult.isUnsteady].
-({CalculationResult results, List<CellAddress> unfinished}) evaluateCells(
-  SheetSource source,
-  Iterable<CellAddress> cells, {
-  required DateTime Function() clock,
-  required WorkBudget budget,
-}) {
-  final evaluator = CellEvaluator(source, clock: clock, budget: budget);
-  final values = <int, CellValue>{};
-  final unfinished = <CellAddress>[];
-  for (final cell in cells) {
-    if (source.cellAt(cell.sheet, cell.row, cell.column) is! FormulaContent) continue;
-    final value = evaluator.valueOf(cell);
-    if (value == null) {
-      unfinished.add(cell);
-    } else {
-      values[cell.key] = value;
-    }
-  }
-  return (results: CalculationResult._(values, const {}), unfinished: unfinished);
-}
-
 /// Thrown where a formula reads one that was given up.
 final class _ReadsGivenUp implements Exception {
   const _ReadsGivenUp();

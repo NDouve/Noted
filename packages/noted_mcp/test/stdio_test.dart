@@ -97,6 +97,46 @@ void main() {
     await server.shutdown();
   }, timeout: const Timeout(Duration(minutes: 3)));
 
+  test('read_box gives the range it is asked for', () async {
+    final root = Directory.systemTemp.createTempSync('noted_mcp_stdio_range');
+    addTearDown(() => root.deleteSync(recursive: true));
+    final data = writeFixture(root);
+    const id = 'f0000000000000f1';
+    final sheet = BoxRecord.create(
+      id: 'sheet',
+      typeId: 'noted.sheet',
+      dataVersion: 1,
+      bounds: const Bounds(0, 0, 100, 40),
+      data: RawJson.encode({
+        'v': 1,
+        'sheets': [
+          {
+            'id': 's',
+            'name': 'Budget',
+            'rows': [
+              ['Rent', 1200],
+              ['Food', 300],
+            ],
+          },
+        ],
+      }),
+      snapshotText: '',
+      rev: 'r',
+    );
+    File('${data.path}/pages/$id.canvas').writeAsStringSync(writePage(page(id, 'Costs', ai: 'open', nodes: [sheet])));
+    final server = await connect(data);
+
+    Future<String> read([String? range]) async {
+      final r = await server.callTool(CallToolRequest(name: 'read_box', arguments: {'box_id': 'sheet', 'range': ?range}));
+      expect(r.isError, isNot(true), reason: textOf(r));
+      return textOf(r);
+    }
+
+    expect(await read(), contains('\nBudget!A1:B2\n\tA\tB\n1\tRent\t1200\n2\tFood\t300\n'));
+    expect(await read('B2'), allOf(contains('\nBudget!B2\n\tB\n2\t300\n'), isNot(contains('Rent'))));
+    await server.shutdown();
+  }, timeout: const Timeout(Duration(minutes: 3)));
+
   test('NOTED_TOKEN is ignored, and a code call without Noted running says so', () async {
     final root = Directory.systemTemp.createTempSync('noted_mcp_stdio_nolink');
     addTearDown(() => root.deleteSync(recursive: true));

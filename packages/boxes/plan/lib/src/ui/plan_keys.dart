@@ -2,6 +2,8 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
+import 'dart:async';
+
 import 'package:flutter/foundation.dart' show TargetPlatform, defaultTargetPlatform;
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
@@ -87,17 +89,20 @@ KeyEventResult planKeyBeside(
 final class PlanFieldKey {
   PlanFieldKey(KeyEvent event) : this._(event, HardwareKeyboard.instance);
 
-  PlanFieldKey._(KeyEvent event, HardwareKeyboard keys)
-    : key = event.logicalKey,
-      isRepeat = event is KeyRepeatEvent,
+  PlanFieldKey._(this._event, HardwareKeyboard keys)
+    : key = _event.logicalKey,
+      isRepeat = _event is KeyRepeatEvent,
       isShift = keys.isShiftPressed,
       _isCommand = _hasCommandKey(keys),
-      _typed = _characterOf(event, keys);
+      _isPlain = !keys.isControlPressed && !keys.isMetaPressed && !keys.isAltPressed,
+      _typed = _characterOf(_event, keys);
 
+  final KeyEvent _event;
   final LogicalKeyboardKey key;
   final bool isRepeat;
   final bool isShift;
   final bool _isCommand;
+  final bool _isPlain;
   final String? _typed;
 
   bool get isEnter => key == LogicalKeyboardKey.enter || key == LogicalKeyboardKey.numpadEnter;
@@ -148,19 +153,56 @@ final class PlanFieldKey {
     return typed;
   }
 
-  /// Types it in [field], or moves the caret there. What ends the field is for
-  /// the caller.
-  void edit(TextEditingController field) {
-    final text = field.text;
-    final selection = field.selection.isValid ? field.selection : TextSelection.collapsed(offset: text.length);
+  /// Does it on the drawing, after the field it waited for is gone.
+  void press(ActivePlan plan) {
+    if (_isCommand) {
+      _command(plan, key, shift: isShift, isRepeat: isRepeat);
+    } else if (_isPlain) {
+      _plain(plan, _event, shift: isShift);
+      // Its release came before.
+      if (_arrows.containsKey(key) && !HardwareKeyboard.instance.isLogicalKeyPressed(key)) plan.input.arrowUp(key);
+    }
+  }
+
+  /// Types it in [field], which began with the text [start], moves the caret
+  /// there, or does the field's command. What ends the field is for the caller.
+  /// A paste is done with the future, unless the field isn't [isOpen] by then;
+  /// the keys after it wait for that.
+  Future<void>? edit(TextEditingController field, {required String start, required bool Function() isOpen}) {
+    if (_isCommand && key == LogicalKeyboardKey.keyV && !isShift) {
+      return _pasted().then((pasted) {
+        if (pasted.isNotEmpty && isOpen()) _replace(field, _selectionOf(field), pasted);
+      });
+    }
+    _edit(field, start);
+    return null;
+  }
+
+  static Future<String> _pasted() async {
+    try {
+      return (await Clipboard.getData(Clipboard.kTextPlain))?.text ?? '';
+    } on Exception {
+      // Another program holds it: as in a field, nothing is pasted.
+      return '';
+    }
+  }
+
+  static TextSelection _selectionOf(TextEditingController field) =>
+      field.selection.isValid ? field.selection : TextSelection.collapsed(offset: field.text.length);
+
+  static void _replace(TextEditingController field, TextRange range, String by) =>
+      field.value = const PlanOneLine().formatEditUpdate(
+        field.value,
+        TextEditingValue(
+          text: field.text.replaceRange(range.start, range.end, by),
+          selection: TextSelection.collapsed(offset: range.start + by.length),
+        ),
+      );
+
+  void _edit(TextEditingController field, String began) {
+    final text = field.text, selection = _selectionOf(field);
     final at = selection.extentOffset;
-    void replace(int start, int end, String by) => field.value = const PlanOneLine().formatEditUpdate(
-      field.value,
-      TextEditingValue(
-        text: text.replaceRange(start, end, by),
-        selection: TextSelection.collapsed(offset: start + by.length),
-      ),
-    );
+    void replace(int start, int end, String by) => _replace(field, TextRange(start: start, end: end), by);
     void moveTo(int to) =>
         field.selection = TextSelection(baseOffset: isShift ? selection.baseOffset : to, extentOffset: to);
     int before() => at == 0 ? 0 : at - text.substring(0, at).characters.last.length;
@@ -181,8 +223,50 @@ final class PlanFieldKey {
         moveTo(text.length);
       case LogicalKeyboardKey.keyA when _isCommand:
         field.selection = TextSelection(baseOffset: 0, extentOffset: text.length);
+      case LogicalKeyboardKey.keyC || LogicalKeyboardKey.keyX when _isCommand && !isShift && !selection.isCollapsed:
+        unawaited(Clipboard.setData(ClipboardData(text: selection.textInside(text))));
+        if (key == LogicalKeyboardKey.keyX) replace(selection.start, selection.end, '');
+      // All that was typed is one step, and there is none to redo after it.
+      case LogicalKeyboardKey.keyZ when _isCommand && !isShift && text != began:
+        field.value = TextEditingValue(
+          text: began,
+          selection: TextSelection(baseOffset: 0, extentOffset: began.length),
+        );
       default:
         break;
+    }
+  }
+}
+
+/// Does keys one after another: those after one that takes time wait for it.
+final class PlanKeyQueue {
+  PlanKeyQueue(this._run);
+
+  final Future<void>? Function(PlanFieldKey key) _run;
+  final List<PlanFieldKey> _keys = [];
+  Future<void>? _wait;
+
+  bool get isWaiting => _wait != null;
+
+  void add(PlanFieldKey key) {
+    _keys.add(key);
+    _next();
+  }
+
+  /// Drops the keys that wait.
+  void clear() {
+    _keys.clear();
+    _wait = null;
+  }
+
+  void _next() {
+    while (_wait == null && _keys.isNotEmpty) {
+      final wait = _wait = _run(_keys.removeAt(0));
+      wait?.then((_) {
+        if (!identical(wait, _wait)) return;
+        _wait = null;
+        _next();
+      });
     }
   }
 }

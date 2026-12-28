@@ -322,4 +322,21 @@ One line per entry of `decisions.md`: number, status, title. Generated from `dec
 - 0318 Active: After a page is named with Enter, typing starts a note
 - 0319 Active: In a read-only folder, "Discard kept changes" appears by itself
 - 0320 Active: A version recorded inside another one is settled after it
-- 0331 Active: A draft over a newer version of its box stays in the box
+- 0321 Active: Focus view: one box over the whole canvas area
+- 0322 Active: An open editor's draft is kept when the page or its type closes
+- 0323 Active: The Sheet box: data, limits and what search sees
+- 0324 Active: Sheet formulas run on Noted's own engine
+- 0325 Active: Spreadsheet files: what is lost is said
+- 0326 Active: The Plan box: one floor plan per box
+- 0327 Active: A typed number in a plan is written only when the user submits it
+- 0328 Active: A pin in a plan holds a page link and nothing else
+- 0329 Active: A plan is exported as an image of its visible layers
+- 0330 Active: A plan has one tracing image, an attachment of the page
+- 0331 Active: The MCP server reads code blocks and text files
+- 0332 Active: The MCP server reads Sheet, Plan and Map boxes
+- 0333 Active: A search over MCP names the place
+- 0334 Active: The sheet's data model and engine are in noted_core
+- 0335 Active: A plan's text says which rooms its doors, windows and symbols are in
+- 0336 Active: An AI reads what a flow link means, a picture's size and a file's size
+- 0337 Active: A search over MCP takes at most 32 words and phrases, and 1,000 characters
+- 0338 Active: A draft over a newer version of its box stays in the box

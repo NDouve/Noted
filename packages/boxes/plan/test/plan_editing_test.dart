@@ -10,6 +10,8 @@ import 'package:noted_box_plan/noted_box_plan.dart';
 import 'package:noted_box_plan/src/ui/plan_controls.dart';
 import 'package:noted_box_plan/src/ui/plan_overlay.dart';
 import 'package:noted_box_plan/src/ui/plan_painter.dart';
+import 'package:noted_canvas/noted_canvas.dart' show typedTextNoticeCount;
+import 'package:noted_core/noted_core.dart' show BoxRecord, readNode;
 
 import 'plan_rig.dart' show SpotPreview, furnished, hasWall;
 import 'plan_test_support.dart';
@@ -242,18 +244,20 @@ void main() {
         await w.settle();
         await mouse?.up();
         await w.settle();
-        expect(w.saved, other);
+        // What is typed isn't lost (0020), and a drag is.
+        final wrote = what == _Open.name || what == _Open.label;
+        if (wrote) expect(what == _Open.name ? w.saved.rooms.single.name : _labelOf(w.saved), isNotEmpty);
+        if (!wrote) expect(w.saved, other);
+        expect(w.record!.conflicts, hasLength(wrote ? 1 : 0), reason: 'the other version is there');
         expect(w.plan.text, isNull);
-        final isName = what == _Open.name || what == _Open.label;
-        expect(find.byKey(isName ? _lostKey : planNoticeKey), findsOneWidget);
-        if (isName) expect(find.text(what == _Open.name ? 'Kitchen' : 'Armchair'), findsOneWidget);
-        expect(w.plan.selection.isEmpty, isTrue);
+        expect(find.byKey(planNoticeKey), findsOneWidget);
+        if (!wrote) expect(w.plan.selection.isEmpty, isTrue);
       });
 
       if (what == _Open.name || what == _Open.label) {
         final typed = what == _Open.name ? 'Kitchen' : 'Armchair';
         for (final how in ['Enter', 'the host\'s commit', 'the box taken off the screen', 'a frame and the box taken off the screen']) {
-          testWidgets('the item deleted elsewhere, then $how: the ${what.name} is in a notice that stays', (t) async {
+          testWidgets('the item deleted elsewhere, then $how: the ${what.name} is kept, and so is the other version', (t) async {
             final w = await _open(t);
             await _begin(w, what);
             final other = planOf(walls: [wall('s', 1, 1, 5, 1)]);
@@ -270,13 +274,14 @@ void main() {
             }
             await w.settle();
             await t.pump(const Duration(minutes: 5));
-            expect((find.byKey(_lostKey).evaluate().length, find.text(typed).evaluate().length), (1, 1));
-            expect(w.saved, other);
+            expect(what == _Open.name ? w.saved.rooms.single.name : _labelOf(w.saved), typed);
+            expect(const PlanCodec().decode((readNode(w.record!.conflicts.single.node!, fallbackId: w.id) as BoxRecord).data!.decode(), 1), other);
+            expect(find.byKey(_lostKey), findsNothing);
             expect(t.takeException(), isNull);
           });
         }
 
-        testWidgets('refused when the host commits it: the ${what.name} is in a notice that stays', (t) async {
+        testWidgets('its layer locked elsewhere, then the host\'s commit: the ${what.name} is kept, and so is the other version', (t) async {
           final w = await _open(t);
           await _begin(w, what);
           final layer = what == _Open.name ? PlanLayer.structure : PlanLayer.furniture;
@@ -284,7 +289,32 @@ void main() {
           w.c.commitOpenEditors();
           await w.settle();
           await t.pump(const Duration(minutes: 5));
-          expect((find.byKey(_lostKey).evaluate().length, find.text(typed).evaluate().length), (1, 1));
+          expect(what == _Open.name ? w.saved.rooms.single.name : _labelOf(w.saved), typed);
+          expect(w.record!.conflicts, hasLength(1));
+        });
+
+        testWidgets('refused when the host commits it: the ${what.name} is in a notice that stays, once', (t) async {
+          final w = await _open(t);
+          await _begin(w, what);
+          String? copied;
+          t.binding.defaultBinaryMessenger.setMockMethodCallHandler(SystemChannels.platform, (call) async {
+            if (call.method == 'Clipboard.setData') copied = (call.arguments as Map)['text'] as String?;
+            return null;
+          });
+          final long = '$typed ' * 60;
+          // Typing stops at the limit.
+          w.plan.text!.controller.text = long;
+          final said = typedTextNoticeCount;
+          w.c
+            ..commitOpenEditors()
+            ..commitOpenEditors();
+          w.c.leaveFocusView();
+          await w.settle();
+          await t.pump(const Duration(minutes: 5));
+          expect((find.byKey(_lostKey).evaluate().length, typedTextNoticeCount - said), (1, 1));
+          await t.tap(find.text('Copy'));
+          await t.pump();
+          expect(copied, long);
         });
       }
 

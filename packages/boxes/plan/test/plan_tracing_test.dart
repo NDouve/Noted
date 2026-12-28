@@ -117,6 +117,7 @@ void main() {
       final copy = displayCopyFile(cache, contentHash(bytes));
       copy.parent.createSync(recursive: true);
       copy.writeAsBytesSync(hugePng(10001, 10000));
+      store.folder[fileNameOf(bytes)] = bytes;
       loader.open(file(bytes), store);
       await loader.until(PlanImageState.broken);
       expect(images.made, 0);
@@ -200,11 +201,12 @@ void main() {
         ..failure = null
         ..notifyListeners();
       await loader.until(PlanImageState.shown);
-      // It isn't read again for another file.
-      final reads = store.reads;
+      // For another file it is checked, and not decoded again.
+      final reads = store.reads, made = images.made, picture = loader.picture;
       store.arrive('more.png', bytes);
       await Future<void>.delayed(const Duration(milliseconds: 20));
-      expect(store.reads, reads);
+      expect((store.reads, images.made), (reads + 1, made));
+      expect(loader.picture, same(picture));
       end();
     });
 
@@ -233,6 +235,126 @@ void main() {
       await Future<void>.delayed(const Duration(milliseconds: 20));
       expect((store.reads, loader.state), (reads + 1, PlanImageState.damaged));
       end();
+    });
+
+    group('with its copy in the cache', () {
+      late String name;
+      setUp(() async {
+        name = fileNameOf(bytes);
+        store.folder[name] = bytes;
+        final first = PlanImageLoader()..open(file(bytes), store);
+        await first.until(PlanImageState.shown);
+        first.dispose();
+        expect(displayCopyFile(cache, contentHash(bytes)).existsSync(), isTrue);
+      });
+
+      test('says that the file is missing or damaged when it is', () async {
+        store.folder.clear();
+        loader.open(file(bytes), store);
+        await loader.until(PlanImageState.missing);
+        loader.open(null, store);
+        store.folder[name] = Uint8List(bytes.length);
+        loader.open(file(bytes), store);
+        await loader.until(PlanImageState.damaged);
+        end();
+      });
+
+      test('notices while it shows that the file goes, comes back and is damaged', () async {
+        loader.open(file(bytes), store);
+        await loader.until(PlanImageState.shown);
+        store.folder.clear();
+        store.notifyListeners();
+        await loader.until(PlanImageState.missing);
+        expect((loader.picture, images.alive.length), (null, 0));
+        store.arrive(name, bytes);
+        await loader.until(PlanImageState.shown);
+        expect(images.alive, hasLength(1));
+        store.arrive(name, Uint8List(bytes.length));
+        await loader.until(PlanImageState.damaged);
+        expect((loader.picture, images.alive.length), (null, 0));
+        end();
+      });
+
+      test('notices a change that came while it checked another', () async {
+        loader.open(file(bytes), store);
+        await loader.until(PlanImageState.shown);
+        final gates = [Completer<void>(), Completer<void>()];
+        store.readGate = gates[0];
+        store.arrive('more.png', bytes);
+        await Future<void>.delayed(const Duration(milliseconds: 5));
+        store
+          ..notifyListeners()
+          ..readGate = gates[1];
+        gates[0].complete();
+        await Future<void>.delayed(const Duration(milliseconds: 5));
+        store.folder.clear();
+        gates[1].complete();
+        await loader.until(PlanImageState.missing);
+        end();
+      });
+
+      test('keeps the picture while its file is there and can\'t be read for a moment', () async {
+        loader.open(file(bytes), store);
+        await loader.until(PlanImageState.shown);
+        final picture = loader.picture;
+        store
+          ..failure = const FileSystemException('in use')
+          ..notifyListeners();
+        await Future<void>.delayed(const Duration(milliseconds: 50));
+        expect(loader.state, PlanImageState.shown);
+        expect(loader.picture, same(picture));
+        // It looks again by itself: nothing tells that a file can be read again.
+        final reads = store.reads;
+        store.failure = null;
+        await Future<void>.delayed(const Duration(milliseconds: 400));
+        expect((loader.state, store.reads), (PlanImageState.shown, reads + 1));
+        expect(loader.picture, same(picture));
+        // One that stays that way isn't here, and never damaged.
+        store
+          ..failure = const FileSystemException('in use')
+          ..notifyListeners();
+        await loader.until(PlanImageState.missing);
+        store
+          ..failure = null
+          ..notifyListeners();
+        await loader.until(PlanImageState.shown);
+        end();
+      });
+
+      test('is tried again by itself when its file can\'t be read at first', () async {
+        store.failure = const FileSystemException('in use');
+        loader.open(file(bytes), store);
+        await loader.until(PlanImageState.missing);
+        store.failure = null;
+        await loader.until(PlanImageState.shown);
+        end();
+      });
+
+      test('notices that the file goes while it loads', () async {
+        final gate = store.readGate = Completer();
+        cache.listSync().forEach((entry) => entry.deleteSync(recursive: true));
+        final said = <PlanImageState>[];
+        loader
+          ..addListener(() => said.add(loader.state))
+          ..open(file(bytes), store);
+        await Future<void>.delayed(const Duration(milliseconds: 5));
+        store.notifyListeners();
+        gate.complete();
+        store.readGate = null;
+        await Future<void>.delayed(Duration.zero);
+        store.folder.clear();
+        await loader.until(PlanImageState.missing);
+        expect(said, [PlanImageState.shown, PlanImageState.missing]);
+        end();
+      });
+
+      test('is checked in another store too', () async {
+        loader.open(file(bytes), store);
+        await loader.until(PlanImageState.shown);
+        loader.open(file(bytes), FakeStore(cache: cache));
+        await loader.until(PlanImageState.missing);
+        end();
+      });
     });
 
     test('that isn\'t wanted any more brings nothing, and its picture is freed', () async {
@@ -405,6 +527,7 @@ void main() {
           final copy = displayCopyFile(cache, contentHash(bytes));
           copy.parent.createSync(recursive: true);
           copy.writeAsStringSync('x');
+          store.folder[fileNameOf(bytes)] = bytes;
         },
       ),
     ]) {

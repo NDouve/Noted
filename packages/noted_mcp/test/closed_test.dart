@@ -209,6 +209,17 @@ void main() {
       expect([for (final e in readLog(data)) e.result], ['ok', 'wrong_role', 'wrong_role', 'wrong_role'], reason: 'another box id is no_box and not logged');
     });
 
+    test('a search that is refused for its query asks for no grant, so nothing is logged', () async {
+      writeStore(data, [codeOf(idPageCode, const AiCodeTarget.page(Ids.priv))]);
+      final t = toolbox();
+      expect((await t.search('giraffe', code: token(idPageCode))).isError, isFalse);
+      expect([for (final e in readLog(data)) (e.op, e.result)], [('search', 'ok')]);
+      for (final (query, text) in refusedSearches) {
+        expect(await t.search(query, code: token(idPageCode)), (text: text, isError: true));
+        expect(readLog(data), hasLength(1), reason: text);
+      }
+    });
+
     test('a box in a locked binder is reachable by its box code', () async {
       writeStore(data, [codeOf(idReader, const AiCodeTarget.box('aiV', page: Ids.aiLocked))]);
       expect((await toolbox().readBox('aiV', code: token(idReader))).text, contains('okapi vault box'));

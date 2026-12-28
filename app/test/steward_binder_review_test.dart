@@ -1462,9 +1462,11 @@ void main() {
         expect((await tool(code, 'add_inbox_entry', {'text': 'Later', 'type': 'finding'})).ok, isTrue);
         await nb.stewardView(binderPath);
         final id = nb.stewardViewOf(binderPath)!.inbox!.data.entries.single.id;
-        await nb.deferStewardEntry(binderPath, id, DateTime.now().add(const Duration(milliseconds: 600)));
+        // Far ahead first: a slow machine mustn't be past it when the count is read.
+        await nb.deferStewardEntry(binderPath, id, DateTime.now().add(const Duration(days: 1)));
         await nb.stewardView(binderPath);
         expect(nb.stewardBadgeOf(binderPath).count, 0);
+        await nb.deferStewardEntry(binderPath, id, DateTime.now().add(const Duration(milliseconds: 600)));
         await until(() => nb.stewardBadgeOf(binderPath).count == 1);
         expect(nb.stewardBadgeOf(binderPath).count, 1);
       });

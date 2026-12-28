@@ -461,7 +461,8 @@ final class NotedTools {
   }
 
   /// The content of box [n] as text for AI: a note as markdown, a drawing
-  /// as `[drawing]`, an image as `[image: alt]`, a file as `[file: name]`, a
+  /// as `[drawing]`, an image as `[image: alt]` and a file as `[file: name]`,
+  /// each with its size ([_imageText], [_fileText]), a
   /// flow as its snapshot and canonical data (`flowAiText`), a code block as a
   /// fenced block (`codeBlockAiText`), a text file as its name and fenced text
   /// (`textFileAiText`), a plan or a map as its stored snapshot, fenced (`snapshotAiText`), a
@@ -493,12 +494,9 @@ final class NotedTools {
       case aiBoxTypeId:
         return noteToMarkdown(data, markAi: true, linkTarget: _linkTarget);
       case 'noted.image':
-        final alt = data is Map && data['alt'] is String ? (data['alt']! as String).trim() : '';
-        return '[image: $alt]';
+        return _imageText(data);
       case 'noted.file':
-        final file = data is Map ? data['file'] : null;
-        final name = file is Map && file['name'] is String ? file['name']! as String : '';
-        return '[file: $name]';
+        return _fileText(data);
       case 'noted.flow':
         return _flowText(data, ai: true, page: page, boxId: box.id);
       case 'noted.code':
@@ -508,6 +506,30 @@ final class NotedTools {
     }
     return '[unsupported box]';
   }
+
+  // An image box for AI: its description and its size in pixels, from the saved
+  // data only. A size that isn't a positive whole number is left out.
+  String _imageText(Object? data) {
+    if (data is! Map || data['image'] is! Map) return '[image, empty]';
+    final alt = _mediaName(_string(data['alt']).trim(), maxRunes: null);
+    final (width, height) = (data['width'], data['height']);
+    final size = width is int && width > 0 && height is int && height > 0 ? ' ($width × $height px)' : '';
+    return '${alt.isEmpty ? '[image, no description]' : '[image: $alt]'}$size';
+  }
+
+  // A file box for AI: its name and size. The file isn't looked for.
+  String _fileText(Object? data) {
+    final file = data is Map ? data['file'] : null;
+    if (file is! Map) return '[file, empty]';
+    final size = file['size'];
+    return '[file: ${_mediaName(_string(file['name']))}]${size is int && size > 0 ? ' (${formatByteSize(size)})' : ''}';
+  }
+
+  // A description or file name: hidden addresses cut, then one line, as a text
+  // file's name.
+  String _mediaName(String s, {int? maxRunes = 255}) => aiNameText(_withoutHiddenAddresses(s), maxRunes: maxRunes).trim();
+
+  static String _string(Object? v) => v is String ? v : '';
 
   // A Sheet box's cells, or those of [range]. Data over [sheetReadMaxLength]
   // isn't decoded. Only a refused range is an error.
@@ -565,7 +587,7 @@ final class NotedTools {
   // space or closing bracket.
   String _withoutHiddenLinks(String s) => !_notedScheme.hasMatch(s)
       ? s
-      : _keepLabels(s, (href) => _linkTarget(href) == null).replaceAllMapped(_bareLink, (m) => _linkTarget(m[0]!) ?? '');
+      : filterMarkdownLinks(s, _linkTarget).replaceAllMapped(_bareLink, (m) => _linkTarget(m[0]!) ?? '');
 
   // The link filter of the read-only types, whose text may be code: only a page
   // or box address ([_address]) this caller can't follow is cut, and a markdown
@@ -574,9 +596,9 @@ final class NotedTools {
   String _withoutHiddenAddresses(String s, {bool cutToo = false}) {
     if (!_notedScheme.hasMatch(s)) return s;
     bool hidden(String href) => _hidden[href.toLowerCase()] ??= _linkTarget(href.toLowerCase()) == null;
-    final text = _keepLabels(s, (href) => switch (_address.matchAsPrefix(href)?[0]) {
-      null => false,
-      final address => hidden(address),
+    final text = filterMarkdownLinks(s, (href) => switch (_address.matchAsPrefix(href)?[0]) {
+      final address? when hidden(address) => null,
+      _ => href,
     });
     // Built one unit at a time and checked at its end, so an address that a cut
     // joins together is found too.
@@ -632,50 +654,25 @@ final class NotedTools {
   static final RegExp _address = RegExp('noted:(?:page|box)/[0-9a-f]{$_idLength}', caseSensitive: false);
   static final RegExp _addressAtEnd = RegExp('${_address.pattern}\$', caseSensitive: false);
 
-  // [s] with each markdown link (`[label](address)`) whose address is [refused]
-  // replaced by its label. The links are found by hand: one regular expression
-  // for them takes most of a minute on a line of 256 KiB of `[`, which a code
-  // block may hold.
-  static String _keepLabels(String s, bool Function(String href) refused) {
-    final out = StringBuffer();
-    var copied = 0;
-    var unclosed = 0; // an address that starts before this isn't closed by `)`
-    var open = s.indexOf('[');
-    while (open >= 0) {
-      final end = s.indexOf(_labelEnd, open + 1);
-      if (end < 0) break;
-      final start = end + 2;
-      var next = end;
-      if (start >= unclosed && s.startsWith('](', end)) {
-        final close = s.indexOf(_addressEnd, start);
-        if (close < 0 || s[close] != ')') {
-          unclosed = close < 0 ? s.length : close;
-        } else if (close > start) {
-          next = close + 1;
-          if (refused(s.substring(start, close))) {
-            out
-              ..write(s.substring(copied, open))
-              ..write(s.substring(open + 1, end));
-            copied = next;
-          }
-        }
-      }
-      open = s.indexOf('[', next);
-    }
-    out.write(s.substring(copied));
-    return out.toString();
-  }
-
   static final RegExp _notedScheme = RegExp('noted:', caseSensitive: false);
-  static final RegExp _labelEnd = RegExp(r'[\]\n]');
-  static final RegExp _addressEnd = RegExp(r'[)\s]');
   static final RegExp _bareLink = RegExp(r'noted:[^\s)\]]+', caseSensitive: false);
 
-  // What search matches in box [n]: a flow's snapshot, any other box's text.
-  // A text file's name is searched as it is, not as escaped for Markdown.
+  // What search matches in box [n]: a flow's snapshot, an image's description
+  // and a file's name alone, any other box's text. A text file's name is
+  // searched as it is, not as escaped for Markdown.
   String _searchText(CanvasNode n) {
     final type = boxType(n);
     if (type == 'flow') return _flowText(_decodeSafe(n as BoxRecord), ai: false);
+    // Not [boxText]'s words and sizes, which a search would then match.
+    if (type == 'image') {
+      final data = _decodeSafe(n as BoxRecord);
+      return '[image: ${data is Map ? _string(data['alt']).trim() : ''}]';
+    }
+    if (type == 'file') {
+      final data = _decodeSafe(n as BoxRecord);
+      final file = data is Map ? data['file'] : null;
+      return '[file: ${file is Map ? _string(file['name']) : ''}]';
+    }
     if (n is BoxRecord && n.typeId == 'noted.textfile' && type == boxReadOnlyNames[n.typeId]) {
       return textFileAiText(
             _decodeSafe(n),
@@ -729,7 +726,9 @@ final class NotedTools {
       final why = tooLarge ? 'it is too large for this search' : 'this search had no room for it';
       return [
         if (ranges != null) 'box ${box.id} (sheet): ${snippetOf(text, ranges).text}',
-        'box ${box.id} (sheet): ${none ? 'nothing in it was searched' : 'the whole sheet was not searched, only its stored snapshot'}, $why',
+        // The snapshot doesn't tell a file's values from calculated ones.
+        'box ${box.id} (sheet): ${none ? 'nothing in it was searched' : 'the whole sheet was not searched, only its stored snapshot'}, $why'
+            '${ranges == null ? '' : '; a value in it may be from an imported file and out of date'}',
       ];
     }
     final places = sheetPlaces(q, texts);
@@ -796,17 +795,36 @@ final class NotedTools {
   /// snippet of each match, and where in the box it is for a code block, a text
   /// file, a sheet, a plan and a map. Only visible pages are looked at.
   ToolOutput search(String query) {
-    final results = searchEntries(query);
-    if (results == null) return (text: noSearchWords, isError: true);
-    return (text: const JsonEncoder.withIndent('  ').convert({'query': query, 'results': results}), isError: false);
+    final (parsed, refusal) = parseSearch(query);
+    return parsed == null ? (text: refusal!, isError: true) : searchParsed(query, parsed);
   }
+
+  /// [search] with [query] as [parseSearch] gave it.
+  ToolOutput searchParsed(String query, SearchQuery parsed) =>
+      (text: const JsonEncoder.withIndent('  ').convert({'query': query, 'results': searchResults(parsed)}), isError: false);
 
   static const String noSearchWords = 'Give one or more words to search for.';
 
-  /// The results of [search], or null when [query] has no word.
-  List<Map<String, Object?>>? searchEntries(String query) {
-    final q = SearchQuery.parse(query);
-    if (q.isEmpty) return null;
+  /// The most words and phrases one search takes (one given twice counts once),
+  /// and the most characters of its query: every box is looked through for each.
+  static const int searchMaxTerms = 32;
+  static const int searchMaxLength = 1000;
+
+  /// The limits, as the tool's description and a refusal give them.
+  static const String searchLimitText = 'A search takes at most $searchMaxTerms words and phrases, and 1,000 characters.';
+
+  /// [query] parsed, or why it isn't searched for, which never repeats it. The
+  /// one place a query is parsed: a caller does it before it asks for a grant or
+  /// the library.
+  static (SearchQuery? parsed, String? refusal) parseSearch(String query) {
+    if (query.length > searchMaxLength) return (null, searchLimitText);
+    final parsed = SearchQuery.parse(query);
+    if (parsed.terms.length > searchMaxTerms) return (null, searchLimitText);
+    return parsed.isEmpty ? (null, noSearchWords) : (parsed, null);
+  }
+
+  /// The results of [search] for [q].
+  List<Map<String, Object?>> searchResults(SearchQuery q) {
     final results = <Map<String, Object?>>[];
     for (final p in visible) {
       final matches = <String>[];

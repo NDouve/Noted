@@ -172,9 +172,9 @@ void main() {
           expect(binderBytes(), binderBefore);
         });
 
-        test('$type: move_box is not_permitted; without a module busy on the open page, else not_writable', () async {
+        test('$type: move_box is not_permitted; without a module not_writable', () async {
           await pinned(
-            hasModule() ? AiLinkCode.notPermitted : (placed == 'open' ? AiLinkCode.busy : AiLinkCode.notWritable),
+            hasModule() ? AiLinkCode.notPermitted : AiLinkCode.notWritable,
             () => tool('move_box', {'page_id': page, 'box_id': id, 'x': 5.0, 'y': 5.0}),
             message: hasModule() ? contains('Moving this box') : null,
           );
@@ -236,6 +236,77 @@ void main() {
           expect((r as AiLinkStewardDone).result.keys, ['entry']);
           await nb.flush();
           expect(recordOf(page, id), record);
+          final saved = readPage(fileOf(home).readAsStringSync()).nodes.whereType<BoxRecord>().singleWhere((b) => b.typeId == stewardInboxTypeId);
+          final entry = StewardInboxData.decode(saved.data!.decode()).entries.single;
+          expect(
+            (entry.id, entry.type, entry.json['source'], entry.json['reason'], entry.json['text']),
+            (r.result['entry'], 'delete_request', 'page:$page box:$id', 'tidy', 'tidy'),
+          );
+        });
+      }
+
+      // Boxes the steward made, so it may move them, each then held by one thing.
+      for (final why in ['no module', 'a newer version', 'a type not allowed', 'a conflict']) {
+        test('move_box of a box with $why is not_writable, and the box stays as it was', () async {
+          final made = await tool('create_box', {'page_id': page, 'content': 'one'});
+          final id = (made as AiLinkStewardDone).result['box']! as String;
+          Future<AiLinkResponse> move(double x) => tool('move_box', {'page_id': page, 'box_id': id, 'x': x, 'y': 900.0});
+          expect(await move(5), isA<AiLinkStewardDone>(), reason: 'movable before');
+          await nb.flush();
+
+          await nb.open(page);
+          final c = nb.current!;
+          final box = c.page.node(id)! as BoxRecord;
+          BoxRecord record2(String type, int version) => BoxRecord.create(
+            id: id,
+            typeId: type,
+            dataVersion: version,
+            bounds: box.bounds,
+            data: box.data!,
+            snapshotText: 'one',
+            rev: 'r2',
+          );
+          final BoxRecord held;
+          switch (why) {
+            case 'no module':
+              held = record2('future.kind', 1);
+            case 'a newer version':
+              held = record2(box.typeId, nb.modules.codecs.codecFor(box.typeId)!.dataVersion + 1);
+            case 'a type not allowed':
+              // A note can't be disallowed: a flow box.
+              held = createBox(nb.modules.codecs.codecFor('noted.flow')!, box.bounds).withId(id);
+            default: // a conflict
+              held = box.withConflict(BoxConflict.other(node: box.withBounds(const Bounds(1, 1, 90, 40)).toRaw(), at: 5));
+          }
+          c.delete(id);
+          c.insertBox(held);
+          if (why == 'a type not allowed') await nb.setBoxType(page, held.typeId, false);
+          await nb.flush();
+          if (placed == 'closed') await nb.open(home);
+
+          final record = recordOf(page, id);
+          err(await move(77), AiLinkCode.notWritable);
+          await nb.flush();
+          expect(recordOf(page, id), record);
+        });
+      }
+
+      test('move_box of a box that isn\'t there answers ${placed == 'open' ? 'busy' : 'not_writable'}', () async {
+        err(
+          await tool('move_box', {'page_id': page, 'box_id': 'nobox', 'x': 5.0, 'y': 5.0}),
+          placed == 'open' ? AiLinkCode.busy : AiLinkCode.notWritable,
+        );
+      });
+
+      if (placed == 'open') {
+        test('move_box of a box being edited is busy, and moves it once the edit ends', () async {
+          final made = await tool('create_box', {'page_id': page, 'content': 'one'});
+          final id = (made as AiLinkStewardDone).result['box']! as String;
+          Future<AiLinkResponse> move() => tool('move_box', {'page_id': page, 'box_id': id, 'x': 5.0, 'y': 900.0});
+          nb.current!.setEditing(id, true);
+          err(await move(), AiLinkCode.busy);
+          nb.current!.setEditing(id, false);
+          expect(await move(), isA<AiLinkStewardDone>());
         });
       }
 
