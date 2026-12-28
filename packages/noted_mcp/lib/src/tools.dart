@@ -729,7 +729,9 @@ final class NotedTools {
       final why = tooLarge ? 'it is too large for this search' : 'this search had no room for it';
       return [
         if (ranges != null) 'box ${box.id} (sheet): ${snippetOf(text, ranges).text}',
-        'box ${box.id} (sheet): ${none ? 'nothing in it was searched' : 'the whole sheet was not searched, only its stored snapshot'}, $why',
+        // The snapshot doesn't tell a file's values from calculated ones.
+        'box ${box.id} (sheet): ${none ? 'nothing in it was searched' : 'the whole sheet was not searched, only its stored snapshot'}, $why'
+            '${ranges == null ? '' : '; a value in it may be from an imported file and out of date'}',
       ];
     }
     final places = sheetPlaces(q, texts);

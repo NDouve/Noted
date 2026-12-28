@@ -29,8 +29,8 @@ void main() {
     final (:results, :unfinished) = evaluateCells(data, cellsOf(4), clock: testClock, budget: budget);
     expect(unfinished, [const CellAddress(0, 1, 1)]);
     expect(results.length, 2, reason: 'and a cell without a formula is in neither');
-    expect(results.valueAt(0, 0, 1), const NumberValue(1));
-    expect(results.valueAt(0, 2, 1), const NumberValue(4));
+    expect(results[const CellAddress(0, 0, 1)], const NumberValue(1));
+    expect(results[const CellAddress(0, 2, 1)], const NumberValue(4));
     expect(budget.used, inInclusiveRange(10000, 10200), reason: 'a quarter, and two light formulas');
   });
 
@@ -54,7 +54,7 @@ void main() {
     final (:results, :unfinished) = evaluateCells(data, cellsOf(250), clock: testClock, budget: budget);
     expect(unfinished, hasLength(greaterThan(190)));
     expect(
-      [for (var row = 200; row < 250; row++) results.valueAt(0, row, 1)],
+      [for (var row = 200; row < 250; row++) results[CellAddress(0, row, 1)]],
       [for (var n = 0; n < 50; n++) NumberValue(n + 1)],
     );
     expect(budget.used, lessThan(budget.limit));
@@ -68,7 +68,7 @@ void main() {
     final cells = cellsOf(102).sublist(1);
     final (:results, :unfinished) = evaluateCells(data, cells, clock: testClock, budget: budget);
     expect(unfinished, cells.sublist(0, 100));
-    expect(results.valueAt(0, 101, 1), const NumberValue(7));
+    expect(results[const CellAddress(0, 101, 1)], const NumberValue(7));
     expect(budget.givenUp, 1);
     expect(budget.used, lessThan(12000));
   });
@@ -124,7 +124,7 @@ void main() {
         if (limit == 100000) expect(unfinished, isEmpty);
         gaveUp += unfinished.length;
         gave += limit == 100000 ? 0 : results.length;
-        for (final (at, value) in results.entries) {
+        for (final MapEntry(key: at, :value) in results.entries) {
           expect(value, full.valueAt(at.sheet, at.row, at.column), reason: 'seed $seed, $at');
         }
       }
