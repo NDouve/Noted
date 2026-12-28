@@ -30,6 +30,7 @@ class AiApprovalRequest {
     this.stewardBinder,
     this.autoCommitName,
     this.autoCommitLevel = StewardLevel.write,
+    this.replaceOthers = false,
     this.writerCodes,
   });
 
@@ -46,6 +47,10 @@ class AiApprovalRequest {
 
   /// The level being confirmed; the question describes its scope.
   final StewardLevel autoCommitLevel;
+
+  /// With [autoCommitName]: the right asked about is to replace text the user
+  /// wrote, not the level.
+  final bool replaceOthers;
 
   /// For an Organize code: the title of the binder its steward would organize
   /// (0239). The question reads: An app that says it is "NAME" wants to
@@ -109,7 +114,7 @@ class AiApprovalRequest {
     final box = autoCommitName;
     if (box != null) {
       final scope = autoCommitLevel == StewardLevel.organize ? 'add to, update, restructure, move and resize' : 'add to and update';
-      final what = '$label may $scope "$box", set on another computer.';
+      final what = replaceOthers ? '$label may replace text you wrote in "$box", set on another computer.' : '$label may $scope "$box", set on another computer.';
       return closedApp ? '$what It asked while Noted was closed. Allow here?' : '$what Allow here?';
     }
     final binder = stewardBinder;
@@ -449,7 +454,7 @@ abstract interface class AiLinkHost {
     Map<String, Object?> args,
     StewardHit hit, {
     required AiLinkCode? Function() recheck,
-    Future<AiConfirmAnswer> Function(String boxName, StewardLevel level)? confirmAutoCommit,
+    Future<AiConfirmAnswer> Function(String boxName, StewardLevel level, {bool replaceOthers})? confirmAutoCommit,
     AiWriterCodePlan? writerCode,
     AiLinkRequest? request,
   });
@@ -987,7 +992,7 @@ class AiLinkAuthority {
         h,
         recheck: recheck,
         request: req,
-        confirmAutoCommit: (name, level) => _askAutoCommit(_appName(req), code, name, level, deadline),
+        confirmAutoCommit: (name, level, {replaceOthers = false}) => _askAutoCommit(_appName(req), code, name, level, deadline, replaceOthers: replaceOthers),
       ),
     );
   }
@@ -1420,7 +1425,7 @@ class AiLinkAuthority {
   // whose auto-commit was set on another computer (B8). [AiConfirmAnswer.missed]:
   // a displayed question nobody answered; [AiConfirmAnswer.unshown]: no room or time
   // to ask (busy, not a refusal).
-  Future<AiConfirmAnswer> _askAutoCommit(String app, AiCode code, String name, StewardLevel level, DateTime deadline, {bool closedApp = false}) async {
+  Future<AiConfirmAnswer> _askAutoCommit(String app, AiCode code, String name, StewardLevel level, DateTime deadline, {bool closedApp = false, bool replaceOthers = false}) async {
     if (!_canWait(code.id)) return AiConfirmAnswer.unshown;
     _enter(code.id);
     try {
@@ -1435,6 +1440,7 @@ class AiLinkAuthority {
         target: code.target,
         autoCommitName: name,
         autoCommitLevel: level,
+        replaceOthers: replaceOthers,
       );
       return switch (answer) {
         _Answer.allowed => AiConfirmAnswer.allowed,
@@ -1915,6 +1921,7 @@ class AiLinkAuthority {
     String? stewardBinder,
     String? autoCommitName,
     StewardLevel autoCommitLevel = StewardLevel.write,
+    bool replaceOthers = false,
     List<AiWriterCodeRow>? writerCodes,
     Future<void>? cut,
     DateTime? cutoffAt,
@@ -1939,6 +1946,7 @@ class AiLinkAuthority {
         stewardBinder: stewardBinder,
         autoCommitName: autoCommitName,
         autoCommitLevel: autoCommitLevel,
+        replaceOthers: replaceOthers,
         writerCodes: writerCodes,
         cut: cut,
         cutoffAt: cutoffAt,
@@ -1982,6 +1990,7 @@ class AiLinkAuthority {
     String? stewardBinder,
     String? autoCommitName,
     StewardLevel autoCommitLevel = StewardLevel.write,
+    bool replaceOthers = false,
     List<AiWriterCodeRow>? writerCodes,
     Future<void>? cut,
     DateTime? cutoffAt,
@@ -2057,6 +2066,7 @@ class AiLinkAuthority {
             stewardBinder: stewardBinder,
             autoCommitName: autoCommitName,
             autoCommitLevel: autoCommitLevel,
+            replaceOthers: replaceOthers,
             writerCodes: writerCodes,
           ),
         ),

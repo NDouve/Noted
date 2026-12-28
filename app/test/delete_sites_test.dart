@@ -652,6 +652,8 @@ const List<Site> writeSites = [
   ('app/lib/src/install_id.dart', 'final out = tmp.openSync(mode: FileMode.write);', 1, _appState),
   ('app/lib/src/recovery_lock.dart', 'file.parent.createSync(recursive: true);', 1, _appState),
   ('app/lib/src/recovery_lock.dart', 'raf = file.openSync(mode: FileMode.append);', 1, _appState),
+  ('app/lib/src/steward_history.dart', 'await directory.create(recursive: true);', 1, _appState),
+  ('app/lib/src/steward_history.dart', 'await tmp.writeAsBytes(bytes, flush: true);', 1, _appState),
   ('app/lib/src/recovery_store.dart', 'await tmp.writeAsString(text, flush: true);', 2, _appState),
   ('app/lib/src/recovery_store.dart', 'await directory.create(recursive: true);', 1, _appState),
   ('app/lib/src/recovery_store.dart', 'await tmp.writeAsString(jsonEncode(meta), flush: true);', 1, _appState),

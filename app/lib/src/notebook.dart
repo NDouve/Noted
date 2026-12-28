@@ -31,9 +31,11 @@ import 'recovery_lock.dart';
 import 'recovery_store.dart';
 import 'save_trouble.dart';
 import 'search_scope.dart';
+import 'steward_history.dart';
 import 'storage_check.dart';
 import 'working_copies.dart';
 
+part 'notebook_correct.dart';
 part 'notebook_inbox.dart';
 part 'notebook_steward.dart';
 part 'notebook_tracker.dart';
@@ -1141,6 +1143,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     List<String> readOnlyRoots = const [],
     Map<String, String> readOnlyRootNames = const {},
     this.icloud,
+    this.stewardHistory,
   }) : folderLocks = folderLocks ?? FolderLocks(),
        _readOnlyRoots = [for (final r in readOnlyRoots) _normalizePath(r)],
        _readOnlyRootNamesIn = readOnlyRootNames {
@@ -1834,6 +1837,17 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     if (d == null) return null;
     return RecoveryStore(d)..onIndexed = _adoptMarks;
   }();
+
+  /// Where the texts a steward replaced are kept. Null: `steward-history` beside
+  /// the recovery folder; without [aiAccess] or [bindersFile] nothing is kept,
+  /// so no steward replaces others' text.
+  final StewardHistory? stewardHistory;
+
+  late final _StewardHistoryWatch? _stewardHistory = switch (stewardHistory ??
+      (aiAccess == null || bindersFile == null ? null : StewardHistoryFiles(defaultStewardHistoryDirectory(bindersFile!)))) {
+    final h? => _StewardHistoryWatch(h),
+    null => null,
+  };
 
   List<String> _recoveryProblems = const [];
 
@@ -13290,7 +13304,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     Map<String, Object?> args,
     StewardHit hit, {
     required AiLinkCode? Function() recheck,
-    Future<AiConfirmAnswer> Function(String boxName, StewardLevel level)? confirmAutoCommit,
+    Future<AiConfirmAnswer> Function(String boxName, StewardLevel level, {bool replaceOthers})? confirmAutoCommit,
     AiWriterCodePlan? writerCode,
     AiLinkRequest? request,
   }) async {
@@ -13377,6 +13391,10 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
           return AiLinkResponse.error(AiLinkCode.busy);
         }
       }
+    }
+    // So is the right to replace others' text.
+    if (op == 'edit_box' && confirmAutoCommit != null) {
+      if (await _confirmReplaceRight(args, hit, confirmAutoCommit) case final no?) return no;
     }
     final writes = {...declared, ?hitPage};
     // The authority right before a change: the code and its approval, the
@@ -13514,7 +13532,8 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       // An issued Writer code is published, not committed through the open
       // page's controller: the publish is the save, so there is no flush and no
       // save-failure check after it.
-      if (writerCode != null) return response;
+      // So is a correction.
+      if (writerCode != null || (response is AiLinkStewardDone && response.result['replaced_others'] == true)) return response;
       // A change made through the open page's controller is saved now, after
       // the job; a save that fails is reported.
       if (response.ok && writes.contains(_current?.page.id)) {
@@ -13901,6 +13920,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   final Map<String, Set<String>> _aiBoxesSeen = {};
 
   void _noteAiBoxes(NotedPage p) {
+    _stewardHistory?.saw(p);
     _aiBoxesSeen[p.id] = {
       for (final n in p.nodes)
         if (n is BoxRecord && n.typeId == aiBoxTypeId) n.id,
@@ -15099,6 +15119,10 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
         }
         final mode = StewardWriteMode.fromWire(str('mode'));
         if (mode == null) return AiLinkResponse.error(AiLinkCode.badRequest, 'mode must be "append" or "replace".');
+        final replaces = mode == StewardWriteMode.replace;
+        if (replaces) {
+          if (await _stewardCorrect(args, hit, authorize) case final done?) return done;
+        }
         // The new data of the note box on [p], or the refusal.
         Object written(NotedPage p) {
           // Sealed as the box is now (task 6): its text is refused, with why.
@@ -15111,6 +15135,8 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
           final why = stewardEditRefusal(json, code, mode, confirmedHere: _confirmedLevel(hit, pageId, boxId), steward: _stewardRef(hit));
           if (why == stewardAutoCommitUnconfirmed) return AiLinkCode.notApproved;
           if (why != null) return AiLinkResponse.error(AiLinkCode.notPermitted, why);
+          final want = replaces ? args[stewardExpectRevisionKey] : null;
+          if (want != null && want != _contentRevision(p, boxId)) return AiLinkResponse.error(AiLinkCode.stale, aiStaleText(_contentRevision(p, boxId)));
           final next = live.codec.stewardWrite(live.data, StewardWrite(content: str('content') ?? '', mode: mode, code: stewardWriteCode(live.codec.hasBoxSettings ? live.codec.boxSettings(live.data) : null, _stewardRef(hit), code)));
           return next == null ? AiLinkCode.notWritable : (live, next);
         }

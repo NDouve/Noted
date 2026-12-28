@@ -235,6 +235,14 @@ const Map<String, (int, String)> _callers = {
     'sealRefusal on the bytes first (boxRefusal, _stewardLastCheck); catches SealedBoxError explicitly',
   ),
   // --- the app -------------------------------------------------------------
+  'app/lib/src/notebook_correct.dart|commitBox': (
+    1,
+    'a correction: _correctionVerdict (through _stewardLive) is null for a sealed box, on the same reading of the file',
+  ),
+  'app/lib/src/notebook_correct.dart|replaceBoxData': (
+    1,
+    'restoring a previous version: restoreRefusal answers sealRefusal right before; replaceBoxData returns 0 for a sealed record',
+  ),
   'app/lib/src/notebook_steward.dart|commitBox': (
     2,
     'orphan reassign skips a sealed box (_stewardOrphanSkip, sealedBoxText) and _stewardPublishBox returns null for one',

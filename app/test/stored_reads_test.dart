@@ -50,6 +50,12 @@ const Map<String, _Allowed> _allowed = {
   'app/lib/src/icloud_folders.dart::IcloudFolders._readList::readAsBytes': (count: 2, reason: _appState),
   'app/lib/src/ai/ai_access_service.dart::AiAccessService._rawLog::readAsBytesSync': (count: 1, reason: _appState),
   'app/lib/src/ai/ai_access_service.dart::AiAccessService.mcpLogEntries::readAsBytesSync': (count: 1, reason: _appState),
+  // The texts a steward replaced: in app data, never synced.
+  'app/lib/src/steward_history.dart::StewardHistoryFiles._load::readAsBytes': (count: 1, reason: _appState),
+  'app/lib/src/steward_history.dart::StewardHistoryFiles._drop::readAsBytes': (count: 1, reason: _appState),
+  'app/lib/src/steward_history.dart::StewardHistoryFiles._delete::readAsBytes': (count: 1, reason: _appState),
+  'app/lib/src/steward_history.dart::StewardHistoryFiles.keep::readAsBytes': (count: 2, reason: _appState),
+  'app/lib/src/steward_history.dart::StewardHistoryFiles.read::readAsBytes': (count: 1, reason: _appState),
   // The log of entry_id appends and the MCP server's log: in app data, never synced.
   'app/lib/src/ai/ai_entry_log.dart::AiEntryLog._read::readAsBytesSync': (count: 1, reason: _appState),
   'app/lib/src/ai/ai_entry_log.dart::AiEntryLog.trim::readAsBytesSync': (count: 1, reason: _appState),

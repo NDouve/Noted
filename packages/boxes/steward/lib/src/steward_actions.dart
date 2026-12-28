@@ -42,6 +42,20 @@ abstract interface class StewardActions {
   /// on any other box, a user's own AI box included.
   Set<StewardLevel> stewardLevelsOffered(String boxId, String code);
 
+  /// Whether the steward of [code] may replace text others wrote in box [boxId]
+  /// on the open page; null where that isn't offered (only a writable note box
+  /// in which that steward has Write or Organize).
+  bool? stewardReplacesOthers(String boxId, String code);
+
+  /// *Allow replacing text I wrote* in box [boxId] for the steward of [code].
+  Future<void> setStewardReplacesOthers(String boxId, String code, bool on);
+
+  /// Whether box [boxId] on the open page has *Previous versions*.
+  bool hasPreviousVersions(String boxId);
+
+  /// Shows the earlier texts kept of box [boxId], each with Restore.
+  Future<void> showPreviousVersions(String boxId);
+
   /// The rollover mode of box [boxId] on the open page, as its wire value
   /// (`off`, `size` or `steward`), or null when the box menu offers none (not a
   /// note or AI box, sealed, or read-only).

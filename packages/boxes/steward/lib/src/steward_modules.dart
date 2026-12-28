@@ -28,6 +28,12 @@ abstract final class StewardCommands {
 
   /// "Assign to the steward" on the selected box that no steward owns now.
   static const String assign = 'noted.steward.assign';
+
+  /// "Steward: allow replacing text I wrote" on the selected note box.
+  static const String replaceOthers = 'noted.steward.replaceOthers';
+
+  /// "Previous versions…" of the selected note box.
+  static const String versions = 'noted.steward.versions';
 }
 
 /// The steward box (0239): the rules the steward follows, its connected
@@ -111,6 +117,40 @@ final class StewardBoxModule extends BoxModule<StewardBoxData> {
             await a.setStewardLevel(id, k, level);
           },
         ),
+      Command(
+        id: StewardCommands.replaceOthers,
+        label: 'Steward: allow replacing text I wrote',
+        icon: Icons.published_with_changes_rounded,
+        enabled: () {
+          final id = selected(), k = code();
+          return !c.readOnly && id != null && k != null && a.stewardReplacesOthers(id, k) != null;
+        },
+        checked: () {
+          final id = selected(), k = code();
+          return id != null && k != null && a.stewardReplacesOthers(id, k) == true;
+        },
+        listenable: c,
+        invoke: () async {
+          final id = selected(), k = code();
+          final on = id == null || k == null ? null : a.stewardReplacesOthers(id, k);
+          if (on != null) await a.setStewardReplacesOthers(id!, k!, !on);
+        },
+      ),
+      Command(
+        id: StewardCommands.versions,
+        label: 'Previous versions…',
+        icon: Icons.history_rounded,
+        whileReadOnly: true,
+        enabled: () {
+          final id = selected();
+          return id != null && a.hasPreviousVersions(id);
+        },
+        listenable: c,
+        invoke: () async {
+          final id = selected();
+          if (id != null) await a.showPreviousVersions(id);
+        },
+      ),
       for (final (mode, label) in const [('off', 'Off'), ('size', 'Size limit'), ('steward', 'Steward-controlled')])
         Command(
           id: StewardCommands.rollover(mode),

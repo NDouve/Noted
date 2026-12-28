@@ -1,0 +1,424 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+part of 'notebook.dart';
+
+// A correction (run 2026-12-27-03, task 3): a steward replaces a note box whose
+// text isn't its own last write, where the user allowed it. The old document is
+// kept first ([StewardHistory]), then the page file is replaced only if it is
+// still exactly the file that text was read from. Nothing of it is ever kept in
+// recovery: it is in the file or it didn't happen.
+
+/// The answer when the old text couldn't be kept.
+const String stewardCorrectionNotKeptText = "Noted couldn't keep the old text, so nothing was replaced.";
+
+// The kept texts of one notebook, and when old ones were last deleted.
+class _StewardHistoryWatch {
+  _StewardHistoryWatch(this.history);
+
+  final StewardHistory history;
+  DateTime? _expired;
+
+  // Every page read or written comes by here: what was kept of a box that is
+  // encrypted or sealed now is deleted at once, and what is too old once a day.
+  void saw(NotedPage p) {
+    for (final n in p.nodes) {
+      if (n is BoxRecord && (n.isSealed || isEncryptedBox(n))) {
+        unawaited(_quiet(history.forget(p.id, n.id)));
+      }
+    }
+    final now = DateTime.now();
+    final last = _expired;
+    if (last != null && now.difference(last).abs() < const Duration(days: 1)) return;
+    _expired = now;
+    unawaited(_quiet(history.expire()));
+  }
+
+  static Future<void> _quiet(Future<void> job) async {
+    try {
+      await job;
+    } on Object catch (e) {
+      debugPrint('Deleting kept texts failed: ${e.runtimeType}');
+    }
+  }
+}
+
+extension NotebookCorrect on Notebook {
+  // The right -------------------------------------------------------------------
+
+  // The note box [boxId] of the open page as the setting needs it, or why not.
+  ({CanvasController c, StewardRef ref, String binderId})? _replaceOthersBox(String boxId, String code) {
+    final c = _current;
+    final box = c?.page.node(boxId);
+    if (c == null || c.readOnly || box is! BoxRecord || box.isSealed || blocksAiWrite(box)) return null;
+    if (box.typeId != 'noted.note' || !isStewardWritable(box.typeId, box.dataVersion)) return null;
+    if (modules.codecs.resolve(box) is! LiveBox) return null;
+    final settings = c.boxSettingsOf(boxId);
+    if (settings != null && !isKnownBoxSettings(settings)) return null;
+    if (!stewardLevelOf(boxId, code).covers(StewardLevel.write)) return null;
+    final who = _stewardRefForCode(code);
+    return (c: c, ref: who.ref, binderId: who.binderId);
+  }
+
+  /// Whether the steward of the Organize code [code] may replace text others
+  /// wrote in box [boxId] on the open page; null where it isn't offered (only a
+  /// writable note box in which that steward has Write or Organize).
+  bool? stewardReplacesOthers(String boxId, String code) {
+    final at = _replaceOthersBox(boxId, code);
+    if (at == null) return null;
+    return BoxSettings.read(at.c.boxSettingsOf(boxId))?.replacesOthers(at.ref) ?? false;
+  }
+
+  /// *Allow replacing text I wrote* for the steward of [code] in box [boxId] on
+  /// the open page: a box setting, outside undo, confirmed here at the same time.
+  Future<void> setStewardReplacesOthers(String boxId, String code, bool on) async {
+    if (_boxIssuing(boxId)) throw const NotebookException(aiBoxIssuingText);
+    final at = _replaceOthersBox(boxId, code);
+    if (at == null) throw const NotebookException('Open the page with that box first.');
+    final pageId = at.c.page.id;
+    await _commitStewardSettings(at.c, boxId, boxSettingsWithReplaceOthers(at.c.boxSettingsOf(boxId), at.ref, on: on));
+    aiAccess?.store.confirmStewardReplaceFor(binder: at.binderId, steward: at.ref.id, page: pageId, box: boxId, on: on);
+  }
+
+  bool _replaceConfirmed(StewardHit hit, String pageId, String boxId) {
+    try {
+      return aiAccess?.store.read().confirmedStewardReplace(_stewardRef(hit), binderId: hit.binderId, page: pageId, box: boxId) ?? false;
+    } on Object {
+      return false;
+    }
+  }
+
+  // Asks the user here before the first correction of a box whose right was
+  // switched on on another computer ([confirm]); null: go on. Asked only for a
+  // call that would otherwise be made: the revision is there and current.
+  Future<AiLinkResponse?> _confirmReplaceRight(
+    Map<String, Object?> args,
+    StewardHit hit,
+    Future<AiConfirmAnswer> Function(String boxName, StewardLevel level, {bool replaceOthers}) confirm,
+  ) async {
+    final pageId = args['page_id'], boxId = args['box_id'];
+    if (args['mode'] != 'replace' || pageId is! String || boxId is! String) return null;
+    final loc = _loc[pageId];
+    if (loc == null) return null;
+    final NotedPage page;
+    try {
+      page = _current?.page.id == pageId ? _current!.page : await _stewardPageRead(() => _loadPage(_storeOf(loc), pageId));
+    } on Object {
+      return null;
+    }
+    final v = _correctionVerdict(page, boxId, hit);
+    if (v == null || v.refusal != stewardReplaceUnconfirmed) return null;
+    if (args[stewardExpectRevisionKey] != _contentRevision(page, boxId)) return null;
+    final first = v.live.box.snapshotText.split(RegExp(r'\r?\n')).where((l) => l.trim().isNotEmpty).firstOrNull ?? '';
+    final answer = await confirm(first.length > 60 ? '${first.substring(0, 60)}…' : first, StewardLevel.write, replaceOthers: true);
+    if (answer == AiConfirmAnswer.missed) return AiLinkResponse.error(AiLinkCode.timeout);
+    if (answer == AiConfirmAnswer.unshown) return AiLinkResponse.error(AiLinkCode.busy);
+    if (answer != AiConfirmAnswer.allowed) return AiLinkResponse.error(AiLinkCode.notApproved);
+    try {
+      aiAccess?.store.confirmStewardReplaceFor(binder: hit.binderId, steward: hit.boundId, page: pageId, box: boxId, on: true);
+    } on Object {
+      return AiLinkResponse.error(AiLinkCode.busy);
+    }
+    return null;
+  }
+
+  // The correction -------------------------------------------------------------
+
+  // What the rules say of replacing note box [boxId] on [page] as a correction;
+  // null when it isn't one (the box can't be written, or its text is the
+  // steward's own, or the right is off: today's path answers).
+  ({({BoxRecord box, BoxCodec<Object?> codec, Object? data}) live, String? refusal})? _correctionVerdict(NotedPage page, String boxId, StewardHit hit) {
+    final live = _stewardLive(page, boxId, 'noted.note');
+    if (live == null || !isStewardWritable(live.box.typeId, live.box.dataVersion) || !live.codec.hasBoxSettings) return null;
+    final json = live.codec.encode(live.data);
+    if (json is! Map<String, Object?>) return null;
+    final v = stewardReplaceVerdict(
+      json,
+      hit.code.id,
+      confirmedHere: _confirmedLevel(hit, page.id, boxId),
+      replaceConfirmed: _replaceConfirmed(hit, page.id, boxId),
+      steward: _stewardRef(hit),
+    );
+    return v.correction ? (live: live, refusal: v.refusal) : null;
+  }
+
+  // edit_box `replace` inside its job on the save chain, when it is a
+  // correction; null: it isn't, and today's path makes or refuses the write.
+  Future<AiLinkResponse?> _stewardCorrect(Map<String, Object?> args, StewardHit hit, AiLinkCode? Function() authorize) async {
+    final pageId = args['page_id']! as String;
+    final boxId = args['box_id'] is String ? args['box_id']! as String : '';
+    final content = args['content'] is String ? args['content']! as String : '';
+    final want = args[stewardExpectRevisionKey];
+    final queuedOn = _chain.generation;
+    final loc = _loc[pageId];
+    if (loc == null) return null;
+    final c = _current?.page.id == pageId ? _current : null;
+    final session = _session;
+    if (c != null) {
+      // Read-only and unsaved pages are refused as today.
+      if (c.readOnly || (_trouble.isTrouble && _trouble.pageId == pageId)) return null;
+      if (_correctionVerdict(c.page, boxId, hit) == null) return null;
+    }
+
+    // Why the page is no longer the one this began on; null: it is.
+    AiLinkResponse? away() {
+      final busy = AiLinkResponse.error(AiLinkCode.busy, Notebook._stewardBusyText);
+      if (_disposed || _chain.generation != queuedOn || _loc[pageId] != loc || _isBusy(pageId) || _deleteHolds(pageId)) return busy;
+      if (c == null) return _current?.page.id == pageId || _openingId == pageId || _waitingAbsentId == pageId ? busy : null;
+      if (!identical(_current, c) || session == null || !identical(_session, session)) return busy;
+      if (c.readOnly) return AiLinkResponse.error(AiLinkCode.locked);
+      return _trouble.isTrouble && _trouble.pageId == pageId ? _aiTroubled() : null;
+    }
+
+    // Everything that decides the write, in one synchronous step, on the page
+    // [saved] as its file holds it and on the screen (0229).
+    AiLinkResponse? judge(NotedPage saved) {
+      if (away() case final a?) return a;
+      final denied = authorize();
+      if (denied != null) return AiLinkResponse.error(denied);
+      if (!stewardReaches(effectiveAiAccess([saved.meta, ..._metaChain(pageId).skip(1)], binder: _aiBinderOf(pageId)).value)) {
+        return AiLinkResponse.error(AiLinkCode.noBox, 'No such page, or this steward does not reach it.');
+      }
+      if (c != null) {
+        if (c.editingId == boxId) return AiLinkResponse.error(AiLinkCode.busy);
+        // The whole record: a difference is a change the file doesn't have yet.
+        if (c.page.node(boxId)?.toRaw() != saved.node(boxId)?.toRaw()) return AiLinkResponse.error(AiLinkCode.stale, aiStaleText(null));
+      }
+      final v = _correctionVerdict(saved, boxId, hit);
+      if (v == null) return AiLinkResponse.error(AiLinkCode.busy);
+      if (v.refusal == stewardReplaceUnconfirmed || v.refusal == stewardAutoCommitUnconfirmed) return AiLinkResponse.error(AiLinkCode.notApproved);
+      if (v.refusal != null) return AiLinkResponse.error(AiLinkCode.notPermitted, v.refusal);
+      if (want is! String) return AiLinkResponse.error(AiLinkCode.badRequest, stewardCorrectionNeedsRevisionText);
+      final now = _contentRevision(saved, boxId);
+      return want == now ? null : AiLinkResponse.error(AiLinkCode.stale, aiStaleText(now));
+    }
+
+    AiLinkResponse failed(String why) => AiLinkResponse.error(AiLinkCode.saveFailed, '$why, so nothing was replaced.');
+
+    // One reading of the file: judged, kept, and replaced only while it stands.
+    final String path, text;
+    final NotedPage saved;
+    try {
+      final st = _storeOf(loc);
+      path = st.pathFor(pageId);
+      if (c != null) {
+        if (await _checkFile(path)) return AiLinkResponse.error(AiLinkCode.locked);
+        if (away() case final a?) return a;
+        if (!_absorbKnown(Notebook._key(path), c)) return failed('The page file changed and could not be merged');
+        final known = _known[Notebook._key(path)];
+        if (known == null) return failed("The page's file isn't there");
+        text = known;
+      } else {
+        text = await _stewardPageRead(() => st.readText(pageId));
+        _noteDiskText(path, text);
+      }
+      saved = readPage(text);
+    } on NotebookException catch (e) {
+      return AiLinkResponse.error(AiLinkCode.locked, e.message);
+    } on PageFormatException {
+      return failed("This page's file can't be read");
+    } on FileSystemException {
+      return AiLinkResponse.error(AiLinkCode.busy);
+    }
+    if (saved.id != pageId) return failed("This page's file holds a different page");
+    if (c == null && _correctionVerdict(saved, boxId, hit) == null) return null;
+    if (judge(saved) case final no?) return no;
+
+    // The page as it will be. The text is not marked as the steward's own: its
+    // next replace needs the right and the revision again.
+    final live = _correctionVerdict(saved, boxId, hit)!.live;
+    final settings = live.codec.boxSettings(live.data);
+    final written = live.codec.stewardWrite(
+      live.data,
+      StewardWrite(content: content, mode: StewardWriteMode.replace, code: stewardWriteCode(settings, _stewardRef(hit), hit.code.id)),
+    );
+    final data = written == null ? null : live.codec.withBoxSettings(written, settingsWithoutStewardText(live.codec.boxSettings(written)));
+    final old = live.box.data?.decode();
+    final document = old is Map<String, Object?> ? old['document'] : null;
+    if (data == null || document is! Map<String, Object?>) return AiLinkResponse.error(AiLinkCode.notWritable);
+    final next = commitBox(live.box, live.codec, data, device: deviceName, at: deviceName == null ? null : DateTime.now().millisecondsSinceEpoch);
+    final candidate = saved.replaceNode(next);
+    final out = pageFileText(candidate, text);
+    final after = _contentRevision(candidate, boxId)!;
+
+    final history = _stewardHistory?.history;
+    final kept = await history?.keep(
+      binderId: hit.binderId,
+      pageId: pageId,
+      boxId: boxId,
+      beforeRevision: want! as String,
+      afterRevision: after,
+      document: document,
+      by: hit.code.label,
+    );
+    if (history == null || kept == null) return AiLinkResponse.error(AiLinkCode.saveFailed, stewardCorrectionNotKeptText);
+    // Nothing was replaced, for certain: the record says something that never happened.
+    Future<AiLinkResponse> unused(AiLinkResponse why) async {
+      await history.forget(pageId, boxId, id: kept);
+      return why;
+    }
+
+    await syncHook?.call('correction-kept', path);
+    AiLinkResponse? no;
+    _stewardPublishing = pageId;
+    try {
+      final w = await _writeIfUnchangedFull(
+        loc,
+        candidate,
+        text,
+        onlyAtPath: path,
+        holdFor: pageId,
+        authorize: () {
+          no = judge(saved);
+          return switch (no) {
+            null => null,
+            AiLinkError(:final code) => code,
+            _ => AiLinkCode.busy,
+          };
+        },
+      );
+      if (w.unconfirmed || (!w.landed && w.mayBeInstalled)) return AiLinkResponse.error(AiLinkCode.saveFailed, aiPublicationUnsureText);
+      if (w.denied != null) return await unused(no ?? AiLinkResponse.error(w.denied!));
+      // The file changed, moved or is being deleted.
+      if (!w.landed) return await unused(AiLinkResponse.error(AiLinkCode.busy, Notebook._stewardBusyText));
+    } on FolderUnavailableException {
+      return unused(failed("The page's folder is not available"));
+    } on _BinderUnreadableNow {
+      return unused(AiLinkResponse.error(AiLinkCode.busy, binderUnreadableNowMessage));
+    } on NotebookException {
+      return unused(AiLinkResponse.error(AiLinkCode.locked));
+    } on Object catch (e) {
+      // The replace may have landed before it failed: the file says.
+      debugPrint('Writing a correction to page $pageId failed: ${e.runtimeType}');
+      String? back;
+      try {
+        back = Notebook._bytesText(await _read(path));
+      } on Object catch (e) {
+        debugPrint('Reading page $pageId back failed: ${e.runtimeType}');
+      }
+      if (back == text) return unused(failed("The page couldn't be saved"));
+      if (back != out) return AiLinkResponse.error(AiLinkCode.saveFailed, aiReplaceUnsureText);
+      final key = Notebook._key(path);
+      _noteAiBoxes(candidate);
+      _known[key] = out;
+      _pathId[key] = pageId;
+      _recordStamp(key, null);
+      _emitPublished(path, null, () => out);
+      onPageContent?.call(loc, candidate);
+    } finally {
+      _stewardPublishing = null;
+    }
+
+    // It is in the file. The screen follows with nothing awaited between.
+    final rec = _recovery;
+    final carried = rec == null || c == null
+        ? const <String>[]
+        : [
+            for (final e in rec.indexEntries)
+              if (e.pageId == pageId && _superseded.containsKey(e.gen)) e.gen,
+          ];
+    for (final g in carried) {
+      _superseded[g] = out; // the published text moved on by this write alone
+    }
+    if (c != null) {
+      _showReplaced(c, session!, saved, candidate, next, out);
+    } else if (_metas[pageId] != candidate.meta) {
+      _metas[pageId] = candidate.meta;
+      _rebuildTree();
+    }
+    _touch(loc);
+    for (final g in carried) {
+      await _persistLanded(rec!, g);
+    }
+    return AiLinkStewardDone({'page': pageId, 'box': boxId, 'revision': after, 'replaced_others': true, if (rolloverDue(next)) 'rollover_due': true});
+  }
+
+  // Previous versions ----------------------------------------------------------
+
+  /// Whether *Previous versions* is offered for box [boxId] on the open page: a
+  /// note, or an encrypted box, where it says why there is nothing to restore.
+  bool hasPreviousVersions(String boxId) {
+    final box = _current?.page.node(boxId);
+    return _stewardHistory != null && box is BoxRecord && (box.typeId == 'noted.note' || isEncryptedBox(box));
+  }
+
+  /// Why no earlier text can be restored into box [boxId] on the open page now,
+  /// fit to show; null: it can.
+  String? restoreRefusal(String boxId) {
+    final c = _current;
+    final box = c?.page.node(boxId);
+    if (c == null || box is! BoxRecord) return 'The box is no longer on this page.';
+    if (isEncryptedBox(box)) return 'This box is encrypted. Noted keeps no earlier text of it.';
+    if (sealRefusal(box) case final why?) return why;
+    if (c.readOnly) return 'This page is read-only.';
+    if (blocksAiWrite(box)) return 'This box has a sync conflict. Settle it first.';
+    if (c.editingId == boxId) return 'Finish editing the box first.';
+    final live = modules.codecs.resolve(box);
+    if (box.typeId != 'noted.note' || live is! LiveBox || disallowedBoxTypesFor(c.page.id).contains(box.typeId)) return "This box can't be changed here.";
+    return null;
+  }
+
+  /// The earlier texts kept of box [boxId] on the open page, the latest first;
+  /// none of an encrypted or sealed box.
+  Future<List<StewardHistoryEntry>> previousVersions(String boxId) async {
+    final page = _current?.page;
+    final box = page?.node(boxId);
+    if (page == null || box is! BoxRecord || box.isSealed || isEncryptedBox(box)) return const [];
+    return await _stewardHistory?.history.listFor(page.id, boxId) ?? const [];
+  }
+
+  /// The document of the earlier text [id]; null when it is gone.
+  Future<Map<String, Object?>?> previousVersion(String id) async => _stewardHistory?.history.read(id);
+
+  /// Puts the earlier text [id] into box [boxId] on the open page: the user's own
+  /// change, one undo step, saved as any edit. The box's settings stay. The text
+  /// it replaces is kept first, unless the same text is kept already.
+  Future<void> restorePreviousVersion(String boxId, String id) async {
+    final c = _current;
+    final history = _stewardHistory?.history;
+    if (restoreRefusal(boxId) case final why?) throw NotebookException(why);
+    final pageId = c!.page.id;
+    final document = await history?.read(id);
+    if (history == null || document == null) throw const NotebookException("That version can't be read any more.");
+    final entries = await history.listFor(pageId, boxId);
+    if (!identical(_current, c)) throw const NotebookException('The box is no longer on this page.');
+    if (restoreRefusal(boxId) case final why?) throw NotebookException(why);
+    final box = c.page.node(boxId)! as BoxRecord;
+    final live = modules.codecs.resolve(box) as LiveBox;
+    final Object? data;
+    final Object? before;
+    final String now, after;
+    try {
+      final json = live.codec.encode(live.data)! as Map<String, Object?>;
+      before = json['document'];
+      data = live.codec.decode({...json, 'document': document}, live.codec.dataVersion);
+      now = boxContentRevision(json);
+      after = boxContentRevision(live.codec.encode(data));
+    } on Object {
+      throw const NotebookException("That version can't be read any more.");
+    }
+    if (now == after) return;
+    String? kept;
+    if (!entries.any((e) => e.beforeRevision == now)) {
+      kept = before is! Map<String, Object?>
+          ? null
+          : await history.keep(
+              binderId: _binderOf(pageId)?.id ?? '',
+              pageId: pageId,
+              boxId: boxId,
+              beforeRevision: now,
+              afterRevision: after,
+              document: before,
+            );
+      if (kept == null) throw const NotebookException("Noted couldn't keep the text that is there now, so nothing was restored.");
+    }
+    final same = identical(_current, c) && c.page.node(boxId)?.toRaw() == box.toRaw();
+    final why = same ? restoreRefusal(boxId) : 'The box changed meanwhile. Nothing was restored.';
+    if (why != null || c.replaceBoxData({boxId: data}) == 0) {
+      if (kept != null) await history.forget(pageId, boxId, id: kept);
+      throw NotebookException(why ?? "This box can't be changed here.");
+    }
+    await flush();
+  }
+}

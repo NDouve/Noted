@@ -6,6 +6,7 @@ import 'package:noted_box_steward/noted_box_steward.dart';
 import 'package:noted_core/noted_core.dart' show StewardLevel;
 
 import 'notebook.dart';
+import 'previous_versions_dialog.dart';
 
 /// The app's side of the steward's boxes (0239), over the notebook: given
 /// lazily because the modules are built before the notebook.
@@ -49,6 +50,18 @@ class NotebookStewardActions implements StewardActions {
 
   @override
   Set<StewardLevel> stewardLevelsOffered(String boxId, String code) => _nb.stewardLevelsOffered(boxId, code);
+
+  @override
+  bool? stewardReplacesOthers(String boxId, String code) => _nb.stewardReplacesOthers(boxId, code);
+
+  @override
+  Future<void> setStewardReplacesOthers(String boxId, String code, bool on) => _nb.setStewardReplacesOthers(boxId, code, on);
+
+  @override
+  bool hasPreviousVersions(String boxId) => _nb.hasPreviousVersions(boxId);
+
+  @override
+  Future<void> showPreviousVersions(String boxId) => showPreviousVersionsDialog(_nb, boxId);
 
   @override
   String? rolloverModeOf(String boxId) => _nb.rolloverModeOf(boxId);

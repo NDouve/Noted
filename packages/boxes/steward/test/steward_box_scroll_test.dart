@@ -35,6 +35,14 @@ class _Actions implements StewardActions {
   @override
   Set<StewardLevel> stewardLevelsOffered(String boxId, String code) => const {};
   @override
+  bool? stewardReplacesOthers(String boxId, String code) => null;
+  @override
+  Future<void> setStewardReplacesOthers(String boxId, String code, bool on) async {}
+  @override
+  bool hasPreviousVersions(String boxId) => false;
+  @override
+  Future<void> showPreviousVersions(String boxId) async {}
+  @override
   String? rolloverModeOf(String boxId) => null;
   @override
   int rolloverLimitKbOf(String boxId) => 256;

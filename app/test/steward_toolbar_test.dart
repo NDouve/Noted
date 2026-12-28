@@ -25,6 +25,8 @@ void main() {
     'noted.steward.level.read',
     'noted.steward.level.write',
     'noted.steward.level.organize',
+    'noted.steward.replaceOthers',
+    'noted.steward.versions',
     'noted.steward.rollover.off',
     'noted.steward.rollover.size',
     'noted.steward.rollover.steward',
