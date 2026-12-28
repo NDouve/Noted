@@ -48,10 +48,11 @@ enum LocalGrantSave {
 /// The publisher of the grants file (`local-grants.json`), for the app only: the
 /// MCP server never imports this file (invariant 4).
 ///
-/// The setup screen's three calls:
+/// The setup screen's four calls:
 /// - [read]: the grants now, or the reason there are none;
 /// - [publish]: a whole new set over the one that was read;
-/// - [removeAll]: no grants.
+/// - [removeAll]: no grants;
+/// - [startOver]: no grants, in the place of a damaged file, which is kept.
 ///
 /// Each change is one atomic rename, under the lock, of a restricted and flushed
 /// temporary file, so a reader sees the old set or the new one. A change that
@@ -87,8 +88,8 @@ class LocalGrantStore {
   final AiAliasFolderRestrict restrictFolder;
 
   /// Test hook: called with `lock`, `read`, `created`, `restricted`, `written`
-  /// and `renamed` as a change passes each step. A test throws from it to stop
-  /// there, as a crash would.
+  /// and `renamed` as a change passes each step ([startOver] also `kept`, after
+  /// `read`). A test throws from it to stop there, as a crash would.
   final void Function(String step)? onStep;
 
   File get file => File('${dir.path}${Platform.pathSeparator}$localGrantsFileName');
@@ -130,7 +131,34 @@ class LocalGrantStore {
     return _change((cur) => (salt: cur?.salt ?? newProjectSalt(), grants: const []));
   }
 
-  LocalGrantSave _change(({String salt, List<LocalGrant> grants})? Function(LocalGrants? cur) next) {
+  /// Puts an empty set in the place of a damaged file, and keeps that file
+  /// beside it as `local-grants.json.damaged-RANDOM`. Any other file, one a newer
+  /// Noted made included, is left as it is ([LocalGrantSave.changed]).
+  ///
+  /// The damaged file is kept before the new set is written: stopped in between,
+  /// there is no file, which gives as little as the damaged one did.
+  LocalGrantSave startOver() => _locked((cur) {
+    if (cur.problem != LocalGrantsProblem.damaged) return LocalGrantSave.changed;
+    file.renameSync('${file.path}.damaged-${randomBytesBase64Url(8)}');
+    onStep?.call('kept');
+    return _write(newProjectSalt(), const []);
+  });
+
+  LocalGrantSave _change(({String salt, List<LocalGrant> grants})? Function(LocalGrants? cur) next) => _locked((cur) {
+    if (cur.problem != null && cur.problem != LocalGrantsProblem.missing) return LocalGrantSave.unusable;
+    final set = next(cur.grants);
+    return set == null ? LocalGrantSave.changed : _write(set.salt, set.grants);
+  });
+
+  LocalGrantSave _write(String salt, List<LocalGrant> grants) {
+    final text = LocalGrants(revision: randomBytesBase64Url(32), salt: salt, grants: grants).write();
+    // What the server would refuse is never written.
+    if (LocalGrantsFile.parse(text).problem != null) return LocalGrantSave.invalid;
+    return _publish(utf8.encode(text));
+  }
+
+  // Runs [change] with the file as it is under the lock.
+  LocalGrantSave _locked(LocalGrantSave Function(LocalGrantsFile cur) change) {
     try {
       if (!restrictFolder(dir)) return LocalGrantSave.notRestricted;
       return withFileLock(file, () {
@@ -138,13 +166,7 @@ class LocalGrantStore {
         _sweepTemporary();
         final cur = read();
         onStep?.call('read');
-        if (cur.problem != null && cur.problem != LocalGrantsProblem.missing) return LocalGrantSave.unusable;
-        final set = next(cur.grants);
-        if (set == null) return LocalGrantSave.changed;
-        final text = LocalGrants(revision: randomBytesBase64Url(32), salt: set.salt, grants: set.grants).write();
-        // What the server would refuse is never written.
-        if (LocalGrantsFile.parse(text).problem != null) return LocalGrantSave.invalid;
-        return _publish(utf8.encode(text));
+        return change(cur);
       }, timeout: lockTimeout);
     } on FileLockTimeout {
       return LocalGrantSave.busy;

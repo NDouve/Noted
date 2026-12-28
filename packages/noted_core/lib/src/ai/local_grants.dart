@@ -165,8 +165,11 @@ final class LocalGrantsFile {
       final m = _object(top, const {'format', 'revision', 'salt', 'grants'});
       if (m['format']?.decode() != localGrantsFormat || !m['grants']!.isArray) throw const FormatException();
       final grants = [for (final g in JsonSpanReader.readArray(m['grants']!.text)) _grant(g)];
-      bool twice(String Function(LocalGrant) of) => {for (final g in grants) of(g)}.length != grants.length;
-      if (twice((g) => g.binderId) || twice((g) => _folderKey(g.folderId)) || twice((g) => g.identity)) {
+      bool twice(Iterable<String> of) => of.toSet().length != of.length;
+      if (twice(grants.map((g) => g.binderId)) ||
+          twice(grants.map((g) => _folderKey(g.folderId))) ||
+          // An inode alone (`posixFolderIdentity`) can be there on two volumes.
+          twice(grants.map((g) => g.identity).where((i) => i.contains('-')))) {
         throw const FormatException();
       }
       return LocalGrantsFile._(

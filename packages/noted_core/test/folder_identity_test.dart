@@ -2,12 +2,16 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
+import 'dart:ffi' show Abi;
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
-import 'package:noted_core/src/storage/exclusive_publish.dart' show debugFileIdError, folderIdentity;
+import 'package:noted_core/src/storage/exclusive_publish.dart'
+    show debugFileIdError, folderIdentity, posixFolderIdentity;
 
-// The identity of a chosen binder's folder: volume and folder, by the path.
+// The identity of a chosen binder's folder, by the path: the volume and the
+// folder on Windows, the folder's inode elsewhere.
 void main() {
   late Directory root;
   setUp(() => root = Directory.systemTemp.createTempSync('noted_folder_id'));
@@ -21,7 +25,7 @@ void main() {
   test('a folder keeps its identity when its files and its name change', () {
     final a = make('Älg notes');
     final id = folderIdentity(a.path);
-    expect(id, matches(RegExp(r'^[0-9a-f]{16}(-[0-9a-f]{16}){1,2}$')));
+    expect(id, matches(RegExp(Platform.isWindows ? r'^[0-9a-f]{16}(-[0-9a-f]{16}){2}$' : r'^[0-9a-f]{16}$')));
     File('${a.path}/x.canvas').writeAsStringSync('x');
     expect(folderIdentity(a.path), id);
     expect(folderIdentity(a.renameSync('${root.path}${Platform.pathSeparator}b').path), id);
@@ -33,6 +37,31 @@ void main() {
     // The first one stays on the volume, so its id can't be given again.
     a.renameSync('${root.path}${Platform.pathSeparator}old');
     expect(folderIdentity(make('a').path), allOf(isNotNull, isNot(id)));
+  });
+
+  test('elsewhere than on Windows it is the inode of a directory, whatever the device number is', () {
+    // `struct stat` as each ABI has it: the device number at 0, the inode at 8.
+    for (final (abi, modeAt) in [
+      (Abi.linuxX64, 24),
+      (Abi.linuxArm64, 16),
+      (Abi.androidArm64, 16),
+      (Abi.macosArm64, 4),
+      (Abi.macosX64, 4),
+    ]) {
+      String? identity({int dev = 1, int ino = 0x2A, int mode = 0x41ED}) {
+        final d = ByteData(256)
+          ..setInt32(0, dev, Endian.little)
+          ..setInt64(8, ino, Endian.little)
+          ..setUint16(modeAt, mode, Endian.little);
+        return posixFolderIdentity(d.buffer.asUint8List(), abi);
+      }
+
+      expect(identity(), '000000000000002a', reason: '$abi');
+      expect(identity(dev: 7), identity(), reason: '$abi after a restart');
+      expect(identity(ino: 0x2B), isNot(identity()), reason: '$abi');
+      expect(identity(mode: 0x81A4), isNull, reason: '$abi: a file');
+      expect(identity(mode: 0xA1FF), isNull, reason: '$abi: a link');
+    }
   });
 
   test('nothing for a missing path, a file, a link, or a volume without file ids', () {

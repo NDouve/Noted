@@ -83,6 +83,14 @@ void main() {
       });
     }
 
+    test('two folders with one inode, on two volumes, are two folders', () {
+      final f = file();
+      for (final g in f['grants']! as List) {
+        (g as Map)['identity'] = '0000000000000002';
+      }
+      expect(LocalGrantsFile.parse(jsonEncode(f)).grants!.grants, hasLength(2));
+    });
+
     test('one Windows folder written two ways is there twice', () {
       final f = file();
       first(f)['folderId'] = r'C:\Notes\B';
@@ -251,6 +259,58 @@ void main() {
         expect(store().publish([], salt: salt, replaces: null), LocalGrantSave.unusable);
         expect(store().removeAll(), LocalGrantSave.unusable);
         expect(store().file.readAsStringSync(), text);
+      }
+    });
+
+    test('starting over keeps the damaged file beside an empty new set', () {
+      List<File> kept() => [
+        for (final e in dir.listSync())
+          if (e is File && e.path.contains('$localGrantsFileName.damaged-')) e,
+      ];
+      store().file.writeAsStringSync('{"format":1');
+      expect(store().startOver(), LocalGrantSave.saved);
+      expect(kept().single.readAsStringSync(), '{"format":1');
+      expect(now().grants, isEmpty);
+      // The next change doesn't take it for a leftover.
+      expect(store().publish([grant('a')], salt: now().salt, replaces: now().revision), LocalGrantSave.saved);
+      expect(kept(), hasLength(1));
+      // A second one is kept beside the first.
+      store().file.writeAsStringSync('again');
+      expect(store().startOver(), LocalGrantSave.saved);
+      expect({for (final f in kept()) f.readAsStringSync()}, {'{"format":1', 'again'});
+    });
+
+    test('starting over touches no file but a damaged one', () {
+      expect(store().startOver(), LocalGrantSave.changed);
+      expect(store().file.existsSync(), isFalse);
+      first();
+      for (final text in ['{"format":2}', store().file.readAsStringSync()]) {
+        store().file.writeAsStringSync(text);
+        expect(store().startOver(), LocalGrantSave.changed);
+        expect(store().file.readAsStringSync(), text);
+      }
+      store().file.writeAsStringSync('x');
+      expect(store(restrictFolder: (_) => false).startOver(), LocalGrantSave.notRestricted);
+      expect(store().file.readAsStringSync(), 'x');
+    });
+
+    test('a stop while starting over loses nothing and grants nothing', () {
+      for (final at in ['read', 'kept', 'created', 'written']) {
+        for (final e in dir.listSync()) {
+          e.deleteSync();
+        }
+        store().file.writeAsStringSync('damaged');
+        expect(
+          () => store(onStep: (s) => s == at ? throw const _Crash() : null).startOver(),
+          throwsA(isA<_Crash>()),
+          reason: at,
+        );
+        expect(store().read().grants, isNull, reason: at);
+        expect(
+          [for (final e in dir.listSync().whereType<File>()) if (!e.path.endsWith('.lock')) e.readAsStringSync()],
+          contains('damaged'),
+          reason: at,
+        );
       }
     });
 

@@ -319,19 +319,39 @@ int? debugFileIdError;
 bool fileIdUnsupported(int error) => error == 1 || error == 50 || error == 87 || error == 124;
 
 /// The identity of the folder at [path], as text: its volume and its own id
-/// there. Null when it can't be had: no folder, a link, an unknown ABI, or a
-/// file system without file ids (FAT, exFAT). Looked up by the path on every
-/// call, so a folder put there in the other's place has another one. Metadata
-/// only, as [publicationStamp].
+/// there on Windows, its inode elsewhere ([posixFolderIdentity]). Null when it
+/// can't be had: no folder, a link, an unknown ABI, or a file system without file
+/// ids (FAT, exFAT on Windows). Looked up by the path on every call, so a folder
+/// put there in the other's place has another one. Metadata only, as
+/// [publicationStamp].
 String? folderIdentity(String path) {
   try {
     if (debugFileIdError != null) return null;
     if (Platform.isWindows) return _stampWindows(path, folder: true) as String?;
-    return lstatKnown(Abi.current()) ? _stampPosix(path, folder: true) as String? : null;
+    final abi = Abi.current();
+    final stat = lstatKnown(abi) ? lstatBytes(path) : null;
+    return stat == null ? null : posixFolderIdentity(stat, abi);
   } on Object {
     return null;
   }
 }
+
+/// [folderIdentity] from the raw `struct stat` of a path on [abi]: the inode of
+/// a directory, null for anything else. The device number is left out, since it
+/// can change when the computer restarts or the volume is mounted again.
+String? posixFolderIdentity(Uint8List stat, Abi abi) {
+  final d = ByteData.sublistView(stat);
+  return _posixMode(d, abi) & 0xF000 == 0x4000 ? _hex(d.getInt64(8, Endian.little)) : null;
+}
+
+bool _appleAbi(Abi abi) =>
+    abi == Abi.macosX64 || abi == Abi.macosArm64 || abi == Abi.iosArm64 || abi == Abi.iosX64;
+
+// The mode is at 4 (16 bits) on Apple's systems, at 24 on x86-64 Linux and
+// Android, and at 16 on their other ABIs.
+int _posixMode(ByteData d, Abi abi) => _appleAbi(abi)
+    ? d.getUint16(4, Endian.little)
+    : d.getUint32(abi == Abi.linuxX64 || abi == Abi.androidX64 ? 24 : 16, Endian.little);
 
 String _hex(int value) => BigInt.from(value).toUnsigned(64).toRadixString(16).padLeft(16, '0');
 
@@ -387,27 +407,21 @@ Object? _stampWindows(String path, {bool folder = false}) {
   }
 }
 
-Object? _stampPosix(String path, {bool folder = false}) {
-  final kind = folder ? 0x4000 : 0x8000;
+Object? _stampPosix(String path) {
   final abi = Abi.current();
-  final apple = abi == Abi.macosX64 || abi == Abi.macosArm64 || abi == Abi.iosArm64 || abi == Abi.iosX64;
   final bytes = lstatBytes(path);
   if (bytes == null) return null;
   final d = ByteData.sublistView(bytes);
-  if (apple) {
+  if (_posixMode(d, abi) & 0xF000 != 0x8000) return null;
+  if (_appleAbi(abi)) {
     // dev (32 bits) at 0, mode (16 bits) at 4, ino at 8, mtime at 48, size at
     // 96, flags at 116.
-    if (d.getUint16(4, Endian.little) & 0xF000 != kind) return null;
-    if (folder) return '${_hex(d.getInt32(0, Endian.little))}-${_hex(d.getInt64(8, Endian.little))}';
     if (d.getUint32(116, Endian.little) & sfDataless != 0) return null;
     if (debugFileIdError case final e?) return fileIdUnsupported(e) ? noStampsHere : null;
     return (d.getInt32(0, Endian.little), d.getUint64(8, Endian.little), d.getInt64(96, Endian.little), d.getInt64(48, Endian.little), d.getInt64(56, Endian.little));
   }
   // Linux and Android: dev at 0, ino at 8, mode at 24 (x86-64) or 16, size at
   // 48, mtime at 88.
-  final mode = d.getUint32(abi == Abi.linuxX64 || abi == Abi.androidX64 ? 24 : 16, Endian.little);
-  if (mode & 0xF000 != kind) return null;
-  if (folder) return '${_hex(d.getInt64(0, Endian.little))}-${_hex(d.getInt64(8, Endian.little))}';
   if (debugFileIdError case final e?) return fileIdUnsupported(e) ? noStampsHere : null;
   return (d.getInt64(0, Endian.little), d.getUint64(8, Endian.little), d.getInt64(48, Endian.little), d.getInt64(88, Endian.little), d.getInt64(96, Endian.little));
 }
