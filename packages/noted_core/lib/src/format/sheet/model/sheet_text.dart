@@ -103,8 +103,10 @@ SheetAiText? sheetAiText(
   final asked = range == null ? null : _readRange(range, data, names);
   if (range != null && asked == null) return (text: _refusal(names), isError: true);
   final work = budget ?? WorkBudget(sheetTextWork);
+  // One moment for both evaluators, or a header and a cell reading it could differ.
+  final now = clock();
   _CellTexts texts(WorkBudget budget) =>
-      _CellTexts(CellEvaluator(data, clock: clock, budget: budget), filter ?? (text) => text);
+      _CellTexts(CellEvaluator(data, clock: () => now, budget: budget), filter ?? (text) => text);
   // A header has an evaluator of its own: a formula given up in it is still to
   // be tried for a cell asked for.
   return (text: _Answer(data, names, texts(work), texts(work.extra), asked).text, isError: false);

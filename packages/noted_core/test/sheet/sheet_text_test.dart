@@ -478,6 +478,19 @@ void main() {
       final json = under([formula(counts(6)), formula(counts(3))], ['x', formula('=B1+1')]);
       expect(linesOf(json, range: 'A2:B2', budget: WorkBudget(120000)).sublist(5, 7), ['1\t…\t…', '2\tx\t6001 ⟦=B1+1⟧']);
     });
+
+    test('and both see the same moment', () {
+      var reads = 0;
+      final json = mainOf([
+        [formula('=NOW()')],
+        [formula('=A1')],
+      ], header: true);
+      final text = sheetAiText(json, range: 'A2', clock: () => DateTime(2026, 7, 25, 14, 30, reads++))!.text;
+      final shown = [for (final line in const LineSplitter().convert(text)) if (RegExp(r'^[12]\t').hasMatch(line)) line.split(RegExp('[\t⟦]'))[1].trim()];
+      expect(shown, hasLength(2));
+      expect(shown[0], shown[1]);
+      expect(reads, 1);
+    });
   });
 
   test('the filter sees each value and formula whole, before a cut', () {
