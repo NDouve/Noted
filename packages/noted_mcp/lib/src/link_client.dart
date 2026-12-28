@@ -133,6 +133,9 @@ final class AiLinkClient {
       if (request is AiLinkSteward && request.stewardOp == 'request_writer_code' && !features.contains(aiLinkFeatureAlias)) {
         return aliasNotSupported;
       }
+      if (request is AiLinkSteward && request.args.containsKey(stewardExpectRevisionKey) && !features.contains(aiLinkFeatureCorrect)) {
+        return revisionNotSupported;
+      }
       if (request.grants != null && !features.contains(aiLinkFeatureGrants)) return grantsNotSupported;
       socket.write('$line\n');
       await socket.flush().timeout(responseTimeout);

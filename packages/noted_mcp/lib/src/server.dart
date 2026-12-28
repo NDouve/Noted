@@ -588,7 +588,9 @@ base class NotedMcpServer extends MCPServer with ToolsSupport {
     _stewardTool(
       'edit_box',
       'Writes to a box the user gave this steward "write" or "organize" (steward_info lists them). A note box takes '
-          'markdown: "append", or "replace" only while its text is still what this steward last wrote. A flow box '
+          'markdown: "append", or "replace" while its text is still what this steward last wrote. Where steward_info says '
+          'replace_others, "replace" also takes other text: read the box and send its revision as expect_revision. '
+          'If the box changed since, nothing is written and the answer is stale. That needs Noted open. A flow box '
           'takes ops: "write" adds items, links, statuses and lanes, changes item fields and sets the direction; "organize" also moves '
           'items (parent, lane, order) and changes links, statuses and lanes. A flow box lays itself out: send items, '
           'links, lanes (groups) and an optional direction, never positions. Every change to an existing '
@@ -600,6 +602,10 @@ base class NotedMcpServer extends MCPServer with ToolsSupport {
         'box_id': _s('The box.'),
         'content': _s('Markdown, for a note box.'),
         'mode': _s('"append" or "replace" for a note box; none (or "ops") for a flow box.'),
+        'expect_revision': _s(
+          'With "replace": the box\'s revision from your last read (16 hex characters). Required for text this steward '
+          'didn\'t write last; otherwise optional.',
+        ),
         'ops': _ops,
         'label': _label,
       },

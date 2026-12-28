@@ -2499,7 +2499,14 @@ final class ClosedAccess {
         if (json == null || json['document'] is! Map) return _error(AiLinkCode.notWritable);
         final why = stewardEditRefusal(json, c.code.id, mode, confirmedHere: c.confirmedAt(page.id, boxId), steward: c.ref);
         if (why == stewardAutoCommitUnconfirmed) return AiLinkError(AiLinkCode.notApproved, approveInNotedFirst);
+        if (why == stewardReplaceChangedText && (BoxSettings.read(settingsOfData(json))?.replacesOthers(c.ref) ?? false)) {
+          return AiLinkError(AiLinkCode.notPermitted, stewardCorrectionClosedText);
+        }
         if (why != null) return AiLinkError(AiLinkCode.notPermitted, why);
+        final expect = mode == StewardWriteMode.replace ? str(stewardExpectRevisionKey) : null;
+        if (expect != null && expect != boxContentRevision(json)) {
+          return AiLinkError(AiLinkCode.stale, aiStaleText(boxContentRevision(json)));
+        }
         final noteWrite = StewardWrite(content: content, mode: mode, code: stewardWriteCode(settingsOfData(json), c.ref, c.code.id));
         // A children field of an unknown shape is kept as it is: refused, not rewritten.
         if (stewardNoteWriteRefusal(json, noteWrite) != null) return _error(AiLinkCode.notWritable);
@@ -2776,6 +2783,8 @@ final class ClosedAccess {
               'level': level.wire,
               if (s.ownedBy(c.ref)) 'owned': true,
               if (!confirmed.covers(level)) 'confirmed': false,
+              // The user allowed replacing text this steward didn't write.
+              if (type == 'note' && s.replacesOthers(c.ref)) 'replace_others': true,
               // A box over its size limit: roll it over before the next write.
               if (rolloverDue(n)) 'rollover_due': true,
               // What the next write_box of the box may be conditioned on.
