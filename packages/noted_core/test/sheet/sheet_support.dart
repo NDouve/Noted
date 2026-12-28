@@ -27,6 +27,28 @@ Map<String, Object?> formula(String source, {Object? cached}) => {'f': source, '
 
 DateTime testClock() => DateTime(2024, 2, 29, 12);
 
+/// The formulas in [cells] that one [CellEvaluator] with [budget] works out, in
+/// that order, and those it gives up. A cell without a formula is in neither.
+({Map<CellAddress, CellValue> results, List<CellAddress> unfinished}) evaluateCells(
+  SheetSource source,
+  Iterable<CellAddress> cells, {
+  required DateTime Function() clock,
+  required WorkBudget budget,
+}) {
+  final evaluator = CellEvaluator(source, clock: clock, budget: budget);
+  final results = <CellAddress, CellValue>{};
+  final unfinished = <CellAddress>[];
+  for (final cell in cells) {
+    if (source.cellAt(cell.sheet, cell.row, cell.column) is! FormulaContent) continue;
+    if (evaluator.valueOf(cell) case final value?) {
+      results[cell] = value;
+    } else {
+      unfinished.add(cell);
+    }
+  }
+  return (results: results, unfinished: unfinished);
+}
+
 String textOf(Object? json, {String? range, WorkBudget? budget, String Function(String)? filter}) {
   final answer = sheetAiText(json, range: range, budget: budget, clock: testClock, filter: filter)!;
   if (answer.isError) throw StateError(answer.text);

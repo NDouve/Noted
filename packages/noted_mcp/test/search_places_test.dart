@@ -19,6 +19,7 @@ const _page = 'f0000000000000f1';
 const _tooLarge = 'it is too large for this search';
 const _noRoom = 'this search had no room for it';
 const _bySnapshot = 'the whole sheet was not searched, only its stored snapshot';
+const _mayBeOld = '; a value in it may be from an imported file and out of date';
 
 BoxRecord _box(String id, String type, Object? data, {int row = 0, String snapshot = ''}) =>
     box(id, type, data, Bounds(0, 100.0 * row, 100, 40), snapshot: snapshot);
@@ -229,6 +230,80 @@ void main() {
       expect(await find('okapi'), ["box s1 (sheet, 'Okapi costs'!A1:B4002): Okapi costs"]);
     });
 
+    group('a value kept from the imported file is marked, as read_box marks it,', () {
+      // Noted has no FACT: B1 keeps the 120 of a file whose A1 was 5.
+      final fact = {'f': '=FACT(A1)', 'c': 120};
+
+      test('in a cell\'s snippet', () async {
+        put([
+          _sheet('s1', {
+            'A': [
+              [6, fact, _formula('=A1*20')],
+            ],
+          }),
+        ]);
+        expect(await find('120'), ['box s1 (sheet, A!B1): 120 (from the imported file) =FACT(A1)', 'box s1 (sheet, A!C1): 120 =A1*20']);
+        expect(await find('fact'), ['box s1 (sheet, A!B1): 120 (from the imported file) =FACT(A1)']);
+        expect(await find('imported'), isEmpty, reason: 'the mark is no text of the sheet');
+        expect((await tools()).readBox('s1').text, contains('\t120 (from the imported file) ⟦=FACT(A1)⟧\t120 ⟦=A1*20⟧\n'));
+      });
+
+      test('in a row\'s snippet', () async {
+        put([
+          _sheet('s1', {
+            'A': [
+              ['okapi', fact],
+            ],
+          }),
+        ]);
+        expect(await find('okapi 120'), ['box s1 (sheet, A!A1:B1): okapi … 120 (from the imported file) =FACT(A1)']);
+      });
+
+      test('in a snippet of a cell with one of the words', () async {
+        put([
+          _sheet('s1', {
+            'A': [
+              ['okapi'],
+              [null, fact],
+            ],
+          }),
+        ]);
+        expect(await find('okapi 120'), ['box s1 (sheet, A!A1): okapi', 'box s1 (sheet, A!B2): 120 (from the imported file) =FACT(A1)']);
+      });
+
+      test('however long the value and the formula are', () async {
+        put([
+          _sheet('s1', {
+            'A': [
+              [
+                {'f': '=FACT("${'gnu ' * 100}zebu")', 'c': '${'x ' * 100}okapi${' y' * 100}'},
+              ],
+            ],
+          }),
+        ]);
+        for (final word in ['okapi', 'zebu', 'okapi zebu']) {
+          expect(await find(word), [matches(r'^box s1 \(sheet, A!A1\): .*x .*… \(from the imported file\) .*gnu ')], reason: word);
+        }
+      });
+
+      test('or, in a stored snapshot that can\'t tell, said to be possible', () async {
+        put([
+          _sheet(
+            's1',
+            {
+              'A': [
+                [6, fact],
+              ],
+            },
+            snapshot: '6\t120',
+            pad: 'x' * (4 * 1024 * 1024),
+          ),
+        ]);
+        expect(await find('120'), ['box s1 (sheet): 6 120', 'box s1 (sheet): $_bySnapshot, $_tooLarge$_mayBeOld']);
+        expect(await find('okapi'), ['box s1 (sheet): $_bySnapshot, $_tooLarge'], reason: 'no value is shown');
+      });
+    });
+
     test('more than three, and every place is a range for read_box', () async {
       put([
         _sheet('s1', {
@@ -332,7 +407,7 @@ void main() {
         for (var i = 0; i < 4; i++) 'box s$i (sheet): $rest',
         for (var i = 4; i < 6; i++) 'box s$i (sheet): $_bySnapshot, $_noRoom',
       ]);
-      expect((await find('gnu5')).skip(5), ['box s5 (sheet): okapi gnu5', 'box s5 (sheet): $_bySnapshot, $_noRoom']);
+      expect((await find('gnu5')).skip(5), ['box s5 (sheet): okapi gnu5', 'box s5 (sheet): $_bySnapshot, $_noRoom$_mayBeOld']);
       // It took 40 seconds for each search of one sheet.
       expect(watch.elapsed, lessThan(const Duration(seconds: 20)));
     });
@@ -368,7 +443,13 @@ void main() {
         for (final id in ['long', 'many']) 'box $id (sheet): $_bySnapshot, $_tooLarge',
         'box blank (sheet): nothing in it was searched, $_tooLarge',
       ];
-      expect(await find('okapi'), ['box long (sheet): okapi diary  end', said[0], 'box many (sheet): okapi diary  end', said[1], said[2]]);
+      expect(await find('okapi'), [
+        'box long (sheet): okapi diary  end',
+        '${said[0]}$_mayBeOld',
+        'box many (sheet): okapi diary  end',
+        '${said[1]}$_mayBeOld',
+        said[2],
+      ]);
       expect(await find('inside'), said, reason: 'it is there, so it isn\'t left unsaid');
       expect(await find(Ids.hidden), said);
       expect(decoded.where((length) => length > 4 * 1024 * 1024), isEmpty);
@@ -390,7 +471,7 @@ void main() {
             row: i,
           ),
       ]);
-      expect(await find('okapi'), [for (var i = 0; i < 4; i++) 'box s$i (sheet, A!A1): okapi', 'box s4 (sheet): okapi', 'box s4 (sheet): $_bySnapshot, $_noRoom', 'box s5 (sheet): nothing in it was searched, this search had no room for it']);
+      expect(await find('okapi'), [for (var i = 0; i < 4; i++) 'box s$i (sheet, A!A1): okapi', 'box s4 (sheet): okapi', 'box s4 (sheet): $_bySnapshot, $_noRoom$_mayBeOld','box s5 (sheet): nothing in it was searched, this search had no room for it']);
       expect(decoded, hasLength(4));
       expect(decoded.reduce((a, b) => a + b), inInclusiveRange(7 * mi, 8 * mi));
     });
