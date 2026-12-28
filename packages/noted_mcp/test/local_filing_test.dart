@@ -590,9 +590,27 @@ void main() {
     test('an entry whose fate isn\'t known is found, but not sent again', () async {
       f.hook = (w) => w.stampOf = (_) => noStampsHere;
       f.inbox.writeAsStringSync(before);
-      await f.crash('one', 'publish');
-      expect(await f.file('one'), ('unknown', InboxFiler.notFound));
+      await b().connect();
+      // The write is refused, and the row that says so isn't kept.
+      var line = 0;
+      f.filing.writeLine = (hold, text) => line++ != 2 && hold.append(text);
+      f.publish = (tmp, target) => throw const FileSystemException('not here');
+      expect((await f.file('one')).$1, 'unknown');
+      f.publish = null;
+      expect(await f.elsewhere('one'), ('unknown', InboxFiler.notFound));
       expect(f.entries, ['kept']);
+    });
+
+    test('with stamps the same entry is sent again', () async {
+      f.inbox.writeAsStringSync(before);
+      await b().connect();
+      var line = 0;
+      f.filing.writeLine = (hold, text) => line++ != 2 && hold.append(text);
+      f.publish = (tmp, target) => throw const FileSystemException('not here');
+      expect((await f.file('one')).$1, 'unknown');
+      f.publish = null;
+      expect(await f.elsewhere('one'), ('filed', null));
+      expect(f.entries, ['kept', 'text of one']);
     });
 
     test('where nothing can be published without replacing: nothing is written', () async {
