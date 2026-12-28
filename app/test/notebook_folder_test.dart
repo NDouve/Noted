@@ -68,6 +68,23 @@ void main() {
     await settleSaves(t, nb);
   });
 
+  testWidgets('letWorkEnd waits for a change whose autosave delay is short', (t) async {
+    late final Notebook other;
+    await t.runAsync(() async {
+      final pages = await Directory('${root.path}/short').create();
+      other = Notebook(PageStore(pages), buildModules(), saveDelay: const Duration(milliseconds: 20));
+      await other.load();
+    });
+    await settleSaves(t, other);
+    other.current!.createBoxAt(const Bounds(40, 40, 0, 0));
+    expect(other.inFlightForTest, contains('autosave timer'));
+
+    await letWorkEnd(t, other);
+
+    expect(other.inFlightForTest, isNull);
+    other.dispose();
+  });
+
   testWidgets('letWorkEnd waits for other work beside such a change, and names it when it does not end', (t) async {
     final hold = Completer<void>();
     unawaited(nb.runOnChainForTest(() => hold.future));

@@ -29,6 +29,9 @@ Future<void> settleSaves(
 /// round, so a change that waits for a longer autosave delay counts as nothing: only the
 /// test's clock saves it, and real time is no use. Fails after [limit] of real time,
 /// naming what was running: work that waits for something else of the test's.
+///
+/// Not for a change made inside `runAsync`: its autosave timer runs in real time, so that
+/// save can still come after this returns. Use [settleSaves] there.
 Future<void> letWorkEnd(WidgetTester t, Notebook nb, {Duration limit = const Duration(seconds: 20)}) async {
   final going = inRealTime(limit);
   for (String? work; (work = _workOf(nb)) != null;) {

@@ -87,8 +87,8 @@ void main() {
     });
   }
 
-  /// Alternates the test clock and real IO until [done] (at most about 9 s
-  /// of real time, for a slow CI runner), then settles. [done] should cover
+  /// Alternates the test clock and real IO until [done] (fails at the
+  /// real-time limit of [inRealTime]), then settles. [done] should cover
   /// everything the test then checks, not just the first step.
   Future<void> until(WidgetTester tester, bool Function() done) async {
     final going = inRealTime();
