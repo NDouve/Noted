@@ -594,6 +594,10 @@ void main() {
     }
   });
 
+  test('the version the app offers is the one this package has', () {
+    expect(File('pubspec.yaml').readAsLinesSync(), contains('version: $notedServerVersion'));
+  });
+
   test('the server is 0.16.0', () async {
     await connect();
     final init = lastInit;

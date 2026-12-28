@@ -6,7 +6,7 @@ import 'dart:async';
 import 'dart:io';
 
 import 'package:dart_mcp/server.dart';
-import 'package:noted_core/noted_core_read.dart' show aiEntryIdText;
+import 'package:noted_core/noted_core_read.dart' show aiEntryIdText, notedServerVersion;
 
 import 'alias_reader.dart';
 import 'local_access.dart';
@@ -45,7 +45,7 @@ base class NotedMcpServer extends MCPServer with ToolsSupport {
          responseTimeout: responseTimeout,
        ),
        super.fromStreamChannel(
-         implementation: Implementation(name: 'noted', version: '0.16.0'),
+         implementation: Implementation(name: 'noted', version: notedServerVersion),
          instructions:
              'Access to the user\'s Noted pages. Without a code you see '
              'the pages the user set to Open and the pages of the binders the '

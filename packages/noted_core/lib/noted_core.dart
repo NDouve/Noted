@@ -15,6 +15,7 @@ export 'src/ai/ai_alias.dart';
 export 'src/ai/ai_alias_store.dart';
 export 'src/ai/local_grant_store.dart';
 export 'src/ai/local_grants.dart';
+export 'src/ai/server_version.dart';
 export 'src/ai/ai_activity_log.dart';
 export 'src/ai/ai_box.dart';
 export 'src/ai/ai_code.dart';

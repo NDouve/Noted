@@ -39,6 +39,7 @@ export 'src/ai/ai_mcp_log.dart';
 export 'src/ai/box_settings.dart';
 export 'src/ai/local_grants.dart';
 export 'src/ai/project_binding.dart';
+export 'src/ai/server_version.dart';
 export 'src/binder/binder.dart';
 export 'src/format/code_box_text.dart';
 export 'src/format/flow/flow_data.dart';
