@@ -7,7 +7,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:noted_box_model/model_model.dart';
-import 'package:noted_core/noted_core.dart' show commitBox;
+import 'package:noted_core/noted_core.dart' show commitBox, notedPageLink;
 
 import 'model_ui_support.dart';
 
@@ -69,5 +69,34 @@ void main() {
     await w.settle();
     expect((w.saved.title, w.saved.linkText), ('Mine', 'https://example.org/theirs'));
     expect(w.record.hasRecordedConflicts, isFalse);
+  });
+
+  testWidgets('a title typed on after a space at its end was left out is one plain edit', (t) async {
+    final w = await open(t);
+    final field = find.widgetWithText(TextField, 'Title');
+    for (final typed in ['My', 'My ', 'My rack']) {
+      await t.enterText(field, typed);
+      w.c.commitOpenEditors();
+      await w.settle();
+    }
+    expect(w.saved.title, 'My rack');
+    expect(w.record.hasRecordedConflicts, isFalse);
+    expect(w.control.notice, isNot(_both));
+    w.c.undo();
+    await w.settle();
+    expect(w.saved.title, 'My');
+  });
+
+  testWidgets('a link typed and dropped before is no longer compared with', (t) async {
+    final w = await open(t);
+    await typeLink(w);
+    await w.tap(find.text('Cancel'));
+    await outside(w, (c) => c.setLink(notedPageLink('0123456789abcdef')));
+    // A page's address isn't shown, so the field is empty: saving it removes the link.
+    await w.tap(find.text('Change'));
+    await w.tap(find.text('Save link'));
+    expect(w.saved.linkText, '');
+    expect(w.record.hasRecordedConflicts, isFalse);
+    expect(w.control.notice, isNot(_both));
   });
 }
