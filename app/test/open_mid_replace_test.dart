@@ -367,6 +367,38 @@ void main() {
     expect(File(target).existsSync(), isFalse);
   });
 
+  // The first scan listed the folder before the rename; the check of the new name
+  // comes while it reads, and scans itself after it.
+  for (final beside in [false, true]) {
+    test('renamed while its folder is scanned, and opened in the scan after that${beside ? ', another file of its id at the old name' : ''}: the renamed file is opened and saved', () async {
+      final named = '${pages.path}/Named.canvas';
+      final reads = HeldReads.install();
+      final first = reads.hold('${pages.path}/$b.canvas');
+      final scan = nb.scanLocationForTest('');
+      await realIoUntil(() => first.asked, 'the first scan to read');
+      final text = File(target).readAsStringSync();
+      await userMove(File(target), named);
+      await nb.checkFileInChainForTest(target);
+      final check = nb.checkFile(named);
+      await realIoUntil(() => nb.registeredPathForTest(a) != null && samePath(nb.registeredPathForTest(a)!, named), 'the check to register it');
+      if (beside) File(target).writeAsStringSync(text.replaceAll('Untitled page', 'Another'));
+      final second = reads.hold('${pages.path}/$b.canvas');
+      first.end();
+      await scan;
+      await realIoUntil(() => second.asked, 'the second scan to read');
+      await nb.open(a);
+      second.end();
+      await check;
+      expect(nb.currentId, a);
+      expect(nb.current!.page.meta.title, isNot('Another'), reason: 'the text of the renamed file');
+      nb.current!.updateMeta(nb.current!.page.meta.withTitle('Edited'));
+      await nb.flush();
+      expect(File(named).readAsStringSync(), contains('Edited'));
+      expect(nb.store.adoptionOf(a), isNull, reason: 'the user chose nothing');
+      if (beside) expect(File(target).readAsStringSync(), allOf(contains('Another'), isNot(contains('Edited'))));
+    });
+  }
+
   test('a duplicate adopted inside the gap: the original is never installed bound to it', () async {
     final text = File(target).readAsStringSync();
     final dup = '${pages.path}/dup-copy.canvas';
