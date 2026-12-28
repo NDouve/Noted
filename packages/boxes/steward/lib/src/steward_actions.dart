@@ -4,6 +4,29 @@
 
 import 'package:noted_core/noted_core.dart' show StewardLevel;
 
+/// One thing to switch about a steward replacing text others wrote in a box.
+final class StewardReplaceChoice {
+  const StewardReplaceChoice({required this.key, required this.steward, required this.allow, required this.on, required this.run});
+
+  /// The steward's id, or its code where it has none.
+  final String key;
+
+  /// The steward's name as shown.
+  final String steward;
+
+  /// Allows it; false: stops it.
+  final bool allow;
+
+  /// Whether the right counts now: stored, confirmed on this machine, and the
+  /// steward may write the box.
+  final bool on;
+
+  /// Makes the choice; throws what is fit to show when nothing was changed.
+  final Future<void> Function() run;
+
+  String get label => allow ? 'Let $steward replace text I wrote' : 'Stop $steward replacing text I wrote';
+}
+
 /// What the steward's boxes need from the app (0239): inserting them,
 /// issuing and revoking Organize codes and the closed-writes switch (box
 /// settings, kept out of undo), a box's steward level, and the inbox
@@ -42,13 +65,15 @@ abstract interface class StewardActions {
   /// on any other box, a user's own AI box included.
   Set<StewardLevel> stewardLevelsOffered(String boxId, String code);
 
-  /// Whether the steward of [code] may replace text others wrote in box [boxId]
-  /// on the open page; null where that isn't offered (only a writable note box
-  /// in which that steward has Write or Organize).
-  bool? stewardReplacesOthers(String boxId, String code);
+  /// What the user can switch about stewards replacing text others wrote in box
+  /// [boxId] on the open page: Allow for each steward approved here that has
+  /// Write or Organize in a writable note box, Stop for each right the box
+  /// holds, whoever it is for. Both while the right waits for its confirmation
+  /// on this machine.
+  List<StewardReplaceChoice> replaceChoices(String boxId);
 
-  /// *Allow replacing text I wrote* in box [boxId] for the steward of [code].
-  Future<void> setStewardReplacesOthers(String boxId, String code, bool on);
+  /// Asks which of [replaceChoices] to make, for a button that stands for all.
+  Future<void> chooseReplace(String boxId);
 
   /// Whether box [boxId] on the open page has *Previous versions*.
   bool hasPreviousVersions(String boxId);

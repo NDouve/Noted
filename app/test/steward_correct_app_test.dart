@@ -253,6 +253,90 @@ void main() {
       await expectLater(nb.setStewardReplacesOthers(steward, codeId, true), throwsA(isA<NotebookException>()));
     });
 
+    // What the box's own menu says, over the module the app builds.
+    List<Command> menuOf(String box) => StewardBoxModule(actions: NotebookStewardActions(() => nb)).boxCommands(box);
+    List<String> saysOf(String box) => [for (final c in menuOf(box)) c.label];
+    Future<void> choose(String box, String label) => menuOf(box).firstWhere((c) => c.label == label).run();
+    bool stored(String box) => jsonEncode(nb.current!.boxSettingsOf(box)).contains('replaceOthers');
+
+    test("the box's menu: Let, Stop and Previous versions, for the box it was opened on", () async {
+      await boot();
+      final box = await note(on: false);
+      final other = await note(on: false, y: 900);
+      nb.current!.select(other);
+      expect(saysOf(box), ['Let Mine replace text I wrote', 'Previous versions…']);
+      await choose(box, 'Let Mine replace text I wrote');
+      expect(saysOf(box), ['Stop Mine replacing text I wrote', 'Previous versions…']);
+      expect(stored(other), isFalse);
+      expect((await replace(p1, box)).ok, isTrue);
+      await choose(box, 'Stop Mine replacing text I wrote');
+      expect(stored(box), isFalse);
+      expect((await replace(p1, box, text: 'again')).ok, isFalse);
+      expect(textOf(inFile(p1, box)), newText);
+    });
+
+    test('a right not confirmed here is not shown as on, and can be allowed or stopped', () async {
+      await boot();
+      final box = await note();
+      unconfirm(p1, box);
+      final right = StewardBoxModule(actions: NotebookStewardActions(() => nb))
+          .commands(_Host(nb.current!))
+          .firstWhere((c) => c.id == StewardCommands.replaceOthers);
+      nb.current!.select(box);
+      expect(right.checked, isFalse);
+      expect(right.enabled, isTrue);
+      expect(saysOf(box).take(2), ['Let Mine replace text I wrote', 'Stop Mine replacing text I wrote']);
+      await choose(box, 'Let Mine replace text I wrote');
+      expect(right.checked, isTrue);
+      unconfirm(p1, box);
+      await choose(box, 'Stop Mine replacing text I wrote');
+      expect(stored(box), isFalse);
+      expect(saysOf(box).first, 'Let Mine replace text I wrote');
+    });
+
+    test('lowered to Read, the right can still be stopped', () async {
+      await boot();
+      final box = await note();
+      await nb.setStewardLevel(box, codeId, StewardLevel.read);
+      expect(saysOf(box).first, 'Stop Mine replacing text I wrote');
+      await choose(box, 'Stop Mine replacing text I wrote');
+      expect(stored(box), isFalse);
+      expect(saysOf(box), ['Previous versions…']);
+    });
+
+    test('several stewards approved here: one named command each, and a right of one that is not', () async {
+      await boot();
+      final box = await note();
+      final c = nb.current!;
+      final binder = service.store.read().stewardApprovals.single.binder!;
+      service.store.approveSteward('0123456789abcdef', binder: binder, box: 'former', closedWrites: false);
+      final right = StewardBoxModule(actions: NotebookStewardActions(() => nb))
+          .commands(_Host(c))
+          .firstWhere((x) => x.id == StewardCommands.replaceOthers);
+      c.select(box);
+      expect(right.enabled, isTrue, reason: 'the right that is on can be switched off');
+      expect(right.checked, isTrue);
+      expect(saysOf(box).first, 'Stop Mine replacing text I wrote');
+      await nb.setStewardLevel(box, '0123456789abcdef', StewardLevel.write);
+      expect(saysOf(box).toSet(), {'Let an unnamed steward replace text I wrote', 'Stop Mine replacing text I wrote', 'Previous versions…'});
+
+      c.commitBoxSettings(box, boxSettingsWithReplaceOthers(c.boxSettingsOf(box), const StewardRef(id: 'gone'), on: true));
+      expect(saysOf(box), contains('Stop a steward not approved here replacing text I wrote'));
+      await choose(box, 'Stop a steward not approved here replacing text I wrote');
+      expect(saysOf(box).join(), isNot(contains('not approved here')));
+      expect(nb.stewardReplacesOthers(box, codeId), isTrue, reason: "the other steward's right stays");
+    });
+
+    test('a choice made after another page opened changes nothing', () async {
+      await boot();
+      final box = await note(on: false);
+      final let = menuOf(box).first;
+      final p2 = await nb.createPage(binderPath: nb.binderOfPage(p1)!);
+      await nb.open(p2);
+      await expectLater(let.run(), throwsA(isA<NotebookException>()));
+      expect(jsonEncode(dataOf(inFile(p1, box))), isNot(contains('replaceOthers')));
+    });
+
     test('switched on elsewhere: asked by name once; Deny refuses, Allow replaces', () async {
       await boot();
       final box = await note();
@@ -678,6 +762,162 @@ void main() {
       await tester.tap(find.text('Close'));
       await settle(() => find.byType(AlertDialog).evaluate().isEmpty);
       expect(find.byType(AlertDialog), findsNothing);
+    });
+
+    // Two corrections, then the dialog in a window of [size] with [textScale].
+    Future<String> versions(WidgetTester tester, {Size size = const Size(800, 600), double textScale = 1, String first = oldText}) async {
+      late String box;
+      tester.view.physicalSize = size;
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      addTearDown(
+        () => tester.runAsync(() async {
+          if (!booted) return;
+          booted = false;
+          await nb.flush();
+          nb.dispose();
+          service.dispose();
+          await deleteTestFolder(root);
+        }),
+      );
+      await tester.runAsync(() async {
+        await boot();
+        box = await note(text: first);
+        expect((await replace(p1, box, text: List.generate(60, (i) => 'line $i').join('\n\n'))).ok, isTrue);
+        now = now.add(const Duration(minutes: 1));
+        expect((await replace(p1, box, text: 'third')).ok, isTrue);
+      });
+      late BuildContext at;
+      await tester.pumpWidget(
+        MaterialApp(
+          builder: (c, child) => MediaQuery(
+            data: MediaQuery.of(c).copyWith(textScaler: TextScaler.linear(textScale)),
+            child: child!,
+          ),
+          home: Scaffold(
+            body: Builder(
+              builder: (c) {
+                at = c;
+                return const SizedBox();
+              },
+            ),
+          ),
+        ),
+      );
+      previousVersionsContextOf = () => at;
+      addTearDown(() => previousVersionsContextOf = null);
+      await tester.runAsync(() async => unawaited(showPreviousVersionsDialog(nb, box)));
+      return box;
+    }
+
+    Future<void> until(WidgetTester tester, bool Function() done) async {
+      for (var i = 0; i < 400 && !done(); i++) {
+        await tester.runAsync(() => realIoPause(5));
+        await tester.pump(const Duration(milliseconds: 20));
+      }
+      if (!done()) fail('timed out waiting for the dialog');
+    }
+
+    bool shows(String text) => find.textContaining(text).evaluate().isNotEmpty;
+
+    for (final (name, size, scale) in [
+      ('a short window', const Size(800, 300), 1.0),
+      ('200% text', const Size(800, 600), 2.0),
+      ('200% text in a short, narrow window', const Size(420, 420), 2.0),
+    ]) {
+      testWidgets('the dialog in $name: nothing overflows, and the whole text is reached', (tester) async {
+        await versions(tester, size: size, textScale: scale);
+        await until(tester, () => shows('line 59'));
+        expect(tester.takeException(), isNull);
+        final text = find.byKey(const ValueKey('version-text'));
+        final scroll = tester.state<ScrollableState>(find.ancestor(of: text, matching: find.byType(Scrollable)).first);
+        scroll.position.jumpTo(scroll.position.maxScrollExtent);
+        await tester.pump();
+        final dialog = tester.getRect(find.byType(AlertDialog));
+        expect(tester.getRect(text).bottom, lessThanOrEqualTo(dialog.bottom));
+        expect(tester.takeException(), isNull);
+      });
+    }
+
+    testWidgets('the dialog: heading, focus on the list, a mark on the chosen row, a place per version', (tester) async {
+      await versions(tester);
+      await until(tester, () => shows('line 59'));
+      expect(find.text('Replaced text'), findsOneWidget);
+      final rows = find.byType(ListTile);
+      expect(rows, findsNWidgets(2));
+      expect(Focus.of(tester.element(find.descendant(of: rows.first, matching: find.byType(Text)).first)).hasPrimaryFocus, isTrue);
+      expect(find.descendant(of: rows.first, matching: find.byIcon(Icons.check_rounded)), findsOneWidget);
+      expect(find.descendant(of: rows.last, matching: find.byIcon(Icons.check_rounded)), findsNothing);
+      ScrollPosition place() => tester
+          .state<ScrollableState>(
+            find.ancestor(of: find.byKey(const ValueKey('version-text')), matching: find.byType(Scrollable)).first,
+          )
+          .position;
+      await tester.drag(find.ancestor(of: find.byKey(const ValueKey('version-text')), matching: find.byType(SingleChildScrollView)).first, const Offset(0, -120));
+      await tester.pumpAndSettle();
+      final was = place().pixels;
+      expect(was, greaterThan(0));
+      await tester.tap(rows.last);
+      await until(tester, () => shows(oldText));
+      expect(place().pixels, 0);
+      expect(find.descendant(of: rows.last, matching: find.byIcon(Icons.check_rounded)), findsOneWidget);
+      await tester.tap(rows.first);
+      await until(tester, () => shows('line 59'));
+      expect(place().pixels, was);
+    });
+
+    testWidgets('the toolbar button asks which, where there is more than one choice', (tester) async {
+      final box = await versions(tester);
+      await until(tester, () => shows('line 59'));
+      await tester.tap(find.text('Close'));
+      await tester.pumpAndSettle();
+      unconfirm(p1, box);
+      nb.current!.select(box);
+      final right = StewardBoxModule(actions: NotebookStewardActions(() => nb))
+          .commands(_Host(nb.current!))
+          .firstWhere((c) => c.id == StewardCommands.replaceOthers);
+      await tester.runAsync(() async => unawaited(right.run()));
+      await tester.pumpAndSettle();
+      expect(find.text('Let Mine replace text I wrote'), findsOneWidget);
+      await tester.tap(find.text('Stop Mine replacing text I wrote'));
+      await until(tester, () => !jsonEncode(nb.current!.boxSettingsOf(box)).contains('replaceOthers'));
+    });
+
+    testWidgets('the dialog refuses once another page is open', (tester) async {
+      await versions(tester);
+      await until(tester, () => shows('line 59'));
+      await tester.runAsync(() async {
+        final p2 = await nb.createPage(binderPath: nb.binderOfPage(p1)!);
+        await nb.open(p2);
+      });
+      final restore = tester.widget<FilledButton>(find.byKey(const ValueKey('versions-restore')));
+      restore.onPressed!();
+      await until(tester, () => shows('The box is no longer on this page.'));
+      expect(find.byKey(const ValueKey('versions-restore')), findsNothing);
+    });
+
+    test('a steward without a name is named so in the question and in the list', () async {
+      await boot();
+      final box = await note();
+      unconfirm(p1, box);
+      await nb.flush();
+      nb.dispose();
+      final named = Directory('${root.path}/Work')
+          .listSync(recursive: true)
+          .whereType<File>()
+          .where((f) => utf8.decode(f.readAsBytesSync(), allowMalformed: true).contains('"Mine"'))
+          .toList();
+      expect(named, isNotEmpty);
+      for (final f in named) {
+        f.writeAsStringSync(f.readAsStringSync().replaceAll('"Mine"', '""'));
+      }
+      nb = makeNotebook();
+      wire();
+      await nb.load();
+      await nb.open(p1);
+      expect((await replace(p1, box)).ok, isTrue);
+      expect(asked.single.label, 'An unnamed steward');
+      expect((await nb.previousVersions(box)).single.by, 'an unnamed steward');
     });
 
     test('the correction itself is one undo step', () async {

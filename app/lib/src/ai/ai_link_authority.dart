@@ -2060,7 +2060,11 @@ class AiLinkAuthority {
           AiApprovalRequest(
             app: app,
             write: write,
-            label: label.isEmpty ? 'this connection' : label,
+            label: label.isNotEmpty
+                ? label
+                : replaceOthers
+                ? 'An unnamed steward'
+                : 'this connection',
             perWrite: perWrite,
             preview: preview,
             closedApp: closedApp,

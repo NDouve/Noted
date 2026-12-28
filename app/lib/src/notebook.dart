@@ -16023,8 +16023,8 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
 
   /// The Organize codes of the open page's binder approved on this machine,
   /// by id (labels from the binder's steward box on the open page when it is
-  /// there, else the id).
-  Map<String, String> stewardCodesApprovedHere() {
+  /// there, else the id). [all]: not only one for each steward.
+  Map<String, String> stewardCodesApprovedHere({bool all = false}) {
     final c = _current;
     final loc = c == null ? null : _loc[c.page.id];
     final binder = loc == null ? null : _binders[loc]?.binder;
@@ -16052,7 +16052,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     final seen = <String>{};
     return {
       for (final a in approvals.toList()..sort((x, y) => x.code.compareTo(y.code)))
-        if (a.isApproved && a.binder == binder.id && seen.add(_stewardRefForCode(a.code).ref.id)) a.code: labels[a.code] ?? a.code,
+        if (a.isApproved && a.binder == binder.id && (all || seen.add(_stewardRefForCode(a.code).ref.id))) a.code: labels[a.code] ?? a.code,
     };
   }
 

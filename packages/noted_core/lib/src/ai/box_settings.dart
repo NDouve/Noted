@@ -410,6 +410,12 @@ final class BoxSettings {
     return s.held.any((c) => on[c] == true);
   }
 
+  /// Every steward id (or code) this box holds that right for, known here or not.
+  Set<String> get replacesOthersKeys => {
+    for (final e in _map(_steward[stewardReplaceOthersKey]).entries)
+      if (e.value == true) e.key,
+  };
+
   /// The SHA-256 of the box's document as its owning code last wrote it. It says
   /// what was written, never by whom: see [textIsOf].
   String? get stewardText {

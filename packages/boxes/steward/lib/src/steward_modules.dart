@@ -60,6 +60,31 @@ final class StewardBoxModule extends BoxModule<StewardBoxData> {
   Widget buildView(BuildContext context, BoxContext<StewardBoxData> box) =>
       _StewardBox(box: box, editable: false, actions: actions);
 
+  /// What the menu of box [boxId] offers besides the canvas's own entries: a
+  /// command per [StewardActions.replaceChoices], and its previous versions.
+  /// Whoever shows the menu disposes them.
+  List<Command> boxCommands(String boxId) {
+    final a = actions;
+    if (a == null) return const [];
+    return [
+      for (final r in a.replaceChoices(boxId))
+        Command(
+          id: '${StewardCommands.replaceOthers}.${r.allow ? 'allow' : 'stop'}.${r.key}',
+          label: r.label,
+          icon: Icons.published_with_changes_rounded,
+          invoke: r.run,
+        ),
+      if (a.hasPreviousVersions(boxId))
+        Command(
+          id: StewardCommands.versions,
+          label: 'Previous versions…',
+          icon: Icons.history_rounded,
+          whileReadOnly: true,
+          invoke: () => a.showPreviousVersions(boxId),
+        ),
+    ];
+  }
+
   /// "Steward: Read / Write / Organize" for the selected note or flow box, or
   /// AI box the steward made (Read and Organize only), for the one steward
   /// approved on this machine (a picker per code for several is not built).
@@ -122,18 +147,19 @@ final class StewardBoxModule extends BoxModule<StewardBoxData> {
         label: 'Steward: allow replacing text I wrote',
         icon: Icons.published_with_changes_rounded,
         enabled: () {
-          final id = selected(), k = code();
-          return !c.readOnly && id != null && k != null && a.stewardReplacesOthers(id, k) != null;
+          final id = selected();
+          return !c.readOnly && id != null && a.replaceChoices(id).isNotEmpty;
         },
         checked: () {
-          final id = selected(), k = code();
-          return id != null && k != null && a.stewardReplacesOthers(id, k) == true;
+          final id = selected();
+          return id != null && a.replaceChoices(id).any((r) => r.on);
         },
         listenable: c,
         invoke: () async {
-          final id = selected(), k = code();
-          final on = id == null || k == null ? null : a.stewardReplacesOthers(id, k);
-          if (on != null) await a.setStewardReplacesOthers(id!, k!, !on);
+          final id = selected();
+          final choices = id == null ? const <StewardReplaceChoice>[] : a.replaceChoices(id);
+          if (choices.length > 1) return a.chooseReplace(id!);
+          await choices.firstOrNull?.run();
         },
       ),
       Command(

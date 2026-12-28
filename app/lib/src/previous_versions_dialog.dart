@@ -3,6 +3,7 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 import 'package:flutter/material.dart';
+import 'package:noted_box_steward/noted_box_steward.dart' show StewardReplaceChoice;
 import 'package:noted_canvas/noted_canvas.dart';
 import 'package:noted_core/noted_core.dart' show noteToMarkdown;
 
@@ -24,6 +25,24 @@ Future<void> showPreviousVersionsDialog(Notebook notebook, String boxId) async {
     context: context,
     builder: (_) => PreviousVersionsDialog(notebook: notebook, page: page, boxId: boxId, entries: entries),
   );
+}
+
+/// The choices about stewards replacing text in a box, one row each, for the
+/// toolbar's one button; the chosen one is made.
+Future<void> showReplaceChoicesDialog(List<StewardReplaceChoice> choices) async {
+  final context = previousVersionsContextOf?.call();
+  if (context == null || !context.mounted) return;
+  final chosen = await showDialog<StewardReplaceChoice>(
+    context: context,
+    builder: (context) => SimpleDialog(
+      title: const Text('Replacing text I wrote'),
+      children: [
+        for (final r in choices) SimpleDialogOption(onPressed: () => Navigator.of(context).pop(r), child: Text(r.label)),
+        SimpleDialogOption(onPressed: () => Navigator.of(context).pop(), child: const Text('Cancel')),
+      ],
+    ),
+  );
+  await chosen?.run();
 }
 
 /// The earlier texts of one box: a list, the chosen one read-only, and Restore.
@@ -121,62 +140,90 @@ class _PreviousVersionsDialogState extends State<PreviousVersionsDialog> {
     final refusal = _here ? widget.notebook.restoreRefusal(widget.boxId) : 'The box is no longer on this page.';
     final note = _error ?? refusal;
     final text = _text;
+    final rows = [
+      for (final (i, e) in _entries.indexed)
+        ListTile(
+          key: ValueKey('version-${e.id}'),
+          dense: true,
+          autofocus: i == 0,
+          selected: e.id == _chosen,
+          leading: SizedBox.square(dimension: m.icon, child: e.id == _chosen ? Icon(Icons.check_rounded, size: m.icon) : null),
+          title: Text(_when(e.at)),
+          subtitle: Text(e.by.isEmpty ? 'Replaced when you restored a version' : 'Replaced by ${e.by}'),
+          onTap: _busy
+              ? null
+              : () => setState(() {
+                  _choose(e.id);
+                }),
+        ),
+    ];
+    final intro = Text('Text a steward replaced, kept on this device for 30 days.', style: type.small.copyWith(color: scheme.onSurfaceVariant));
+    final shown = text == null ? null : SelectableText(text.isEmpty ? '(empty)' : text, key: const ValueKey('version-text'), style: type.body);
+    final last = note == null
+        ? null
+        : Padding(
+            padding: EdgeInsets.only(top: m.space2),
+            child: Text(
+              note,
+              key: const ValueKey('versions-note'),
+              style: type.small.copyWith(color: _error == null ? scheme.onSurfaceVariant : scheme.error),
+            ),
+          );
+    final scale = MediaQuery.textScalerOf(context).scale(10) / 10;
     return AlertDialog(
       title: const Text('Previous versions'),
       content: SizedBox(
         width: 520,
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            if (_entries.isEmpty)
-              Text('No earlier text is kept for this box.', style: type.body)
-            else ...[
-              Text('Text a steward replaced, kept on this device for 30 days.', style: type.small.copyWith(color: scheme.onSurfaceVariant)),
-              SizedBox(height: m.space2),
-              ConstrainedBox(
-                constraints: const BoxConstraints(maxHeight: 160),
-                child: Material(
-                  type: MaterialType.transparency,
-                  child: ListView(
-                    key: const ValueKey('versions-list'),
-                    shrinkWrap: true,
-                    children: [
-                      for (final e in _entries)
-                        ListTile(
-                          key: ValueKey('version-${e.id}'),
-                          dense: true,
-                          selected: e.id == _chosen,
-                          title: Text(_when(e.at)),
-                          subtitle: Text(e.by.isEmpty ? 'Replaced when you restored a version' : 'Replaced by ${e.by}'),
-                          onTap: _busy
-                              ? null
-                              : () => setState(() {
-                                  _choose(e.id);
-                                }),
-                        ),
-                    ],
+        child: Material(
+          type: MaterialType.transparency,
+          child: LayoutBuilder(
+            builder: (context, room) {
+              Widget column(List<Widget> children) =>
+                  Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.stretch, children: children);
+              if (_entries.isEmpty) {
+                return SingleChildScrollView(child: column([Text('No earlier text is kept for this box.', style: type.body), ?last]));
+              }
+              final heading = Text('Replaced text', style: type.bodyStrong);
+              // Too low for two panes: one scroll view holds everything.
+              if (room.maxHeight < 280 * scale) {
+                return SingleChildScrollView(
+                  child: column([
+                    intro,
+                    SizedBox(height: m.space2),
+                    Column(key: const ValueKey('versions-list'), children: rows),
+                    const Divider(),
+                    heading,
+                    ?shown,
+                    ?last,
+                  ]),
+                );
+              }
+              return column([
+                intro,
+                SizedBox(height: m.space2),
+                Flexible(
+                  flex: 2,
+                  child: ConstrainedBox(
+                    constraints: BoxConstraints(maxHeight: 160 * scale),
+                    child: ListView(key: const ValueKey('versions-list'), shrinkWrap: true, children: rows),
                   ),
                 ),
-              ),
-              const Divider(),
-              ConstrainedBox(
-                constraints: const BoxConstraints(maxHeight: 240),
-                child: SingleChildScrollView(
-                  child: SelectableText(text == null ? '' : (text.isEmpty ? '(empty)' : text), key: const ValueKey('version-text'), style: type.body),
-                ),
-              ),
-            ],
-            if (note != null)
-              Padding(
-                padding: EdgeInsets.only(top: m.space2),
-                child: Text(
-                  note,
-                  key: const ValueKey('versions-note'),
-                  style: type.small.copyWith(color: _error == null ? scheme.onSurfaceVariant : scheme.error),
-                ),
-              ),
-          ],
+                const Divider(),
+                heading,
+                SizedBox(height: m.space1),
+                if (shown != null)
+                  Flexible(
+                    flex: 3,
+                    child: ConstrainedBox(
+                      constraints: BoxConstraints(maxHeight: 240 * scale),
+                      // Each version keeps its own place.
+                      child: SingleChildScrollView(key: PageStorageKey('version-text-$_chosen'), child: shown),
+                    ),
+                  ),
+                ?last,
+              ]);
+            },
+          ),
         ),
       ),
       actions: [

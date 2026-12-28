@@ -48,6 +48,9 @@ class _StewardHistoryWatch {
   }
 }
 
+/// One thing the user can switch about a steward replacing text in a box.
+typedef ReplaceChoice = ({String key, String steward, bool allow, bool on, Future<void> Function() run});
+
 extension NotebookCorrect on Notebook {
   // The right -------------------------------------------------------------------
 
@@ -68,10 +71,69 @@ extension NotebookCorrect on Notebook {
   /// Whether the steward of the Organize code [code] may replace text others
   /// wrote in box [boxId] on the open page; null where it isn't offered (only a
   /// writable note box in which that steward has Write or Organize).
+  /// True only once it is confirmed on this machine.
   bool? stewardReplacesOthers(String boxId, String code) {
     final at = _replaceOthersBox(boxId, code);
     if (at == null) return null;
-    return BoxSettings.read(at.c.boxSettingsOf(boxId))?.replacesOthers(at.ref) ?? false;
+    return (BoxSettings.read(at.c.boxSettingsOf(boxId))?.replacesOthers(at.ref) ?? false) &&
+        _replaceConfirmedFor(at.ref, at.binderId, at.c.page.id, boxId);
+  }
+
+  /// What the user can switch about stewards replacing text in box [boxId] on
+  /// the open page: see StewardActions.replaceChoices.
+  List<ReplaceChoice> stewardReplaceChoices(String boxId) {
+    final c = _current;
+    final box = c?.page.node(boxId);
+    if (c == null || c.readOnly || box is! BoxRecord || box.isSealed) return const [];
+    final settings = c.boxSettingsOf(boxId);
+    if (settings != null && !isKnownBoxSettings(settings)) return const [];
+    final stored = {...?BoxSettings.read(settings)?.replacesOthersKeys};
+    // Every steward approved here, then the rights of any other.
+    final rows = <({String key, String name, StewardRef ref, String? code})>[];
+    final seen = <String>{};
+    for (final MapEntry(key: code, value: label) in stewardCodesApprovedHere(all: true).entries) {
+      final ref = _stewardRefForCode(code).ref;
+      final key = ref.id.isEmpty ? code : ref.id;
+      if (!seen.add(key)) continue;
+      final name = label.trim().isEmpty || label == code ? 'an unnamed steward' : label.trim();
+      rows.add((key: key, name: name, ref: ref, code: code));
+    }
+    for (final key in stored.difference({for (final r in rows) ...r.ref.keys})) {
+      rows.add((key: key, name: 'a steward not approved here', ref: StewardRef(id: key), code: null));
+    }
+    final names = [for (final r in rows) r.name];
+    Future<void> here(Future<void> Function() change) async {
+      if (!identical(_current, c)) throw const NotebookException('Open the page with that box first.');
+      await change();
+    }
+
+    final out = <ReplaceChoice>[];
+    for (final r in rows) {
+      final code = r.code;
+      final now = code == null ? null : stewardReplacesOthers(boxId, code);
+      final on = now ?? false;
+      // Two of one name are told apart by the id.
+      final name = names.where((n) => n == r.name).length > 1 ? '${r.name} (${r.key})' : r.name;
+      if (code != null && now == false) {
+        out.add((key: r.key, steward: name, allow: true, on: on, run: () => here(() => setStewardReplacesOthers(boxId, code, true))));
+      }
+      if (r.ref.keys.any(stored.contains)) {
+        out.add((key: r.key, steward: name, allow: false, on: on, run: () => here(() => _stopReplacing(boxId, r.ref))));
+      }
+    }
+    return out;
+  }
+
+  // Takes the right from the steward [ref] in box [boxId] on the open page,
+  // whatever its level is and whether or not it is approved here.
+  Future<void> _stopReplacing(String boxId, StewardRef ref) async {
+    if (_boxIssuing(boxId)) throw const NotebookException(aiBoxIssuingText);
+    final c = _current!;
+    final pageId = c.page.id;
+    final loc = _loc[pageId];
+    final binderId = (loc == null ? null : _binders[loc]?.binder)?.id ?? '';
+    await _commitStewardSettings(c, boxId, boxSettingsWithReplaceOthers(c.boxSettingsOf(boxId), ref, on: false));
+    aiAccess?.store.confirmStewardReplaceFor(binder: binderId, steward: ref.id, page: pageId, box: boxId, on: false);
   }
 
   /// *Allow replacing text I wrote* for the steward of [code] in box [boxId] on
@@ -85,9 +147,11 @@ extension NotebookCorrect on Notebook {
     aiAccess?.store.confirmStewardReplaceFor(binder: at.binderId, steward: at.ref.id, page: pageId, box: boxId, on: on);
   }
 
-  bool _replaceConfirmed(StewardHit hit, String pageId, String boxId) {
+  bool _replaceConfirmed(StewardHit hit, String pageId, String boxId) => _replaceConfirmedFor(_stewardRef(hit), hit.binderId, pageId, boxId);
+
+  bool _replaceConfirmedFor(StewardRef ref, String binderId, String pageId, String boxId) {
     try {
-      return aiAccess?.store.read().confirmedStewardReplace(_stewardRef(hit), binderId: hit.binderId, page: pageId, box: boxId) ?? false;
+      return aiAccess?.store.read().confirmedStewardReplace(ref, binderId: binderId, page: pageId, box: boxId) ?? false;
     } on Object {
       return false;
     }
@@ -293,7 +357,8 @@ extension NotebookCorrect on Notebook {
             beforeRevision: want! as String,
             afterRevision: after,
             document: document,
-            by: hit.code.label,
+            // Empty would mean the user's own restore.
+            by: hit.code.label.trim().isEmpty ? 'an unnamed steward' : hit.code.label,
           );
     if (correction && kept == null) return AiLinkResponse.error(AiLinkCode.saveFailed, stewardCorrectionNotKeptText);
     // Nothing was replaced, for certain: the record says something that never happened.

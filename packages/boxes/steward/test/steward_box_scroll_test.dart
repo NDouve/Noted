@@ -35,9 +35,9 @@ class _Actions implements StewardActions {
   @override
   Set<StewardLevel> stewardLevelsOffered(String boxId, String code) => const {};
   @override
-  bool? stewardReplacesOthers(String boxId, String code) => null;
+  List<StewardReplaceChoice> replaceChoices(String boxId) => const [];
   @override
-  Future<void> setStewardReplacesOthers(String boxId, String code, bool on) async {}
+  Future<void> chooseReplace(String boxId) async {}
   @override
   bool hasPreviousVersions(String boxId) => false;
   @override

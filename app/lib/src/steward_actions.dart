@@ -52,10 +52,13 @@ class NotebookStewardActions implements StewardActions {
   Set<StewardLevel> stewardLevelsOffered(String boxId, String code) => _nb.stewardLevelsOffered(boxId, code);
 
   @override
-  bool? stewardReplacesOthers(String boxId, String code) => _nb.stewardReplacesOthers(boxId, code);
+  List<StewardReplaceChoice> replaceChoices(String boxId) => [
+    for (final r in _nb.stewardReplaceChoices(boxId))
+      StewardReplaceChoice(key: r.key, steward: r.steward, allow: r.allow, on: r.on, run: r.run),
+  ];
 
   @override
-  Future<void> setStewardReplacesOthers(String boxId, String code, bool on) => _nb.setStewardReplacesOthers(boxId, code, on);
+  Future<void> chooseReplace(String boxId) => showReplaceChoicesDialog(replaceChoices(boxId));
 
   @override
   bool hasPreviousVersions(String boxId) => _nb.hasPreviousVersions(boxId);
