@@ -2,7 +2,7 @@
 
 `noted_mcp.exe` lets an AI app that speaks the Model Context Protocol, such as Claude Code or the Claude desktop app, read your Noted pages and read and write its own AI boxes. It is a separate program (invariant 4): it reads the saved page files only, has no key access and no decryption code, and never sees what the running app has on screen. The only files it writes are its own access log and, while Noted is closed, an AI box that allows it, whose page's previous bytes can stay beside it as a conflict copy (see "While Noted is closed"). While Noted runs, everything that needs a **code** goes through the app, which checks the code and decides (see "Codes" and "Writing: the app decides").
 
-The source is `packages/noted_mcp` (version 0.15.0). It is pure Dart and uses the Dart team's `dart_mcp` package over stdio.
+The source is `packages/noted_mcp` (version 0.16.0). It is pure Dart and uses the Dart team's `dart_mcp` package over stdio.
 
 ## What an AI can see without a code
 
@@ -242,7 +242,7 @@ claude mcp add noted -s user -- "C:\path\to\Noted\noted_mcp.exe"
 }
 ```
 
-There is no token or other secret in the registration: the server's configuration holds nothing to keep private. To give a chat access beyond Open pages, give it a code in the conversation; it passes the code on each call.
+There is no token or other secret in the registration: the server's configuration holds nothing to keep private. To give access beyond Open pages, choose binders for every AI app on this computer (see "Chosen binders"), or give one chat a code in the conversation; it passes the code on each call.
 
 Pass `-NoCopy` to register the exe where it is, with a warning; it is registered only after it answers as the Noted server with the expected version. Run the script with `-PrintOnly` to print the snippet and change nothing (it does not copy the exe either, so the entry shows it where it is), or `-SkipDesktop` / `-SkipCode` to leave out Claude desktop or Claude Code. If you move the Noted folder, run it again.
 
@@ -316,7 +316,8 @@ A user saves a code in Noted under a name (an alias); the AI passes the name as 
 
 The user can choose binders for the AI apps on this computer. The choice is a file, `local-grants.json`, in the folder of the code aliases. Only Noted writes it; the server reads it on every call. A file inside a binder grants nothing. A file that is missing, unreadable, of a newer format or not exactly the format gives no grants at all, and every tool then answers as if there were none.
 
-- **A grant** holds the binder's id, its folder, the folder's identity (the volume and the folder's own id there), the permission, and the alias of a Reader code made for it. Another folder at the same path has another identity and gets nothing. A volume that gives no such id (FAT, exFAT) can't be chosen.
+- **A grant** holds the binder's id, its folder, the folder's identity (on Windows the volume and the folder's own id there, elsewhere the folder's inode), the permission, and the alias of a Reader code made for it. Another folder at the same path has another identity and gets nothing. A volume that gives no such id (FAT, exFAT) can't be chosen.
+- **Setup** is in Noted: Settings, Connect an AI, This computer. Each binder gets Nothing or Read, with a project phrase if wanted. Save makes and approves a Reader code for a binder before it allows it, and revokes the code after the binder is taken away. A folder that was moved, renamed or replaced since gives nothing until it is allowed there again; its phrase is still asked for. The same screen has Disconnect all and copies the client configuration. A damaged file grants nothing and asks for no phrase; Start over keeps it beside a new, empty one.
 - **Reads without a code** (`list_pages`, `read_page`, `read_box`, `search`) also cover the Privileged pages of a chosen binder. That Reader code stands behind each one, with the checks and the log entry of a code the AI gives; if it is refused, the Open pages are left. While Noted runs it is asked, and if it doesn't answer, the call gets the error a call with a code gets. Guarded pages stay unread.
 - **`list_binder` without a code** gives the visible pages of the chosen binders: `id`, `title`, `parent`, `order` and `binder` (its title).
 - **A call that needs a code and has none** uses the saved alias that fits its target: approved, not expired or revoked, allowed to do it, in a chosen binder, on a page that isn't Guarded. With several, nothing is done and the answer is `{"status": "choose_alias", "aliases": [...]}`: pass one as `code_alias`. With none, the answer is that of a call without a code. An alias or a code that was given is never replaced, and the aliases of the Reader codes above are never offered.
