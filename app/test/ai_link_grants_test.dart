@@ -12,6 +12,7 @@ import 'package:noted_core/noted_core.dart';
 import 'support/alias_helpers.dart';
 import 'support/alias_world.dart';
 import 'support/gate_store.dart';
+import 'support/trouble_world.dart' show until;
 
 // A change the server sent on the strength of this computer's grants is made
 // only while they are at the revision it named (discovery R-3). One test for
@@ -118,8 +119,12 @@ void main() {
       });
       final ahead = write('ahead');
       await held.future;
+      // Its use is noted just before it waits for its place.
+      String uses() => w.service.store.file.readAsStringSync();
+      final used = uses();
       final behind = write('too late', on: revision());
-      await Future<void>.delayed(const Duration(milliseconds: 50));
+      await until(() => uses() != used, what: 'the second write to be let in');
+      await pumpEventQueue();
       change();
       gate.complete();
       expect((await ahead).ok, isTrue);

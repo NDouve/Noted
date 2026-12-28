@@ -35,6 +35,14 @@ const Map<String, (int, String)> _allowed = {
     1,
     'the ai-link file (port and secret) of this app, not a page file',
   ),
+  'app/lib/src/ai/local_server.dart|readAsBytesSync': (
+    2,
+    'the installed AI server and the one beside the app, not a page file',
+  ),
+  'app/lib/src/ai/local_server.dart|readAsStringSync': (
+    1,
+    'the version file beside the app, not a page file',
+  ),
 };
 
 /// notebook.dart's unguarded reads: `member|name` -> (how many, why it is not
