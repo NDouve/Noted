@@ -244,11 +244,8 @@ void main() {
       await t.sendKeyEvent(LogicalKeyboardKey.escape);
       await t.pumpAndSettle();
       expect(find.byKey(const ValueKey('settings-code')), findsOneWidget);
-      await t.runAsync(() async {
-        await t.tap(find.byKey(const ValueKey('settings-code-copy')));
-        await realIoPause(20);
-      });
-      await t.pump();
+      await t.runAsync(() => t.tap(find.byKey(const ValueKey('settings-code-copy'))));
+      await pumpRealUntil(t, () => find.text('Copied').evaluate().isNotEmpty, 'the code to be copied');
       expect(find.text('Copied'), findsOneWidget);
       await t.tap(find.byKey(const ValueKey('settings-code-done')));
       await t.pumpAndSettle();

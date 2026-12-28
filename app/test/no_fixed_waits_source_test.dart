@@ -132,7 +132,6 @@ const Map<String, int> _baseline = {
   'rollover_app_test.dart': 1,
   'save_trouble_test.dart': 7,
   'search_index_test.dart': 1,
-  'settings_panel_test.dart': 1,
   'shell_layout_test.dart': 3,
   'standalone_folders_test.dart': 1,
   'steward_binder_review_test.dart': 2,
