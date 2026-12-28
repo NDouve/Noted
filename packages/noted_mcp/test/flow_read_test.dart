@@ -7,6 +7,7 @@ import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:noted_core/noted_core_read.dart';
+import 'package:noted_core/src/format/link_filter.dart' show linkFilterSteps, resetLinkFilterSteps;
 import 'package:noted_mcp/noted_mcp.dart';
 
 import 'fixture.dart';
@@ -95,6 +96,18 @@ void main() {
     expect(text, isNot(contains(Ids.hidden)));
     expect(text, contains('See diary and'));
     expect(text, contains(Ids.public));
+  });
+
+  test('a note of 256 Ki "[" is read in linear work', () async {
+    const size = 256 * 1024;
+    final flow = _flowData();
+    ((flow['items']! as List).first as Map<String, Object?>)['notes'] = '[' * size;
+    final p = page(_flowPage, 'Flow page', ai: 'open', nodes: [flowBox('flow1', flow, 1)]);
+    File('${data.path}/pages/$_flowPage.canvas').writeAsStringSync(writePage(p));
+    final tools = NotedTools(await NotedLibrary.load(data));
+    resetLinkFilterSteps();
+    expect(tools.readBox('flow1').text, contains('[' * size));
+    expect(linkFilterSteps, inInclusiveRange(size, 3 * size));
   });
 
   test('search matches the snapshot only', () async {

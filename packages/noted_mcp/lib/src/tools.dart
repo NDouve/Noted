@@ -565,7 +565,7 @@ final class NotedTools {
   // space or closing bracket.
   String _withoutHiddenLinks(String s) => !_notedScheme.hasMatch(s)
       ? s
-      : _keepLabels(s, (href) => _linkTarget(href) == null).replaceAllMapped(_bareLink, (m) => _linkTarget(m[0]!) ?? '');
+      : filterMarkdownLinks(s, _linkTarget).replaceAllMapped(_bareLink, (m) => _linkTarget(m[0]!) ?? '');
 
   // The link filter of the read-only types, whose text may be code: only a page
   // or box address ([_address]) this caller can't follow is cut, and a markdown
@@ -574,9 +574,9 @@ final class NotedTools {
   String _withoutHiddenAddresses(String s, {bool cutToo = false}) {
     if (!_notedScheme.hasMatch(s)) return s;
     bool hidden(String href) => _hidden[href.toLowerCase()] ??= _linkTarget(href.toLowerCase()) == null;
-    final text = _keepLabels(s, (href) => switch (_address.matchAsPrefix(href)?[0]) {
-      null => false,
-      final address => hidden(address),
+    final text = filterMarkdownLinks(s, (href) => switch (_address.matchAsPrefix(href)?[0]) {
+      final address? when hidden(address) => null,
+      _ => href,
     });
     // Built one unit at a time and checked at its end, so an address that a cut
     // joins together is found too.
@@ -632,43 +632,7 @@ final class NotedTools {
   static final RegExp _address = RegExp('noted:(?:page|box)/[0-9a-f]{$_idLength}', caseSensitive: false);
   static final RegExp _addressAtEnd = RegExp('${_address.pattern}\$', caseSensitive: false);
 
-  // [s] with each markdown link (`[label](address)`) whose address is [refused]
-  // replaced by its label. The links are found by hand: one regular expression
-  // for them takes most of a minute on a line of 256 KiB of `[`, which a code
-  // block may hold.
-  static String _keepLabels(String s, bool Function(String href) refused) {
-    final out = StringBuffer();
-    var copied = 0;
-    var unclosed = 0; // an address that starts before this isn't closed by `)`
-    var open = s.indexOf('[');
-    while (open >= 0) {
-      final end = s.indexOf(_labelEnd, open + 1);
-      if (end < 0) break;
-      final start = end + 2;
-      var next = end;
-      if (start >= unclosed && s.startsWith('](', end)) {
-        final close = s.indexOf(_addressEnd, start);
-        if (close < 0 || s[close] != ')') {
-          unclosed = close < 0 ? s.length : close;
-        } else if (close > start) {
-          next = close + 1;
-          if (refused(s.substring(start, close))) {
-            out
-              ..write(s.substring(copied, open))
-              ..write(s.substring(open + 1, end));
-            copied = next;
-          }
-        }
-      }
-      open = s.indexOf('[', next);
-    }
-    out.write(s.substring(copied));
-    return out.toString();
-  }
-
   static final RegExp _notedScheme = RegExp('noted:', caseSensitive: false);
-  static final RegExp _labelEnd = RegExp(r'[\]\n]');
-  static final RegExp _addressEnd = RegExp(r'[)\s]');
   static final RegExp _bareLink = RegExp(r'noted:[^\s)\]]+', caseSensitive: false);
 
   // What search matches in box [n]: a flow's snapshot, any other box's text.
