@@ -749,8 +749,10 @@ class CanvasController extends ChangeNotifier {
 
   /// The same for the editors of box [id] only (host only): called before a
   /// step that replaces or removes the box, so what was typed is the step
-  /// below it.
-  void endEditing(String id) => _commitEditorsOf({id});
+  /// below it. It is the user's own step, so what is registered for no box (an
+  /// empty id) is asked too: by that an editor knows that its box isn't being
+  /// taken away by another device.
+  void endEditing(String id) => _commitEditorsOf({id, ''});
   /// [commitOpenEditors] for the drafts in boxes of [types] only (host-only,
   /// not the Box API): the notebook calls it before it merges a page that
   /// disallows them. Any other draft stays open, as in [applyExternal].
