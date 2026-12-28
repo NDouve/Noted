@@ -1000,6 +1000,62 @@ void main() {
     });
   });
 
+  group("the app's commands of a box", () {
+    final ran = <String>[];
+    var disposed = 0;
+    List<Command> made(String boxId) => [
+      _CountedCommand('app.change.$boxId', () => disposed++, () => ran.add('change $boxId')),
+      _CountedCommand('app.show.$boxId', () => disposed++, () => ran.add('show $boxId'), whileReadOnly: true),
+    ];
+    setUp(() {
+      ran.clear();
+      disposed = 0;
+    });
+
+    testWidgets('are in the list for the box under the pointer, act on it, and are disposed', (t) async {
+      await setUpWorld(t);
+      w.boxCommands = made;
+      await w.rebuild();
+      w.c.select('a');
+      await w.rightClick(w.at(overlapPoint));
+      expect(w.entries(), containsAllInOrder(['app.change.c', 'app.show.c', CanvasCommands.delete]));
+      await w.choose('app.change.c');
+      expect(ran, ['change c']);
+      expect(disposed, 2);
+      await w.rightClick(w.at(const Offset(900, 600)));
+      expect(w.entries().where((id) => id.startsWith('app.')), isEmpty);
+    });
+
+    testWidgets("the ring's More shows them too", (t) async {
+      await setUpWorld(t, style: ContextMenuStyle.radial);
+      w.boxCommands = made;
+      await w.rebuild();
+      await w.rightClick(w.at(overlapPoint));
+      expect(w.ring, findsOneWidget);
+      await w.choose('canvas.context.more');
+      expect(w.entries(), containsAllInOrder(['app.change.c', 'app.show.c']));
+    });
+
+    testWidgets('on a read-only page only those that work there', (t) async {
+      await setUpWorld(t, readOnly: true);
+      w.boxCommands = made;
+      await w.rebuild();
+      await w.rightClick(w.at(overlapPoint));
+      expect(w.entries(), [CanvasCommands.find, CanvasCommands.fitAll, CanvasCommands.focusView, 'app.show.c']);
+      expect(disposed, 1);
+      await w.choose('app.show.c');
+      expect(ran, ['show c']);
+    });
+
+    testWidgets('a disallowed box has none', (t) async {
+      await setUpWorld(t, nodes: [tbox('a', 'test.off', ba, 'alpha')], disallowed: {'test.off'});
+      w.boxCommands = made;
+      await w.rebuild();
+      await w.rightClick(w.at(const Offset(200, 200)));
+      expect(w.entries(), [CanvasCommands.delete]);
+    });
+  });
+
   group('read-only', () {
     testWidgets('both targets list Find on page and Fit all, a box also Focus view; nothing selects on open or choose', (t) async {
       await setUpWorld(t, readOnly: true, withStore: true, pen: true);
@@ -1160,4 +1216,17 @@ void main() {
       }
     });
   });
+}
+
+class _CountedCommand extends Command {
+  _CountedCommand(String id, this.onDispose, void Function() invoke, {super.whileReadOnly})
+    : super(id: id, label: id, icon: Icons.abc, invoke: invoke);
+
+  final void Function() onDispose;
+
+  @override
+  void dispose() {
+    onDispose();
+    super.dispose();
+  }
 }
