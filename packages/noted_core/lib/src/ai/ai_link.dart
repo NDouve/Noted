@@ -1172,6 +1172,25 @@ const String aiReplaceUnsureText =
 /// closed, `save_failed` from the app. The same text on both sides of the link.
 const String aiPublicationUnsureText = 'The change may have been saved. Read the box before retrying.';
 
+/// Said with a rollover's refusal once its archive copy was made or found. The
+/// copy isn't looked up for the answer: that could decode a box whose type was
+/// just refused.
+const String aiRolloverCopyText = 'A copy may be on the archive page: check it before trying again.';
+
+/// The same with what is known unless the clear itself is in doubt.
+const String aiRolloverNotClearedText = '$aiRolloverCopyText The live entries were not cleared.';
+
+/// Why a rollover stopped when its archive copy doesn't pass its check.
+const String aiRolloverUnverifiedText = 'The archive copy could not be verified.';
+
+/// The one answer to a rollover refused for [why] after its archive copy was
+/// made or found. The same on both sides of the link.
+String aiRolloverStoppedText(String why) {
+  if (why.contains(aiRolloverCopyText)) return why;
+  final reason = why.replaceAll(', so nothing was changed.', '.').replaceAll(' Nothing was changed.', '');
+  return '$reason ${why == aiPublicationUnsureText ? aiRolloverCopyText : aiRolloverNotClearedText}';
+}
+
 /// `save_failed` for an entry whose earlier try never said how it ended, on a
 /// box that has changed since.
 const String aiEntryUnsureText =

@@ -13804,12 +13804,10 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     FileStamp? stewardStamp;
     final binderFilePath = hit.inFile && hit.binderPath != null ? '${hit.binderPath}${Platform.pathSeparator}$binderFileName' : null;
     FileStamp? binderStamp;
-    bool folderStands() => grantsFolderStands(request, [?hit.binderPath, for (final id in writes) _loc[id]]);
-    bool given() => recheck() == null && folderStands();
     AiLinkCode? authorize() {
       final r = recheck();
       if (r != null) return r;
-      if (!folderStands()) return AiLinkCode.busy;
+      if (!grantsFolderStands(request, [?hit.binderPath, for (final id in writes) _loc[id]])) return AiLinkCode.busy;
       if (hit.code.toAiCode().isExpired(DateTime.now())) return AiLinkCode.expired;
       final c = _current;
       if (hit.inFile) {
@@ -13908,7 +13906,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
               return AiLinkResponse.error(AiLinkCode.busy);
             }
             try {
-              return await _stewardDo(op, args, again, inbox, authorize, given, writerCode: writerCode);
+              return await _stewardDo(op, args, again, inbox, authorize, writerCode: writerCode);
             } on _StewardDenied catch (e) {
               return AiLinkResponse.error(e.code);
             } on NotebookException catch (e) {
@@ -15296,8 +15294,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     Map<String, Object?> args,
     StewardHit hit,
     (String, String)? inbox,
-    AiLinkCode? Function() authorize,
-    bool Function() given, {
+    AiLinkCode? Function() authorize, {
     AiWriterCodePlan? writerCode,
   }) async {
     String? str(String k) => args[k] is String ? args[k]! as String : null;
@@ -15572,7 +15569,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
         if (refused is AiLinkResponse) return refused! as AiLinkResponse;
         return r ?? (refused is AiLinkCode ? AiLinkResponse.error(refused! as AiLinkCode) : AiLinkStewardDone({'page': pageId, 'box': boxId, if (rolloverIsDue) 'rollover_due': true}));
       case 'rollover_box':
-        return _stewardRollover(args, hit, authorize, given);
+        return _stewardRollover(args, hit, authorize);
       case 'set_box_label':
         // A box label (task 6): Organize in the box, never on a sealed box.
         // Only the header's `label` changes (an undo step on the open page).
@@ -15785,7 +15782,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   // published file in as an outside edit. The old live bytes are retired only
   // while the archive file still holds the copy ([archiveHoldsSync] as the
   // publish's `stillAllowed` and `stillRedundant`). No save is awaited here.
-  Future<AiLinkResponse> _stewardRollover(Map<String, Object?> args, StewardHit hit, AiLinkCode? Function() authorize, bool Function() given) async {
+  Future<AiLinkResponse> _stewardRollover(Map<String, Object?> args, StewardHit hit, AiLinkCode? Function() authorize) async {
     String? str(String k) => args[k] is String ? args[k]! as String : null;
     final liveId = str('page_id')!;
     // The page whose file the job's authority watches: the steward box's page, or
@@ -15991,15 +15988,15 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
         }
       }
 
-      // A refusal once the copy is made or found says whether it is there now (not looked up when
-      // the grants aren't [given]), never that nothing was changed. A code's own reads as ever (0272).
-      Future<AiLinkResponse> stopped(AiLinkCode code, [String? why]) async {
-        if (const {AiLinkCode.badCode, AiLinkCode.expired, AiLinkCode.notApproved}.contains(code)) return AiLinkResponse.error(code);
-        final said = {AiLinkCode.busy, AiLinkCode.saveFailed}.any((c) => c.defaultMessage == (why ?? code.defaultMessage)) ? '' : '${why ?? code.defaultMessage} ';
-        return AiLinkResponse.error(code, '${said}The box was not cleared. ${given() && await holdsGated() ? 'The archive copy stays on the archive page.' : 'The archive copy could not be confirmed.'}');
+      // Every refusal from here. A revoked, an expired and a refused code read alike (0272).
+      AiLinkResponse stopped(AiLinkCode code, [String? why]) {
+        if (const {AiLinkCode.badCode, AiLinkCode.expired, AiLinkCode.notApproved}.contains(code)) {
+          return AiLinkResponse.error(AiLinkCode.badCode, aiRolloverStoppedText('The code or alias is no longer valid or allowed. Ask the user to check it in Noted.'));
+        }
+        return AiLinkResponse.error(code, aiRolloverStoppedText(why ?? code.defaultMessage));
       }
 
-      if (!await holdsGated()) return AiLinkResponse.error(AiLinkCode.busy, 'The archive copy could not be verified, so nothing was removed.');
+      if (!await holdsGated()) return stopped(AiLinkCode.busy, aiRolloverUnverifiedText);
       if (rolloverHookForTest != null) await rolloverHookForTest!('verified');
 
       // ---- clear: every check again on the bytes being replaced ----
@@ -16060,21 +16057,21 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
           onPublishedStamp: liveId == watchedPage ? _rebaseStewardStamp : null,
         );
       } on _StewardDenied catch (e) {
-        return await stopped(e.code, screenWhy);
+        return stopped(e.code, screenWhy);
       } on _UnconfirmedSave {
         published[liveId] = null;
-        return AiLinkResponse.error(AiLinkCode.saveFailed, aiPublicationUnsureText);
+        return stopped(AiLinkCode.saveFailed, aiPublicationUnsureText);
       } on NotebookException catch (e) {
-        return await stopped(AiLinkCode.saveFailed, e.message);
+        return stopped(AiLinkCode.saveFailed, e.message);
       } on FileSystemException {
-        return await stopped(AiLinkCode.saveFailed);
+        return stopped(AiLinkCode.saveFailed);
       } on PageFormatException {
-        return await stopped(AiLinkCode.saveFailed, "The box's page file can't be read as a page.");
+        return stopped(AiLinkCode.saveFailed, "The box's page file can't be read as a page.");
       } finally {
         _stewardPublishing = null;
       }
-      if (fail case AiLinkError(:final code, :final message)) return await stopped(code, message);
-      if (published[liveId] == null) return AiLinkResponse.error(AiLinkCode.noBox);
+      if (fail case AiLinkError(:final code, :final message)) return stopped(code, message);
+      if (published[liveId] == null) return stopped(AiLinkCode.noBox);
       return AiLinkStewardDone({'page': liveId, 'box': boxId, 'archive_page': archiveId, 'archive_box': cid, 'rollover': rid});
     } finally {
       await takeIn();

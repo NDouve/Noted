@@ -31,11 +31,8 @@ Map<String, Object?> _para(String t) => {
   },
 };
 
-// What a refusal says about the archive copy: seen there just now, not seen, and
-// not seen when the clear may have been saved.
-const staysText = 'The archive copy stays on the archive page.';
-const unconfirmedText = 'The archive copy could not be confirmed, and the live entries were not cleared.';
-const unsureText = 'The archive copy could not be confirmed.';
+// What every refusal says once the archive copy was made or found.
+const notClearedText = 'A copy may be on the archive page: check it before trying again. The live entries were not cleared.';
 
 void main() {
   late Directory root;
@@ -625,14 +622,14 @@ void main() {
       final out = await roll();
       expect(copies(), hasLength(1));
       expect(texts(liveBox()), ['one', 'two', 'three']);
-      expect(out.text, 'Noted could not save the change. $staysText');
+      expect(out.text, 'Noted could not save the change. $notClearedText');
     });
 
     test('the clear is installed, then its publish fails: it may have been saved, and the copy stays', () async {
       failPublishOf(livePage, installs: true);
       final out = await roll();
       expect(copies(), hasLength(1));
-      expect(out, (text: '$aiPublicationUnsureText $staysText', isError: true));
+      expect(out, (text: '$aiPublicationUnsureText $aiRolloverCopyText', isError: true));
     });
 
     test('the clear is refused or may have been saved, and the copy goes: it is not said to stay', () async {
@@ -646,7 +643,7 @@ void main() {
         expect(copies(), isEmpty);
         expect(
           out.text,
-          installs ? '$aiPublicationUnsureText $unsureText' : 'Noted could not save the change. $unconfirmedText',
+          installs ? '$aiPublicationUnsureText $aiRolloverCopyText' : 'Noted could not save the change. $notClearedText',
         );
       }
     });
@@ -814,7 +811,7 @@ void main() {
 
   // Each way the clear is refused once the archive copy is there, whether this
   // rollover made it or found it from one that was cut short.
-  group('once the copy is made, a refusal says whether it is there, never that nothing was changed (RA-1, R-11):', () {
+  group('once the copy is made, a refusal says that a copy may be there and nothing was cleared (RA-1, R-11, R-14):', () {
     void onLivePage(NotedPage Function(NotedPage p) change) =>
         File(pagePath(livePage)).writeAsStringSync(writePage(change(read(livePage))));
     void changeSteward(Map<String, Object?> Function(Map<String, Object?> d) change) => onLivePage((p) {
@@ -898,20 +895,46 @@ void main() {
           expect(cleared, isEmpty, reason: 'the clear was not begun');
           expect(out.isError, isTrue);
           expect(out.text.toLowerCase(), isNot(contains('nothing was changed')));
-          var there = false;
-          try {
-            there = copies().isNotEmpty;
-          } on Object {
-            // The archive page is gone, or can't be read.
-          }
-          if (at == 'copied') {
-            expect(out.text, 'The archive copy could not be verified, so nothing was removed.');
-          } else {
-            expect(out.text, allOf(contains(why), endsWith(there ? staysText : unconfirmedText)));
-          }
-          if (!there) expect(out.text, isNot(contains('stays')));
+          expect(out.text, allOf(contains(why), endsWith(' $notClearedText')));
+          expect(out.text, isNot(contains('stays')));
         });
       }
+    }
+
+    // Codex 2026-12-29 R-14: the answer looked the copy up, and decoded it.
+    for (final inherited in [false, true]) {
+      test('an AI box, and ${inherited ? 'a page above the archive page' : 'the archive page'} turns AI boxes off: the copy is not read again', () async {
+        putLive(['one', 'two', 'three'], type: 'noted.ai');
+        const above = 'd000000000000009';
+        void saveAbove(bool allowed) {
+          final p = readPage(File(pagePath(archivePage)).readAsStringSync().replaceAll(archivePage, above));
+          final empty = [for (final n in p.nodes) if (n is BoxRecord) n.id].fold(p, (q, id) => q.removeNode(id));
+          final meta = empty.meta.withParent(null);
+          File(pagePath(above)).writeAsStringSync(writePage(empty.withMeta(allowed ? meta : meta.withBoxType('noted.ai', false))));
+        }
+
+        if (inherited) {
+          saveAbove(true);
+          replaceArchive((p) => p.withMeta(p.meta.withParent(above)));
+        }
+        final live = File(pagePath(livePage)).readAsStringSync();
+        var archive = '';
+        final looked = <String>[];
+        addTearDown(() => ClosedWriter.archiveReadHookForTest = null);
+        final out = await roll(
+          seam: (step, w) async {
+            if (step != 'beforeClear') return;
+            inherited ? saveAbove(false) : replaceArchive((p) => p.withMeta(p.meta.withBoxType('noted.ai', false)));
+            archive = File(pagePath(archivePage)).readAsStringSync();
+            // Called between a read of the copy and its decoding.
+            ClosedWriter.archiveReadHookForTest = looked.add;
+          },
+        );
+        expect(looked, isEmpty, reason: 'nothing of the archive page is read or decoded for the refusal');
+        expect(out, (text: 'The archive page does not allow this kind of box. $aiRolloverNotClearedText', isError: true));
+        expect(File(pagePath(livePage)).readAsStringSync(), live);
+        expect(File(pagePath(archivePage)).readAsStringSync(), archive);
+      });
     }
 
     test('the time limit passed, the copy found', () async {
@@ -923,7 +946,7 @@ void main() {
           if (step == 'beforeClear') await Future<void>.delayed(limit + const Duration(milliseconds: 300));
         },
       );
-      expect(out.text, allOf(startsWith('Noted is busy'), endsWith(staysText), isNot(contains('othing was changed'))));
+      expect(out.text, allOf(startsWith('Noted is busy'), endsWith(notClearedText), isNot(contains('othing was changed'))));
       expect(texts(liveBox()), ['one', 'two', 'three']);
     });
 
@@ -933,7 +956,7 @@ void main() {
           if (step == 'live-writer') w.beforeAside = () async => appendLive('more');
         },
       );
-      expect(out.text, 'The page keeps changing. Try again. $staysText');
+      expect(out.text, 'The page keeps changing. Try again. $notClearedText');
       expect(texts(liveBox()), ['one', 'two', 'three', 'more', 'more', 'more']);
     });
 
@@ -947,7 +970,7 @@ void main() {
           if (tries == 3) w.afterAside = (_) async => replaceArchive((p) => p.removeNode(copies().single.id));
         },
       );
-      expect(out.text, 'The page keeps changing. Try again. $unconfirmedText');
+      expect(out.text, 'The page keeps changing. Try again. $notClearedText');
       expect(texts(liveBox()), ['one', 'two', 'three', 'more', 'more', 'more']);
     });
 
@@ -962,7 +985,7 @@ void main() {
           replaceArchive((p) => p.removeNode(copies().single.id));
         },
       );
-      expect(out.text, allOf(startsWith('Noted is busy'), endsWith(unconfirmedText)));
+      expect(out.text, allOf(startsWith('Noted is busy'), endsWith(notClearedText)));
       expect(texts(liveBox()), ['one', 'two', 'three']);
     });
 
@@ -972,7 +995,7 @@ void main() {
           if (step == 'live-writer') w.beforeAside = () async => replaceArchive((p) => p.removeNode(copies().single.id));
         },
       );
-      expect(out.text, 'The archive copy could not be verified, so nothing was removed.');
+      expect(out.text, 'The archive copy could not be verified. $notClearedText');
       expect(texts(liveBox()), ['one', 'two', 'three']);
     });
 
@@ -1000,7 +1023,7 @@ void main() {
         );
         said.add(out.text);
       }
-      expect(said, {'$badCodeText $staysText'});
+      expect(said, {'$badCodeText $notClearedText'});
     });
   });
 

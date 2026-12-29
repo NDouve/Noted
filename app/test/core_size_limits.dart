@@ -9,7 +9,7 @@
 const Map<String, int> fileLineLimits = {
   'app/lib/src/ai/ai_link_authority.dart': 2342,
   'app/lib/src/icloud_folders.dart': 2222,
-  'app/lib/src/notebook.dart': 35308,
+  'app/lib/src/notebook.dart': 35305,
   'app/lib/src/page_tree_view.dart': 1858,
   'app/lib/src/recovery_store.dart': 2996,
   'app/lib/src/steward_settings_section.dart': 1558,
@@ -19,7 +19,7 @@ const Map<String, int> fileLineLimits = {
   'packages/noted_canvas/lib/src/canvas_controller.dart': 1556,
   'packages/noted_canvas/lib/src/page_canvas.dart': 3254,
   'packages/noted_core/lib/src/ai/box_settings.dart': 1623,
-  'packages/noted_mcp/lib/src/closed_access.dart': 3371,
+  'packages/noted_mcp/lib/src/closed_access.dart': 3369,
   'packages/noted_sync/lib/src/pull_engine.dart': 2113,
 };
 

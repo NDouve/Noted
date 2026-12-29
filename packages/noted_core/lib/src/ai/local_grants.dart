@@ -6,6 +6,7 @@ import 'dart:convert';
 
 import '../json/raw_json.dart';
 import 'ai_alias.dart' show cleanAiAliasName;
+import 'ai_link.dart' show aiRolloverNotClearedText;
 import 'project_binding.dart' show isProjectKeyHash, isProjectSalt;
 
 /// The grants of the AI apps on this computer: the binders the user chose for
@@ -26,10 +27,8 @@ const int localGrantsFormat = 1;
 const String localGrantsChangedText =
     'The AI access set up on this computer has just changed, so this was not done. Try again.';
 
-/// The same for a rollover that had made its archive copy. The copy isn't looked
-/// up: the server no longer reads that folder.
-const String localGrantsChangedCopyText =
-    'The AI access set up on this computer has just changed. The archive copy could not be confirmed, and the live entries were not cleared. Try again.';
+/// The same for a rollover that had made its archive copy.
+const String localGrantsChangedCopyText = 'The AI access set up on this computer has just changed. $aiRolloverNotClearedText';
 
 /// What the AI is told when the app is too old to compare them: nothing is sent.
 const String localGrantsNotSupportedText =

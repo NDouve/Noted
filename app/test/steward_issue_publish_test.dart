@@ -3340,14 +3340,14 @@ void main() {
     });
 
     for (final (what, answer) in [
-      ('meets a file error', 'The box was not cleared. The archive copy stays on the archive page.'),
-      ('finds the page damaged', "The box's page file can't be read as a page. The box was not cleared. The archive copy stays on the archive page."),
-      ('finds the box turned off', 'This box does not take writes from an AI. The box was not cleared. The archive copy stays on the archive page.'),
+      ('meets a file error', 'The app could not save the change.'),
+      ('finds the page damaged', "The box's page file can't be read as a page."),
+      ('finds the box turned off', 'This box does not take writes from an AI.'),
       // Codex 2026-12-29 R-11: these two answered that the copy stays.
-      ('finds the archive page gone', 'The box was not cleared. The archive copy could not be confirmed.'),
-      ('keeps meeting a changed page, the archive page gone', 'The page keeps changing. Try again. The box was not cleared. The archive copy could not be confirmed.'),
+      ('finds the archive page gone', 'Noted is busy (it may still be starting). Try again in a moment.'),
+      ('keeps meeting a changed page, the archive page gone', 'The page keeps changing. Try again.'),
     ]) {
-      test('a rollover whose clear $what: the answer says whether the copy is there, and sent again there is one copy', () async {
+      test('a rollover whose clear $what: the answer says that a copy may be there, and sent again there is one copy', () async {
         await ready();
         allowRollover();
         final p3 = await nb.createPage(binderPath: binderPath);
@@ -3377,7 +3377,7 @@ void main() {
           }
         };
         final r = await roll(p3);
-        expect((r as AiLinkError).message, answer);
+        expect((r as AiLinkError).message, '$answer A copy may be on the archive page: check it before trying again. The live entries were not cleared.');
         nb.rolloverHookForTest = null;
         nb.syncHook = null;
         gate().failReplace = null;
