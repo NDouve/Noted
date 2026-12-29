@@ -1319,6 +1319,35 @@ void main() {
         });
       }
 
+      // Codex 2026-12-29 R-13: the asked code's first write was still looked up on Allow and
+      // keeps its place, so the allowed code's write, put in its place before the Allow, is
+      // judged after it. Under 0195 it would go first. Nothing is lost: it answers stale.
+      test('known limit (R-13): an allowed code\'s write is overtaken, answers stale, and lands once when sent again', () async {
+        await questioned('a code not allowed yet');
+        final on = revision();
+        late Future<AiLinkResponse> first;
+        final hold = await held(() => first = a.nb.handleAiLink(append(asking, ' first', on: on)));
+        final second = a.nb.handleAiLink(append(asking, ' second'));
+        await untilAsked();
+        final other = a.nb.handleAiLink(append(code, ' other', on: on));
+        gate.complete(true);
+        await settle();
+        hold.complete();
+        expect(codeOf(await first), isNull);
+        expect(codeOf(await second), isNull);
+        expect(codeOf(await other), AiLinkCode.stale);
+        expect(a.asked, hasLength(1));
+        await a.nb.flush();
+        expect(written(), ['first', 'second']);
+        expect(saved().snapshotText, isNot(contains('other')));
+        final again = revision();
+        expect(again, isNot(on));
+        expect(codeOf(await a.nb.handleAiLink(append(code, ' other', on: again))), isNull);
+        await a.nb.flush();
+        expect(written(), ['first', 'second']);
+        expect(' other'.allMatches(saved().snapshotText), hasLength(1));
+      });
+
       test('a write that arrives as the question is answered is asked no second time', () async {
         await questioned('a code not allowed yet');
         for (var hops = 0; hops < 60; hops++) {
