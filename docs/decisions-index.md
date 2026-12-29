@@ -339,3 +339,5 @@ One line per entry of `decisions.md`: number, status, title. Generated from `dec
 - 0335 Active: A plan's text says which rooms its doors, windows and symbols are in
 - 0336 Active: An AI reads what a flow link means, a picture's size and a file's size
 - 0337 Active: A search over MCP takes at most 32 words and phrases, and 1,000 characters
+- 0338 Active: Local grants: AI apps on this computer read the binders the user chose, without a code
+- 0339 Active: The local server files entries to `Inbox.md` under a local grant
