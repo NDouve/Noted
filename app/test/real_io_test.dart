@@ -104,9 +104,7 @@ void main() {
       dir = Directory.systemTemp.createTempSync('noted_waits');
       page = File('${dir.path}/p.canvas')..writeAsStringSync('old');
       final (rules, files) = (ioRules, IOOverrides.current);
-      ioRules = ioProbeOf(const {'NOTED_IO_SHARE': '1'});
       IOOverrides.global = ProbeIoOverrides();
-      (ioRules! as IoProbe).sharingAsWindows();
       addTearDown(() {
         ioRules = rules;
         IOOverrides.global = files;
@@ -115,13 +113,18 @@ void main() {
       });
     });
 
-    test('a file that another process has open is tried again, though nobody moves the clock', () => TestClock().run(() async {
-      var over = false;
-      final next = File('${dir.path}/next.tmp')..writeAsStringSync('new');
-      unawaited(replaceIfUnchanged(next, page.path, utf8.encode('old')).whenComplete(() => over = true));
-      await realIoUntil(() => over, 'the replace');
-      expect(page.readAsStringSync(), 'new');
-    }));
+    // Each in its own file of noted_core, and each with a pause of 200 ms or more.
+    for (final (step, what) in [('1', 'moved aside'), ('2', 'deleted once it is replaced')]) {
+      test('a file that another process has open is tried again when it is $what, though nobody moves the clock', () => TestClock().run(() async {
+        final probe = ioProbeOf({'NOTED_IO_SHARE': step})!..sharingAsWindows();
+        ioRules = probe;
+        var over = false;
+        final next = File('${dir.path}/next.tmp')..writeAsStringSync('new');
+        unawaited(replaceIfUnchanged(next, page.path, utf8.encode('old')).whenComplete(() => over = true));
+        await realIoUntil(() => over, 'the replace');
+        expect((page.readAsStringSync(), dir.listSync().length, probe.refusals), ('new', 1, 3));
+      }));
+    }
 
     test('a wait that runs out of time names what is outstanding, and the timers of the clock', () => TestClock().run(() async {
       final timer = Timer(const Duration(milliseconds: 500), () => fail('the clock stands still'));

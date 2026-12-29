@@ -25,6 +25,7 @@ import 'support/scripted_coordinator.dart';
 import 'support/notebook_folder.dart';
 import 'support/marked_file.dart';
 import 'support/raw_fields.dart';
+import 'support/real_io.dart';
 import 'support/user_move.dart';
 
 /// A store whose saves lose the page's boxes: a recovery that goes through it
@@ -2808,7 +2809,8 @@ void main() {
     await restore();
     await nb.checkFolders();
     expect(readPage(pageFile(extra, x).readAsStringSync()).nodes, hasLength(1));
-    expect(recFiles(), isEmpty);
+    // Noted waits half a second for it: longer while another process has the entry open.
+    await realIoUntil(() => recFiles().isEmpty, 'the entry to go');
     expect(nb.current!.readOnly, isFalse);
   });
 
@@ -4272,7 +4274,7 @@ void main() {
       await restore();
       await nb.checkFolders();
       expect(readMarkedPage(pageFile(extra, x)).nodes, hasLength(1));
-      expect(recFiles().where((p) => p.endsWith('.entry')), isEmpty);
+      await realIoUntil(() => recFiles().where((p) => p.endsWith('.entry')).isEmpty, 'the entry to go');
       expect(nb.current!.readOnly, isFalse);
       nb.current!.createBoxAt(const Bounds(400, 40, 0, 0));
       await nb.flush();
