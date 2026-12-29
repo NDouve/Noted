@@ -20857,8 +20857,15 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     );
     // A generation the write replaced is gone from the disk (a tmp left by an
     // earlier failed rename is older than this one and is deleted at the next
-    // listing), so only the new one is still ours.
-    session.own.removeWhere((g, _) => g != written.gen && !rec.indexEntries.any((e) => e.gen == g));
+    // listing), so only the new one is still ours. One that wasn't in the index may
+    // be on the disk all the same, in a file that could not be read when recovery
+    // was listed: this write holds all of it, so it has landed when it is found again.
+    final now = {for (final e in rec.indexEntries) e.gen};
+    session.own.removeWhere((g, _) {
+      if (g == written.gen || now.contains(g)) return false;
+      if (!entries.any((e) => e.gen == g)) rec.markLanded(g);
+      return true;
+    });
     // The entry over the text before that save, unless it said meanwhile that it put
     // nothing in place.
     if (overSame && identical(published.page, session.published?.page)) _replaySent[first ?? written.gen] = published.page;
@@ -22840,11 +22847,14 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     var landed = _landedText[e.gen];
     if (landed != null) {
       // Its turn comes once the newer one has landed, or is gone. Noted may have ended
-      // between the two marks.
+      // between the two marks. Each is newer than the one before: after an undo the
+      // texts can go round in a circle.
+      var last = e;
       while (true) {
         final was = landed!.out;
-        final newer = _madeOver(rec, e, was, loc);
+        final newer = _madeOver(rec, last, was, loc);
         if (newer == null) break;
+        last = newer;
         if (!_hasLanded(newer)) return _waits();
         await _moveOlderOn(rec, newer, loc);
         landed = _landedText[e.gen] ?? landed;
