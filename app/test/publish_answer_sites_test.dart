@@ -1216,12 +1216,12 @@ void main() {
         final o = await open();
         final nb = o.nb;
         await keep(nb, o.path, (p) => titled(p, 'Mine').insertNode(box('ours')));
-        loseNextPublish(isAt(o.path), Lost.replaced, newer: version((p) => titled(p, 'Theirs')));
-        await nb.recoverNowForTest();
+        final lost = loseNextPublish(isAt(o.path), Lost.replaced, newer: version((p) => titled(p, 'Theirs')));
+        await recoverUntil(nb, () => lost.isNotEmpty, 'the kept edit to be in doubt');
         keepAnswers();
         await after(nb, o.id, o.path);
         final there = titleIn(o.path);
-        await nb.recoverNowForTest();
+        await recoverUntil(nb, () => !nb.recoveryStoreForTest!.indexEntries.any(nb.isKeptEdit), 'the kept edits to land');
         await settle(nb, o.path);
         expect(titleIn(o.path), there);
         expect((await nb.pendingRecovery()).entries, isEmpty);
@@ -1389,7 +1389,7 @@ void main() {
           keepAnswers();
           if (kept) {
             await nb.recoverNowForTest();
-            await nb.recoverNowForTest();
+            await recoverUntil(nb, () => !nb.recoveryStoreForTest!.indexEntries.any(nb.isKeptEdit), 'the kept edits to land');
           }
           await settle(nb, o.path);
           expect((await nb.pendingRecovery()).entries, isEmpty);

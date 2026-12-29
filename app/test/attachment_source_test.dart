@@ -1202,7 +1202,7 @@ void main() {
         final nb = make(backoff: const Duration(milliseconds: 20));
         await nb.load();
         await nb.open(x.page);
-        await nb.recoverNowForTest();
+        await recoverUntil(nb, () => !nb.current!.readOnly, 'the page to be editable');
         await nb.flush();
         expect(nb.current!.readOnly, isFalse, reason: nb.readOnlyReason);
         expect(nb.current!.page.nodes.whereType<BoxRecord>().expand((b) => b.conflicts), isEmpty);
@@ -1262,7 +1262,7 @@ void main() {
         await nb.open(await nb.createPage());
         final late = DateTime.now().add(const Duration(hours: 1));
         nb.now = () => late;
-        await nb.recoverNowForTest();
+        await recoverUntil(nb, () => nb.recoveryStoreForTest!.indexEntries.every((e) => e.consumed == null), 'the re-check of the merged copy');
         expect(holders(bytes), isNotEmpty, reason: 'the re-check dropped it');
         opened.remove(nb);
         nb.dispose();

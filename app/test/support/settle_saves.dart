@@ -42,14 +42,17 @@ Future<void> loadAndReplay(Notebook nb) async {
 }
 
 /// Passes of the recovery of [nb] until [done]. One is enough on a quick disk; a pass
-/// that meets a step of over 5 s leaves the rest to the next.
+/// that meets a step of over 5 s leaves the rest to the next. Real time passes between
+/// them: one that recovery refuses ends at once, and would never let that step return.
 Future<void> recoverUntil(Notebook nb, bool Function() done, String what) async {
   final inTime = inRealTime();
-  do {
-    if (!inTime()) fail('timed out waiting for $what');
+  while (true) {
     await nb.recoverNowForTest();
     await replayEnded(nb);
-  } while (!done());
+    if (done()) return;
+    if (!inTime()) fail('timed out waiting for $what');
+    await realIoPause(10);
+  }
 }
 
 /// Real time until no replay of kept edits is under way in [nb].
