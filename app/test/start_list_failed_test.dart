@@ -333,6 +333,8 @@ void main() {
               expect(next.current!.readOnly, isFalse);
               return;
             }
+            // The end of the replay brings the page back, not the next try.
+            nb.cancelBackoffForTest();
             gate.complete();
             nb.recoveryStoreForTest!.hook = null; // as in [begin]
             await untilItTakesEdits(nb);
