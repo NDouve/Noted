@@ -236,11 +236,21 @@ void main() {
 
   String canon(Object? v) => jsonEncode(v);
 
+  // What a held step waits for. A test that fails before it lets go must not leave
+  // the notebook waiting: the tear-down would then fail as well, after its whole limit.
+  Completer<void> heldAtMostToTheEnd() {
+    final c = Completer<void>();
+    addTearDown(() {
+      if (!c.isCompleted) c.complete();
+    });
+    return c;
+  }
+
   // Holds the issuing job when it has read the page file (before its last
   // check), or at the end of the publish.
   ({Completer<void> reached, Completer<void> release}) holdRead(String page, {Object? thenThrow}) {
     final reached = Completer<void>();
-    final release = Completer<void>();
+    final release = heldAtMostToTheEnd();
     nb.syncHook = (point, path) async {
       if (point != 'closed-update-read' || !path.contains(page) || reached.isCompleted) return;
       reached.complete();
@@ -254,7 +264,7 @@ void main() {
   // one is dropped.
   ({Completer<void> reached, Completer<void> release}) holdTail(String page) {
     final reached = Completer<void>();
-    final release = Completer<void>();
+    final release = heldAtMostToTheEnd();
     nb.syncHook = (point, path) async {
       if (point != 'closed-update-read' || !path.contains(page) || reached.isCompleted) return;
       nb.asideDeleteHookForTest = (_) async {
@@ -1523,7 +1533,7 @@ void main() {
       await nb.flush();
       var reads = 0;
       final reached = Completer<void>();
-      final release = Completer<void>();
+      final release = heldAtMostToTheEnd();
       nb.syncHook = (point, path) async {
         if (point != 'closed-update-read' || !path.contains(p1)) return;
         if (++reads == 1) {
@@ -2850,7 +2860,7 @@ void main() {
       final box = await makeAi(code, page: p2);
       await nb.flush();
       final reached = Completer<void>();
-      final release = Completer<void>();
+      final release = heldAtMostToTheEnd();
       // Holds the eligibility read (the one made inside aiCheckWriterCodes); the steward check before the job reads freely.
       late Future<void> Function() arm;
       arm = () async {
