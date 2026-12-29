@@ -4361,6 +4361,21 @@ A dated record of Noted's product and technical decisions. Each entry gives the 
 - **Alternatives considered:** a right per binder (too wide for replacing the user's words); replacing while Noted is closed (the server would write the history, which invariant 4 doesn't allow); marking the replaced text as the steward's own (the next replace would need no right).
 - **Limits:** a box that an earlier version of Noted gave to another steward keeps the old mark, so that text counts as the new steward's; telling it apart needs another saved key. A record cut short by a crash stays in the private folder, unlisted. When no part of Noted can ask the user, the answer can still be `notApproved`, as for every steward write.
 
+## 0341 — The core may only shrink: a size limit and an ownership count
+- **Date:** 2026-12-29
+- **Status:** Active (the maintainer, for the check, approved 2026-12-27; the build team, run 2026-12-29-02, for the rest)
+- **Decision:** (test names are in `app/test/core_size_source_test.dart`; its lists are in `app/test/core_size_limits.dart`)
+  - **Size.** A non-test Dart source file has at most 1,500 lines ("1,500 lines pass, 1,501 fail, listed or not ending in a break"). Generated and third-party files are exempt, and so are hidden folders (except `.github/scripts`), and test and build folders directly under a package ("tests, generated, third-party, build and hidden files are exempt"; "test and build folders inside a package are counted"). `notebook.dart` counts together with its `part` files ("a part counts with the notebook library").
+  - **The list.** A file that was over the limit is listed with its exact count. It may shrink, and then its number is lowered in the same commit ("a listed file has its exact count"). At 1,500 lines it leaves the list ("a listed file at 1,500, or gone, leaves the list").
+  - **Ownership.** The private fields of `Notebook` that more than one method writes are listed by name, and no field joins them ("a second writing method fails and is named"; "the list and the number are exact and sorted"). A write is an assignment or a call that changes a collection ("each form of write counts"). The sources are parsed, so layout changes nothing ("formatting, comments and CRLF do not change the count").
+  - **No mixin or base class.** `Notebook` takes no mixin and no superclass but `ChangeNotifier`, because a field moved there would leave the count without getting an owner ("a mixin on Notebook fails"; "a base class, or another superclass, fails").
+  - **The first counts:** 14 files, of which `notebook.dart` with its parts has 34,077 lines; 141 of 272 fields.
+  - **Exception.** The run that merges a `lane/*` branch that existed on 2026-12-27 may raise a number to the merged value, and says so in its report.
+  - `analyzer` (Dart team, BSD-3-Clause), a dev dependency of `app` at an exact version, parses the sources. It doesn't ship.
+- **Rationale:** saving, recovery, conflicts, binders, deletes, templates and AI access sit in one class and its library. A field that many methods write has no owner that keeps it right. A limit stops the growth now; the split into owners follows in later runs.
+- **Alternatives considered:** a scanner of our own instead of a parser (depends on formatting).
+- **Limits:** the sources are parsed, not resolved: a write through a local alias (`final m = _f; m.clear()`) or a tear-off isn't seen, while a write to a field of the same name on another object counts, and so does a call with a mutator's name, whatever the field's type. A field made public or moved into a holder object leaves the count.
+
 ## Open items
 - **Apple build path:** resolved: CI builds the macOS app and an unsigned `.ipa` on GitHub's macOS runners (0093, 0134).
 - **Equation block sourcing:** resolved (0048).
