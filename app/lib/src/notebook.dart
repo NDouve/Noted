@@ -3494,6 +3494,17 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     onTick: () => _spawnOutside(() => unawaited(_inFlight('trying what waits again', _backoffTick))),
   );
 
+  // Lists recovery again while it has never been listed. Apart from [_backoff], whose
+  // growth tells how long a save or a replay has been failing.
+  late final SaveBackoff _recoveryListBackoff = SaveBackoff(
+    first: backoffFirst,
+    max: backoffMax,
+    onTick: () => _spawnOutside(() => unawaited(_inFlight('listing recovery again', _listRecoveryAgain))),
+  );
+
+  // How many passes of [_recoverPending] run.
+  int _recoveryPasses = 0;
+
   // The recovery index must be rebuilt before the next transaction (the lock
   // was taken late or again).
   bool _relist = false;
@@ -21097,7 +21108,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
         debugPrint('Retiring the kept changes of page ${saved.id} failed: $e');
       }
     }
-    if (rec != null && (_neverListed(rec) || rec.indexEntries.any((e) => _keepsBackoff(rec, e))) || _issueRetries) _backoff.schedule();
+    if (rec != null && rec.indexEntries.any((e) => _keepsBackoff(rec, e)) || _issueRetries) _backoff.schedule();
   }
 
   // Deletes the entries holding generations [gens] (of [session], if given),
@@ -21393,10 +21404,22 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   // result has been read back and checked. An entry that can't be applied
   // stays. A busy page, and a page being edited, are skipped (R-1 v5): its
   // own session holds its edits.
-  Future<void> _recoverPending({String? onlyLoc}) => _inFlight('recoverPending', () => _recoverPendingInner(onlyLoc: onlyLoc));
+  Future<void> _recoverPending({String? onlyLoc}) {
+    _recoveryPasses++;
+    return _inFlight('recoverPending', () => _recoverPendingInner(onlyLoc: onlyLoc)).whenComplete(() => _recoveryPasses--);
+  }
 
-  // Whether what an earlier Noted kept is still unknown, and can be asked for.
-  bool _neverListed(RecoveryStore rec) => !rec.indexed && !_disposed && _lockProblem() == null;
+  // Whether a pass is listing recovery for the first time: no retry starts another.
+  bool _firstListRuns(RecoveryStore rec) => !rec.indexed && _recoveryPasses > 0;
+
+  // The tick of [_recoveryListBackoff]. Without the lock nothing is listed, and it is
+  // asked for again at the same pace.
+  Future<void> _listRecoveryAgain() async {
+    final rec = _recovery;
+    if (_disposed || rec == null || rec.indexed) return;
+    if (_lockProblem() == null && !_firstListRuns(rec)) await _recoverPending();
+    if (!_disposed && !rec.indexed) _recoveryListBackoff.schedule();
+  }
 
   Future<void> _recoverPendingInner({String? onlyLoc}) async {
     final rec = _recovery;
@@ -21425,10 +21448,11 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       // The index keeps what it knew; the next tick lists again. There is none when
       // recovery was listed before and nothing is known to be kept.
       debugPrint('Listing recovery failed: $e');
-      if (_neverListed(rec)) _backoff.schedule();
+      if (!_disposed && !rec.indexed && _lockProblem() == null) _recoveryListBackoff.schedule();
       _tryKeptAgain(rec, (_) => true);
       return;
     }
+    _recoveryListBackoff.reset();
     _recoveryProblems = listing.problems;
     _recoveryDamaged = listing.damaged;
     // A failure stays listed only while its entry does.
@@ -29823,6 +29847,10 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   
   bool get backoffScheduledForTest => _backoff.scheduled;
 
+  /// Test seam: whether recovery is to be listed again.
+  @visibleForTesting
+  bool get recoveryListScheduledForTest => _recoveryListBackoff.scheduled;
+
   /// Test seam: cancels the backoff's running wait.
   
   void cancelBackoffForTest() => _backoff.cancelWait();
@@ -30937,7 +30965,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
         again = !await _tickSave(c.page, s);
       }
       if (rec != null && lockOk) {
-        await _recoverPending();
+        if (!_firstListRuns(rec)) await _recoverPending();
         await _deleteGens(rec, [for (final e in rec.landedEntries) e.gen], null);
         // A held AI write is not waiting: it doesn't keep the backoff going.
         if (rec.indexEntries.any((e) => _keepsBackoff(rec, e))) again = true;
@@ -31713,6 +31741,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       m.timer = null;
     }
     _backoff.dispose();
+    _recoveryListBackoff.dispose();
     unawaited(_keptNotices.close());
     unawaited(_keptCleared.close());
     _folderTimer?.cancel();

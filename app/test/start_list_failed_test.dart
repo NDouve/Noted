@@ -10,6 +10,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:flutter/foundation.dart' show debugPrint;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:noted/src/notebook.dart';
 import 'package:noted/src/recovery_lock.dart';
@@ -256,8 +257,146 @@ void main() {
       expect(words(inFile()), contains('word 0.'));
       lists = 0;
       expect(nb.backoffScheduledForTest, isFalse);
+      expect(nb.recoveryListScheduledForTest, isFalse);
       await forward(nb, const Duration(minutes: 10));
       expect(lists, 0, reason: 'nothing is left to try');
+    }),
+  );
+
+  group('it can not be listed for over a minute:', () {
+    late bool fails;
+    // Up to right after a try; the next is 30 s away.
+    Future<Notebook> longFailing() async {
+      final nb = await begin(First.fails);
+      fails = true;
+      nb.recoveryStoreForTest!.hook = (p) async {
+        if (p != 'list') return;
+        lists++;
+        if (fails) throw accessDenied();
+      };
+      await forward(nb, const Duration(seconds: 70));
+      final tried = lists;
+      for (var i = 0; lists == tried; i++) {
+        expect(i, lessThan(31), reason: 'set-up');
+        await forward(nb, const Duration(seconds: 1));
+      }
+      return nb;
+    }
+
+    // Right after the first save that fails.
+    Future<void> failingSave(Notebook nb) async {
+      store.failWith = accessDenied();
+      add('word 5.', 700)(nb.current!);
+      for (var i = 0; nb.trouble.kind != TroubleKind.failing; i++) {
+        expect(i, lessThan(30), reason: 'set-up');
+        await forward(nb, const Duration(milliseconds: 100));
+      }
+    }
+
+    test(
+      'a save that fails then is tried again after 2 s',
+      () => clock.run(() async {
+        await killedWith([add('word 0.')]);
+        final nb = await longFailing();
+        await failingSave(nb);
+        store.failWith = null;
+        await forward(nb, const Duration(seconds: 1));
+        expect(nb.trouble.kind, TroubleKind.failing, reason: 'not yet');
+        await forward(nb, const Duration(seconds: 2));
+        expect(nb.trouble.kind, TroubleKind.saved);
+        expect(words(inFile()), contains('word 5.'));
+      }),
+    );
+
+    test(
+      'a replay that fails once then is not taken for one that can not land',
+      () => clock.run(() async {
+        await killedWith([add('word 0.')]);
+        final nb = await longFailing();
+        await failingSave(nb);
+        fails = false;
+        await over(nb.open(other));
+        await over(nb.open(id));
+        expect(nb.trouble.kind, TroubleKind.preview, reason: 'set-up');
+        final tried = lists;
+        for (var i = 0; lists == tried; i++) {
+          expect(i, lessThan(35), reason: 'set-up');
+          await forward(nb, const Duration(seconds: 1));
+        }
+        expect(nb.trouble.kind, TroubleKind.preview, reason: 'set-up');
+        expect(nb.trouble.canDiscardKept, isFalse);
+        store.failWith = null;
+        await settle(nb, const Duration(minutes: 1));
+        expect(words(inFile()), ['note 0.', 'word 0.', 'word 5.', 'word 99.']);
+        expectNothingKept(nb);
+      }),
+    );
+
+    test(
+      'saves that land change nothing in its pace',
+      () => clock.run(() async {
+        await killedWith([add('word 0.')]);
+        final nb = await longFailing();
+        final tried = lists;
+        for (var i = 0; i < 12; i++) {
+          add('word 1$i.', 1000.0 + i)(nb.current!);
+          await forward(nb, const Duration(seconds: 10));
+          expect(words(inFile()), contains('word 1$i.'), reason: 'set-up');
+        }
+        expect(lists - tried, inInclusiveRange(3, 4), reason: 'in two minutes');
+      }),
+    );
+  });
+
+  for (final saves in [true, false]) {
+    test(
+      'the list hangs, ${saves ? 'and a save is tried again' : 'asked for by something else'}: no other list waits behind it',
+      () => clock.run(() async {
+        await killedWith([add('word 0.')]);
+        final nb = await begin(First.fails);
+        final gate = Completer<void>();
+        nb.recoveryStoreForTest!.hook = (p) async {
+          if (p == 'list') await gate.future;
+        };
+        final failed = <Duration>[], print = debugPrint;
+        debugPrint = (m, {wrapWidth}) {
+          if (m!.startsWith('Listing recovery failed')) failed.add(clock.now);
+          print(m, wrapWidth: wrapWidth);
+        };
+        addTearDown(() => debugPrint = print);
+        if (saves) {
+          store.failWith = accessDenied();
+          add('word 5.', 700)(nb.current!);
+        } else {
+          unawaited(nb.recoverNowForTest());
+        }
+        await forward(nb, const Duration(seconds: 40));
+        gate.complete();
+        expect(failed, isNotEmpty, reason: 'set-up');
+        for (var i = 1; i < failed.length; i++) {
+          expect(
+            failed[i] - failed[i - 1],
+            greaterThan(const Duration(seconds: 1)),
+            reason: '$failed',
+          );
+        }
+      }),
+    );
+  }
+
+  test(
+    'listed by something else, or Noted has ended: it is not tried again',
+    () => clock.run(() async {
+      await killedWith([add('word 0.')]);
+      final nb = await begin(First.fails);
+      expect(nb.recoveryListScheduledForTest, isTrue, reason: 'set-up');
+      await over(nb.recoverNowForTest());
+      expect(nb.recoveryListScheduledForTest, isFalse);
+      await kill(nb);
+      final ended = await begin(First.fails);
+      expect(ended.recoveryListScheduledForTest, isTrue, reason: 'set-up');
+      w.crash(ended);
+      expect(ended.recoveryListScheduledForTest, isFalse);
     }),
   );
 
@@ -271,7 +410,11 @@ void main() {
       final nb = await begin(First.fails);
       await forward(nb, const Duration(minutes: 10));
       expect(
-        (lists, nb.recoveryStoreForTest!.indexed, nb.backoffScheduledForTest),
+        (
+          lists,
+          nb.recoveryStoreForTest!.indexed,
+          nb.recoveryListScheduledForTest,
+        ),
         (2, true, false),
       );
     }),
@@ -279,7 +422,10 @@ void main() {
 
   group('another window has the lock on recovery', () {
     late _HeldElsewhere lock;
-    Future<Notebook> second({bool elsewhere = true}) async {
+    Future<Notebook> second({
+      bool elsewhere = true,
+      bool lost = false,
+    }) async {
       lock = _HeldElsewhere(File('${w.root.path}/app/recovery.lock'))
         ..elsewhere = elsewhere;
       addTearDown(lock.releaseForTest);
@@ -290,7 +436,9 @@ void main() {
         backoffMax: const Duration(seconds: 30),
       );
       nb.recoveryStoreForTest!.hook = (p) async {
-        if (p == 'list') throw accessDenied();
+        if (p != 'list') return;
+        if (lost) lock.elsewhere = true;
+        throw accessDenied();
       };
       await over(nb.load());
       nb.recoveryStoreForTest!.uptime = () => clock.now;
@@ -299,23 +447,34 @@ void main() {
     }
 
     test(
-      'the lock is lost before recovery could be listed: a save starts no backoff',
+      'the lock is lost before recovery could be listed: not listed until it is back',
       () => clock.run(() async {
         await killedWith([add('word 0.')]);
         final nb = await second(elsewhere: false);
-        expect(
-          (nb.recoveryStoreForTest!.indexed, nb.backoffScheduledForTest),
-          (false, true),
-          reason: 'set-up',
-        );
+        final rec = nb.recoveryStoreForTest!;
+        expect(rec.indexed, isFalse, reason: 'set-up');
+        expect(nb.recoveryListScheduledForTest, isTrue, reason: 'set-up');
+        var tried = 0;
+        rec.hook = (p) async {
+          if (p == 'list') tried++;
+        };
         lock.elsewhere = true;
-        add('word 5.', 700)(nb.current!);
-        await forward(nb, const Duration(seconds: 1));
-        expect(words(inFile()), contains('word 5.'), reason: 'set-up');
-        expect(
-          (nb.recoveryStoreForTest!.indexed, nb.backoffScheduledForTest),
-          (false, false),
-        );
+        await forward(nb, const Duration(minutes: 2));
+        expect((tried, rec.indexed), (0, false));
+        lock.elsewhere = false;
+        await forward(nb, const Duration(seconds: 31));
+        expect((tried, rec.indexed), (1, true));
+        expect(nb.recoveryListScheduledForTest, isFalse);
+      }),
+    );
+
+    test(
+      'the lock is lost during the first list, which fails: no retry starts',
+      () => clock.run(() async {
+        await killedWith([add('word 0.')]);
+        final nb = await second(elsewhere: false, lost: true);
+        expect(nb.recoveryStoreForTest!.indexed, isFalse, reason: 'set-up');
+        expect(nb.recoveryListScheduledForTest, isFalse);
       }),
     );
 
