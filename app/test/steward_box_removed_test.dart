@@ -328,21 +328,28 @@ void main() {
       }
     }
 
-    // Queues a save behind each read of the steward's files made outside the
-    // chain. One that a further read waits for ends; the one behind the last
-    // read is held until [go], and [held] completes once [until] says so.
+    // Runs [remove] so that [holdSaves] knows its reads from the background's
+    // (the badge is read again 100 ms after a change).
+    final removal = Object();
+    Future<T> asRemoval<T>(Future<T> Function() remove) => runZoned(remove, zoneValues: {removal: true});
+
+    // Queues a save behind each read of the steward's files that the removal
+    // ([asRemoval]) makes outside the chain. It ends once a later read of the
+    // removal waits; the one behind the last read is held until [go], and
+    // [held] completes once [until] says so. A background read queues and ends
+    // none: a save behind it would wait for a read that may never come.
     // [before]: one is held from the start as well.
     ({Future<void> held, Completer<void> go, List<Future<void>> saves}) holdSaves(bool Function() until, {bool before = false}) {
       final held = Completer<void>();
       final go = Completer<void>();
       final saves = <Future<void>>[];
-      var waiting = false;
+      var waits = 0;
       void hold() {
-        waiting = false;
+        final queuedAt = waits;
         saves.add(
           nb.runOnChainForTest(() async {
             while (!until() && !go.isCompleted) {
-              if (waiting) return;
+              if (waits > queuedAt) return;
               await Future<void>.delayed(const Duration(milliseconds: 1));
             }
             if (!held.isCompleted) held.complete();
@@ -352,7 +359,8 @@ void main() {
       }
 
       NotebookSteward.stewardPageReadHookForTest = (phase) {
-        if (phase == 'waiting') waiting = true;
+        if (Zone.current[removal] != true) return null;
+        if (phase == 'waiting') waits++;
         if (phase == 'reading' && !held.isCompleted) hold();
         return null;
       };
@@ -361,13 +369,20 @@ void main() {
     }
 
     // Runs [remove]; [arrive] runs while its retire waits behind a save.
-    // [already]: the binder file says `retired` from before.
-    Future<void> inTheWait(Future<void> Function() remove, FutureOr<void> Function() arrive, {bool already = false}) async {
+    // [already]: the binder file says `retired` from before. [beside] starts
+    // right before [remove].
+    Future<void> inTheWait(
+      Future<void> Function() remove,
+      FutureOr<void> Function() arrive, {
+      bool already = false,
+      void Function()? beside,
+    }) async {
       await settleNotebooks(notebooks: [nb]);
       var queued = false;
       final h = holdSaves(() => (nb.unsavedDescription ?? '').contains('binder steward change'));
       unawaited(h.held.then((_) => queued = true));
-      final removing = remove();
+      beside?.call();
+      final removing = asRemoval(remove);
       await Future.any([h.held, removing]);
       expect(queued, isTrue, reason: 'the retire waited');
       expect(retired(), already);
@@ -412,8 +427,11 @@ void main() {
       expect(arrived, isTrue);
     }
 
-    Future<String> otherBinder() async =>
-        (await nb.addBinder((await Directory('${root.path}${sep}Other').create()).path)).path;
+    // In the root zone: the readings it starts are the background's, not the
+    // removal's ([asRemoval]).
+    Future<String> otherBinder() => Zone.root.run(
+      () async => (await nb.addBinder((await Directory('${root.path}${sep}Other').create()).path)).path,
+    );
 
     // The move to [to]; a move by copy ends by offering to delete the original.
     Future<CopiedMove?> move(String to, {required bool copy}) async {
@@ -518,6 +536,27 @@ void main() {
           expect(await codeWorks(), isFalse);
         });
       }
+    }
+
+    // CI 2026-12-29: the save held behind the last background read kept adding
+    // the other binder waiting for ever.
+    for (final readers in [1, 2]) {
+      test('move by copy, $readers background reading(s) beside it: the retire still waits, and the move ends', () async {
+        CopiedMove? kept;
+        final beside = <Future<Object?>>[];
+        await inTheWait(
+          () async => kept = await move(await otherBinder(), copy: true),
+          () => sync(revoked),
+          beside: () {
+            for (var i = 0; i < readers; i++) {
+              beside.add(nb.stewardView(binderPath, settle: false));
+            }
+          },
+        );
+        await Future.wait(beside);
+        await nb.deleteOriginals(kept!);
+        await expectGoneAndRevoked();
+      });
     }
 
     test('delete, the page not readable during the wait: refused, and what was read first stays', () async {
@@ -671,7 +710,7 @@ void main() {
       }
 
       nb.addListener(listen);
-      final deleting = nb.delete(home);
+      final deleting = asRemoval(() => nb.delete(home));
       try {
         await deleting.timeout(const Duration(seconds: 5));
         expect(h, isNotNull);
@@ -689,12 +728,9 @@ void main() {
     test('delete of a page without the box while a save hangs: it does not wait for the save', () async {
       final plain = await nb.createPage(binderPath: binderPath);
       await nb.open(home); // the page deleted is not the open one
-      // Past the reading that follows a change (100 ms later), which would end
-      // the held save.
-      await Future<void>.delayed(const Duration(milliseconds: 200));
       await settleNotebooks(notebooks: [nb]);
       final h = holdSaves(() => false, before: true);
-      final deleting = nb.delete(plain);
+      final deleting = asRemoval(() => nb.delete(plain));
       try {
         await deleting.timeout(const Duration(seconds: 5));
         expect(h.go.isCompleted, isFalse);
