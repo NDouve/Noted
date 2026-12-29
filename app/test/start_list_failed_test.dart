@@ -87,7 +87,8 @@ void main() {
   }
 
   // The page with 'word 99.' and a note, and [a] in recovery only; Noted has ended.
-  Future<String> killedWith(List<Edit> a) async {
+  // [slow]: on a slow disk the first save was kept as well, and that entry goes first.
+  Future<String> killedWith(List<Edit> a, {bool slow = false}) async {
     final nb = await start();
     id = nb.currentId!;
     nb.current!.insertBox(box('word 99.', 9900));
@@ -95,8 +96,7 @@ void main() {
     await over(nb.flush());
     other = await over(nb.createPage());
     await over(nb.open(id));
-    // On a slow disk the first save was kept as well: that entry goes first.
-    await settle(nb, Duration.zero);
+    if (slow) await settle(nb, Duration.zero);
     store.failWith = accessDenied();
     for (final e in a) {
       e(nb.current!);
@@ -354,7 +354,7 @@ void main() {
     test(
       'the list hangs, ${saves ? 'and a save is tried again' : 'asked for by something else'}: no other list waits behind it',
       () => clock.run(() async {
-        await killedWith([add('word 0.')]);
+        await killedWith([add('word 0.')], slow: true);
         final nb = await begin(First.fails);
         nb.recoveryStoreForTest!.hook = (p) async {
           if (p == 'list') throw accessDenied();
