@@ -1812,6 +1812,9 @@ final class ClosedAccess {
       return true;
     }
 
+    // A write that failed: while the commit stands, a file may have changed.
+    AiLinkError failed(AiLinkCode code) => committed ? AiLinkError(AiLinkCode.busy, aiPublicationUnsureText) : _error(code);
+
     Future<Object?> held() async {
       final greeter = greets;
       if (greeter != null && await greeter()) return ClosedWriteResult.running(LockClass.running);
@@ -1848,6 +1851,7 @@ final class ClosedAccess {
           granted: granted,
           mayCommit: mayCommit,
           abandonCommit: uncommit,
+          failed: failed,
         );
       }
       if (plan2.create) {
@@ -1856,11 +1860,11 @@ final class ClosedAccess {
         if (bytes is! List<int>) return bytes;
         final last = await _stewardLastCheck(token, op, args, plan2, null);
         if (last != null) return last;
-        return switch (await writer.createPage(plan2.folder, plan2.newId!, bytes, alive: () => !expired, mayCommit: () => mayCommit(plan2.folder))) {
+        return switch (await writer.createPage(plan2.folder, plan2.newId!, bytes, alive: () => !expired, mayCommit: () => mayCommit(plan2.folder), abandonCommit: uncommit)) {
           PageCreate.done => AiLinkStewardDone(plan2.result),
           PageCreate.taken => attempt == 0 ? null : AiLinkError(AiLinkCode.busy),
-          PageCreate.busy => _error(AiLinkCode.busy),
-          PageCreate.refused => _error(AiLinkCode.saveFailed),
+          PageCreate.busy => failed(AiLinkCode.busy),
+          PageCreate.refused => failed(AiLinkCode.saveFailed),
         };
       }
       final List<int> bytes;
@@ -1885,9 +1889,8 @@ final class ClosedAccess {
       return switch (await writer.replacePage(plan2.path, expected: bytes, text: next, alive: () => !expired, mayCommit: () => mayCommit(File(plan2.path).parent.path), abandonCommit: uncommit)) {
         PageReplace.done => AiLinkStewardDone(plan2.result),
         PageReplace.changed => attempt == 0 ? null : _error(AiLinkCode.busy),
-        PageReplace.busy => _error(AiLinkCode.busy),
-        PageReplace.unconfirmed => AiLinkError(AiLinkCode.busy, aiPublicationUnsureText),
-        PageReplace.refused => _error(AiLinkCode.saveFailed),
+        PageReplace.busy || PageReplace.unconfirmed => failed(AiLinkCode.busy),
+        PageReplace.refused => failed(AiLinkCode.saveFailed),
       };
     }
 
@@ -2968,6 +2971,7 @@ final class ClosedAccess {
     required bool Function(String folder) granted,
     required bool Function(String folder) mayCommit,
     required void Function() abandonCommit,
+    required AiLinkError Function(AiLinkCode code) failed,
   }) async {
     final r = plan.rollover!;
     final device = _computerName();
@@ -3054,13 +3058,11 @@ final class ClosedAccess {
           break;
         case PageReplace.changed:
           return attempt == 0 ? null : _error(AiLinkCode.busy);
-        case PageReplace.busy:
-          return _error(AiLinkCode.busy);
         // The archive copy may be there: nothing more is moved (R-7).
-        case PageReplace.unconfirmed:
-          return AiLinkError(AiLinkCode.busy, aiPublicationUnsureText);
+        case PageReplace.busy || PageReplace.unconfirmed:
+          return failed(AiLinkCode.busy);
         case PageReplace.refused:
-          return _error(AiLinkCode.saveFailed);
+          return failed(AiLinkCode.saveFailed);
       }
     }
     if (rolloverSeam != null) await rolloverSeam!('copied', writer);
@@ -3138,12 +3140,10 @@ final class ClosedAccess {
           return AiLinkStewardDone({...plan.result, 'archive_box': copyId, 'rollover': rolloverId});
         case PageReplace.changed:
           continue;
-        case PageReplace.busy:
-          return _error(AiLinkCode.busy);
-        case PageReplace.unconfirmed:
-          return AiLinkError(AiLinkCode.busy, aiPublicationUnsureText);
+        case PageReplace.busy || PageReplace.unconfirmed:
+          return failed(AiLinkCode.busy);
         case PageReplace.refused:
-          return _error(AiLinkCode.saveFailed);
+          return failed(AiLinkCode.saveFailed);
       }
     }
     return AiLinkError(AiLinkCode.busy, 'The page keeps changing. The archive copy stays; try again.');

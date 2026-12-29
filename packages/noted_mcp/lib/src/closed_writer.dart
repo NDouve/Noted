@@ -649,7 +649,8 @@ final class ClosedWriter {
   /// exclusively in that folder and is published with [publishExclusive],
   /// which never replaces: a file already at the name is left untouched
   /// ([PageCreate.taken]). [mayCommit] is asked right before the publish
-  /// (the hold and the code's expiry); false publishes nothing. No other file
+  /// (the hold and the code's expiry); false publishes nothing. [abandonCommit]
+  /// takes its yes back when nothing was published for certain. No other file
   /// is written, and the parent page's file never is.
   Future<PageCreate> createPage(
     String folder,
@@ -657,9 +658,10 @@ final class ClosedWriter {
     List<int> text, {
     bool Function()? alive,
     bool Function()? mayCommit,
+    void Function()? abandonCommit,
   }) async {
     if (!RegExp(r'^[0-9a-f]{16}$').hasMatch(id)) return PageCreate.refused;
-    return _create(folder, '$id$pageExtension', text, alive: alive, mayCommit: mayCommit);
+    return _create(folder, '$id$pageExtension', text, alive: alive, mayCommit: mayCommit, abandonCommit: abandonCommit);
   }
 
   static const String _inboxExtension = '.md';
@@ -733,6 +735,7 @@ final class ClosedWriter {
     List<int> text, {
     bool Function()? alive,
     bool Function()? mayCommit,
+    void Function()? abandonCommit,
   }) async {
     bool up() => alive == null || alive();
     _Staged? tmp;
@@ -751,8 +754,19 @@ final class ClosedWriter {
       if (beforeCreate != null) await beforeCreate!();
       if (!up() || !staged.isOwn()) return PageCreate.busy;
       if (mayCommit != null && !mayCommit()) return PageCreate.busy;
-      if (!home.stands) return PageCreate.busy;
-      if (!await publish(staged.file, target)) return PageCreate.taken;
+      if (!home.stands) {
+        abandonCommit?.call();
+        return PageCreate.busy;
+      }
+      try {
+        if (!await publish(staged.file, target)) return PageCreate.taken;
+      } on FileSystemException catch (e) {
+        // The system refused the file and nothing came to its path.
+        if (definitelyRefused(e, windows: sharingAsWindows) && FileSystemEntity.typeSync(target, followLinks: false) == FileSystemEntityType.notFound) {
+          abandonCommit?.call();
+        }
+        rethrow;
+      }
       return PageCreate.done;
     } on Object {
       return PageCreate.refused;

@@ -9,7 +9,7 @@ import 'dart:io';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:noted_core/noted_core_read.dart';
 import 'package:noted_core/src/storage/drop_verified.dart' show noStampsHere;
-import 'package:noted_core/src/storage/exclusive_publish.dart' show debugFileIdError;
+import 'package:noted_core/src/storage/exclusive_publish.dart' show debugFileIdError, debugPublishAsAndroid, nonLinkPublisher;
 import 'package:noted_mcp/noted_mcp.dart';
 
 import 'closed_test.dart' show token;
@@ -570,6 +570,49 @@ void main() {
       expect(out.isError, isTrue);
       expect(out.text, contains('may have been saved'));
       expect(strays(livePage), hasLength(1));
+    });
+
+    // The publish of the page [id] [installs] its new text or not, then fails.
+    void failPublishOf(String id, {required bool installs}) {
+      addTearDown(() {
+        debugPublishAsAndroid = null;
+        nonLinkPublisher = null;
+      });
+      debugPublishAsAndroid = true;
+      nonLinkPublisher = (from, to, hook, {retainLink = false}) {
+        hook?.call();
+        final e = FileSystemException('failed', to, OSError('', Platform.isWindows ? 5 : 13));
+        final ours = from.endsWith('.tmp') && to.endsWith('$id.canvas');
+        if (ours && !installs) throw e;
+        if (File(to).existsSync()) return false;
+        File(from).renameSync(to);
+        if (ours) throw e;
+        return true;
+      };
+    }
+
+    test('the archive copy is installed, then its publish fails: it may have been saved, and nothing is cleared', () async {
+      failPublishOf(archivePage, installs: true);
+      final out = await roll();
+      expect(copies(), hasLength(1));
+      expect(texts(liveBox()), ['one', 'two', 'three']);
+      expect(out.text, aiPublicationUnsureText);
+    });
+
+    test('the system refuses the archive copy: nothing was changed', () async {
+      failPublishOf(archivePage, installs: false);
+      final out = await roll();
+      expect(copies(), isEmpty);
+      expect(texts(liveBox()), ['one', 'two', 'three']);
+      expect(out.text, contains('Nothing was changed'));
+    });
+
+    test('the copy is made and the system refuses the clear: never "nothing was changed"', () async {
+      failPublishOf(livePage, installs: false);
+      final out = await roll();
+      expect(copies(), hasLength(1));
+      expect(texts(liveBox()), ['one', 'two', 'three']);
+      expect(out.text, aiPublicationUnsureText);
     });
 
     test('2d:after a race and a crash every removed entry is in a file on disk', () async {
