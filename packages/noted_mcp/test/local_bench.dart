@@ -74,6 +74,7 @@ final class LocalBench {
 
   /// Called at each step of a rollover while Noted is closed.
   void Function(String step)? rolloverStep;
+  void Function(String step, ClosedWriter writer)? rolloverWriter;
 
   /// Every answer so far, for what must never be in one.
   final List<String> answers = [];
@@ -99,11 +100,11 @@ final class LocalBench {
     return LocalGrantBinding(own, projectKeyHash(deriveProjectKey(phrase, salt, iterations: 1), own), fallback);
   }
 
-  LocalGrant grant(String binder, {LocalGrantFallback? fallback, String? identity}) => LocalGrant(
+  LocalGrant grant(String binder, {LocalGrantFallback? fallback, String? identity, bool file = false}) => LocalGrant(
     binderId: idOf(binder),
     folderId: folder(binder),
     identity: identity ?? folderIdentity(folder(binder))!,
-    permission: LocalGrantPermission.read,
+    permission: file ? LocalGrantPermission.readAndFile : LocalGrantPermission.read,
     readerAlias: binder == 'Taxes' ? taxes_ : trips,
     binding: fallback == null ? null : binding(fallback),
   );
@@ -225,7 +226,10 @@ final class LocalBench {
         responseTimeout: const Duration(seconds: 2),
         beforeClosedHold: (n) async => beforeHold?.call(n),
         beforeClosedReplace: (n) async => beforeReplace?.call(n),
-        closedRolloverSeam: (step, _) async => rolloverStep?.call(step),
+        closedRolloverSeam: (step, writer) async {
+          rolloverStep?.call(step);
+          rolloverWriter?.call(step, writer);
+        },
       ),
       deriveKey: (phrase, salt) async {
         derived++;
@@ -291,6 +295,7 @@ final class LocalBench {
     required String box,
     required String aiBox,
     String word = 'zebra',
+    String binder = 'Trips',
     Map<String, Object?> auth = const {},
   }) async {
     final calls = [
@@ -319,6 +324,7 @@ final class LocalBench {
       ('edit_box', {'page_id': page, 'box_id': box, 'content': 'x', 'mode': 'append'}),
       ('move_box', {'page_id': page, 'box_id': box, 'x': '1', 'y': '1'}),
       ('rollover_box', {'page_id': page, 'box_id': box, 'reason': 'x', 'archive_page': page}),
+      ('file_to_inbox', {'entry_id': 'every-1', 'text': 'x', 'binder': binder}),
       (
         'request_writer_code',
         {'page_id': page, 'box_id': aiBox, 'alias': 'x', 'label': 'x', 'permission': 'append', 'closed_writes': false},
@@ -326,6 +332,7 @@ final class LocalBench {
     ];
     final tools = (await (await connect()).listTools()).tools;
     expect({for (final (tool, _) in calls) tool}, {for (final t in tools) t.name}, reason: 'every tool is called');
-    return {for (final (tool, args) in calls) '$tool $args': await call(tool, {...args, ...auth})};
+    // The keys name no binder: tests look for its name in all of this.
+    return {for (final (tool, args) in calls) '$tool ${{...args}..remove('binder')}': await call(tool, {...args, ...auth})};
   }
 }

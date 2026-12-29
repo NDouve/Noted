@@ -213,14 +213,15 @@ void main() {
     expect(names, contains('package:noted_core/src/ai/ai_access.dart'));
     expect(names, contains('package:noted_core/src/ai/ai_link.dart'));
     expect(names, contains(dropVerifiedLib));
-    expect(names, containsAll([for (final n in ['connection', 'inbox_append', 'remote_tools']) 'package:noted_mcp/src/$n.dart']));
+    expect(names, contains('package:noted_core/src/ai/inbox_receipt_log.dart'));
+    expect(names, containsAll([for (final n in ['connection', 'inbox_append', 'inbox_filing', 'local_filing', 'remote_tools'])'package:noted_mcp/src/$n.dart']));
     expect(names.where((n) => n.startsWith('file:')), isNotEmpty, reason: 'the executable\'s entry');
   });
 
   test('file-writing APIs appear only in the narrow writer: no Noted library it reaches writes a file', () {
     final writes = {
       'open': RegExp(r'\.open(Sync)?\s*\('),
-      'RandomAccessFile write': RegExp(r'\.(writeString|writeFrom|writeByte|truncate(Sync)?)\s*\('),
+      'RandomAccessFile write': RegExp(r'\.(writeString|writeFrom|writeByte|truncate)(Sync)?\s*\('),
       'writeAsString': RegExp(r'\bwriteAsString(Sync)?\s*\('),
       'writeAsBytes': RegExp(r'\bwriteAsBytes(Sync)?\s*\('),
       'openWrite': RegExp(r'\bopenWrite\s*\('),
@@ -286,20 +287,26 @@ void main() {
     final allowedHere = {
       'open',
       'RandomAccessFile write',
-      'writeAsBytes',
       'FileMode.write/append',
       'rename',
-      'delete',
       'create/copy',
+      'createSync',
     };
-    expect(count(writes['create/copy']!), 2, reason: 'the temporary files of a replacement and of a steward\'s new page, each created exclusively');
-    expect(src, contains('create(exclusive: true)'));
+    expect(count(writes['create/copy']!), 1, reason: 'the temporary file of a replacement or of a steward\'s new page, created exclusively');
+    expect(src, contains('file.createSync(exclusive: true);'));
     expect([for (final w in writes.entries) if (!allowedHere.contains(w.key) && w.value.hasMatch(src)) w.key], isEmpty);
-    expect(count(writes['open']!), 1, reason: 'one open: the log, for appending');
+    expect(count(writes['open']!), 2, reason: 'the log, for appending; the temporary file just made');
     expect(count(RegExp(r'\bFileMode\.append\b')), 1);
-    expect(count(RegExp(r'\bFileMode\.(write|writeOnly|writeOnlyAppend)\b')), 0);
-    expect(count(writes['RandomAccessFile write']!), 1, reason: 'the log line');
-    expect(count(writes['writeAsBytes']!), 2, reason: 'the new text of a replacement and of a new page, each into its exclusive temporary file');
+    expect(count(RegExp(r'\bFileMode\.(write|writeOnly|writeOnlyAppend)\b')), 1);
+    expect(src, contains('final raf = file.openSync(mode: FileMode.writeOnlyAppend);'));
+    expect(count(writes['RandomAccessFile write']!), 3, reason: 'the log line; the new text into the temporary file, emptied again when it doesn\'t fit');
+    expect(src, contains('raf.writeFromSync(text);'));
+    expect(src, contains('raf.truncateSync(0);'));
+    // Filled only once the handle is known to be of the file made, in its folder.
+    expect(
+      src.indexOf('if (!home.stands || publicationStamp(file.path) != made) return false;'),
+      inInclusiveRange(src.indexOf('FileMode.writeOnlyAppend'), src.indexOf('raf.writeFromSync(text);')),
+    );
     // Move-aside publication, by shape. The new text goes to a temporary
     // file (one create, one write); the page file is moved aside once; every
     // other move goes through the exclusive publisher, which never replaces.
@@ -307,22 +314,30 @@ void main() {
     expect(src, contains('await file.rename(aside.path);'));
     expect(RegExp(r'\bpublishExclusive(If)?\s*\(').hasMatch(src), isFalse, reason: 'only through the `publish` seam, defaulting to it');
     expect(src, contains('publish = publish ?? publishExclusive'));
-    expect(count(RegExp(r'\bpublish\(')), 4, reason: 'the exclusivity probe; publish the new text; put the aside back; publish a new page');
+    expect(
+      count(RegExp(r'\bpublish\(')),
+      6,
+      reason:
+          'the exclusivity probe; publish the new text; put the aside back; give a kept inbox a copy\'s name again; publish a new page; '
+          'give another\'s file at the temporary name its name again',
+    );
+    expect(src, contains('if (dropped.file?.path == drop && await tmp.home.standsSoon()) await publish(File(drop), name);'));
+    expect(src, contains('await home.standsSoon() && await publish(aside, file.path);'), reason: 'put back in its own folder only');
+    expect(src, contains('if (!await home.standsSoon() || await publish(kept, name)) return;'));
     // A new page is published only at a name nothing holds, after the hold's check.
-    expect(src, contains('if (!await publish(made, target)) return PageCreate.taken;'));
-    expect(src.indexOf('if (mayCommit != null && !mayCommit()) return PageCreate.busy;'), lessThan(src.indexOf('publish(made, target)')));
-    expect(src, contains('if (!await publish(tmp, probe.path)) return PageReplace.refused;'));
+    expect(src, contains('if (!await publish(staged.file, target)) return PageCreate.taken;'));
+    expect(src.indexOf('if (mayCommit != null && !mayCommit()) return PageCreate.busy;'), lessThan(src.indexOf('publish(staged.file, target)')));
+    expect(src, contains('if (!staged.stands) return PageReplace.busy;\n      if (!await publish(staged.file, probe.path)) return PageReplace.refused;'));
     // The exclusivity probe comes before anything moves.
-    expect(src.indexOf('publish(tmp, probe.path)'), lessThan(src.indexOf('await file.rename(aside.path);')));
-    expect(src, contains('published = await publish(tmp, file.path);'));
-    expect(src, contains('return await publish(aside, file.path);'));
-    // Deletes: the temporary files here (a replacement's, a new page's); the
-    // aside only through the checked drop.
-    expect(count(writes['delete']!), 2);
-    expect(count(RegExp(r'\btmp\.delete\(\)')), 2);
-    expect(count(RegExp(r'\baside\.delete\(\)')), 0);
-    expect(count(RegExp(r'\bdropVerified\(')), 1);
-    expect(src, contains("import 'package:noted_core/src/storage/drop_verified.dart' show dropVerified, isSharingViolation, verifiedSuffix;"));
+    expect(src.indexOf('publish(staged.file, probe.path)'), lessThan(src.indexOf('await file.rename(aside.path);')));
+    expect(src, contains('published = await publish(staged.file, file.path);'));
+    // Deletes: none of its own. A temporary file (a replacement's or a new
+    // page's) and the aside go only through the checked drop.
+    expect(count(writes['delete']!), 0);
+    expect(count(RegExp(r'\bdropVerified\(')), 2);
+    expect(src, contains('if (!await tmp.home.standsSoon() || !tmp.isOwn()) return;'));
+    expect(src, contains('stillAllowed: () => tmp.home.stands && (tmp.isOwn(drop) || tmp.isOwn(name)),'));
+    expect(src, contains("import 'package:noted_core/src/storage/drop_verified.dart' show dropVerified, isSharingViolation, noStampsHere, verifiedSuffix;"));
     final afterAside = src.substring(src.indexOf('await file.rename(aside.path);'), src.indexOf('Future<bool> _putBack'));
     // The aside is dropped only once the new text is published, never in a
     // changed or busy branch; the temporary file only in the final clause.
@@ -342,7 +357,7 @@ void main() {
       ([for (final e in sources.entries) if (RegExp(r'\bdropVerified\b').hasMatch(e.value)) e.key]..sort()),
       [dropVerifiedLib, closedWriter],
     );
-    expect(afterAside.indexOf('tmp.delete()'), greaterThan(afterAside.indexOf('finally')));
+    expect(afterAside.indexOf('_cleanUp(tmp'), greaterThan(afterAside.indexOf('finally')));
     // Nothing is written at the page's path after the move aside.
     expect(RegExp(r'writeAs|\.create\(|\.open\(|FileMode').hasMatch(afterAside), isFalse);
     // A kept copy is a conflict-copy name the core's scanner reads.
@@ -387,14 +402,20 @@ void main() {
     expect(src, contains('followLinks: false'), reason: 'never through a link');
     expect(src, contains('resolveSymbolicLinks'), reason: 'inside a listed folder, by real path');
     expect(src, isNot(contains('Socket')));
+    // Beside page files it touches one more name, `Inbox.md` in exactly this case,
+    // and its own moved-aside form of it (invariant 4 (4)).
+    expect(src, contains('!(await inboxNames(File(path).parent.path)).isExact'));
+    expect(src, contains(r"RegExp(r'^Inbox-NOTED-MCP-[0-9a-f]{16}\.md(\.[0-9]+-[0-9a-f]+-[0-9a-f]+\.cas-verified)?$')"));
+    expect(RegExp(r"'\.\w+'").allMatches(src).map((m) => m.group(0)).toSet(), {"'.canvas'", "'.md'"}, reason: 'no other kind of file');
     // Nothing else in the package reaches the writer's methods except the
-    // closed-app access (and its tests).
-    for (final e in sources.entries) {
-      if (!e.key.startsWith('package:noted_mcp/') || e.key == closedWriter) continue;
-      if (e.value.contains('replacePage(') || e.value.contains('appendLog(')) {
-        expect(e.key, 'package:noted_mcp/src/closed_access.dart');
-      }
-    }
+    // closed-app access, and for the inbox and the log it holds meanwhile the
+    // local filing (and the tests of both).
+    List<String> callers(RegExp call) => [
+      for (final e in sources.entries)
+        if (e.key.startsWith('package:noted_mcp/') && e.key != closedWriter && call.hasMatch(e.value)) e.key,
+    ];
+    expect(callers(RegExp(r'\b(replacePage|createPage|appendLog)\(')), ['package:noted_mcp/src/closed_access.dart']);
+    expect(callers(RegExp(r'\b(replaceInbox|createInbox|restoreInbox|holdLog)\(')), ['package:noted_mcp/src/local_filing.dart']);
     // The binder file writer lives in the full core only.
     expect(sources.keys, isNot(contains('package:noted_core/src/binder/binder_store.dart')));
     expect(sources.keys, contains('package:noted_core/src/binder/binder.dart'));
@@ -476,7 +497,7 @@ void main() {
     final open = RegExp(r'\.open\s*\(');
     expect(open.allMatches(src.substring(start, end)).length, 1, reason: 'the one open in appendLog');
     expect(src.substring(start, end), contains('_log.open(mode: FileMode.append)'), reason: 'on the log file');
-    expect(open.allMatches(src).length, 1, reason: 'no other open in the writer');
+    expect(open.allMatches(src).length, 1, reason: 'no other asynchronous open in the writer');
   });
 
   test('only the link client touches a socket, HTTP or WebSocket API', () {
@@ -500,6 +521,48 @@ void main() {
     expect(src, isNot(contains('InternetAddress.anyIPv')));
     expect(src, isNot(contains('lookup')));
     expect(src, isNot(contains('SecurityContext')));
+  });
+
+  test('no code of the server sets a test seam of the writer or of the filing', () {
+    // The analyzer's `@visibleForTesting` comes from package:meta, which the
+    // server doesn't depend on (see the last test here).
+    final seams = <String>{};
+    for (final path in ['lib/src/closed_writer.dart', 'lib/src/local_filing.dart']) {
+      final lines = File(path).readAsLinesSync();
+      for (var i = 0; i < lines.length; i++) {
+        final doc = <String>[];
+        while (i < lines.length && lines[i].startsWith('  ///')) {
+          doc.add(lines[i++]);
+        }
+        if (!doc.join(' ').contains(RegExp(r'[Tt]est (seam|hook)'))) continue;
+        // The members right below the comment.
+        final before = seams.length;
+        for (; i < lines.length && lines[i].startsWith(RegExp(r'  \S')) && !lines[i].startsWith('  //'); i++) {
+          if (RegExp(r'(\w+)(?: = .*|;)$').firstMatch(lines[i]) case final m?) seams.add(m.group(1)!);
+        }
+        expect(seams.length, greaterThan(before), reason: 'no member found below: ${doc.first}');
+      }
+    }
+    expect(
+      seams,
+      containsAll([
+        'beforePublish', 'beforeAsideDelete', 'afterFinalRead', 'stampOf', 'sharingRetryDelays', 'afterAside', 'beforeCreate', //
+        'beforeStaging', 'beforeProbe', 'beforeStagedCheck',
+        'clock', 'lockWait', 'makeWriter', 'writeLine', 'beforeTry', 'afterReceipt', 'beforeAnswer', 'identityOf',
+      ]),
+    );
+    final set = RegExp('\\.(${seams.join('|')})\\s*\\??\\??=(?![=>])');
+    expect(set.hasMatch('w..lockWait = x'), isTrue);
+    expect(set.hasMatch('w.stampOf ??= x'), isTrue);
+    expect(set.hasMatch('if (w.stampOf == null) {}'), isFalse);
+    expect(
+      [
+        for (final MapEntry(key: lib, value: src) in notedSources().entries)
+          for (final m in set.allMatches(src)) '${lib.split('/').last}: ${m.group(1)}',
+      ],
+      // Handed on from the reader's own seam, null in production.
+      ['closed_access.dart: beforeAsideDelete'],
+    );
   });
 
   test('only exclusive_move.dart assigns the non-link publisher, in any non-test source', () {

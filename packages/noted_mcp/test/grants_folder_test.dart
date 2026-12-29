@@ -2,6 +2,7 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
+import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
@@ -95,6 +96,37 @@ void main() {
       });
     }
 
+    // Not even a temporary file for a moment: the folder tells of each it gets.
+    for (final (tool, args) in [
+      ('write_box', write),
+      ('create_page', const {'title': 'x'}),
+      ('rename_page', const {'page_id': Ids.binderPage, 'title': 'grebe'}),
+    ]) {
+      test('$tool: no file is made in the other folder', () async {
+        if (tool == 'write_box') {
+          writer();
+        } else {
+          b.steward('Trips', Ids.binderPage, idSteward);
+          b.names({'Steward': idSteward});
+          b.choose([b.grant('Trips')]);
+        }
+        final made = <String>[];
+        StreamSubscription<FileSystemEvent>? told;
+        b.beforeReplace = (_) {
+          b.replaceFolder('Trips');
+          told = Directory(b.folder('Trips')).watch(events: FileSystemEvent.create).listen((e) => made.add(e.path));
+        };
+        expect(await b.call(tool, args), changed);
+        // The folder is heard: a file of the test's own.
+        File('${b.folder('Trips')}/heard').writeAsStringSync('');
+        for (var i = 0; i < 100 && made.isEmpty; i++) {
+          await Future<void>.delayed(const Duration(milliseconds: 20));
+        }
+        await told!.cancel();
+        expect([for (final m in made) m.split(RegExp(r'[\\/]')).last], ['heard']);
+      });
+    }
+
     group('rollover_box', () {
       const args = {'page_id': Ids.binderPage, 'box_id': 'logbox', 'reason': 'x', 'archive_page': aiPage};
 
@@ -128,6 +160,16 @@ void main() {
         b.beforeHold = (_) => b.replaceFolder('Trips');
         expect(await b.call('rollover_box', args), changed);
         expect(files(), before);
+      });
+
+      test('each of its writers asks about the folder', () async {
+        final said = <bool?>[];
+        b.rolloverWriter = (step, w) {
+          if (step == 'live-writer') b.replaceFolder('Trips');
+          if (step == 'copied' || step == 'live-writer') said.add(w.isGranted?.call(b.folder('Trips')));
+        };
+        expect(await b.call('rollover_box', args), (text: localGrantsChangedCopyText, error: true));
+        expect(said, [true, false]);
       });
 
       test('before the live box is cleared: the copy stays, nothing is removed', () async {

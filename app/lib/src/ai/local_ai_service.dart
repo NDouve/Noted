@@ -9,14 +9,9 @@ import 'dart:isolate';
 import 'package:flutter/foundation.dart';
 import 'package:noted_core/noted_core.dart';
 
-import '../notebook.dart' show BinderSection, Notebook;
+import '../notebook.dart' show BinderSection, InboxPageData, Notebook, NotebookInbox;
 import 'ai_access_service.dart';
 import 'local_server.dart';
-
-/// Whether the screen offers "Read and file to Inbox". The AI server has no tool
-/// that files yet; everything else is in place for
-/// [LocalGrantPermission.readAndFile].
-const bool localFilingOffered = false;
 
 /// The label of every Reader code Connect an AI makes. The name it is saved under
 /// is another one: a label is shown and logged, a name never.
@@ -45,6 +40,20 @@ enum LocalBinderState {
   gone,
 }
 
+/// Why nothing can be filed to the inbox [data] tells of, or null: also when
+/// Noted hasn't read it yet, and when there is no `Inbox.md`, which the first
+/// filing makes.
+String? inboxFilingProblem(InboxPageData? data) {
+  if (data == null || !data.exists) return null;
+  if (data.headerless) {
+    return "Inbox.md has no Noted header. On this binder's Inbox page, choose Use Inbox.md as the inbox.";
+  }
+  // With a [InboxPageData.refusal] the binder file is the newer one, which stops no filing.
+  if (data.newerFormat && data.refusal == null) return 'Inbox.md is from a newer Noted. Update Noted.';
+  final why = data.notice;
+  return why == null || why.endsWith('.') ? why : '$why.';
+}
+
 /// One binder on the screen, with what the grants file on disk gives it now.
 final class LocalBinderRow {
   const LocalBinderRow({
@@ -60,6 +69,7 @@ final class LocalBinderRow {
     this.renamed = false,
     this.readerGone = false,
     this.guarded = false,
+    this.inboxProblem,
   });
 
   /// The folder's path in Noted's list, or the binder's id when it is
@@ -92,13 +102,21 @@ final class LocalBinderRow {
   /// The binder's own AI access is Guarded.
   final bool guarded;
 
+  /// Why nothing can be filed to its `Inbox.md`, as far as Noted has read it
+  /// ([inboxFilingProblem]).
+  final String? inboxProblem;
+
   /// What the AI apps may do in it now, beyond the pages set to Open.
   String get nowText {
     final g = grant;
     if (g == null) return 'Allowed now: nothing';
-    final works = state == LocalBinderState.ready && !moved && !readerGone && !guarded;
-    final base = !works
+    final works = state == LocalBinderState.ready && !moved && !readerGone;
+    final files = g.permission == LocalGrantPermission.readAndFile;
+    // Guarded is about reading.
+    final base = !works || guarded && !files
         ? 'nothing'
+        : guarded
+        ? 'file to Inbox'
         : g.permission == LocalGrantPermission.read
         ? 'read'
         : 'read and file to Inbox';
@@ -167,6 +185,7 @@ class LocalAiService extends ChangeNotifier {
     required this.access,
     required this.grants,
     required this._binders,
+    this._inboxProblem,
     LocalKeyDerive? derive,
     Future<LocalServer> Function()? findServer,
   }) : _derive = derive ?? _deriveInIsolate,
@@ -181,6 +200,7 @@ class LocalAiService extends ChangeNotifier {
       access: access,
       grants: dir == null ? null : LocalGrantStore(dir),
       binders: () => notebook.binders,
+      inboxProblem: (path) => inboxFilingProblem(notebook.inboxData(path)),
     );
   }
 
@@ -189,6 +209,7 @@ class LocalAiService extends ChangeNotifier {
   /// Null when Noted can't find its folder on this computer.
   final LocalGrantStore? grants;
   final List<BinderSection> Function() _binders;
+  final String? Function(String binderPath)? _inboxProblem;
   final LocalKeyDerive _derive;
   final Future<LocalServer> Function() _findServer;
 
@@ -373,6 +394,7 @@ class LocalAiService extends ChangeNotifier {
           renamed: renamed,
           readerGone: grant != null && !_readerStands(grant.readerAlias, grant.binderId),
           guarded: (s.binder?.aiAccess ?? defaultAiAccess) == AiAccess.guarded,
+          inboxProblem: _inboxProblem?.call(s.path),
         ),
       );
     }

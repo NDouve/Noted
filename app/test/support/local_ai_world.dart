@@ -54,7 +54,11 @@ class LocalAiWorld {
   int derived = 0;
 
   /// The service, over other [binders] than the notebook's when given.
-  LocalAiService service({List<BinderSection> Function()? binders}) => LocalAiService(
+  LocalAiService service({
+    List<BinderSection> Function()? binders,
+    String? Function(String binderPath)? inboxProblem,
+  }) => LocalAiService(
+    inboxProblem: inboxProblem,
     access: access,
     grants: grants,
     binders: binders ?? () => world.nb.binders,

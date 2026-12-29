@@ -473,6 +473,8 @@ void main() {
       w.row(w.first).problemText,
       'Guarded: AI reads nothing here. To change that, open Binder settings, AI access.',
     );
+    expect(await w.ai.save({w.first: const LocalChoice(permission: LocalGrantPermission.readAndFile)}), isNull);
+    expect(w.row(w.first).nowText, 'Allowed now: file to Inbox');
   });
 
   test('a damaged list is said, and Start over keeps it beside an empty one and revokes its Readers', () async {

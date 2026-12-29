@@ -10,7 +10,7 @@ import 'package:noted_core/noted_core.dart' show CodecRegistry, mergePage;
 import 'package:noted_core/noted_core_read.dart';
 import 'package:noted_mcp/noted_mcp.dart';
 
-import 'closed_test.dart' show token;
+import 'closed_test.dart' show askLater, blockLog, token;
 import 'fixture.dart';
 
 // The steward in Binder settings with Noted closed (curator stage 1; design
@@ -539,6 +539,16 @@ void main() {
     File('$trips/0123456789abcdef.canvas.1796798159844180-7.tmp').writeAsStringSync('{"partial');
     final files = await NotedLibrary.stewardPageFiles(await LockIdentity.of(data), trips, (_) => true);
     expect(files.where((f) => !f.readable), isEmpty);
+  });
+
+  test('a steward from the binder file, not approved here, is busy when the request cannot be recorded', () async {
+    final d = boxData();
+    installBox(d);
+    migrate(d);
+    File('${data.path}/ai-access.json').writeAsStringSync(jsonEncode({'format': 1, 'codes': <Object?>[]}));
+    expect((await call('list_binder')).text, approveInNotedFirst);
+    blockLog(data);
+    expect((await call('list_binder')).text, startsWith(askLater));
   });
 
   test('review 3-G: an unrecorded folder whose binder file is only a cloud stub blocks', () async {

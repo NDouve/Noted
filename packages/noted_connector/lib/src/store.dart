@@ -6,7 +6,6 @@ import 'package:noted_core/noted_core_read.dart' show newProjectSalt;
 import 'package:noted_mcp/noted_mcp.dart';
 
 import 'data_folder.dart';
-import 'filing.dart' show InboxReceipts;
 import 'journal.dart';
 import 'state.dart';
 import 'storage.dart';

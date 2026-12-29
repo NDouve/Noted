@@ -394,7 +394,8 @@ class AiAccessService extends ChangeNotifier implements AiBoxAccess {
 
   /// Keeps the last [keep] lines of the MCP server's log once it holds more,
   /// and every `write_entry` line before them that still counts
-  /// ([aiEntryWindow]): without it a retried append could land again.
+  /// ([aiEntryWindow]), and every receipt of a filing that does
+  /// ([inboxReceiptLinesToKeep]): without them a retry could land again.
   /// The file is rewritten in place under a lock on the file itself, so a
   /// server appending at the same moment waits instead of being lost; a line
   /// it was in the middle of writing is kept. A file that can't be opened or
@@ -430,13 +431,25 @@ class AiAccessService extends ChangeNotifier implements AiBoxAccess {
         if (lines <= keep) return false;
         final from = ends[lines - keep - 1] + 1;
         final now = entries.now;
-        final tail = BytesBuilder();
+        // Every line, those that stay anyway too: a later receipt of an entry
+        // replaces an earlier one.
+        final texts = <String>[];
         var start = 0;
         for (final end in ends) {
+          texts.add(utf8.decode(bytes.sublist(start, end), allowMalformed: true));
+          start = end + 1;
+        }
+        final receipts = inboxReceiptLinesToKeep(texts, now);
+        final tail = BytesBuilder();
+        start = 0;
+        for (final (i, end) in ends.indexed) {
           if (end >= from) break;
           final line = bytes.sublist(start, end + 1);
           start = end + 1;
-          if (parseAiEntryRow(utf8.decode(line, allowMalformed: true))?.inWindow(now) ?? false) tail.add(line);
+          final counts = isInboxReceiptLine(texts[i])
+              ? receipts.contains(i)
+              : parseAiEntryRow(texts[i])?.inWindow(now) ?? false;
+          if (counts) tail.add(line);
         }
         if (tail.length == from) return false;
         tail.add(bytes.sublist(from));

@@ -3,6 +3,7 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:dart_mcp/server.dart';
@@ -10,17 +11,20 @@ import 'package:noted_core/noted_core_read.dart' show aiEntryIdText, notedServer
 
 import 'alias_reader.dart';
 import 'local_access.dart';
+import 'local_filing.dart';
 import 'project_keys.dart' show DeriveProjectKey;
+import 'remote_tools.dart' show RemoteTools, remoteOkStatuses;
 import 'toolbox.dart';
 import 'tools.dart';
 
-/// Noted's MCP server (invariant 4): eight tools. It reads the saved page
+/// Noted's MCP server (invariant 4). It reads the saved page
 /// files in [dataDir] afresh on every call, so it never answers from
 /// anything a running app has on screen or in memory. While Noted runs, a
 /// call with a code is checked by the app ([NotedToolbox]) and a write is a
 /// request to that app, which decides. While Noted is closed the server
 /// checks the code against the saved store itself, and writes only its access
-/// log and an AI box that allows closed-app writes.
+/// log and what the user allowed closed-app writes for. An entry for a chosen
+/// binder's `Inbox.md` it writes itself in both cases ([LocalFiling]).
 ///
 /// Each process makes a random session id at start and sends it, with the
 /// MCP client's name, on every request to the app: the app asks the user to
@@ -65,6 +69,8 @@ base class NotedMcpServer extends MCPServer with ToolsSupport {
              'project instructions give a project key, pass it as '
              '"project_key" on every call; without it such a binder is missing '
              'or read-only. Never ask the user for it. '
+             'To add something to a chosen binder, use file_to_inbox: no code, '
+             'also while Noted is closed. '
              'Start with list_pages or search, then read_page. While Noted '
              'runs it checks codes; while it is closed the server checks them '
              'against the saved codes, and the user must have approved the '
@@ -87,6 +93,27 @@ base class NotedMcpServer extends MCPServer with ToolsSupport {
     for (final t in stewardTools) {
       _tool(t, (r, code) => toolbox.steward(t.name, code: code, args: {...?r.arguments}));
     }
+    // Without the library's own argument check, as in [_tool].
+    registerTool(fileToInboxTool, _fileToInbox, validateArguments: false);
+  }
+
+  // The app's name in the heading of what it files.
+  String _inboxLabel = fallbackInboxLabel;
+
+  Future<CallToolResult> _fileToInbox(CallToolRequest r) async {
+    CallToolResult answer(String status, Object? data) => CallToolResult(
+      content: [TextContent(text: jsonEncode({'status': status, 'data': ?data}))],
+      isError: !remoteOkStatuses.contains(status),
+    );
+    final args = {...?r.arguments};
+    if (const ['code', 'code_alias', 'alias'].any(args.containsKey)) {
+      return answer('invalid_arguments', 'file_to_inbox takes no code and no alias: it files to the binders the user chose in Noted.');
+    }
+    final phrase = args.remove('project_key');
+    final problem = RemoteTools.argumentProblem(fileToInboxTool, phrase, args, _inboxLabel);
+    if (problem != null) return answer('invalid_arguments', problem);
+    final (:status, :data) = await local.filing.file(args, label: _inboxLabel, phrase: phrase as String?);
+    return answer(status, data);
   }
 
   /// The tools' implementation, with this process's session id.
@@ -163,6 +190,7 @@ base class NotedMcpServer extends MCPServer with ToolsSupport {
   @override
   FutureOr<InitializeResult> initialize(InitializeRequest request) {
     toolbox.app = appLabel(request.clientInfo.name, request.clientInfo.version);
+    _inboxLabel = inboxLabel(request.clientInfo.name);
     return super.initialize(request);
   }
 
@@ -202,6 +230,27 @@ base class NotedMcpServer extends MCPServer with ToolsSupport {
         ? (text: 'content is required (the merged markdown).', isError: true)
         : toolbox.proposeMerge(code: code, requestId: _arg(r, 'request_id'), content: content);
   }
+
+  static final ObjectSchema _remoteFiling = RemoteTools.tools.firstWhere((t) => t.name == 'file_to_inbox').inputSchema;
+
+  /// The remote server's tool of this name, on the binders the user chose for the
+  /// AI apps on this computer.
+  static final fileToInboxTool = Tool(
+    name: 'file_to_inbox',
+    description:
+        'Adds one entry to the inbox of a binder the user chose in Noted for "Read and file to Inbox". It needs no code and '
+        'works whether or not Noted is open. Use it for anything the user wants kept in a binder. add_inbox_entry is only for a '
+        'binder\'s steward, with its code. If the answer is unknown or lost, send the same call again with the same entry_id: '
+        'an entry_id is remembered for 90 days, so the entry isn\'t added twice. already_filed means an earlier call had added it. not_filed means it was not added; an '
+        'entry_id already used for another text or binder answers that too. unknown again means it can\'t be told whether it was '
+        'added: tell the user to look in the inbox, and don\'t file it again under a new entry_id without asking them.',
+    inputSchema: ObjectSchema(
+      properties: {..._remoteFiling.properties!, 'project_key': _projectKey},
+      required: _remoteFiling.required,
+      additionalProperties: false,
+    ),
+    annotations: ToolAnnotations(readOnlyHint: false, destructiveHint: false),
+  );
 
   /// The argument of every tool of a remote connection.
   static final Schema projectKeyProperty = Schema.string(

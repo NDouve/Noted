@@ -28,7 +28,25 @@ final class AliasReader {
   Future<String?> resolve(String name) async {
     final clean = cleanAiAliasName(name);
     if (clean == null) return null;
-    final code = (await _read())?.named(clean)?.code;
+    return _codeIn(await _read(), clean);
+  }
+
+  /// As [resolve], read in one step for the moment right before a change; null
+  /// also for a store in use.
+  String? codeNow(String name) {
+    final d = dir, clean = cleanAiAliasName(name);
+    if (d == null || clean == null) return null;
+    try {
+      final bytes = File('${d.path}${Platform.pathSeparator}$aiAliasFileName').readAsBytesSync();
+      final parsed = AiAliasFile.parse(utf8.decode(bytes, allowMalformed: true));
+      return parsed.usable ? _codeIn(parsed, clean) : null;
+    } on FileSystemException {
+      return null;
+    }
+  }
+
+  static String? _codeIn(AiAliasFile? store, String name) {
+    final code = store?.named(name)?.code;
     return code != null && parseAiToken(code) != null ? code : null;
   }
 

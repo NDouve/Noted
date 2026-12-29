@@ -75,14 +75,14 @@ void main() {
 
   test('a binder that was not chosen answers every tool exactly as one that is not there', () async {
     b.choose([b.grant('Trips')]);
-    final there = await b.everyTool(page: Ids.privBinderPage, box: 'n20', aiBox: 'aiU', word: 'taxes');
+    final there = await b.everyTool(page: Ids.privBinderPage, box: 'n20', aiBox: 'aiU', word: 'taxes', binder: 'Taxes');
     b.unlist('Taxes');
-    expect(await b.everyTool(page: Ids.privBinderPage, box: 'n20', aiBox: 'aiU', word: 'taxes'), there);
+    expect(await b.everyTool(page: Ids.privBinderPage, box: 'n20', aiBox: 'aiU', word: 'taxes', binder: 'Taxes'), there);
     expect('$there', isNot(contains('Tax page')));
     // What makes it a guard: chosen, most of them say something else.
     b.list(b.folder('Taxes'));
     b.choose([b.grant('Trips'), b.grant('Taxes')]);
-    final chosen = await b.everyTool(page: Ids.privBinderPage, box: 'n20', aiBox: 'aiU', word: 'taxes');
+    final chosen = await b.everyTool(page: Ids.privBinderPage, box: 'n20', aiBox: 'aiU', word: 'taxes', binder: 'Taxes');
     expect([for (final k in there.keys) if (chosen[k] != there[k]) k.split(' ').first], [
       'list_pages',
       'read_page',
@@ -92,6 +92,7 @@ void main() {
       'search',
       'search',
       'list_binder',
+      'file_to_inbox', // it may only be read
     ]);
   });
 
@@ -364,6 +365,36 @@ void main() {
         expect((await b.call('read_page', {'page_id': Ids.binderPriv})).text, noSuchPage(Ids.binderPriv));
         expect(tries, [0, 1]);
       });
+    }
+
+    // The binder is chosen from one read of its file and its pages come from the
+    // next: between them its Reader code is asked for.
+    final edits = <String, Map<String, Object?> Function(Map<String, Object?>)>{
+      'locked': (j) => {...j, 'locked': true},
+      'another binder': (j) => {...j, 'binderId': 'zz000000000000000000000000'},
+    };
+    for (final MapEntry(key: name, value: edit) in edits.entries) {
+      for (final (howLong, back) in [('for good', false), ('for a moment', true)]) {
+        test('the binder file is replaced $howLong while its Reader is asked, $name: not one answer of both', () async {
+          b.choose([b.grant('Trips')]);
+          await b.connect();
+          final file = File('${b.folder('Trips')}/$binderFileName');
+          final whole = file.readAsStringSync();
+          var asked = 0;
+          await b.run((r) {
+            if (asked++ == 0) file.writeAsStringSync(jsonEncode(edit(jsonDecode(whole) as Map<String, Object?>)));
+            return const AiLinkResponse.granted(AiLinkPagesGrant(pages: [Ids.binderPriv])).encode();
+          });
+          final tries = <int>[];
+          b.server.local.beforeCheck = (n) async {
+            tries.add(n);
+            if (back) file.writeAsStringSync(whole);
+          };
+          final r = await b.call('read_page', {'page_id': Ids.binderPriv});
+          expect(r.text, back ? contains('zebra binder privileged') : noSuchPage(Ids.binderPriv));
+          expect(tries, [0, 1]);
+        });
+      }
     }
 
     test('a binder is bound during a read: the answer is the bound one', () async {
