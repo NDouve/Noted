@@ -67,16 +67,27 @@ class _PreviousVersionsDialogState extends State<PreviousVersionsDialog> {
   String? _error;
   bool _busy = false;
 
+  // The low layout's one scroll view, and how far each version was read in it.
+  // The furthest, not the last: choosing another means scrolling up to the list.
+  final ScrollController _low = ScrollController();
+  final Map<String, double> _read = {};
+
   @override
   void initState() {
     super.initState();
     widget.page.addListener(_boxChanged);
+    _low.addListener(() {
+      final id = _chosen;
+      if (id == null || _text == null) return;
+      if (_low.offset > (_read[id] ?? 0)) _read[id] = _low.offset;
+    });
     if (_entries.isNotEmpty) _choose(_entries.first.id);
   }
 
   @override
   void dispose() {
     widget.page.removeListener(_boxChanged);
+    _low.dispose();
     super.dispose();
   }
 
@@ -107,6 +118,11 @@ class _PreviousVersionsDialogState extends State<PreviousVersionsDialog> {
       } else {
         _text = noteToMarkdown({'document': document}).trimRight();
       }
+    });
+    final place = _read[id];
+    if (document == null || place == null) return;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted && _chosen == id && _low.hasClients) _low.jumpTo(place.clamp(0, _low.position.maxScrollExtent));
     });
   }
 
@@ -187,6 +203,7 @@ class _PreviousVersionsDialogState extends State<PreviousVersionsDialog> {
               // Too low for two panes: one scroll view holds everything.
               if (room.maxHeight < 280 * scale) {
                 return SingleChildScrollView(
+                  controller: _low,
                   child: column([
                     intro,
                     SizedBox(height: m.space2),

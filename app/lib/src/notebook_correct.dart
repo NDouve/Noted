@@ -288,13 +288,15 @@ extension NotebookCorrect on Notebook {
       }
       final v = _correctionVerdict(saved, boxId, hit);
       if (v == null) return AiLinkResponse.error(AiLinkCode.busy);
-      // The level, as for any write.
-      if (v.refusal == stewardAutoCommitUnconfirmed) return AiLinkResponse.error(AiLinkCode.notApproved);
+      // The level, as for any write. Busy, not a denial: a No ended the call
+      // before this, so here the question could not be asked yet, or its answer
+      // is gone; the next try asks (0260).
+      if (v.refusal == stewardAutoCommitUnconfirmed) return AiLinkResponse.error(AiLinkCode.busy);
       if (!v.correction && v.refusal != null) return AiLinkResponse.error(AiLinkCode.notPermitted, v.refusal);
       if (want == null) return AiLinkResponse.error(AiLinkCode.badRequest, stewardCorrectionNeedsRevisionText);
       final now = _contentRevision(saved, boxId);
       if (want != now) return AiLinkResponse.error(AiLinkCode.stale, aiStaleText(now));
-      if (v.refusal == stewardReplaceUnconfirmed) return AiLinkResponse.error(AiLinkCode.notApproved);
+      if (v.refusal == stewardReplaceUnconfirmed) return AiLinkResponse.error(AiLinkCode.busy);
       return v.refusal == null ? null : AiLinkResponse.error(AiLinkCode.notPermitted, v.refusal);
     }
 

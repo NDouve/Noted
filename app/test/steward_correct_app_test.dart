@@ -364,6 +364,36 @@ void main() {
       expect((await replace(p1, box, text: 'again')).ok, isTrue);
       expect(asked, hasLength(2));
     });
+
+    test('not confirmed here, and no question could be asked: busy, not a denial (R-19)', () async {
+      saveDelay = const Duration(minutes: 5);
+      await boot();
+      final box = await note();
+      unconfirm(p1, box);
+      // An unsaved move: the question waits until the file shows the same box.
+      nb.current!.applyExternal(nb.current!.page.replaceNode(shown(box).withBounds(const Bounds(80, 640, 300, 40))));
+      nb.stewardJobQueuedHook = (_) => nb.flush();
+      refused(await replace(p1, box), AiLinkCode.busy, p1, box);
+      expect(asked, isEmpty);
+      nb.stewardJobQueuedHook = null;
+      expect((await replace(p1, box)).ok, isTrue, reason: 'tried again, it asks');
+      expect(asked, hasLength(1));
+    });
+
+    for (final (name, key) in [('the right', 'stewardReplaceConfirmed'), ('the level', 'stewardLevelsConfirmed')]) {
+      test('$name is no longer confirmed when the text is replaced: busy, not a denial (R-19)', () async {
+        await boot();
+        final box = await note();
+        historyHook = (step, _) async {
+          if (step != 'published') return;
+          final all = jsonDecode(service.store.file.readAsStringSync()) as Map<String, Object?>;
+          expect(all.remove(key), isNotNull);
+          service.store.file.writeAsStringSync(jsonEncode(all));
+        };
+        refused(await replace(p1, box), AiLinkCode.busy, p1, box);
+        expect(asked, isEmpty);
+      });
+    }
   });
 
   group('the revision and the box as it is', () {
@@ -497,7 +527,7 @@ void main() {
       historyHook = (step, _) async {
         if (step == 'published') unconfirm(p1, box);
       };
-      refused(await replace(p1, box), AiLinkCode.notApproved, p1, box);
+      refused(await replace(p1, box), AiLinkCode.busy, p1, box);
 
       await nb.setStewardReplacesOthers(box, codeId, true);
       await nb.flush();
@@ -870,6 +900,35 @@ void main() {
       expect(place().pixels, was);
     });
 
+    testWidgets('the dialog in a short window: a place per version, though the list scrolls with the text (R-22)', (tester) async {
+      await versions(tester, size: const Size(800, 300), first: 'zinnia by the user, ' * 200);
+      await until(tester, () => shows('line 59'));
+      final rows = find.byType(ListTile);
+      final text = find.byKey(const ValueKey('version-text'));
+      ScrollPosition place() => tester.state<ScrollableState>(find.ancestor(of: text, matching: find.byType(Scrollable)).first).position;
+      expect(find.ancestor(of: rows.first, matching: find.byType(Scrollable)).evaluate().single, find.ancestor(of: text, matching: find.byType(Scrollable)).evaluate().first, reason: 'one scroll view');
+      // Reads on to [to], then goes back up to the list and chooses [row].
+      Future<void> readThenChoose(double to, Finder row, String wait) async {
+        place().jumpTo(to);
+        await tester.pump();
+        await tester.ensureVisible(row);
+        await tester.pump();
+        expect(place().pixels, lessThan(to));
+        await tester.tap(row);
+        await until(tester, () => shows(wait));
+        await tester.pump();
+      }
+
+      await readThenChoose(700, rows.last, 'zinnia by the user');
+      expect(tester.getRect(rows.last).overlaps(tester.getRect(find.byType(AlertDialog))), isTrue, reason: 'one not read yet begins at the list');
+      expect(place().pixels, lessThan(300));
+      await readThenChoose(400, rows.first, 'line 59');
+      expect(place().pixels, 700);
+      await readThenChoose(710, rows.last, 'zinnia by the user');
+      expect(place().pixels, 400);
+      expect(tester.takeException(), isNull);
+    });
+
     testWidgets('the toolbar button asks which, where there is more than one choice', (tester) async {
       final box = await versions(tester);
       await until(tester, () => shows('line 59'));
@@ -1023,6 +1082,25 @@ void main() {
       expect(textOf(inFile(p2, box)), newText);
       await expectLater(nb.restorePreviousVersion(box, v.id), throwsA(isA<NotebookException>()));
       expect(textOf(shown(box)), newText);
+    });
+
+    test("a record whose file became another page's or box's is not restored (R-21)", () async {
+      await boot();
+      final box = await note();
+      expect((await replace(p1, box)).ok, isTrue);
+      final v = (await nb.previousVersions(box)).single;
+      final file = records().single;
+      final j = jsonDecode(file.readAsStringSync()) as Map<String, Object?>;
+      for (final other in [
+        {'pageId': 'another'},
+        {'boxId': 'another'},
+      ]) {
+        file.writeAsStringSync(jsonEncode({...j, ...other}));
+        await expectLater(nb.restorePreviousVersion(box, v.id), throwsA(isA<NotebookException>()), reason: '$other');
+        expect(textOf(shown(box)), newText);
+        expect(textOf(inFile(p1, box)), newText);
+        expect(records(), hasLength(1));
+      }
     });
   });
 
@@ -1310,6 +1388,55 @@ void main() {
     expect(textOf(b), oldText);
     expect(copy.readAsStringSync(), isNot(contains('replaceOthers')));
     expect(File(nb.pageFileForTest(p1)!).readAsBytesSync(), before);
+  });
+
+  test('Save a copy elsewhere: nothing but the right goes: a tracker keeps its review and applied proposals, boxes their ids, levels and seals (R-18)', () async {
+    await boot();
+    final box = await note();
+    final c = nb.current!;
+    final flow = nb.modules.codecs.codecFor(flowTypeId)!;
+    final tracker = commitBox(
+      createBox(flow, const Bounds(400, 600, 400, 300)),
+      flow,
+      flow.decode({
+        'view': 'roadmap',
+        'tracker': {
+          'v': 1,
+          'applied': [
+            {'id': 'appl0001', 'at': 5},
+          ],
+        },
+        flowReviewKey: {'at': 9, 'by': 'steward', 'text': 'Last review'},
+        'settings': {
+          'v': 1,
+          'steward': {
+            'access': {codeId: 'organize'},
+          },
+        },
+        'statuses': <Object?>[],
+        'items': <Object?>[],
+      }, 1),
+    );
+    c.insertBox(tracker);
+    final plain = createBox(noteCodec(), const Bounds(40, 1000, 300, 40)).withLabel(BoxLabel.snapshot);
+    c.insertBox(plain.withSeal(BoxSeal(rev: plain.rev, at: 1, by: 'steward')));
+    await nb.flush();
+    final page = readPage(File(nb.pageFileForTest(p1)!).readAsStringSync());
+    expect(dataOf(inFile(p1, tracker.id)), allOf(contains(flowReviewKey), contains('settings')), reason: 'the control');
+
+    await nb.saveCopyElsewhere();
+    final file = Directory('${root.path}/Elsewhere').listSync().whereType<File>().firstWhere((f) => f.path.endsWith('.canvas'));
+    final copy = readPage(file.readAsStringSync());
+    expect(file.readAsStringSync(), isNot(contains('replaceOthers')));
+    expect([for (final n in copy.nodes) n.id], [for (final n in page.nodes) n.id]);
+    for (final n in page.nodes) {
+      if (n.id != box) expect(copy.node(n.id)!.toRaw(), n.toRaw(), reason: n.id);
+    }
+    // The note: its settings without the right, and nothing else of its data.
+    final was = dataOf(inFile(p1, box));
+    ((was['settings']! as Map)['steward'] as Map).remove('replaceOthers');
+    expect(dataOf(copy.node(box)! as BoxRecord), was);
+    expect(BoxSettings.read(was['settings'])!.stewardAccess, isNotEmpty);
   });
 }
 
