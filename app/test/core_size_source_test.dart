@@ -7,12 +7,16 @@
 //
 // Size: a non-test Dart file has at most 1,500 lines. A file over that today
 // is listed with its exact count. `notebook.dart` and its `part` files count
-// as one, under `notebook.dart`.
+// as one, under `notebook.dart`. Test folders and `build` are exempt only
+// directly under a package root; of the hidden folders, `.github/scripts` is
+// counted.
 //
 // Ownership: the private fields of `Notebook` that more than one method
 // writes are listed by name. Writers are the methods, constructors, getters,
 // setters and functions of the whole library (`notebook.dart` and its parts);
-// a closure or local function is part of the one that holds it.
+// a closure or local function is part of the one that holds it. A count falls
+// only when a field gets an owner in its own library file, so `Notebook` takes
+// no mixin and no other superclass ([_superclass]).
 //
 // A write is an assignment in any form, `++`/`--`, an index assignment, or a
 // call of [_mutators], on the field or on an element of it. The sources are
@@ -34,6 +38,9 @@ import 'core_size_limits.dart';
 const _maxLines = 1500;
 const _library = 'app/lib/src/notebook.dart';
 
+/// What `Notebook` extends; it has no `with`.
+const _superclass = 'ChangeNotifier';
+
 const _advice =
     'Split the file or give the data one owner; new work never raises a number. '
     'The only exception: the run that merges a `lane/*` branch that existed on '
@@ -52,16 +59,42 @@ const _listSetters = {'first', 'last', 'length'};
 
 /// Whether [path] (from the repository root, forward slashes) is a Dart source
 /// the size limit is about: not a test or test support, not generated
-/// (`*.g.dart`), not third-party, not a build output or a hidden folder.
-bool _isCounted(String path) {
+/// (`*.g.dart`), not third-party, not a build output or in a hidden folder.
+/// [roots] are the package folders ([_roots]).
+bool _isCounted(String path, Set<String> roots) {
   if (!path.endsWith('.dart') || path.endsWith('.g.dart')) return false;
   if (path.startsWith('packages/third_party/')) return false;
-  final folders = path.split('/')..removeLast();
-  return !folders.any(_skippedFolder) &&
-      !folders.any(const {'test', 'integration_test', 'test_driver'}.contains);
+  if (path.startsWith('.github/') && !path.startsWith('.github/scripts/')) {
+    return false;
+  }
+  var prefix = '';
+  for (final name in path.split('/')..removeLast()) {
+    if (_isSkipped(prefix, name, roots)) return false;
+    prefix = '$prefix$name/';
+  }
+  return true;
 }
 
-bool _skippedFolder(String name) => name.startsWith('.') || name == 'build';
+/// Whether nothing in the folder [name] under [prefix] is counted.
+bool _isSkipped(String prefix, String name, Set<String> roots) {
+  if (name.startsWith('.')) return '$prefix$name' != '.github';
+  if ('$prefix$name' == '.github/scripts/test') return true;
+  return const {
+        'test',
+        'integration_test',
+        'test_driver',
+        'build',
+      }.contains(name) &&
+      roots.contains(prefix);
+}
+
+/// The folders of [files] that have a `pubspec.yaml`, each ending in a slash,
+/// the repository root as ''.
+Set<String> _roots(Map<String, String> files) => {
+  for (final path in files.keys)
+    if (path == 'pubspec.yaml' || path.endsWith('/pubspec.yaml'))
+      path.substring(0, path.length - 'pubspec.yaml'.length),
+};
 
 int _lineCount(String text) {
   final breaks = '\n'.allMatches(text).length;
@@ -87,9 +120,10 @@ List<String> _libraryFiles(Map<String, String> files) {
 }
 
 List<String> _checkSizes(Map<String, String> files, Map<String, int> limits) {
+  final roots = _roots(files);
   final counts = {
     for (final MapEntry(:key, :value) in files.entries)
-      if (_isCounted(key)) key: _lineCount(value),
+      if (_isCounted(key, roots)) key: _lineCount(value),
   };
   for (final part in _libraryFiles(files).skip(1)) {
     counts[_library] = counts[_library]! + counts.remove(part)!;
@@ -126,6 +160,39 @@ List<String> _checkSizes(Map<String, String> files, Map<String, int> limits) {
   return problems;
 }
 
+/// The ways `Notebook`'s class clause lets a field leave the count without an
+/// owner: a mixin, a superclass other than [_superclass], or a [_superclass]
+/// the library declares itself.
+List<String> _checkClause(Map<String, String> files) {
+  final declarations = [
+    for (final path in _libraryFiles(files))
+      ..._parse(path, files[path]!).declarations,
+  ];
+  final notebook = declarations
+      .whereType<ClassDeclaration>()
+      .where((type) => type.namePart.typeName.lexeme == 'Notebook')
+      .firstOrNull;
+  final superclass = notebook?.extendsClause?.superclass.name.lexeme;
+  final mixins = notebook?.withClause?.mixinTypes ?? const <NamedType>[];
+  final own = declarations.any(
+    (d) => switch (d) {
+      ClassDeclaration() => d.namePart.typeName.lexeme == _superclass,
+      ClassTypeAlias() => d.name.lexeme == _superclass,
+      TypeAlias() => d.name.lexeme == _superclass,
+      _ => false,
+    },
+  );
+  if (superclass == _superclass && mixins.isEmpty && !own) return const [];
+  return [
+    'Notebook: may only be `class Notebook extends $_superclass`, with no `with` '
+        'and no $_superclass of its own library; found extends $superclass, with '
+        '[${mixins.map((m) => m.name.lexeme).join(', ')}]'
+        '${own ? ', and the library declares $_superclass' : ''}. A field moved '
+        'into a mixin or base class has no new owner: a count falls only when a '
+        'field gets an owner in its own library file.',
+  ];
+}
+
 /// The private fields of `Notebook` with more than one writer, each with its
 /// writers.
 Map<String, List<String>> _sharedFields(Map<String, String> files) {
@@ -157,6 +224,7 @@ List<String> _checkOwnership(
 ) {
   final shared = _sharedFields(files);
   final problems = <String>[
+    ..._checkClause(files),
     for (final name in shared.keys.toList()..sort())
       if (!listed.contains(name))
         'Notebook.$name: at most 1 writing method, found ${shared[name]!.length} '
@@ -297,7 +365,7 @@ class _Writes extends RecursiveAstVisitor<void> {
     _record(node, name);
   }
 
-  /// Whether [node] is in the class `Notebook` or an extension on it.
+  /// Whether [node] is in the class `Notebook`, or an extension or mixin on it.
   bool _inNotebook(AstNode node) {
     for (AstNode? a = node; a != null; a = a.parent) {
       if (a is ClassDeclaration) {
@@ -306,6 +374,10 @@ class _Writes extends RecursiveAstVisitor<void> {
       if (a is ExtensionDeclaration) {
         final on = a.onClause?.extendedType;
         return on is NamedType && on.name.lexeme == 'Notebook';
+      }
+      if (a is MixinDeclaration) {
+        final on = a.onClause?.superclassConstraints ?? const <NamedType>[];
+        return on.any((type) => type.name.lexeme == 'Notebook');
       }
     }
     return false;
@@ -356,11 +428,14 @@ class _Writes extends RecursiveAstVisitor<void> {
       CatchClause() =>
         node.exceptionParameter?.name.lexeme == name ||
             node.stackTraceParameter?.name.lexeme == name,
-      // A static field of an extension on Notebook hides Notebook's.
+      // A field of an extension or mixin on Notebook hides Notebook's.
       ExtensionDeclaration() =>
         node.body.members.whereType<FieldDeclaration>().any(
           (f) => variables(f.fields),
         ),
+      MixinDeclaration() => node.body.members.whereType<FieldDeclaration>().any(
+        (f) => variables(f.fields),
+      ),
       FunctionExpression() => parameters(node.parameters),
       MethodDeclaration() => parameters(node.parameters),
       ConstructorDeclaration() => parameters(node.parameters),
@@ -396,23 +471,27 @@ class _Declared extends RecursiveAstVisitor<void> {
   }
 }
 
-/// Every counted source of the repository, by its path from the root.
-Map<String, String> _sources() {
-  final root = Directory('..').absolute;
+/// Every counted source under [top], by its path from there, and an empty entry
+/// for each `pubspec.yaml`.
+Map<String, String> _sources(Directory top) {
   final files = <String, String>{};
   void walk(Directory folder, String prefix) {
+    if (File.fromUri(folder.uri.resolve('pubspec.yaml')).existsSync()) {
+      files['${prefix}pubspec.yaml'] = '';
+    }
+    final roots = _roots(files);
     for (final entry in folder.listSync(followLinks: false)) {
       final name = entry.uri.pathSegments.lastWhere((s) => s.isNotEmpty);
       final path = '$prefix$name';
       if (entry is Directory) {
-        if (!_skippedFolder(name)) walk(entry, '$path/');
-      } else if (entry is File && _isCounted(path)) {
+        if (!_isSkipped(prefix, name, roots)) walk(entry, '$path/');
+      } else if (entry is File && _isCounted(path, roots)) {
         files[path] = entry.readAsStringSync();
       }
     }
   }
 
-  walk(root, '');
+  walk(top.absolute, '');
   return files;
 }
 
@@ -421,7 +500,7 @@ String _lines(int lines, [String break_ = '\n']) => '//$break_' * lines;
 
 /// A notebook library whose class holds [body].
 Map<String, String> _notebook(String body, [String more = '']) => {
-  _library: 'class Notebook {\n$body\n}\n$more',
+  _library: 'class Notebook extends ChangeNotifier {\n$body\n}\n$more',
 };
 
 /// The names of the shared fields in a class that declares `_f` and holds
@@ -431,7 +510,7 @@ Iterable<String> _shared(String body) =>
 
 void main() {
   group('the repository', () {
-    late final Map<String, String> files = _sources();
+    late final Map<String, String> files = _sources(Directory('..'));
 
     test('no file grows past its size', () {
       expect(files, contains(_library), reason: 'run from app/');
@@ -510,6 +589,12 @@ void main() {
       expect(check(files, const {_library: 1600}), isEmpty);
     });
 
+    const pubspecs = {
+      'pubspec.yaml': '',
+      'app/pubspec.yaml': '',
+      'packages/y/pubspec.yaml': '',
+    };
+
     test(
       'tests, generated, third-party, build and hidden files are exempt',
       () {
@@ -518,21 +603,62 @@ void main() {
           'app/test/support/a.dart',
           'app/integration_test/a.dart',
           'app/test_driver/a.dart',
+          'packages/y/test/a.dart',
           'packages/noted_canvas/lib/src/a.g.dart',
           'packages/third_party/x/lib/a.dart',
           'app/build/a.dart',
+          'build/a.dart',
           '.w/t/app/lib/a.dart',
           'app/.dart_tool/a.dart',
+          '.github/a.dart',
+          '.github/other/a.dart',
+          '.github/scripts/test/a.dart',
           'app/lib/a.txt',
         ]) {
-          expect(check({path: _lines(1501)}), isEmpty, reason: path);
+          final files = {...pubspecs, path: _lines(1501)};
+          expect(check(files), isEmpty, reason: path);
         }
-        expect(
-          check({'app/scripts/test_data.dart': _lines(1501)}),
-          hasLength(1),
-        );
       },
     );
+
+    test('test and build folders inside a package are counted', () {
+      for (final path in [
+        'app/scripts/test_data.dart',
+        'packages/y/lib/src/build/x.dart',
+        'packages/y/lib/src/test/x.dart',
+        'packages/y/lib/integration_test/x.dart',
+        'app/lib/test_driver/x.dart',
+        '.github/scripts/a.dart',
+      ]) {
+        final files = {...pubspecs, path: _lines(1501)};
+        expect(check(files), hasLength(1), reason: path);
+      }
+    });
+
+    test('the walk reads the same folders', () {
+      final top = Directory.systemTemp.createTempSync('noted_core_size');
+      addTearDown(() => top.deleteSync(recursive: true));
+      for (final path in [
+        'pubspec.yaml',
+        'y/pubspec.yaml',
+        'y/test/a.dart',
+        'y/build/a.dart',
+        'y/lib/build/a.dart',
+        'y/lib/test/a.dart',
+        '.w/a.dart',
+        '.github/scripts/a.dart',
+        '.github/scripts/test/a.dart',
+      ]) {
+        File.fromUri(top.uri.resolve(path)).createSync(recursive: true);
+      }
+      expect(_sources(top).keys.toSet(), {
+        'pubspec.yaml',
+        'y/pubspec.yaml',
+        'y/lib/build/a.dart',
+        'y/lib/test/a.dart',
+        '.github/scripts/a.dart',
+      });
+    });
   });
 
   group('ownership', () {
@@ -598,7 +724,19 @@ void main() {
         'this._f[0] = 1;',
         '_f.length = 0;',
         'this._f.length = 0;',
-        for (final m in _mutators) '_f.$m(x);',
+        // Written out, so that a name dropped from [_mutators] fails here.
+        for (final m in [
+          'add', 'addAll', 'addEntries', 'addFirst', 'addLast', 'clear', //
+          'fillRange', 'insert', 'insertAll', 'putIfAbsent', 'remove',
+          'removeAll', 'removeAt', 'removeFirst', 'removeLast', 'removeRange',
+          'removeWhere', 'replaceRange', 'retainAll', 'retainWhere', 'setAll',
+          'setRange', 'shuffle', 'sort', 'update', 'updateAll',
+        ])
+          '_f.$m(x);',
+        '_f.first = x;',
+        '_f.last = x;',
+        'this._f.first = x;',
+        'this._f.last = x;',
         'this._f.add(x);',
         'other._f.add(x);',
         '_f!.add(x);',
@@ -714,6 +852,54 @@ void main() {
         '$_library:2',
         'app/lib/src/notebook_part.dart:2',
       ]);
+    });
+
+    test('a mixin on Notebook fails', () {
+      final files = {
+        _library:
+            'mixin M { var _g; }\n'
+            'class Notebook extends ChangeNotifier with M { var _f; }',
+      };
+      expect(
+        _checkOwnership(files, const [], 0).single,
+        allOf(contains('with [M]'), contains('owner in its own library file')),
+      );
+    });
+
+    test('a base class, or another superclass, fails', () {
+      for (final source in [
+        'class _Base extends ChangeNotifier { var _g; }\n'
+            'class Notebook extends _Base {}',
+        'class Notebook extends Other {}',
+        'class Notebook {}',
+        'class ChangeNotifier { var _g; }\n'
+            'class Notebook extends ChangeNotifier {}',
+        'typedef ChangeNotifier = Other;\n'
+            'class Notebook extends ChangeNotifier {}',
+      ]) {
+        expect(
+          _checkOwnership({_library: source}, const [], 0).single,
+          contains('owner in its own library file'),
+          reason: source,
+        );
+      }
+    });
+
+    test('a mixin on Notebook writes its fields', () {
+      for (final write in ['_f = 2;', 'this._f = 2;']) {
+        final files = _notebook(
+          'var _f; void a() { _f = 1; }',
+          'mixin M on Notebook { void b() { $write } }',
+        );
+        expect(_sharedFields(files).keys, ['_f'], reason: write);
+      }
+      for (final other in [
+        'mixin M on Notebook { static var _f; void b() { _f = 2; } }',
+        'mixin M on List { void b() { _f = 2; } }',
+      ]) {
+        final files = _notebook('var _f; void a() { _f = 1; }', other);
+        expect(_sharedFields(files), isEmpty, reason: other);
+      }
     });
 
     test('formatting, comments and CRLF do not change the count', () {
