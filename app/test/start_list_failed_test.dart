@@ -116,12 +116,13 @@ void main() {
     final at = clock.now;
     final nb = await over(start(id));
     w.onMake = null;
-    if (first == First.hangs)
+    if (first == First.hangs) {
       expect(
         clock.now - at,
         greaterThanOrEqualTo(const Duration(seconds: 10)),
         reason: 'set-up',
       );
+    }
     gate.complete();
     await realIoUntil(
       () => !nb.recoveryStoreForTest!.hasAbandonedJob,
@@ -195,8 +196,9 @@ void main() {
               (nb.trouble.kind, nb.trouble.kept),
               (TroubleKind.failing, true),
             );
-            if (first != First.works)
+            if (first != First.works) {
               expect(entryTexts(), contains(a), reason: 'as it was');
+            }
             if (!stays) {
               await kill(nb);
               final next = await over(start(id, true));
@@ -214,10 +216,11 @@ void main() {
             await settle(nb, const Duration(minutes: 2));
             expect(words(inFile()), containsAll(['word 5.', 'word 99.']));
             expect(nb.trouble.kind, TroubleKind.saved);
-            if (first != First.works)
+            if (first != First.works) {
               expect(entryTexts(), [
                 a,
               ], reason: 'only what this window wrote has gone');
+            }
             await leaveAndReturn(nb);
             expect(words(nb.current!.page), [
               'note 0.',
@@ -380,7 +383,11 @@ void main() {
   );
 
   // What is on the disk at each step of a replay, and what a start from there gives.
-  Future<void> expectAtAnyStep(void Function(String at) expectIt) async {
+  // [stays]: the entries that no start lands.
+  Future<void> expectAtAnyStep(
+    void Function(String at) expectIt, {
+    List<String> stays = const [],
+  }) async {
     final states = <String, (String, Map<String, List<int>>)>{};
     void see(String at) {
       final d = diskNow(w.root);
@@ -409,13 +416,33 @@ void main() {
       nb = await over(start(id, true));
       await settle(nb, const Duration(minutes: 1));
       expectIt('killed at $at');
-      expect(w.recFiles(), isEmpty, reason: at);
+      expect(entryTexts(), stays, reason: at);
       expect(
         w.pages.listSync().where((f) => f.path.contains(id)),
         hasLength(1),
         reason: at,
       );
     }
+  }
+
+  // An AI write to the page that waits for its code; its entry.
+  Future<String> keepAiWrite() async {
+    final before = entryTexts();
+    final base = inFile();
+    await RecoveryStore(w.rec).write(
+      folder: w.pages.path,
+      page: base.insertNode(box('from AI.', 900)),
+      baseText: writePage(base),
+      time: DateTime.now().toUtc(),
+      freshSlot: true,
+      ai: const RecoveryAiOrigin(
+        code: 'c',
+        hash: 'h',
+        box: 'ba',
+        mode: 'append',
+      ),
+    );
+    return entryTexts().singleWhere((t) => !before.contains(t));
   }
 
   // A was kept, then B by a window that could not list A; both over the same page.
@@ -605,6 +632,48 @@ void main() {
     );
   });
 
+  group('at the next start, with', () {
+    test(
+      'B in the page already and A waiting: killed at any step, all of it is there once',
+      () => clock.run(() async {
+        final nb = await keptBeside(
+          [add('word 0.'), remove('word 99.')],
+          [add('word 5.', 700)],
+        );
+        store.failWith = null;
+        await settle(nb, const Duration(minutes: 1));
+        expect(words(inFile()), ['note 0.', 'word 5.', 'word 99.']);
+        expect(entryTexts(), hasLength(1), reason: 'set-up');
+        await kill(nb);
+        await expectAtAnyStep(
+          (at) => expect(words(inFile()), [
+            'note 0.',
+            'word 0.',
+            'word 5.',
+          ], reason: at),
+        );
+      }),
+    );
+
+    test(
+      'an AI write kept as well: A and B are there once, and it stays as it is',
+      () => clock.run(() async {
+        final nb = await keptBeside([add('word 0.')], [add('word 5.', 700)]);
+        final ai = await keepAiWrite();
+        await kill(nb);
+        await expectAtAnyStep(
+          (at) => expect(words(inFile()), [
+            'note 0.',
+            'word 0.',
+            'word 5.',
+            'word 99.',
+          ], reason: at),
+          stays: [ai],
+        );
+      }),
+    );
+  });
+
   group('while the page is open', () {
     test(
       'A lands once it is left, after what this window has saved',
@@ -723,20 +792,7 @@ void main() {
       'an AI write that is kept as well stays as it is',
       () => clock.run(() async {
         await killedWith([add('word 0.')]);
-        final base = inFile();
-        await RecoveryStore(w.rec).write(
-          folder: w.pages.path,
-          page: base.insertNode(box('from AI.', 900)),
-          baseText: writePage(base),
-          time: DateTime.now().toUtc(),
-          freshSlot: true,
-          ai: const RecoveryAiOrigin(
-            code: 'c',
-            hash: 'h',
-            box: 'ba',
-            mode: 'append',
-          ),
-        );
+        await keepAiWrite();
         final before = entryTexts();
         final nb = await begin(First.fails);
         store.failWith = accessDenied();
