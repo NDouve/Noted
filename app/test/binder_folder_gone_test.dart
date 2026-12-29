@@ -13,6 +13,7 @@ import 'package:noted/src/notebook.dart';
 import 'package:noted_core/noted_core.dart';
 import 'support/io_trace.dart';
 import 'support/notebook_folder.dart';
+import 'support/real_io.dart';
 import 'support/same_path.dart';
 import 'support/user_move.dart';
 
@@ -74,7 +75,7 @@ void main() {
   // happens for a moment when the notebook reads it. Retry, as a sync client
   // moving the folder would.
   Future<void> rename(Directory from, String to) async {
-    final end = DateTime.now().add(const Duration(seconds: 5));
+    final end = DateTime.now().add(const Duration(seconds: 5) * realIoScale);
     while (true) {
       try {
         await userMove(from, to);

@@ -20,6 +20,7 @@ import 'package:noted_core/src/storage/dataless.dart' show debugDatalessAbi, deb
 import 'support/page_reads.dart';
 import 'support/same_path.dart';
 import 'support/io_trace.dart' show IoRules, TracingIoOverrides, ioRules;
+import 'support/real_io.dart';
 import 'support/trouble_world.dart';
 import 'support/user_move.dart';
 
@@ -1423,7 +1424,7 @@ void main() {
         gate.complete();
         // The write keeps failing, so retries go on: press until one is not running.
         Future<void> discardBetweenRetries() async {
-          final end = DateTime.now().add(const Duration(seconds: 10));
+          final end = DateTime.now().add(const Duration(seconds: 10) * realIoScale);
           for (;;) {
             asked.clear();
             try {

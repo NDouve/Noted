@@ -65,6 +65,7 @@ import 'support/io_trace.dart' show IoTrace, TracingIoOverrides, listOrderForTes
 import 'support/pending_excuse.dart';
 import 'support/notebook_folder.dart' show deleteTestFolder, inFlightOf;
 import 'support/preservation.dart';
+import 'support/real_io.dart';
 import 'support/same_path.dart';
 
 const int _extraSeeds = int.fromEnvironment('ICLOUD_SEEDS', defaultValue: 0);
@@ -2788,7 +2789,7 @@ class _Sim {
       if (round >= 4) {
         throw StateError('seed $seed: the re-check of consumed copies still skipped busy marks after 5 rounds: $left');
       }
-      final end = DateTime.now().add(const Duration(seconds: 10));
+      final end = DateTime.now().add(const Duration(seconds: 10) * realIoScale);
       bool busy() => nb.consumedCopiesForTest.keys.any(left!.contains) &&
           [for (final e in nb.recoveryStoreForTest!.indexEntries) if (left.contains(e.gen)) e.pageId].any(nb.isBusy);
       while (busy()) {

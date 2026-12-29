@@ -547,7 +547,7 @@ void main() {
     int ms = 5000,
     String what = 'the condition',
   }) async {
-    final end = DateTime.now().add(Duration(milliseconds: ms));
+    final end = DateTime.now().add(Duration(milliseconds: ms) * realIoScale);
     while (!ok()) {
       if (DateTime.now().isAfter(end)) fail('timed out waiting for $what');
       await Future<void>.delayed(const Duration(milliseconds: 20));

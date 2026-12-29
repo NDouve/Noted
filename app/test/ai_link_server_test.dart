@@ -16,6 +16,7 @@ import 'package:noted/src/notebook.dart';
 import 'package:noted_mcp/noted_mcp.dart' show AiLinkClient;
 import 'package:noted_core/noted_core.dart';
 import 'support/notebook_folder.dart';
+import 'support/real_io.dart';
 
 void main() {
   late Directory root;
@@ -613,7 +614,7 @@ class _Conn {
   Future<void> get closed => _closed.future;
 
   Future<void> waitForLines(int n) async {
-    final end = DateTime.now().add(const Duration(seconds: 5));
+    final end = DateTime.now().add(const Duration(seconds: 5) * realIoScale);
     while (out.length < n) {
       if (DateTime.now().isAfter(end)) throw TimeoutException('no line $n');
       await Future<void>.delayed(const Duration(milliseconds: 5));

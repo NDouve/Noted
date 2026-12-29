@@ -20,7 +20,7 @@ import 'package:noted/src/save_trouble.dart';
 import 'package:noted_core/noted_core.dart';
 
 import 'support/notebook_folder.dart';
-import 'support/real_io.dart' show Polled;
+import 'support/real_io.dart' show Polled, realIoScale;
 import 'support/user_move.dart';
 
 class _Refuser implements StorageCoordinator {
@@ -136,7 +136,7 @@ void main() {
   ];
 
   Future<void> until(bool Function() ok, {int ms = 5000, String what = 'the condition'}) async {
-    final end = DateTime.now().add(Duration(milliseconds: ms));
+    final end = DateTime.now().add(Duration(milliseconds: ms) * realIoScale);
     final asked = Polled(ok);
     while (!asked.holds()) {
       if (DateTime.now().isAfter(end)) fail('timed out waiting for $what${asked.lastError}');
