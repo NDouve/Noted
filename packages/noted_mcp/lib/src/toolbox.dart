@@ -10,6 +10,7 @@ import 'dart:math';
 import 'package:noted_core/noted_core_read.dart';
 
 import 'closed_access.dart';
+import 'closed_write_result.dart' show rolloverUnverifiedText;
 import 'closed_writer.dart' show ClosedWriter;
 import 'library.dart';
 import 'link_client.dart';
@@ -54,8 +55,15 @@ const String badCodeText =
     'The code or alias is not valid: it may be mistyped, revoked or expired. Ask the user to check it in Noted. '
     "Don't ask for a code in the chat.";
 
-/// Said with every refusal of a rollover whose archive copy is there.
+/// Said with a refusal of a rollover whose archive copy was just seen there.
 const String rolloverCopyStaysText = 'The archive copy stays on the archive page.';
+
+/// Said with one whose copy was made or found, but wasn't there, or couldn't be
+/// read, when looked up for the answer.
+const String rolloverCopyUnconfirmedText = 'The archive copy could not be confirmed, and the live entries were not cleared.';
+
+/// The same when the clear may have been saved.
+const String rolloverCopyUnsureText = 'The archive copy could not be confirmed.';
 
 /// What the AI is told when a tool that needs a code got none.
 String noCodeText(String tool) =>
@@ -801,22 +809,28 @@ final class NotedToolbox {
     if (r.runningNow != null) return toApp(r.runningNow!);
     final response = r.response!;
     return (
-      response: r.copyStays && response is AiLinkError ? _copyStays(response) : response,
+      response: r.copyThere != null && response is AiLinkError ? _withCopy(response, there: r.copyThere!) : response,
       viaApp: false,
       labelRefused: false,
       labelledFirst: false,
     );
   }
 
-  // The refusal [e] of a rollover whose archive copy is there, in words that say
-  // so. As `busy`, whose own message is told whatever [e]'s code was; an expired
-  // code reads as [_unexpire] has it.
-  static AiLinkError _copyStays(AiLinkError e) {
+  // The refusal [e] of a rollover whose archive copy was made or found, in words
+  // that say whether it is there now. As `busy`, whose own message is told
+  // whatever [e]'s code was; an expired code reads as [_unexpire] has it.
+  static AiLinkError _withCopy(AiLinkError e, {required bool there}) {
+    // These say both themselves.
+    if (e.message == rolloverUnverifiedText || e.message == localGrantsChangedCopyText) return e;
     final told = _unexpire(e) as AiLinkError;
     final own = told.message != told.code.defaultMessage && told.code != AiLinkCode.notApproved;
     final why = (own ? told.message : linkErrorOutput(told).text).replaceAll(' Nothing was changed.', '');
-    final said = why.contains('archive copy stays') || why.contains('stays on the archive page');
-    return AiLinkError(AiLinkCode.busy, said ? why : '$why $rolloverCopyStaysText');
+    final copy = there
+        ? rolloverCopyStaysText
+        : e.message == aiPublicationUnsureText
+        ? rolloverCopyUnsureText
+        : rolloverCopyUnconfirmedText;
+    return AiLinkError(AiLinkCode.busy, '$why $copy');
   }
 
   // ---------------------------------------------------------------------------

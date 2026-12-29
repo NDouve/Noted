@@ -198,7 +198,7 @@ void main() {
         expect(said, [true, false]);
       });
 
-      test('before the live box is cleared: the copy stays, nothing is removed', () async {
+      test('before the live box is cleared: nothing is removed, and the copy is not looked up in the other folder', () async {
         final live = b.fileOf('Trips', Ids.binderPage);
         b.rolloverStep = (step) {
           if (step == 'live-writer') b.replaceFolder('Trips');

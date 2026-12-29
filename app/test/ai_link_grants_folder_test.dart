@@ -341,6 +341,8 @@ void main() {
         final r = await tool('rollover_box', args);
         expect(r.ok, isFalse);
         expect(saves, 2);
+        // Codex 2026-12-29 R-11: not looked up in the folder put in the place.
+        expect((r as AiLinkError).message, 'The box was not cleared. The archive copy could not be confirmed.');
         expect(files()['${w.p1}.canvas'], contains('the first entry'));
         expect(files()['${w.p2}.canvas'], contains('the first entry'));
       });

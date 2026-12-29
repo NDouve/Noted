@@ -3340,11 +3340,14 @@ void main() {
     });
 
     for (final (what, answer) in [
-      ('meets a file error', 'The box was not cleared. The archive copy stays on the archive page; try again.'),
-      ('finds the page damaged', "The box's page file can't be read as a page, so the box was not cleared. The archive copy stays on the archive page."),
-      ('is no longer allowed', 'The box was not cleared. The archive copy stays on the archive page; try again.'),
+      ('meets a file error', 'The box was not cleared. The archive copy stays on the archive page.'),
+      ('finds the page damaged', "The box's page file can't be read as a page. The box was not cleared. The archive copy stays on the archive page."),
+      ('finds the box turned off', 'This box does not take writes from an AI. The box was not cleared. The archive copy stays on the archive page.'),
+      // Codex 2026-12-29 R-11: these two answered that the copy stays.
+      ('finds the archive page gone', 'The box was not cleared. The archive copy could not be confirmed.'),
+      ('keeps meeting a changed page, the archive page gone', 'The page keeps changing. Try again. The box was not cleared. The archive copy could not be confirmed.'),
     ]) {
-      test('a rollover whose clear $what: the answer names the copy, and sent again there is one copy', () async {
+      test('a rollover whose clear $what: the answer says whether the copy is there, and sent again there is one copy', () async {
         await ready();
         allowRollover();
         final p3 = await nb.createPage(binderPath: binderPath);
@@ -3357,9 +3360,19 @@ void main() {
               gate().failReplace = const FileSystemException('disk full');
             case 'finds the page damaged':
               fileOf(p2).writeAsStringSync('{"nodes": [');
+            case 'finds the box turned off':
+              final p = onDisk(p2);
+              fileOf(p2).writeAsStringSync(writePage(p.withMeta(p.meta.withBoxType('noted.note', false))));
             default:
+              final changes = what.startsWith('keeps') ? 4 : 1;
+              var reads = 0;
               nb.syncHook = (point, _) async {
-                if (point == 'closed-update-read') fileOf(p3).renameSync('${fileOf(p3).path}.away');
+                if (point != 'closed-update-read') return;
+                if (++reads == changes) {
+                  fileOf(p3).renameSync('${fileOf(p3).path}.away');
+                } else {
+                  fileOf(p2).writeAsStringSync('$live${' ' * reads}');
+                }
               };
           }
         };

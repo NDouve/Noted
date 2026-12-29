@@ -1752,10 +1752,10 @@ final class ClosedAccess {
     if (checked is AiLinkResponse) return ClosedWriteResult.response(checked);
     final c = checked as _StewardChecked;
     final writer0 = ClosedWriter(dataDir: dataDir, folders: const []);
-    var copyMade = false; // a rollover's archive copy is there, made now or before
+    bool Function()? copyThere; // once a rollover's archive copy is made or found: is it there now?
     Future<ClosedWriteResult> done(AiLinkResponse r) async {
       final target = AiCodeTarget.binder(c.binder);
-      if (r is AiLinkError) return ClosedWriteResult.response(await _refused(writer0, c.ai, target, 'steward_$op', r), copyStays: copyMade);
+      if (r is AiLinkError) return ClosedWriteResult.response(await _refused(writer0, c.ai, target, 'steward_$op', r), copyThere: copyThere?.call());
       await _log(writer0, c.ai, target, 'steward_$op', aiMcpResultOk);
       return ClosedWriteResult.response(r);
     }
@@ -1854,7 +1854,7 @@ final class ClosedAccess {
           mayCommit: mayCommit,
           abandonCommit: uncommit,
           failed: failed,
-          onCopy: () => copyMade = true,
+          onCopy: (there) => copyThere = there,
         );
       }
       if (plan2.create) {
@@ -1906,8 +1906,7 @@ final class ClosedAccess {
     }
     if (outcome == null) return null;
     if (outcome is ClosedWriteResult) return outcome;
-    // After a rollover's copy was made (committed), the copy stays.
-    if (grantsGone) return done(AiLinkError(AiLinkCode.busy, committed || copyMade ? localGrantsChangedCopyText : localGrantsChangedText));
+    if (grantsGone) return done(AiLinkError(AiLinkCode.busy, committed || copyThere != null ? localGrantsChangedCopyText : localGrantsChangedText));
     return done(outcome as AiLinkResponse);
   }
 
@@ -2975,7 +2974,7 @@ final class ClosedAccess {
     required bool Function(String folder) mayCommit,
     required void Function() abandonCommit,
     required AiLinkError Function(AiLinkCode code) failed,
-    required void Function() onCopy,
+    required void Function(bool Function() there) onCopy,
   }) async {
     final r = plan.rollover!;
     final device = _computerName();
@@ -3069,20 +3068,20 @@ final class ClosedAccess {
           return failed(AiLinkCode.saveFailed);
       }
     }
-    // Every refusal from here says that the copy stays ([ClosedWriteResult.copyStays]).
-    onCopy();
+    bool archiveHoldsNow() =>
+        ClosedWriter.archiveHoldsFileSync(archivePath, pageId: r.archive.id, boxId: copyId, typeId: box0.typeId, blocks: blocks, rollover: rolloverId);
+    // Every refusal from here says whether the copy is there ([ClosedWriteResult.copyThere]).
+    // Not looked up in a folder the grants no longer give.
+    onCopy(() => grantsStand?.call(File(archivePath).parent.path) != false && archiveHoldsNow());
     if (rolloverSeam != null) await rolloverSeam!('copied', writer);
 
     // ---- verify, from a fresh read of the archive file ----
-    final unverified = AiLinkError(AiLinkCode.busy, 'The archive copy could not be verified, so nothing was removed. It stays on the archive page.');
+    final unverified = AiLinkError(AiLinkCode.busy, rolloverUnverifiedText);
     final arch1 = await _readPageFile(archivePath);
     if (arch1 == null || !archiveHolds(arch1.page, boxId: copyId, typeId: box0.typeId, blocks: blocks, rollover: rolloverId) || arch1.page.id != r.archive.id) {
       return unverified;
     }
     if (rolloverSeam != null) await rolloverSeam!('verified', writer);
-
-    bool archiveHoldsNow() =>
-        ClosedWriter.archiveHoldsFileSync(archivePath, pageId: r.archive.id, boxId: copyId, typeId: box0.typeId, blocks: blocks, rollover: rolloverId);
 
     // ---- clear: re-read, check again, publish; retried on a changed file ----
     for (var tries = 0; tries < 3; tries++) {
@@ -3155,7 +3154,7 @@ final class ClosedAccess {
           return _error(res == PageReplace.refused ? AiLinkCode.saveFailed : AiLinkCode.busy);
       }
     }
-    return AiLinkError(AiLinkCode.busy, 'The page keeps changing. The archive copy stays; try again.');
+    return AiLinkError(AiLinkCode.busy, 'The page keeps changing. Try again.');
   }
 
   // The last check before a rollover publish: the code, its approval and the

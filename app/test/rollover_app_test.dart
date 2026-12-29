@@ -339,7 +339,7 @@ void main() {
         if (step == 'copied') fileOf(p1).writeAsStringSync(archiveBefore);
       };
       final r = await tool('rollover_box', args(p2, id, p1));
-      expect(err(r), contains('could not be verified'));
+      expect(err(r), 'The archive copy could not be verified, so nothing was removed.');
       expect(fileOf(p2).readAsStringSync(), liveBefore);
       nb.rolloverHookForTest = (step) async {
         if (step != 'copied') return;
@@ -580,7 +580,11 @@ void main() {
       final r = await tool('rollover_box', args(p2, id, p1));
       await off;
       expect(r.ok, isFalse, reason: r is AiLinkError ? r.message : '$r');
-      expect(err(r), rolloverOffText, reason: 'the answer says why');
+      expect(
+        err(r),
+        '$rolloverOffText The box was not cleared. The archive copy stays on the archive page.',
+        reason: 'the answer says why, and that the copy it made is there',
+      );
       await nb.flush();
       expect(texts(nb.current!.page.node(id)! as BoxRecord), ['one', 'two', 'three']);
       expect(nb.rolloverModeOf(id), 'off');
