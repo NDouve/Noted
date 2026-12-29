@@ -346,7 +346,7 @@ void main() {
   // Random orders of what the owner, a sync and the AIs do, with a stop now and then,
   // against a model with nothing in it but the folders and each connection's own last
   // permission.
-  for (final (seed, always) in [(1, false), (2, false), (3, false), (4, true), (Random().nextInt(1 << 30), false)]) {
+  for (final (seed, always) in [(1, false), (2, false), (3, false), (4, true), (123552630, false), (Random().nextInt(1 << 30), false)]) {
     test('seed $seed${always ? ', a restart after every step' : ''}: no connection has more, or less, than its own permission', () async {
       final random = Random(seed);
       T any<T>(Iterable<T> of) => of.elementAt(random.nextInt(of.length));
@@ -463,7 +463,7 @@ void main() {
             await press('default', {'binder': binder, 'permission': permission}, permission == 'none' || to != null, () {
               permission == 'none' ? defaults.remove(binder) : defaults[binder] = (permission, to!);
             }, isNothing ? null : stop);
-          case 6 || 7:
+          case 6 || 7 when free.isNotEmpty:
             final from = any(holding(binder)), to = any(free);
             did.add('move $binder from $from to $to');
             move(binder, from, to);
@@ -522,6 +522,8 @@ void main() {
               bench.binderFolder(other).deleteSync(recursive: true);
               disk.remove(other);
             }
+            // One is free: all six are in use only after this step, by two folders of one
+            // binder and four of the other, and the others of [b] have just gone.
             final copy = any(folders.where((f) => !disk.containsKey(f)));
             did.add('beside one copy in $copy');
             put(b, copy, {...pages[b]!});
