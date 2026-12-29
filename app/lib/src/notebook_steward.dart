@@ -1600,12 +1600,14 @@ extension NotebookSteward on Notebook {
   // when one holds the migrated box, one binder change merges its
   // restrictions and sets `retired`. An unreadable page among those refuses.
   // On the save chain the box is read again: a revocation or an encryption
-  // mark may arrive while the change waits.
+  // mark may arrive while the change waits. What any reading restricts counts,
+  // [seen] (versions of the box the caller read) included.
   Future<void> _stewardBeforeRemoving(
     String loc,
     Iterable<String> pageIds, {
     String? onlyBox,
     bool nowOnChain = false,
+    List<StewardBoxData> seen = const [],
   }) async {
     final s = _binders[loc];
     final b = s?.saved ?? s?.binder;
@@ -1617,19 +1619,19 @@ extension NotebookSteward on Notebook {
     final ids = pageIds.toSet();
     // Read before the chain: a page without the box waits for no save.
     final first = await _stewardVersionsOn(s, from.box, ids);
-    if (first == null) return;
-    if (nowOnChain) return _stewardRetireNow(s, from.box, first);
-    await _afterSaves(() async {
-      final versions = await _stewardVersionsOn(s, from.box, ids);
-      if (versions != null) return _stewardRetireNow(s, from.box, versions);
-      // Gone while the change waited: the codes it revoked stay revoked, should
-      // an older version of the page come back. Not `retired`: nobody retired it.
-      final revoked = stewardBoxRestrictions(first, baselineClosedWrites: false).revoked;
-      await _stewardRetireChange(s, (b) {
-        final st = b.steward;
-        return st == null ? b : b.withSteward(st.restricted(revoked: revoked).json);
-      });
-    }, what: 'binder steward change of ${s.path}');
+    final read = [...seen, ...?first];
+    // Gone since a reading: the codes it revoked stay revoked, should an older
+    // version of the page come back. Not `retired`: nobody retired it.
+    final revoked = stewardBoxRestrictions(read, baselineClosedWrites: false).revoked;
+    if (first == null && revoked.isEmpty) return;
+    Future<void> retire(List<StewardBoxData>? now) => now != null
+        ? _stewardRetireNow(s, from.box, [...read, ...now])
+        : _stewardRetireChange(s, (b) {
+            final st = b.steward;
+            return st == null ? b : b.withSteward(st.restricted(revoked: revoked).json);
+          });
+    if (nowOnChain) return retire(first);
+    await _afterSaves(() async => retire(await _stewardVersionsOn(s, from.box, ids)), what: 'binder steward change of ${s.path}');
   }
 
   // Every version of the migrated box [box] as saved now, or null when it is
@@ -1672,16 +1674,9 @@ extension NotebookSteward on Notebook {
     final st = onDisk.steward;
     final f = st?.migratedFrom;
     if (st == null || f == null || f.box != box) return onDisk;
-    final r = stewardBoxRestrictions(
-      versions,
-      baselineClosedWrites: f.closedWrites,
-    );
-    return onDisk.withSteward(
-      st
-          .restricted(revoked: r.revoked, closedOff: r.closedOff)
-          .withMigratedFrom(f.withRetired(true))
-          .json,
-    );
+    final r = stewardBoxRestrictions(versions, baselineClosedWrites: f.closedWrites);
+    final next = st.restricted(revoked: r.revoked, closedOff: r.closedOff).withMigratedFrom(f.withRetired(true));
+    return onDisk.withSteward(next.json);
   }
 
   Future<void> _stewardRetireNow(BinderSection s, String box, List<StewardBoxData> versions) =>
@@ -1710,18 +1705,7 @@ extension NotebookSteward on Notebook {
     } on Object {
       throw const NotebookException(stewardRetireRefusedText);
     }
-    final file = StewardPageFile.read(
-      _storeOf(loc).pathFor(page.id),
-      page,
-      stewardTypeAllowed: effectiveBoxTypeAllowed(stewardBoxTypeId, [
-        page.meta,
-        ..._metaChain(page.id).skip(1),
-      ], binder: b).allowed,
-    );
-    final found = [
-      for (final x in stewardBoxesIn([file]))
-        if (x.box.id == from.box) x,
-    ];
+    final found = _stewardMigratedIn(loc, page, b);
     if (found.isEmpty) return;
     final versions = _stewardReadableVersions(found);
     // Nothing new, as nearly always: no change queued behind the saves.
@@ -1735,6 +1719,17 @@ extension NotebookSteward on Notebook {
       () => _stewardRetireNow(s, from.box, versions),
       what: 'binder steward change of ${s.path}',
     );
+  }
+
+  // The migrated box of [b] as [page] of [loc] holds it.
+  List<StewardBoxSeen> _stewardMigratedIn(String loc, NotedPage page, Binder? b) {
+    final metas = [page.meta, ..._metaChain(page.id).skip(1)];
+    final allowed = effectiveBoxTypeAllowed(stewardBoxTypeId, metas, binder: b).allowed;
+    final file = StewardPageFile.read(_storeOf(loc).pathFor(page.id), page, stewardTypeAllowed: allowed);
+    return [
+      for (final x in stewardBoxesIn([file]))
+        if (x.box.id == b?.steward?.migratedFrom?.box) x,
+    ];
   }
 
   // [_stewardBeforeTextGoes] for page [p] of [loc], moved by a rename. A page
@@ -1770,12 +1765,7 @@ extension NotebookSteward on Notebook {
   ) async {
     final s = _binders[loc];
     final from = (s?.saved ?? s?.binder)?.steward?.migratedFrom;
-    if (from == null ||
-        toSave.node(from.box) != null ||
-        knownText == null) {
-      return;
-    }
-    if (!knownText.contains(from.box)) return;
+    if (from == null || toSave.node(from.box) != null || knownText == null || !knownText.contains(from.box)) return;
     final NotedPage known;
     try {
       known = readPage(knownText);
@@ -1783,12 +1773,12 @@ extension NotebookSteward on Notebook {
       return;
     }
     if (known.node(from.box) is! BoxRecord) return;
-    await _stewardBeforeRemoving(
-      loc,
-      [toSave.id],
-      onlyBox: from.box,
-      nowOnChain: _chain.insideJob,
-    );
+    // A version that can't be read is left to the file as it is now.
+    final seen = [
+      for (final x in _stewardMigratedIn(loc, known, s?.saved ?? s?.binder))
+        if (x.typeAllowed) ...stewardBoxVersionsOf(x.box).versions,
+    ];
+    await _stewardBeforeRemoving(loc, [toSave.id], onlyBox: from.box, nowOnChain: _chain.insideJob, seen: seen);
   }
 
   // [_stewardBeforeSave] for a replay of the page called [label]: a refusal

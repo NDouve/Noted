@@ -461,6 +461,74 @@ void main() {
       expect(revokedInBinderFile(), isTrue);
     });
 
+    // The first read saw the revocation and closed writes off; an older version
+    // of the page, the box still on it, comes back during the wait. One case per
+    // removal that reads twice.
+    NotedPage revokedAndOff(NotedPage p) {
+      final b = revoked(p).node(box)! as BoxRecord;
+      final d = StewardBoxData.decode(b.data!.decode()).withClosedWrites(false);
+      return p.replaceNode(
+        b.withContent(data: RawJson.encode(d.json), dataVersion: stewardBoxVersion, snapshotText: '', newRev: 'r3'),
+      );
+    }
+
+    for (final (what, remove) in <(String, Future<CopiedMove?> Function())>[
+      ('delete', () async {
+        await nb.delete(home);
+        return null;
+      }),
+      ('move by rename', () async => move(await otherBinder(), copy: false)),
+      ('move by copy', () async => move(await otherBinder(), copy: true)),
+    ]) {
+      test('$what, an older page with the box synced in during the wait: what was read first stays', () async {
+        final older = pageFile(home).readAsStringSync();
+        sync(revokedAndOff);
+        expect(await codeWorks(), isFalse);
+        expect(revokedInBinderFile(), isFalse);
+        CopiedMove? kept;
+        await inTheWait(() async => kept = await remove(), () => pageFile(home).writeAsStringSync(older));
+        expect(savedBinder().steward!.data.closedWrites, isFalse);
+        if (kept != null) await nb.deleteOriginals(kept!);
+        await expectGoneAndRevoked();
+      });
+    }
+
+    // On the chain the file is read once, but the text the change is made from
+    // was read before it.
+    for (final open in [true, false]) {
+      for (final gone in [false, true]) {
+        final what = open ? 'a save that drops the box' : 'a remote merge without the box';
+        final then = gone ? 'the box gone by sync' : 'an older page with the box synced in';
+        test('$what, $then once its text was read: what was read first stays', () async {
+          final older = gone ? writePage(disk().removeNode(box)) : pageFile(home).readAsStringSync();
+          if (open) await nb.open(home);
+          sync(revokedAndOff);
+          final page = disk();
+          final bytes = pageFile(home).readAsBytesSync();
+          await nb.checkFile(pageFile(home).path);
+          await settleNotebooks(notebooks: [nb]);
+          expect(revokedInBinderFile(), isFalse);
+          var arrived = false;
+          NotebookSteward.stewardPageReadHookForTest = (phase) {
+            if (phase == 'reading' && !arrived) {
+              arrived = true;
+              pageFile(home).writeAsStringSync(older);
+            }
+            return null;
+          };
+          if (open) {
+            nb.current!.delete(box);
+            await nb.flush();
+          } else {
+            await nb.mergeRemote(pageFile(home).path, bytes, utf8.encode(writePage(moved(page).removeNode(box))));
+          }
+          expect(arrived, isTrue);
+          expect(revokedInBinderFile(), isTrue);
+          if (!gone) expect(savedBinder().steward!.data.closedWrites, isFalse);
+        });
+      }
+    }
+
     test('delete, Revoke in the app during the wait: the code stays refused', () async {
       await nb.open(home);
       late Future<void> revoking;
