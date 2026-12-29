@@ -57,13 +57,17 @@ void main() {
 
   BoxRecord named(CanvasController c, String name) =>
       c.page.nodes.whereType<BoxRecord>().firstWhere((b) => nameOf(b) == name);
+  // What a user does. A read-only page would refuse it without a word.
+  Edit typed(Edit e) => (c) {
+    expect(c.readOnly, isFalse, reason: 'set-up: the page takes no edits');
+    e(c);
+  };
   Edit add(String name, [double y = 500]) =>
-      (c) => c.insertBox(box(name, y));
-  Edit remove(String name) =>
-      (c) => c.delete(named(c, name).id);
-  Edit rename(String to) =>
-      (c) =>
-          expect(c.editBox(note.id, fileOf(to)), isNotNull, reason: 'set-up');
+      typed((c) => c.insertBox(box(name, y)));
+  Edit remove(String name) => typed((c) => c.delete(named(c, name).id));
+  Edit rename(String to) => typed(
+    (c) => expect(c.editBox(note.id, fileOf(to)), isNotNull, reason: 'set-up'),
+  );
 
   NotedPage inFile() => readPage(w.pageFile(id).readAsStringSync());
   // The words on [p], without the boxes of other types.
@@ -77,10 +81,12 @@ void main() {
     for (final f in w.recFiles()) f.readAsStringSync(),
   ];
 
-  // Noted ends here: the disk stays as it is now, and can be written again.
-  Future<void> kill(Notebook nb) async {
+  // Noted ends here: the disk stays as it is now, and can be written again. What
+  // stopped at [gate] ends with it.
+  Future<void> kill(Notebook nb, [Completer<void>? gate]) async {
     final now = diskNow(w.root);
     w.crash(nb);
+    gate?.complete();
     store.failWith = null;
     await settle(nb, const Duration(seconds: 6));
     await putDiskBack(now, [w.root], nb: nb);
@@ -107,7 +113,31 @@ void main() {
     return entryTexts().single;
   }
 
-  // The next start, whose first list goes as [first].
+  // Both clocks go on until [done].
+  Future<void> until(Notebook nb, bool Function() done, String what) async {
+    final inTime = inRealTime();
+    final asked = Polled(done);
+    while (!asked.holds()) {
+      if (!inTime()) {
+        fail(
+          'timed out waiting for $what${asked.lastError} '
+          '(${nb.readOnlyReason}, ${nb.trouble.kind.name})',
+        );
+      }
+      await forward(nb, const Duration(milliseconds: 100));
+      await realIoPause(5);
+    }
+  }
+
+  bool takesEdits(Notebook nb) =>
+      nb.current?.page.id == id && !nb.current!.readOnly;
+
+  // Until a user can type in the page: on a slow disk its replay takes longer than
+  // the start waits, and the page is a read-only preview until that is done.
+  Future<void> untilItTakesEdits(Notebook nb) =>
+      until(nb, () => takesEdits(nb), 'the page to take edits');
+
+  // The next start, whose first list goes as [first], up to where a user can type.
   Future<Notebook> begin(First first) async {
     final gate = Completer<void>();
     lists = 0;
@@ -136,6 +166,10 @@ void main() {
       first == First.works,
       reason: 'set-up',
     );
+    // Gone, so that [forward] waits for recovery: on a slow disk its limit would
+    // pass, in the time of [clock]. After the others it still counts the lists.
+    if (first == First.works) nb.recoveryStoreForTest!.hook = null;
+    await untilItTakesEdits(nb);
     return nb;
   }
 
@@ -237,6 +271,89 @@ void main() {
       }
     });
   }
+
+  // The replay at the start stops at a step for longer than the start waits for it.
+  group('the replay is late at the start,', () {
+    for (final step in [
+      'recover-before-publish',
+      'recover-published',
+      'rec delete',
+    ]) {
+      for (final killed in [false, true]) {
+        test(
+          'at $step: the page is read-only with what was kept, until it ends${killed ? '; killed before that' : ''}',
+          () => clock.run(() async {
+            await killedWith([add('word 0.')]);
+            final gate = Completer<void>();
+            addTearDown(() {
+              if (!gate.isCompleted) gate.complete();
+            });
+            var stopped = false;
+            Future<void> at(String p) async {
+              if (p != step || stopped) return;
+              stopped = true;
+              await gate.future;
+            }
+
+            w.onMake = (n) {
+              n.syncHook = (p, _) => at(p);
+              n.recoveryStoreForTest!.hook = (p) => at('rec $p');
+            };
+            final nb = await over(start(id));
+            w.onMake = null;
+            expect(stopped, isTrue, reason: 'set-up');
+
+            void expectPreview() {
+              expect(words(nb.current!.page), ['note 0.', 'word 0.', 'word 99.']);
+              expect(nb.current!.readOnly, isTrue);
+              expect(nb.readOnlyReason, contains('kept in recovery'));
+              expect(nb.trouble.kind, TroubleKind.preview);
+              nb.current!.insertBox(box('word 5.', 700));
+              expect(words(nb.current!.page), isNot(contains('word 5.')));
+            }
+
+            expectPreview();
+            // Another page can be typed in meanwhile, and is saved.
+            await over(nb.open(other));
+            add('word 7.')(nb.current!);
+            await until(
+              nb,
+              () => w.pageFile(other).readAsStringSync().contains('word 7.'),
+              'the other page to be saved',
+            );
+            await over(nb.open(id));
+            expectPreview();
+
+            if (killed) {
+              await kill(nb, gate);
+              final next = await over(start(id, true));
+              await settle(next, const Duration(minutes: 2));
+              expect(words(inFile()), ['note 0.', 'word 0.', 'word 99.']);
+              expect(words(next.current!.page), words(inFile()));
+              expect(next.current!.readOnly, isFalse);
+              return;
+            }
+            gate.complete();
+            nb.recoveryStoreForTest!.hook = null; // as in [begin]
+            await untilItTakesEdits(nb);
+            expect(words(nb.current!.page), ['note 0.', 'word 0.', 'word 99.']);
+            expect(nb.readOnlyReason, isNull);
+            final page = nb.current;
+            add('word 5.', 700)(page!);
+            await settle(nb, const Duration(minutes: 2));
+            expect(nb.current, same(page), reason: 'not replaced under the user');
+            expect(words(inFile()), [
+              'note 0.',
+              'word 0.',
+              'word 5.',
+              'word 99.',
+            ]);
+            expectNothingKept(nb);
+          }),
+        );
+      }
+    }
+  });
 
   test(
     'it can not be listed for ten minutes: tried again at the pace of the backoff, until it can',
