@@ -341,6 +341,7 @@ void main() {
         final r = await tool('rollover_box', args);
         expect(r.ok, isFalse);
         expect(saves, 2);
+        expect((r as AiLinkError).message, 'Noted is busy (it may still be starting). Try again in a moment. $aiRolloverNotClearedText');
         expect(files()['${w.p1}.canvas'], contains('the first entry'));
         expect(files()['${w.p2}.canvas'], contains('the first entry'));
       });

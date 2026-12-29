@@ -50,8 +50,10 @@ const String ownerKeyField =
     'If it is lost, "noted_connector replace-owner" gives a new one.</p>';
 
 /// A time as pages show it. As HTML.
-String shownTime(DateTime time) =>
-    '${time.toUtc().toIso8601String().substring(0, 16).replaceFirst('T', ' ')} UTC (world time, not your local time)';
+String shownTime(DateTime time) => '${shortTime(time)} (world time, not your local time)';
+
+/// As [shownTime], where the page explains it elsewhere.
+String shortTime(DateTime time) => '${time.toUtc().toIso8601String().substring(0, 16).replaceFirst('T', ' ')} UTC';
 
 /// A message above a page's content.
 String notice(String text) => '<p class="notice" role="alert">${escaped(text)}</p>';

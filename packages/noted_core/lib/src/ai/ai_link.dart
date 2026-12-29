@@ -40,8 +40,8 @@
 ///   - `write_box`: `box`, `mode` (`append`|`replace_ai`|`replace`; the box's
 ///     Writer permission decides which are allowed, else `not_permitted`),
 ///     `content` (markdown), and optionally `expect_revision` (a content
-///     revision from a read, [boxContentRevision]; only `replace` and
-///     `replace_ai` use it), and for an `append` `entry_id` (1 to 64 letters,
+///     revision from a read, [boxContentRevision]; every mode uses it,
+///     an append only when the app lists `revision2`), and for an `append` `entry_id` (1 to 64 letters,
 ///     digits, `-` and `_`: a retry with the same id lands once, run
 ///     2026-12-13-02). Answer: `{"ok":true,"box":BOX_ID}`, with
 ///     `"revision"` (of the content this write made) when the box has one; the
@@ -248,6 +248,11 @@ const String aiLinkFeatureGrants = 'grants1';
 /// `edit_box` (an older app would replace without looking at it).
 const String aiLinkFeatureCorrect = 'correct1';
 
+/// The feature that says the app also compares `expect_revision` on an append
+/// (0264, run 2026-12-16-01): an older app ignores it there, so the server
+/// sends it on an append only to an app that lists this.
+const String aiLinkFeatureRevisionAppend = 'revision2';
+
 /// What this build of the app takes beyond the base protocol.
 const List<String> aiLinkFeatures = [
   aiLinkFeatureRevision,
@@ -255,6 +260,7 @@ const List<String> aiLinkFeatures = [
   aiLinkFeatureAlias,
   aiLinkFeatureGrants,
   aiLinkFeatureCorrect,
+  aiLinkFeatureRevisionAppend,
 ];
 
 /// The proof line (without the newline) the app answers a hello with.
@@ -530,10 +536,12 @@ final class AiLinkWriteBox extends AiLinkRequest {
   /// Markdown.
   final String content;
 
-  /// The content revision the AI read ([boxContentRevision]): a `replace` or
-  /// `replace_ai` is refused as `stale` unless the box as saved has it. Not
-  /// sent for an append, and not sent to an app that lacks
-  /// [aiLinkFeatureRevision].
+  /// The content revision the AI read ([boxContentRevision]): a write of any
+  /// mode is refused as `stale` unless the box as saved has
+  /// it. Not sent to an app that lacks [aiLinkFeatureRevision], and on an
+  /// append not sent to an app that lacks [aiLinkFeatureRevisionAppend]; the
+  /// write is then refused as `not_supported`. Without one the revision check
+  /// is skipped.
   final String? expectRevision;
 
   /// The AI's own id for this append ([isAiEntryId]): sent again, the entry is
@@ -754,7 +762,8 @@ enum AiLinkCode {
   stale('stale', 'The box changed since you read it. Read it again, then write.'),
 
   /// Used by the client only: the app is older than the server and would
-  /// ignore `expect_revision`, so the write was not sent.
+  /// ignore `expect_revision` (on an append: an app without `revision2`), so
+  /// the write was not sent.
   notSupported(
     'not_supported',
     'Noted is older than this server, so it cannot check expect_revision. Update Noted, or write without expect_revision.',
@@ -1139,6 +1148,17 @@ String? aiStaleRevisionIn(String message) {
   return m?.group(1);
 }
 
+/// `busy` when the box asks before each write and this write was not put to
+/// the user: it asked after the app decided not to (the file the write was
+/// judged on says so). Nothing was written and no unfinished try is left.
+const String aiAskChangedText = 'This box now asks before each write. Send it again.';
+
+/// `busy` for a write judged on the saved pages when a page above the box's page
+/// was read and can't be understood: damaged, half written by a sync, or saved by
+/// a newer Noted. It names no page: the code may not read it.
+const String aiPageAboveUnreadableText =
+    "A page above this one can't be read in Noted now, so nothing was changed. Sending this again only helps once it can be read.";
+
 /// `save_failed` when the app holds the change on screen or in recovery: sent
 /// again, an append would land twice. The same text on both sides of the link.
 const String aiKeptText = "Noted kept the change on screen but couldn't save it; don't retry an append.";
@@ -1151,6 +1171,25 @@ const String aiReplaceUnsureText =
 /// hold it: it may have been saved. `busy` from the server while Noted is
 /// closed, `save_failed` from the app. The same text on both sides of the link.
 const String aiPublicationUnsureText = 'The change may have been saved. Read the box before retrying.';
+
+/// Said with a rollover's refusal once its archive copy was made or found. The
+/// copy isn't looked up for the answer: that could decode a box whose type was
+/// just refused.
+const String aiRolloverCopyText = 'A copy may be on the archive page: check it before trying again.';
+
+/// The same with what is known unless the clear itself is in doubt.
+const String aiRolloverNotClearedText = '$aiRolloverCopyText The live entries were not cleared.';
+
+/// Why a rollover stopped when its archive copy doesn't pass its check.
+const String aiRolloverUnverifiedText = 'The archive copy could not be verified.';
+
+/// The one answer to a rollover refused for [why] after its archive copy was
+/// made or found. The same on both sides of the link.
+String aiRolloverStoppedText(String why) {
+  if (why.contains(aiRolloverCopyText)) return why;
+  final reason = why.replaceAll(', so nothing was changed.', '.').replaceAll(' Nothing was changed.', '');
+  return '$reason ${why == aiPublicationUnsureText ? aiRolloverCopyText : aiRolloverNotClearedText}';
+}
 
 /// `save_failed` for an entry whose earlier try never said how it ended, on a
 /// box that has changed since.

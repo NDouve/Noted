@@ -395,7 +395,15 @@ class _NoteEditorState extends State<_NoteEditor>
   // with Open, Copy and Remove, closed by the box's lock like the Ctrl+K one.
   Future<void> _linkClicked(BuildContext _, Node node, int index, int length) async {
     final editor = _editor;
-    if (!mounted || !widget.editable || editor == null || editor.isDisposed) return;
+    if (!mounted || editor == null || editor.isDisposed) return;
+    if (!widget.editable) {
+      final href = linkOfSelection(
+        editor,
+        Selection.single(path: node.path, startOffset: index, endOffset: index + length),
+      );
+      if (href != null) await _viewLink(href);
+      return;
+    }
     final boxId = widget.box.boxId;
     final canvas = _canvasOf(this);
     await editLinkIn(
@@ -408,6 +416,15 @@ class _NoteEditorState extends State<_NoteEditor>
       linkActions: true,
     );
   }
+
+  // The dialog of a link in a note that can't be edited.
+  Future<void> _viewLink(String href) => viewLink(
+    context,
+    href,
+    copyHandler: widget.options.copyHandler,
+    lockSignal: widget.options.lockSignal,
+    privateInput: widget.options.privateInput,
+  );
 
   @override
   bool get canInsert =>
@@ -513,11 +530,15 @@ class _NoteEditorState extends State<_NoteEditor>
   // step, so it goes now, without waiting for the frame that removes the
   // editor. Every edit was sealed when it was made, so nothing is lost.
   void _lockFired() {
+    // A click on a link in the light view waits with the address.
+    cancelReadLinkClick(this);
     final editor = _editor;
     if (editor == null || editor.isDisposed) return;
     // A Cut still waiting for its copy deletes nothing (R1): nothing may be
     // applied to the document after the generation ended, so no history is made.
     editor.revokeCuts();
+    // A click on a link that still waits for its menu holds the editor.
+    cancelLinkClick(editor);
     editor.undoManager.undoStack.clear();
     editor.undoManager.redoStack.clear();
   }
@@ -525,6 +546,7 @@ class _NoteEditorState extends State<_NoteEditor>
   void _disposeEditor() {
     final editor = _editor;
     if (editor == null) return;
+    cancelLinkClick(editor);
     editor.selectionNotifier.removeListener(_scheduleReveal);
     editor.selectionNotifier.removeListener(_selectionChanged);
     editor.toggledStyleNotifier.removeListener(_selectionChanged);
@@ -724,6 +746,7 @@ class _NoteEditorState extends State<_NoteEditor>
   @override
   void dispose() {
     _forgetLock?.call();
+    cancelReadLinkClick(this);
     widget.options.lockSignal?.removeListener(_lockFired);
     NoteCommandFocus.release(this);
     final live = _live[widget.box.boxId];
@@ -761,11 +784,17 @@ class _NoteEditorState extends State<_NoteEditor>
       _activate(selection: Selection.collapsed(Position(path: [0])));
       return;
     }
+    // A click on a link does what it does in the editor (0267).
     final href = hit.href;
+    if (href != null && !widget.editable) {
+      readLinkClick(this, '${hit.node.path}:${hit.linkStart}', href, onMenu: () {
+        if (mounted) unawaited(_viewLink(href));
+      });
+      return;
+    }
     if (href != null &&
-        (!widget.editable ||
-            HardwareKeyboard.instance.isControlPressed ||
-            HardwareKeyboard.instance.isMetaPressed)) {
+        !HardwareKeyboard.instance.isShiftPressed &&
+        (HardwareKeyboard.instance.isControlPressed || HardwareKeyboard.instance.isMetaPressed)) {
       editorLaunchUrl(href);
       return;
     }
@@ -778,6 +807,21 @@ class _NoteEditorState extends State<_NoteEditor>
         Position(path: hit.node.path, offset: hit.offset),
       ),
     );
+    if (href != null) _clickEnteredLink(hit);
+  }
+
+  // The click that entered the note was on a link: the editor counts it.
+  void _clickEnteredLink(LightHit hit) {
+    final editor = _editor!;
+    final node = editor.getNodeAtPath(hit.node.path);
+    var index = 0;
+    for (final op in node?.delta?.whereType<TextInsert>() ?? const <TextInsert>[]) {
+      if (hit.linkStart == index) {
+        clickLink(context, editor, node!, index, op, onMenu: _linkClicked);
+        return;
+      }
+      index += op.length;
+    }
   }
 
   void _lightEditMathBlock(Node lightNode) {

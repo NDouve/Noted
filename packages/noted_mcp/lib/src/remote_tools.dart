@@ -205,7 +205,8 @@ final class RemoteTools {
     // What can't be logged isn't answered, except the outcome of a filing that
     // was sent.
     if (!logged && !result.sent) return _answer('unavailable');
-    return _answer(result.status, result.data, result.boxes, tool == 'file_to_inbox' ? null : warning);
+    // [_staleCopy] says it itself.
+    return _answer(result.status, result.data, result.boxes, identical(result.data, _staleCopy) ? null : warning);
   }
 
   Future<GrantSnapshot?> _grantsOf(String connectionId) async {

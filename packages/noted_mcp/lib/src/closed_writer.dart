@@ -14,7 +14,7 @@ import 'package:noted_core/src/storage/exclusive_publish.dart' show folderIdenti
 // ignore: implementation_imports
 import 'package:noted_core/src/storage/dataless.dart' show hasStub, isDataless;
 // ignore: implementation_imports
-import 'package:noted_core/src/storage/drop_verified.dart' show dropVerified, isSharingViolation, noStampsHere, verifiedSuffix;
+import 'package:noted_core/src/storage/drop_verified.dart' show definitelyRefused, dropVerified, isSharingViolation, noStampsHere, verifiedSuffix;
 
 import 'running_probe.dart' show LockGate, LockIdentity;
 
@@ -296,7 +296,9 @@ final class ClosedWriter {
   /// fails, the aside is put back the same exclusive way (kept as a conflict
   /// copy if that is not possible) and the answer is [PageReplace.refused]. Any
   /// other failure after the move aside puts it back too; if that is not possible
-  /// the answer is [PageReplace.busy].
+  /// the answer is [PageReplace.busy]. [abandonCommit] takes back [mayCommit]'s
+  /// yes when the page is known to be as it was: nothing was moved aside, or the
+  /// system refused the publish and the aside is back at the page's path.
   ///
   /// The page's folder is checked, by its identity, right before each of these
   /// steps: nothing is moved, published or deleted in another folder that took
@@ -411,7 +413,11 @@ final class ClosedWriter {
           if (!staged.isOwn()) return PageReplace.busy;
           // The last step before the page changes: the caller says whether the hold still stands.
           if (mayCommit != null && !mayCommit()) return PageReplace.busy;
-          if (!at.stands) return PageReplace.busy;
+          if (!at.stands) {
+            // Nothing has moved: the commit is taken back.
+            abandonCommit?.call();
+            return PageReplace.busy;
+          }
           await file.rename(aside.path);
           break;
         } on FileSystemException catch (e) {
@@ -419,10 +425,20 @@ final class ClosedWriter {
           if (attempt > 1 && FileSystemEntity.typeSync(path, followLinks: false) == FileSystemEntityType.notFound) {
             return PageReplace.changed;
           }
-          if (!isSharingViolation(e, windows: sharingAsWindows) || attempt > sharingRetryDelays.length) rethrow;
+          if (!isSharingViolation(e, windows: sharingAsWindows)) {
+            // Refused by the system for another reason (access denied), the page
+            // still at its path: it never moved, and the commit is taken back.
+            if (definitelyRefused(e, windows: sharingAsWindows) &&
+                FileSystemEntity.typeSync(path, followLinks: false) == FileSystemEntityType.file) {
+              abandonCommit?.call();
+            }
+            rethrow;
+          }
           // The page did not change: the caller's commit is taken back before
-          // the wait and the reread, so its time limit applies again.
+          // the wait and the reread, so its time limit applies again; after the
+          // last try too, so the caller knows that nothing was written.
           abandonCommit?.call();
+          if (attempt > sharingRetryDelays.length) rethrow;
           await Future<void>.delayed(sharingRetryDelays[attempt - 1]);
         }
       }
@@ -458,8 +474,13 @@ final class ClosedWriter {
       final bool published;
       try {
         published = await publish(staged.file, file.path);
-      } on Object {
+      } on Object catch (e) {
+        final nothingSeen =
+            e is FileSystemException && FileSystemEntity.typeSync(path, followLinks: false) == FileSystemEntityType.notFound;
         final back = await _putBack(aside, file, at);
+        // The system refused the publish, nothing came to the page's path and the
+        // previous bytes are back there: the commit is taken back, as above.
+        if (back && nothingSeen && definitelyRefused(e, windows: sharingAsWindows)) abandonCommit?.call();
         return back || !inbox ? PageReplace.refused : PageReplace.unconfirmed;
       }
       // A file is at the page's path: it stays, and so does the aside.
@@ -628,7 +649,8 @@ final class ClosedWriter {
   /// exclusively in that folder and is published with [publishExclusive],
   /// which never replaces: a file already at the name is left untouched
   /// ([PageCreate.taken]). [mayCommit] is asked right before the publish
-  /// (the hold and the code's expiry); false publishes nothing. No other file
+  /// (the hold and the code's expiry); false publishes nothing. [abandonCommit]
+  /// takes its yes back when nothing was published for certain. No other file
   /// is written, and the parent page's file never is.
   Future<PageCreate> createPage(
     String folder,
@@ -636,9 +658,10 @@ final class ClosedWriter {
     List<int> text, {
     bool Function()? alive,
     bool Function()? mayCommit,
+    void Function()? abandonCommit,
   }) async {
     if (!RegExp(r'^[0-9a-f]{16}$').hasMatch(id)) return PageCreate.refused;
-    return _create(folder, '$id$pageExtension', text, alive: alive, mayCommit: mayCommit);
+    return _create(folder, '$id$pageExtension', text, alive: alive, mayCommit: mayCommit, abandonCommit: abandonCommit);
   }
 
   static const String _inboxExtension = '.md';
@@ -712,6 +735,7 @@ final class ClosedWriter {
     List<int> text, {
     bool Function()? alive,
     bool Function()? mayCommit,
+    void Function()? abandonCommit,
   }) async {
     bool up() => alive == null || alive();
     _Staged? tmp;
@@ -730,8 +754,19 @@ final class ClosedWriter {
       if (beforeCreate != null) await beforeCreate!();
       if (!up() || !staged.isOwn()) return PageCreate.busy;
       if (mayCommit != null && !mayCommit()) return PageCreate.busy;
-      if (!home.stands) return PageCreate.busy;
-      if (!await publish(staged.file, target)) return PageCreate.taken;
+      if (!home.stands) {
+        abandonCommit?.call();
+        return PageCreate.busy;
+      }
+      try {
+        if (!await publish(staged.file, target)) return PageCreate.taken;
+      } on FileSystemException catch (e) {
+        // The system refused the file and nothing came to its path.
+        if (definitelyRefused(e, windows: sharingAsWindows) && FileSystemEntity.typeSync(target, followLinks: false) == FileSystemEntityType.notFound) {
+          abandonCommit?.call();
+        }
+        rethrow;
+      }
       return PageCreate.done;
     } on Object {
       return PageCreate.refused;

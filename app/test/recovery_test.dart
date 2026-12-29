@@ -3183,6 +3183,36 @@ void main() {
       await landsAfterRefusal(c, nb, 'note.txt');
     });
 
+    // 2026-12-18-codex-discovery R-9: the decision to land rides the publication
+    // and the delete of the kept file (0190); a released folder gets nothing.
+    test('the page folder released while a kept file is copied: nothing is published, the kept file stays and lands later', () async {
+      await pageOnly();
+      keep();
+      final c = ScriptedCoordinator();
+      registerScripted(root, c);
+      final real = root.resolveSymbolicLinksSync();
+      attachmentBeforePublishHook = (_) async => unregisterCoordinator(real);
+      addTearDown(() => attachmentBeforePublishHook = null);
+      final nb = await launch();
+      attachmentBeforePublishHook = null;
+      expect(File('${assetsOf(id).path}/$keptName').existsSync(), isFalse, reason: 'published with no coordination');
+      await landsAfterRefusal(c, nb, keptName);
+    });
+
+    test('the page folder released after the kept file landed: the kept file is not deleted until the next check', () async {
+      await pageOnly();
+      keep();
+      final c = ScriptedCoordinator();
+      registerScripted(root, c);
+      final real = root.resolveSymbolicLinksSync();
+      final nb = make();
+      nb.keptLandedHook = (_) async => unregisterCoordinator(real);
+      await nb.load();
+      nb.keptLandedHook = null;
+      expect(File('${assetsOf(id).path}/$keptName').readAsBytesSync(), bytes);
+      await landsAfterRefusal(c, nb, keptName);
+    });
+
     List<String> namesIn(Directory d) => d.listSync().map((f) => f.path.split(RegExp(r'[\\/]')).last).toList()..sort();
 
     // The wrong bytes are kept under a `.damaged-<12 hex>` name (0132), the

@@ -13,10 +13,6 @@ const String stillDownloading = 'Still downloading';
 /// `SF_DATALESS` in Apple's `st_flags`: the file's data is not on this device.
 const int sfDataless = 0x40000000;
 
-// The byte offset of `st_flags` in the 64-bit-inode `struct stat` of macOS and
-// iOS (*unverified*; probe I4 of the cloud-parity note).
-const int _stFlagsAt = 116;
-
 /// Whether the data of the file at [path] is not on this device, so that
 /// reading it would make the system download it. Reads metadata only.
 ///
@@ -132,48 +128,136 @@ bool _flagsSayDataless(String path) {
   if (!apple) return false;
   // Remembered: every later check counts an existing file as dataless.
   if (_lookupFailure != null) return true;
-  final name = _utf8z(path);
-  final buf = Uint8List(256);
-  final int code;
+  final Uint8List? buf;
   try {
-    // A separate call per ABI, each with its own symbol (see above).
-    switch (abi) {
-      case Abi.macosX64:
-        code = _lstatInode64(name.address, buf.address);
-      default:
-        code = _lstat(name.address, buf.address);
-    }
+    buf = lstatInto(abi, _utf8z(path));
   } catch (e) {
     _lookupFailure = e;
     return true;
   }
   // An existing file that can't be examined is not read.
-  if (code != 0) return true;
-  final flags = ByteData.sublistView(buf).getUint32(_stFlagsAt, Endian.little);
-  return flags & sfDataless != 0;
+  if (buf == null) return true;
+  return statFields(_apple, buf).flags & sfDataless != 0;
 }
 
-/// Whether [lstatBytes] knows the `struct stat` of [abi].
-bool lstatKnown(Abi abi) => switch (abi) {
-  Abi.macosX64 || Abi.macosArm64 || Abi.iosArm64 || Abi.iosX64 => true,
-  Abi.linuxX64 || Abi.linuxArm64 || Abi.linuxRiscv64 => true,
-  Abi.androidX64 || Abi.androidArm64 => true,
-  _ => false,
+// --- POSIX: `struct stat`, read here for every caller ------------------------
+
+/// Where the fields that are read of `struct stat` are, for one ABI.
+final class StatLayout {
+  const StatLayout._({
+    required this.dev,
+    required this.devWide,
+    required this.ino,
+    required this.mode,
+    required this.modeWide,
+    required this.size,
+    required this.mtime,
+    required this.flags,
+  });
+  final int dev;
+  final bool devWide; // 64-bit st_dev (Linux) or 32-bit (Apple)
+  final int ino;
+  final int mode;
+  final bool modeWide; // 32-bit st_mode (Linux) or 16-bit (Apple)
+  final int size;
+  final int mtime; // seconds, then nanoseconds 8 bytes on
+  final int? flags; // st_flags (Apple), `SF_DATALESS` is bit 30
+}
+
+// x86-64 Linux and Android: st_mode after st_nlink (8 bytes).
+const _linuxX64 = StatLayout._(
+  dev: 0,
+  devWide: true,
+  ino: 8,
+  mode: 24,
+  modeWide: true,
+  size: 48,
+  mtime: 88,
+  flags: null,
+);
+// aarch64 and riscv64 Linux and Android: the generic layout.
+const _linuxGeneric = StatLayout._(
+  dev: 0,
+  devWide: true,
+  ino: 8,
+  mode: 16,
+  modeWide: true,
+  size: 48,
+  mtime: 88,
+  flags: null,
+);
+// macOS and iOS (64-bit inodes). The offset of st_flags is *unverified*
+// (probe I4 of the cloud-parity note).
+const _apple = StatLayout._(
+  dev: 0,
+  devWide: false,
+  ino: 8,
+  mode: 4,
+  modeWide: false,
+  size: 96,
+  mtime: 48,
+  flags: 116,
+);
+
+/// The `struct stat` layout of [abi], or null for an ABI not known here.
+StatLayout? statLayoutFor(Abi abi) => switch (abi) {
+  Abi.macosX64 || Abi.macosArm64 || Abi.iosArm64 || Abi.iosX64 => _apple,
+  Abi.linuxX64 || Abi.androidX64 => _linuxX64,
+  Abi.linuxArm64 || Abi.androidArm64 || Abi.linuxRiscv64 => _linuxGeneric,
+  _ => null,
 };
 
-/// The raw `struct stat` of [path] from the same leaf `lstat` (a link is not
-/// followed), or null when the call fails or can't be made on this ABI.
-/// Metadata only. Read by `publicationStamp` (`exclusive_publish.dart`).
+/// The libc symbol [lstatInto] calls for [abi], or null for an ABI not known
+/// here. On x86-64 macOS the plain `lstat` is the 32-bit-inode version, so the
+/// 64-bit-inode one is named; on the other Apple ABIs plain `lstat` is it.
+String? lstatSymbolFor(Abi abi) {
+  if (!lstatKnown(abi)) return null;
+  return abi == Abi.macosX64 ? r'lstat$INODE64' : 'lstat';
+}
+
+/// What a `struct stat` says, as numbers; each caller gives them its own
+/// meaning.
+typedef StatFields = ({int dev, int ino, int mode, int size, int mtimeSec, int mtimeNsec, int flags});
+
+/// The fields of the buffer [bytes], laid out as [layout]. `flags` is 0 where
+/// there is no `st_flags`.
+StatFields statFields(StatLayout layout, Uint8List bytes) {
+  final d = ByteData.sublistView(bytes);
+  final flags = layout.flags;
+  return (
+    dev: layout.devWide ? d.getInt64(layout.dev, Endian.little) : d.getInt32(layout.dev, Endian.little),
+    ino: d.getUint64(layout.ino, Endian.little),
+    mode: layout.modeWide ? d.getUint32(layout.mode, Endian.little) : d.getUint16(layout.mode, Endian.little),
+    size: d.getInt64(layout.size, Endian.little),
+    mtimeSec: d.getInt64(layout.mtime, Endian.little),
+    mtimeNsec: d.getInt64(layout.mtime + 8, Endian.little),
+    flags: flags == null ? 0 : d.getUint32(flags, Endian.little),
+  );
+}
+
+/// The raw `struct stat` of the NUL-terminated [name] by the leaf `lstat` of
+/// [abi] (a link is not followed), or null when the call fails. Throws when the
+/// symbol can't be found. Metadata only.
+Uint8List? lstatInto(Abi abi, Uint8List name) {
+  final buf = Uint8List(256);
+  // A separate call per ABI, each with its own symbol (see above).
+  final code = abi == Abi.macosX64
+      ? _lstatInode64(name.address, buf.address)
+      : _lstat(name.address, buf.address);
+  return code == 0 ? buf : null;
+}
+
+/// Whether the `struct stat` of [abi] is known here.
+bool lstatKnown(Abi abi) => statLayoutFor(abi) != null;
+
+/// The raw `struct stat` of [path] ([lstatInto], on this ABI), or null when the
+/// call fails or can't be made. Read by `publicationStamp`
+/// (`exclusive_publish.dart`).
 Uint8List? lstatBytes(String path) {
   final abi = Abi.current();
   if (!lstatKnown(abi)) return null;
-  final name = _utf8z(path);
-  final buf = Uint8List(256);
   try {
-    final code = abi == Abi.macosX64
-        ? _lstatInode64(name.address, buf.address)
-        : _lstat(name.address, buf.address);
-    return code == 0 ? buf : null;
+    return lstatInto(abi, _utf8z(path));
   } catch (_) {
     return null;
   }

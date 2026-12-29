@@ -812,6 +812,7 @@ extension NotebookSteward on Notebook {
       binderId: id,
       apply: apply,
       kind: BinderDeltaKind.setting,
+      expect: captureCoordinationCheck([path]),
     );
     Object? outcome;
     await _lockRunUngated(Directory(path), () async {
@@ -1598,11 +1599,15 @@ extension NotebookSteward on Notebook {
   // Before pages [pageIds] of [loc] are deleted or moved out of the binder:
   // when one holds the migrated box, one binder change merges its
   // restrictions and sets `retired`. An unreadable page among those refuses.
+  // On the save chain the box is read again: a revocation or an encryption
+  // mark may arrive while the change waits. What any reading restricts counts,
+  // [seen] (versions of the box the caller read) included.
   Future<void> _stewardBeforeRemoving(
     String loc,
     Iterable<String> pageIds, {
     String? onlyBox,
     bool nowOnChain = false,
+    List<StewardBoxData> seen = const [],
   }) async {
     final s = _binders[loc];
     final b = s?.saved ?? s?.binder;
@@ -1611,55 +1616,141 @@ extension NotebookSteward on Notebook {
     // delete must still merge what only the box holds.
     if (s == null || b == null || from == null) return;
     if (onlyBox != null && onlyBox != from.box) return;
+    final ids = pageIds.toSet();
+    // Read before the chain: a page without the box waits for no save.
+    final first = await _stewardVersionsOn(s, from.box, ids);
+    final read = [...seen, ...?first];
+    final r = stewardBoxRestrictions(read, baselineClosedWrites: true);
+    if (first == null && r.revoked.isEmpty && !r.closedOff) return;
+    // Gone or not readable since a reading: what it restricted stays, should an older
+    // version come back. `retired` stays as it is: nobody retired the box now.
+    Future<void> retire(List<StewardBoxData>? now) => _stewardRetireNow(s, from.box, [...read, ...?now], gone: now == null);
+    if (nowOnChain) return retire(first);
+    await _afterSaves(() async {
+      try {
+        await retire(await _stewardVersionsOn(s, from.box, ids));
+      } on NotebookException {
+        await retire(null);
+        rethrow;
+      }
+    }, what: 'binder steward change of ${s.path}');
+  }
+
+  // Every version of the migrated box [box] as saved now, or null when it is
+  // on none of the pages [ids]. Throws when that can't be told.
+  Future<List<StewardBoxData>?> _stewardVersionsOn(BinderSection s, String box, Set<String> ids) async {
     final inputs = await _stewardInputs(s);
     if (inputs == null) throw const NotebookException(stewardRetireRefusedText);
     final found = [
       for (final x in stewardBoxesIn(inputs.files))
-        if (x.box.id == from.box) x,
+        if (x.box.id == box) x,
     ];
-    final ids = pageIds.toSet();
     // Found on no page: a page being removed that can't be read may hold it,
     // whatever `retired` says, so that is refused.
     if (found.isEmpty &&
         inputs.files.any((f) => !f.readable && ids.any(f.mayHold))) {
       throw const NotebookException(stewardRetireRefusedText);
     }
-    if (!found.any((x) => ids.contains(x.pageId))) return;
+    if (!found.any((x) => ids.contains(x.pageId))) return null;
     final pages = {for (final x in found) x.pageId};
     if (inputs.files.any((f) => !f.readable && pages.any(f.mayHold))) {
       throw const NotebookException(stewardRetireRefusedText);
     }
-    // A version that can't be read may hold a tombstone the retire would lose.
+    return _stewardReadableVersions(found);
+  }
+
+  // The versions of [found]. One that can't be read may hold a tombstone the
+  // retire would lose: refused.
+  List<StewardBoxData> _stewardReadableVersions(List<StewardBoxSeen> found) {
     if (found.any((x) => x.versionRefused)) {
       throw const NotebookException(stewardRemoveRefusedText);
     }
-    final versions = <StewardBoxData>[
+    return [
       for (final x in found)
         if (x.typeAllowed) ...stewardBoxVersionsOf(x.box).versions,
     ];
-    Binder apply(Binder onDisk) {
-      final st = onDisk.steward;
-      final f = st?.migratedFrom;
-      if (st == null || f == null || f.box != from.box) return onDisk;
-      final r = stewardBoxRestrictions(
-        versions,
-        baselineClosedWrites: f.closedWrites,
-      );
-      return onDisk.withSteward(
-        st
-            .restricted(revoked: r.revoked, closedOff: r.closedOff)
-            .withMigratedFrom(f.withRetired(true))
-            .json,
-      );
-    }
+  }
 
+  // [onDisk] with what [versions] of the migrated box [box] restrict, retired
+  // unless the box is [gone].
+  Binder _stewardRetired(Binder onDisk, String box, List<StewardBoxData> versions, {bool gone = false}) {
+    final st = onDisk.steward;
+    final f = st?.migratedFrom;
+    if (st == null || f == null || f.box != box) return onDisk;
+    final r = stewardBoxRestrictions(versions, baselineClosedWrites: f.closedWrites);
+    final next = st.restricted(revoked: r.revoked, closedOff: r.closedOff);
+    return onDisk.withSteward((gone ? next : next.withMigratedFrom(f.withRetired(true))).json);
+  }
+
+  Future<void> _stewardRetireNow(BinderSection s, String box, List<StewardBoxData> versions, {bool gone = false}) =>
+      _stewardRetireChange(s, (b) => _stewardRetired(b, box, versions, gone: gone));
+
+  // [_stewardChangeNow]; a refusal says the box can't be checked.
+  Future<void> _stewardRetireChange(BinderSection s, Binder Function(Binder onDisk) apply) async {
     try {
-      if (nowOnChain) {
-        await _stewardChangeNow(s, apply);
-      } else {
-        await _stewardChange(s, apply);
-      }
+      await _stewardChangeNow(s, apply);
     } on NotebookException {
+      throw const NotebookException(stewardRetireRefusedText);
+    }
+  }
+
+  // Before a page of [loc] whose file holds exactly [text] is removed: what the
+  // migrated box in it restricts is in the binder file, or this throws. The box
+  // may have changed since [_stewardBeforeRemoving]. Never on the save chain.
+  Future<void> _stewardBeforeTextGoes(String loc, String text) async {
+    final s = _binders[loc];
+    final b = s?.saved ?? s?.binder;
+    final from = b?.steward?.migratedFrom;
+    if (s == null || b == null || from == null || !text.contains(from.box)) return;
+    final NotedPage page;
+    try {
+      page = readPage(text);
+    } on Object {
+      throw const NotebookException(stewardRetireRefusedText);
+    }
+    final found = _stewardMigratedIn(loc, page, b);
+    if (found.isEmpty) return;
+    final versions = _stewardReadableVersions(found);
+    // Nothing new, as nearly always: no change queued behind the saves.
+    final read = await _stewardPageRead(() => _binderStore(Directory(s.path)).read());
+    if (read is BinderFound) {
+      final st = read.binder.steward;
+      final next = _stewardRetired(read.binder, from.box, versions).steward;
+      if (st != null && next != null && st.equals(next)) return;
+    }
+    await _afterSaves(() => _stewardRetireNow(s, from.box, versions), what: 'binder steward change of ${s.path}');
+  }
+
+  // The migrated box of [b] as [page] of [loc] holds it.
+  List<StewardBoxSeen> _stewardMigratedIn(String loc, NotedPage page, Binder? b) {
+    final metas = [page.meta, ..._metaChain(page.id).skip(1)];
+    final allowed = effectiveBoxTypeAllowed(stewardBoxTypeId, metas, binder: b).allowed;
+    final file = StewardPageFile.read(_storeOf(loc).pathFor(page.id), page, stewardTypeAllowed: allowed);
+    return [
+      for (final x in stewardBoxesIn([file]))
+        if (x.box.id == b?.steward?.migratedFrom?.box) x,
+    ];
+  }
+
+  // [_stewardBeforeTextGoes] for page [p] of [loc], moved by a rename. A page
+  // that can't be read is refused only if its last known text holds the box, or
+  // there is none; one that isn't downloaded is not read, and refused only if
+  // that text holds the box.
+  Future<void> _stewardBeforeRename(String loc, String p) async {
+    final from = (_binders[loc]?.saved ?? _binders[loc]?.binder)?.steward?.migratedFrom;
+    if (from == null) return;
+    final path = _storeOf(loc).pathFor(p);
+    final read = Notebook._isPlaceholder(path) ? StoredNotDownloaded(path) : await _stewardPageRead(() => _read(path));
+    if (read is StoredMissing) return; // the rename says so
+    String? text;
+    try {
+      if (read is StoredBytes) text = read.pageText;
+    } on FileSystemException {
+      // Not text: can't be read.
+    }
+    if (text != null) return _stewardBeforeTextGoes(loc, text);
+    final known = _known[Notebook._key(path)];
+    if (known == null ? read is! StoredNotDownloaded : known.contains(from.box)) {
       throw const NotebookException(stewardRetireRefusedText);
     }
   }
@@ -1674,12 +1765,7 @@ extension NotebookSteward on Notebook {
   ) async {
     final s = _binders[loc];
     final from = (s?.saved ?? s?.binder)?.steward?.migratedFrom;
-    if (from == null ||
-        toSave.node(from.box) != null ||
-        knownText == null) {
-      return;
-    }
-    if (!knownText.contains(from.box)) return;
+    if (from == null || toSave.node(from.box) != null || knownText == null || !knownText.contains(from.box)) return;
     final NotedPage known;
     try {
       known = readPage(knownText);
@@ -1687,12 +1773,12 @@ extension NotebookSteward on Notebook {
       return;
     }
     if (known.node(from.box) is! BoxRecord) return;
-    await _stewardBeforeRemoving(
-      loc,
-      [toSave.id],
-      onlyBox: from.box,
-      nowOnChain: _chain.insideJob,
-    );
+    // A version that can't be read is left to the file as it is now.
+    final seen = [
+      for (final x in _stewardMigratedIn(loc, known, s?.saved ?? s?.binder))
+        if (x.typeAllowed) ...stewardBoxVersionsOf(x.box).versions,
+    ];
+    await _stewardBeforeRemoving(loc, [toSave.id], onlyBox: from.box, nowOnChain: _chain.insideJob, seen: seen);
   }
 
   // [_stewardBeforeSave] for a replay of the page called [label]: a refusal

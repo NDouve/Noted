@@ -326,6 +326,98 @@ void main() {
     });
   });
 
+  group('missed level confirms of boxes that read the same (0260)', () {
+    // Two empty AI boxes, both loosened on "another machine".
+    Future<({String code, String a, String b})> twoUnconfirmed() async {
+      await boot(timings: const AiLinkTimings(approval: Duration(milliseconds: 100)));
+      final code = await connected();
+      final id = parseAiToken(code)!.id;
+      Future<String> make() async {
+        final box = await makeAi(code);
+        await nb.setStewardLevel(box, id, StewardLevel.read);
+        await nb.setStewardLevel(box, id, StewardLevel.organize);
+        await confirmHere(id, box, StewardLevel.read);
+        return box;
+      }
+
+      final a = await make();
+      final b = await make();
+      await nb.flush();
+      asked.clear();
+      decide = (_) => Completer<bool>().future;
+      return (code: code, a: a, b: b);
+    }
+
+    List<AiActivityEntry> missed() => service.log.entries().where((e) => e.op == AiActivityOp.approvalMissed).toList();
+    int total() => missed().fold(0, (n, e) => n + (e.extra['count'] as int? ?? 1));
+    List<int> counts() => [for (final e in missed()) e.extra['count'] as int? ?? 1];
+
+    test('on a write: one notice per box, and a repeat merges', () async {
+      final t = await twoUnconfirmed();
+      expectCode(await move(t.code, t.a), AiLinkCode.timeout);
+      expectCode(await move(t.code, t.b), AiLinkCode.timeout);
+      expect(counts(), [1, 1]);
+      expectCode(await move(t.code, t.a), AiLinkCode.timeout);
+      expect(counts(), [1, 2]);
+    });
+
+    // Codex 2026-12-29 R-5: a question for more rights is another question.
+    test('one box, Write and then Organize: one notice per level, and each repeat merges with its own', () async {
+      final t = await twoUnconfirmed();
+      final id = parseAiToken(t.code)!.id;
+      final note = createBox(nb.modules.codecs.codecFor('noted.note')!, const Bounds(40, 600, 300, 40));
+      nb.current!.insertBox(note);
+      // The level as another computer set it: here only Read is confirmed.
+      Future<void> loosenedTo(StewardLevel level) async {
+        await nb.setStewardLevel(note.id, id, StewardLevel.read);
+        await nb.setStewardLevel(note.id, id, level);
+        await confirmHere(id, note.id, StewardLevel.read);
+        await nb.flush();
+      }
+
+      await loosenedTo(StewardLevel.write);
+      expectCode(await move(t.code, note.id), AiLinkCode.timeout);
+      expect(counts(), [1]);
+      await loosenedTo(StewardLevel.organize);
+      expectCode(await move(t.code, note.id), AiLinkCode.timeout);
+      expect([for (final a in asked) a.autoCommitLevel], [StewardLevel.write, StewardLevel.organize]);
+      expect(counts(), [1, 1]);
+      expectCode(await move(t.code, note.id), AiLinkCode.timeout);
+      expect(counts(), [1, 2]);
+      await loosenedTo(StewardLevel.write);
+      expectCode(await move(t.code, note.id), AiLinkCode.timeout);
+      expect(counts()..sort(), [2, 2]);
+    });
+
+    test('on a request for a Writer code: one notice per box', () async {
+      final t = await twoUnconfirmed();
+      for (final box in [t.a, t.b]) {
+        final before = total();
+        expectCode(await ask(t.code, box), AiLinkCode.timeout);
+        await until(() => total() > before, what: 'the missed approval record');
+      }
+      expect(counts(), [1, 1]);
+    });
+
+    test('at startup, after Noted was closed: one notice per box', () async {
+      final t = await twoUnconfirmed();
+      final entry = AiMcpLogEntry(
+        time: DateTime.now().toUtc().add(const Duration(seconds: 1)),
+        code: parseAiToken(t.code)!.id,
+        target: AiCodeTarget.box(t.a),
+        op: 'steward_move_box',
+        app: 'Test',
+        label: 'Mine',
+        result: 'pending_approval',
+      );
+      service.mcpLog.writeAsStringSync('${entry.encode()}\n', mode: FileMode.append);
+      await nb.askPendingAiApprovals();
+      await until(() => total() == 2, what: 'both missed approval records');
+      expect(asked.where((r) => r.closedApp), hasLength(2));
+      expect(counts(), [1, 1]);
+    });
+  });
+
   group('caps from a file', () {
     test('a stored write on an owned AI box is Read: no B8 prompt, move_box not_permitted, edit_box not_writable', () async {
       await boot();

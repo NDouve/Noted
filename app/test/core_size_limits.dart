@@ -7,10 +7,10 @@
 /// The files over 1,500 lines, each with its exact count. `notebook.dart`
 /// counts with its parts.
 const Map<String, int> fileLineLimits = {
-  'app/lib/src/ai/ai_link_authority.dart': 2352,
+  'app/lib/src/ai/ai_link_authority.dart': 2342,
   'app/lib/src/icloud_folders.dart': 2222,
-  'app/lib/src/notebook.dart': 34077,
-  'app/lib/src/page_tree_view.dart': 1814,
+  'app/lib/src/notebook.dart': 35305,
+  'app/lib/src/page_tree_view.dart': 1858,
   'app/lib/src/recovery_store.dart': 2996,
   'app/lib/src/steward_settings_section.dart': 1558,
   'packages/boxes/flow/lib/src/flow_view.dart': 2227,
@@ -19,12 +19,12 @@ const Map<String, int> fileLineLimits = {
   'packages/noted_canvas/lib/src/canvas_controller.dart': 1556,
   'packages/noted_canvas/lib/src/page_canvas.dart': 3254,
   'packages/noted_core/lib/src/ai/box_settings.dart': 1623,
-  'packages/noted_mcp/lib/src/closed_access.dart': 3356,
-  'packages/noted_sync/lib/src/pull_engine.dart': 2031,
+  'packages/noted_mcp/lib/src/closed_access.dart': 3369,
+  'packages/noted_sync/lib/src/pull_engine.dart': 2113,
 };
 
 /// How many private fields of `Notebook` more than one method writes.
-const int sharedNotebookFieldCount = 141;
+const int sharedNotebookFieldCount = 142;
 
 /// Their names, sorted.
 const List<String> sharedNotebookFields = [
@@ -40,6 +40,7 @@ const List<String> sharedNotebookFields = [
   '_assetsReported',
   '_attachments',
   '_autoPromoted',
+  '_away',
   '_base',
   '_baseMarked',
   '_baseText',

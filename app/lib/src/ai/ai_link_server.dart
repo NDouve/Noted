@@ -300,7 +300,8 @@ class AiLinkServer {
     } on Object catch (e) {
       // Only the type: an exception's text could hold request content.
       debugPrint('Noted: an AI request failed: ${e.runtimeType}');
-      response = AiLinkResponse.error(AiLinkCode.saveFailed);
+      // Where it stopped isn't known: a box write may be in the file.
+      response = AiLinkResponse.error(AiLinkCode.saveFailed, request is AiLinkWriteBox ? aiReplaceUnsureText : null);
     }
     return reply(response);
   }

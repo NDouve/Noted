@@ -8,8 +8,9 @@ import 'dart:io';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:noted_core/noted_core_read.dart';
 import 'package:noted_core/src/storage/exclusive_publish.dart' show folderIdentity;
+import 'package:noted_mcp/noted_mcp.dart';
 
-import 'closed_test.dart' show codeOf;
+import 'closed_test.dart' show codeOf, token;
 import 'fixture.dart';
 import 'local_bench.dart';
 
@@ -96,6 +97,31 @@ void main() {
       });
     }
 
+    // The folder is replaced once the page's temporary file is there, as the
+    // commit is given: nothing was made at the page's path, so the commit is
+    // taken back and the answer is the plain one (RA-2).
+    test('create_page: as it is about to be published', () async {
+      b.steward('Trips', Ids.binderPage, idSteward);
+      final pages = files().length;
+      var replaced = 0;
+      final access = ClosedAccess(
+        b.data,
+        app: 'Test App',
+        grantsStand: (folder) {
+          if (replaced == 0 && files().keys.any((n) => n.endsWith('.tmp'))) {
+            replaced++;
+            b.replaceFolder('Trips');
+          }
+          return true;
+        },
+      );
+      final r = await access.steward(token(idSteward), 'create_page', const {'title': 'x'});
+      expect(replaced, 1);
+      expect((r.response as AiLinkError).code, AiLinkCode.busy);
+      expect((r.response as AiLinkError).message, AiLinkCode.busy.defaultMessage);
+      expect(files().keys.where((n) => !n.endsWith('.tmp')), hasLength(pages), reason: 'no page was made');
+    });
+
     // Not even a temporary file for a moment: the folder tells of each it gets.
     for (final (tool, args) in [
       ('write_box', write),
@@ -172,7 +198,7 @@ void main() {
         expect(said, [true, false]);
       });
 
-      test('before the live box is cleared: the copy stays, nothing is removed', () async {
+      test('before the live box is cleared: nothing is removed, and the copy is not looked up in the other folder', () async {
         final live = b.fileOf('Trips', Ids.binderPage);
         b.rolloverStep = (step) {
           if (step == 'live-writer') b.replaceFolder('Trips');

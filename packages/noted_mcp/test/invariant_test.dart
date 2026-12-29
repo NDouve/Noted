@@ -337,7 +337,7 @@ void main() {
     expect(count(RegExp(r'\bdropVerified\(')), 2);
     expect(src, contains('if (!await tmp.home.standsSoon() || !tmp.isOwn()) return;'));
     expect(src, contains('stillAllowed: () => tmp.home.stands && (tmp.isOwn(drop) || tmp.isOwn(name)),'));
-    expect(src, contains("import 'package:noted_core/src/storage/drop_verified.dart' show dropVerified, isSharingViolation, noStampsHere, verifiedSuffix;"));
+    expect(src, contains("import 'package:noted_core/src/storage/drop_verified.dart' show definitelyRefused, dropVerified, isSharingViolation, noStampsHere, verifiedSuffix;"));
     final afterAside = src.substring(src.indexOf('await file.rename(aside.path);'), src.indexOf('Future<bool> _putBack'));
     // The aside is dropped only once the new text is published, never in a
     // changed or busy branch; the temporary file only in the final clause.

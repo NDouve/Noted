@@ -130,7 +130,7 @@ void main() {
 
     testWidgets('Ctrl+click on a link in the editor opens it and no list', (t) async {
       await pump(t, [_note('n', 'linked words here', near, href: 'https://open.example')]);
-      await t.tapAt(at(t, const Offset(300, 114)));
+      await t.tapAt(at(t, const Offset(460, 114)));
       await frames(t);
       expect(c.editingId, 'n');
       await ctrlClick(t, at(t, linkPoint));
@@ -138,12 +138,12 @@ void main() {
       expect(list(), findsNothing);
     });
 
-    testWidgets('Alt+click on a link in the light view is a plain click: the caret is placed', (t) async {
+    testWidgets('Alt+click on a link in the light view is a plain click: the note is entered and the link dialog opens', (t) async {
       await pump(t, [_note('n', 'linked words here', near, href: 'https://open.example')]);
       await altClick(t, at(t, linkPoint));
       expect(list(), findsNothing);
       expect(opened, isEmpty);
-      expect(c.editingId, 'n');
+      expect(find.byKey(const ValueKey('link-open')), findsOneWidget);
     });
 
     testWidgets('Alt+click on a link in the editor opens no list', (t) async {
@@ -314,7 +314,8 @@ void main() {
         await t.pump();
         canvas(t).zoomTo(zoom);
         await t.pump();
-        await t.tapAt(at(t, const Offset(900, 316)));
+        // On "item ", left of the link.
+        await t.tapAt(at(t, const Offset(760, 316)));
         await frames(t);
         expect(c.editingId, 'n');
         // The link's box, from the paragraph that draws it.
@@ -379,7 +380,7 @@ void main() {
   });
 
   group('read-only', () {
-    testWidgets('a slow tap on a link on a read-only page still opens it', (t) async {
+    testWidgets('a slow tap on a link on a read-only page shows its dialog, as one click does (0267)', (t) async {
       t.view.physicalSize = const Size(1600, 800);
       t.view.devicePixelRatio = 1;
       addTearDown(t.view.reset);
@@ -405,7 +406,8 @@ void main() {
       await t.pump(const Duration(milliseconds: 600));
       await g.up();
       await frames(t);
-      expect(opened, ['https://open.example']);
+      expect(opened, isEmpty);
+      expect(find.byKey(const ValueKey('link-open')), findsOneWidget);
       expect(list(), findsNothing);
     });
   });

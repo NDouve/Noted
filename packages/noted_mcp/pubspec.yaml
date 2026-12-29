@@ -1,7 +1,7 @@
 name: noted_mcp
 description: "Noted's MCP server: a separate executable that reads saved page files, and writes only its own access log, entries in an Inbox.md the user allows and, with Noted closed, an AI box or a steward's changes where that is allowed (invariant 4). Pure Dart, no Flutter."
 publish_to: none
-version: 0.18.0
+version: 0.19.0
 resolution: workspace
 
 environment:

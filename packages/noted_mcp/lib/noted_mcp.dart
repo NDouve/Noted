@@ -11,6 +11,7 @@ library;
 
 export 'src/alias_reader.dart';
 export 'src/closed_access.dart';
+export 'src/closed_write_result.dart';
 export 'src/closed_writer.dart';
 export 'src/connection.dart';
 export 'src/inbox_append.dart';

@@ -371,6 +371,7 @@ extension NotebookCorrect on Notebook {
 
     await syncHook?.call('correction-kept', path);
     AiLinkResponse? no;
+    var saidYes = false; // the last check allowed the publish at least once
     _stewardPublishing = pageId;
     try {
       final w = await _writeIfUnchangedFull(
@@ -387,27 +388,26 @@ extension NotebookCorrect on Notebook {
             _ => AiLinkCode.busy,
           };
         },
+        onLastCheck: (ok) => saidYes |= ok,
       );
       if (w.unconfirmed || (!w.landed && w.mayBeInstalled)) return AiLinkResponse.error(AiLinkCode.saveFailed, aiPublicationUnsureText);
       if (w.denied != null) return await unused(no ?? AiLinkResponse.error(w.denied!));
       // The file changed, moved or is being deleted.
       if (!w.landed) return await unused(AiLinkResponse.error(AiLinkCode.busy, Notebook._stewardBusyText));
-    } on FolderUnavailableException {
-      return unused(failed("The page's folder is not available"));
-    } on _BinderUnreadableNow {
-      return unused(AiLinkResponse.error(AiLinkCode.busy, binderUnreadableNowMessage));
-    } on NotebookException {
-      return unused(AiLinkResponse.error(AiLinkCode.locked));
     } on Object catch (e) {
-      // The replace may have landed before it failed: the file says.
       debugPrint('Writing a correction to page $pageId failed: ${e.runtimeType}');
+      if (!saidYes || e is PublishNotInstalled) {
+        if (e is _BinderUnreadableNow) return unused(AiLinkResponse.error(AiLinkCode.busy, binderUnreadableNowMessage));
+        if (e is NotebookException && e is! FolderUnavailableException) return unused(AiLinkResponse.error(AiLinkCode.locked));
+        return unused(failed(e is FolderUnavailableException ? "The page's folder is not available" : "The page couldn't be saved"));
+      }
+      // It may have landed: only the new text in the file says so. The old may be back.
       String? back;
       try {
         back = Notebook._bytesText(await _read(path));
       } on Object catch (e) {
         debugPrint('Reading page $pageId back failed: ${e.runtimeType}');
       }
-      if (back == text) return unused(failed("The page couldn't be saved"));
       if (back != out) return AiLinkResponse.error(AiLinkCode.saveFailed, aiReplaceUnsureText);
       final key = Notebook._key(path);
       _noteAiBoxes(candidate);
