@@ -115,8 +115,9 @@ class _LinkClicks {
   VoidCallback? _step;
   int _turn = 0;
 
-  /// The link the timer belongs to: a click on another link is a first click.
-  String? link;
+  /// The link the timer belongs to, its place and its address: a click on
+  /// another link, or on one whose address changed, is a first click.
+  (String place, String href)? link;
   bool menuOpen = false;
 
   bool get waiting => _timer?.isActive ?? false;
@@ -156,8 +157,10 @@ final Expando<_LinkClicks> _linkClicks = Expando<_LinkClicks>('link clicks');
 
 /// Ends the wait for a second click on a link of [editor], and drops the click
 /// that still waits to open the link menu: its box locked, or the editor goes.
-/// The timer holds the editor (invariant 3).
-void cancelLinkClick(EditorState editor) => _linkClicks[editor]?.cancel();
+/// The timer holds the editor, and the click the address (invariant 3).
+void cancelLinkClick(EditorState editor) => _linkClicks[editor]
+  ?..cancel()
+  ..link = null;
 
 /// Noted's handling of clicks on linked text, in place of appflowy's
 /// `defaultTextSpanDecoratorForAttribute`, whose link menu lives in the root
@@ -176,7 +179,7 @@ TextSpanDecoratorForAttribute linkTextSpanDecorator(
   final recognizer = TapGestureRecognizer()
     ..onTap = () {
       if (editor.isDisposed || clicks.menuOpen) return;
-      final link = '${node.path}:$index';
+      final link = ('${node.path}:$index', href);
       final second = clicks.waiting && clicks.link == link;
       clicks.link = link;
       clicks.cancel();
@@ -230,12 +233,13 @@ void clickLink(
   (span.recognizer! as TapGestureRecognizer).onTap!();
 }
 
-/// A click on the link [href] at [link] (its block and where it starts there)
+/// A click on the link [href] at [place] (its block and where it starts there)
 /// in the light view of a note that can't be edited, with the rules of
 /// [linkTextSpanDecorator]: [onMenu] is called for a single click. [note] is
 /// what holds the wait ([cancelReadLinkClick]).
-void readLinkClick(Object note, String link, String href, {required VoidCallback onMenu}) {
+void readLinkClick(Object note, String place, String href, {required VoidCallback onMenu}) {
   final clicks = _linkClicks[note] ??= _LinkClicks();
+  final link = (place, href);
   final second = clicks.waiting && clicks.link == link;
   clicks.link = link;
   clicks.cancel();

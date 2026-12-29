@@ -514,6 +514,52 @@ void main() {
     expect(key, findsNothing);
   });
 
+  // Codex 2026-12-29 R-12: a link is its place and its address together.
+  for (final readOnly in [true, false]) {
+    testWidgets('${readOnly ? 'read-only' : 'editor'}: the address changes between two clicks: the second is a first click', (t) async {
+      const other = 'https://click.example/changed';
+      await pump(t, readOnly: readOnly);
+      final editor = readOnly ? null : await editNote(t);
+      await t.tapAt(onLink(t));
+      await t.pump(const Duration(milliseconds: 50));
+      if (editor == null) {
+        // As a change from another computer comes in.
+        c.readOnly = false;
+        c.replaceBoxData({
+          'n': const NoteCodec().decode(
+            (_note([
+              {'insert': 'see '},
+              {
+                'insert': 'the linked words',
+                'attributes': {'href': other},
+              },
+              {'insert': ' end'},
+            ]).data!.decode()! as Map).cast<String, Object?>(),
+            1,
+          ),
+        });
+        c.readOnly = true;
+      } else {
+        await editor.apply(
+          editor.transaction..formatText(editor.document.nodeAtPath([0])!, 4, 16, {AppFlowyRichTextKeys.href: other}),
+        );
+      }
+      await t.pump(const Duration(milliseconds: 50));
+      await t.tapAt(onLink(t));
+      await t.pump(const Duration(milliseconds: 50));
+      expect(opened, isEmpty, reason: 'nobody clicked the new address twice');
+      expect(key, findsNothing);
+      await t.pump(const Duration(milliseconds: 170));
+      await frames(t);
+      expect(key, findsOneWidget);
+      expect(opened, isEmpty);
+      await t.tap(find.byKey(const ValueKey('link-open')));
+      await frames(t);
+      expect(opened, [other]);
+      expect(key, findsNothing);
+    });
+  }
+
   testWidgets('read-only: Open link in the dialog opens the address', (t) async {
     await pump(t, readOnly: true);
     await clickLink(t);
