@@ -181,10 +181,80 @@ void main() {
     expect(names()..sort(), ['$page.json', '$box.json']..sort());
   });
 
-  test('a temporary file a stop left is dropped at the next start', () async {
-    folder.createSync();
-    File('${folder.path}/00000000000000a1.json.tmp').writeAsStringSync('zinnia');
-    expect(await open().listFor('p', 'b'), isEmpty);
-    expect(names(), isEmpty);
+  // The bytes a stop in the middle of `keep` leaves: a whole record, not yet in place.
+  Future<List<int>> whole() async {
+    late List<int> bytes;
+    await keep(
+      open(
+        hook: (s, f) async {
+          bytes = f.readAsBytesSync();
+          f.deleteSync();
+        },
+      ),
+    );
+    return bytes;
+  }
+
+  test('a temporary file a stop left: a whole record is dropped at the next start, anything else stays (R-20)', () async {
+    final own = await whole();
+    final body = jsonDecode(utf8.decode(own)) as Map<String, Object?>;
+    final others = <String, List<int>>{
+      '00000000000000a1.json.tmp': utf8.encode('zinnia'),
+      '00000000000000a2.json.tmp': const [],
+      '00000000000000a3.json.tmp': own.sublist(0, own.length - 1),
+      '00000000000000a4.json.tmp': utf8.encode(jsonEncode({...body, 'format': 2})),
+      '00000000000000a5.json.tmp': utf8.encode('{"format":1}'),
+    };
+    others.forEach((n, b) => File('${folder.path}/$n').writeAsBytesSync(b));
+    File('${folder.path}/00000000000000b1.json.tmp').writeAsBytesSync(own);
+    final id = await keep(open());
+    final h = open();
+    expect([for (final e in await h.listFor('p', 'b')) e.id], [id]);
+    await h.expire();
+    expect(names()..sort(), [...others.keys, '$id.json']..sort());
+    // Expiry goes on beside them, and never takes them.
+    now = now.add(stewardHistoryKept);
+    final later = open();
+    await later.expire();
+    expect(await later.listFor('p', 'b'), isEmpty);
+    expect(names()..sort(), others.keys.toList()..sort());
+    others.forEach((n, b) => expect(File('${folder.path}/$n').readAsBytesSync(), b));
+  });
+
+  for (final step in ['written', 'published']) {
+    for (final (name, left) in [('empty', ''), ('only what any JSON begins with', '{"')]) {
+      test('$step, then found $name: not shown to be its own, so it stays (R-20)', () async {
+        late File file;
+        final h = open(
+          hook: (s, f) async {
+            if (s == step) (file = f).writeAsStringSync(left);
+          },
+        );
+        expect(await keep(h), isNull);
+        expect(file.existsSync() ? file.readAsStringSync() : null, left);
+        for (final store in [h, open()]) {
+          expect(await store.listFor('p', 'b'), isEmpty);
+          await store.expire();
+        }
+        expect(names(), hasLength(1));
+      });
+    }
+  }
+
+  test('a record whose file became one of another page or box is not read (R-21)', () async {
+    final h = open();
+    final id = await keep(h);
+    final file = File('${folder.path}/$id.json');
+    final body = jsonDecode(file.readAsStringSync()) as Map<String, Object?>;
+    expect(await h.listFor('p', 'b'), hasLength(1));
+    for (final other in [
+      {'pageId': 'q'},
+      {'boxId': 'c'},
+    ]) {
+      file.writeAsStringSync(jsonEncode({...body, ...other}));
+      expect(await h.read(id!), isNull, reason: '$other');
+    }
+    file.writeAsStringSync(jsonEncode(body));
+    expect(await h.read(id!), document);
   });
 }

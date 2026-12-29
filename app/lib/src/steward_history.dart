@@ -156,8 +156,10 @@ class StewardHistoryFiles implements StewardHistory {
         if (f is! File) continue;
         final name = f.uri.pathSegments.last;
         if (_temp.hasMatch(name)) {
-          // Kept for a replacement that never happened.
-          await _drop(f);
+          // A whole record that never got its name: nothing was replaced, so
+          // the text it holds is still in its box. Nothing says who wrote
+          // anything else under such a name, so that stays, and is not shown.
+          await _drop(f, (bytes) => _parse(name.substring(0, 16), bytes) != null);
           continue;
         }
         if (!_name.hasMatch(name)) continue;
@@ -173,13 +175,12 @@ class StewardHistoryFiles implements StewardHistory {
     return _index = out;
   }
 
-  // Deletes [f] if it still holds what was just read from it; with [written],
-  // only when that is what this call wrote there, whole or cut short. Anything
-  // else is another program's, and stays.
-  Future<void> _drop(File f, {List<int>? written}) async {
+  // Deletes [f] if what it holds is this store's by [own], and it still holds
+  // that when it goes. Anything else may be another program's, and stays.
+  Future<void> _drop(File f, bool Function(List<int> bytes) own) async {
     try {
       final bytes = await f.readAsBytes();
-      if (written != null && (bytes.length > written.length || !listEquals(bytes, written.sublist(0, bytes.length)))) return;
+      if (!own(bytes)) return;
       await deleteFileIfMatches(f.path, bytes: bytes);
     } on PathNotFoundException {
       return;
@@ -188,14 +189,16 @@ class StewardHistoryFiles implements StewardHistory {
     }
   }
 
+  static bool _sameRecord(StewardHistoryEntry? a, StewardHistoryEntry b) =>
+      a != null && a.pageId == b.pageId && a.boxId == b.boxId && a.at == b.at;
+
   // Deletes the record [e], if its file is still that record. One that can't be
   // deleted now stays in the index, so the next call tries it again.
   Future<void> _delete(Map<String, StewardHistoryEntry> index, StewardHistoryEntry e) async {
     final f = _file(e.id);
     try {
       final bytes = await f.readAsBytes();
-      final now = _parse(e.id, bytes)?.entry;
-      if (now == null || now.pageId != e.pageId || now.boxId != e.boxId || now.at != e.at) {
+      if (!_sameRecord(_parse(e.id, bytes)?.entry, e)) {
         index.remove(e.id);
         return;
       }
@@ -222,6 +225,12 @@ class StewardHistoryFiles implements StewardHistory {
     final target = _file(id);
     final tmp = File('${target.path}.tmp');
     List<int>? bytes;
+    // What this call wrote, whole or cut short. A write cut short counts only
+    // from the binder's id on: an empty file, or the few bytes every record
+    // begins with, is not shown to be this one.
+    final least = utf8.encode(jsonEncode({'format': stewardHistoryFormat, 'binderId': binderId})).length - 1;
+    bool own(List<int> found) =>
+        found.length >= least && found.length <= bytes!.length && listEquals(found, bytes.sublist(0, found.length));
     try {
       final index = await _load();
       bytes = utf8.encode(
@@ -241,13 +250,13 @@ class StewardHistoryFiles implements StewardHistory {
       await tmp.writeAsBytes(bytes, flush: true);
       await hook?.call('written', tmp);
       if (!listEquals(await tmp.readAsBytes(), bytes) || !await publishExclusive(tmp, target.path)) {
-        await _drop(tmp, written: bytes);
+        await _drop(tmp, own);
         return null;
       }
       await hook?.call('published', target);
       final kept = _parse(id, bytes);
       if (kept == null || !listEquals(await target.readAsBytes(), bytes)) {
-        await _drop(target, written: bytes);
+        await _drop(target, own);
         return null;
       }
       index[id] = kept.entry;
@@ -255,8 +264,8 @@ class StewardHistoryFiles implements StewardHistory {
     } on Object catch (e) {
       debugPrint('Keeping a history record failed: ${e.runtimeType}');
       if (bytes != null) {
-        await _drop(tmp, written: bytes);
-        await _drop(target, written: bytes);
+        await _drop(tmp, own);
+        await _drop(target, own);
       }
       return null;
     }
@@ -279,7 +288,9 @@ class StewardHistoryFiles implements StewardHistory {
     final e = (await _load())[id];
     if (e == null || _expired(e)) return null;
     try {
-      return _parse(id, await _file(id).readAsBytes())?.document;
+      // The file as it is now: still the record that was listed, or nothing.
+      final now = _parse(id, await _file(id).readAsBytes());
+      return _sameRecord(now?.entry, e) ? now!.document : null;
     } on FileSystemException {
       return null;
     }
