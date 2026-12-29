@@ -10,7 +10,6 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
-import 'package:flutter/foundation.dart' show debugPrint;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:noted/src/notebook.dart';
 import 'package:noted/src/recovery_lock.dart';
@@ -354,32 +353,46 @@ void main() {
       () => clock.run(() async {
         await killedWith([add('word 0.')]);
         final nb = await begin(First.fails);
-        final gate = Completer<void>();
         nb.recoveryStoreForTest!.hook = (p) async {
-          if (p == 'list') await gate.future;
+          if (p == 'list') throw accessDenied();
         };
-        final failed = <Duration>[], print = debugPrint;
-        debugPrint = (m, {wrapWidth}) {
-          if (m!.startsWith('Listing recovery failed')) failed.add(clock.now);
-          print(m, wrapWidth: wrapWidth);
-        };
-        addTearDown(() => debugPrint = print);
         if (saves) {
+          // Kept before a list hangs: the retry of a save comes only after that.
           store.failWith = accessDenied();
           add('word 5.', 700)(nb.current!);
-        } else {
-          unawaited(nb.recoverNowForTest());
+          for (var i = 0; !nb.backoffScheduledForTest; i++) {
+            expect(i, lessThan(30), reason: 'set-up');
+            await forward(nb, const Duration(milliseconds: 100));
+          }
         }
-        await forward(nb, const Duration(seconds: 40));
+        // Whichever retry comes first, the other comes within the 10 s that recovery
+        // gives a list.
+        expect(nb.recoveryListScheduledForTest, isTrue, reason: 'set-up');
+        final gate = Completer<void>();
+        addTearDown(() {
+          if (!gate.isCompleted) gate.complete();
+        });
+        var begun = 0;
+        nb.recoveryStoreForTest!.hook = (p) async {
+          if (p != 'list') return;
+          begun++;
+          await gate.future;
+        };
+        if (!saves) unawaited(nb.recoverNowForTest());
+        // The passes that list recovery and run now, those that wait for their turn too.
+        var hung = false, retried = false;
+        for (var i = 0; i < 400; i++) {
+          await forward(nb, const Duration(milliseconds: 100));
+          final running = nb.inFlightForTest ?? '';
+          if (running.contains('recoverPending running')) {
+            hung = true;
+            retried |= running.contains('trying what waits again');
+          }
+          expect(running, isNot(contains('recoverPending x')));
+          expect(begun, lessThanOrEqualTo(1));
+        }
         gate.complete();
-        expect(failed, isNotEmpty, reason: 'set-up');
-        for (var i = 1; i < failed.length; i++) {
-          expect(
-            failed[i] - failed[i - 1],
-            greaterThan(const Duration(seconds: 1)),
-            reason: '$failed',
-          );
-        }
+        expect((begun, hung, retried), (1, true, saves), reason: 'set-up');
       }),
     );
   }
