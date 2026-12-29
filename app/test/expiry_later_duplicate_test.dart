@@ -180,7 +180,7 @@ void main() {
     }
     expect(nb.tree[p], isNotNull, reason: 'the duplicate is promoted');
     await until(
-      () => asset(p, x).existsSync() || asset(p, dir).existsSync(),
+      () => [x, dir].any((d) => asset(p, d).existsSync() && asset(p, d, 2).existsSync()),
       what: 'the attachments beside the promoted page',
     );
     final at = asset(p, x).existsSync() ? x : dir;
@@ -287,7 +287,7 @@ void main() {
     }
     expect(nb.tree[p], isNotNull, reason: 'the duplicate is promoted');
     await until(
-      () => asset(p, x).existsSync() || asset(p, dir).existsSync(),
+      () => [x, dir].any((d) => asset(p, d).existsSync() && asset(p, d, 2).existsSync()),
       what: 'the attachments beside the promoted page',
     );
     final at = asset(p, x).existsSync() ? x : dir;

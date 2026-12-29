@@ -462,7 +462,7 @@ void main() {
         expect(left, 2, reason: 'one file went before the restore, none after it');
         hook = null;
         await nb.checkFile('${pages.path}/$a.canvas');
-        await until(() => live(a, 1).existsSync() || live(a, 2).existsSync() || live(a, 3).existsSync(), what: 'the restore');
+        await until(() => [1, 2, 3].where((i) => live(a, i).existsSync()).length == left, what: 'the restore of both');
         await reloadAgrees(nb, listed: {keep, a});
       });
 
