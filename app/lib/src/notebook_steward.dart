@@ -1628,7 +1628,7 @@ extension NotebookSteward on Notebook {
     if (nowOnChain) return retire(first);
     await _afterSaves(() async {
       try {
-        return retire(await _stewardVersionsOn(s, from.box, ids));
+        await retire(await _stewardVersionsOn(s, from.box, ids));
       } on NotebookException {
         await retire(null);
         rethrow;
