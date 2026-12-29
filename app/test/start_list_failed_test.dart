@@ -1,0 +1,773 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+// Recovery can't be listed when Noted starts, once or for a while: what was kept
+// before (A) is offered in that session all the same, and what is typed meanwhile (B)
+// is kept beside it. Nothing of the two is lost, doubled or brought back.
+
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:flutter_test/flutter_test.dart';
+import 'package:noted/src/notebook.dart';
+import 'package:noted/src/recovery_lock.dart';
+import 'package:noted/src/recovery_store.dart';
+import 'package:noted/src/save_trouble.dart';
+import 'package:noted_canvas/noted_canvas.dart';
+import 'package:noted_core/noted_core.dart';
+
+import 'support/ended_app.dart';
+import 'support/hung_save_model.dart';
+import 'support/real_io.dart';
+import 'support/trouble_world.dart';
+import 'support/user_move.dart';
+
+/// How the first list goes.
+enum First { works, hangs, fails }
+
+typedef Edit = void Function(CanvasController c);
+
+// As the box type writes it: opaque, and never merged or decoded here.
+const _cipher = {
+  'v': 1,
+  'mode': 'device',
+  'keyId': 'k',
+  'nonce': 'AAAAAAAAAAAAAAAA',
+  'body': 'b3BhcXVlLWJ5dGVz',
+};
+BoxRecord _sealed(String id, {String body = 'b3BhcXVlLWJ5dGVz'}) =>
+    BoxRecord.create(
+      id: id,
+      typeId: 'noted.encrypted',
+      dataVersion: 1,
+      bounds: const Bounds(300, 300, 100, 40),
+      data: RawJson.encode({..._cipher, 'body': body}),
+      snapshotText: 'Encrypted',
+      rev: 'r-$id',
+    );
+
+void main() {
+  useHungModel();
+  late String id, other;
+  late int lists;
+  late BoxRecord note;
+
+  BoxRecord named(CanvasController c, String name) =>
+      c.page.nodes.whereType<BoxRecord>().firstWhere((b) => nameOf(b) == name);
+  Edit add(String name, [double y = 500]) =>
+      (c) => c.insertBox(box(name, y));
+  Edit remove(String name) =>
+      (c) => c.delete(named(c, name).id);
+  Edit rename(String to) =>
+      (c) =>
+          expect(c.editBox(note.id, fileOf(to)), isNotNull, reason: 'set-up');
+
+  NotedPage inFile() => readPage(w.pageFile(id).readAsStringSync());
+  // The words on [p], without the boxes of other types.
+  List<String> words(NotedPage p) => [
+    for (final b in p.nodes.whereType<BoxRecord>())
+      if (b.typeId != 'noted.encrypted') nameOf(b),
+  ]..sort();
+  Map<String, Object?> entry(File f) =>
+      jsonDecode(f.readAsStringSync()) as Map<String, Object?>;
+  List<String> entryTexts() => [
+    for (final f in w.recFiles()) f.readAsStringSync(),
+  ];
+
+  // Noted ends here: the disk stays as it is now, and can be written again.
+  Future<void> kill(Notebook nb) async {
+    final now = diskNow(w.root);
+    w.crash(nb);
+    store.failWith = null;
+    await settle(nb, const Duration(seconds: 6));
+    await putDiskBack(now, [w.root], nb: nb);
+  }
+
+  // The page with 'word 99.' and a note, and [a] in recovery only; Noted has ended.
+  Future<String> killedWith(List<Edit> a) async {
+    final nb = await start();
+    id = nb.currentId!;
+    nb.current!.insertBox(box('word 99.', 9900));
+    nb.current!.insertBox(note = box('note 0.', -100));
+    await over(nb.flush());
+    other = await over(nb.createPage());
+    await over(nb.open(id));
+    store.failWith = accessDenied();
+    for (final e in a) {
+      e(nb.current!);
+    }
+    await forward(nb, const Duration(seconds: 6));
+    expect(w.recFiles(), hasLength(1), reason: 'set-up');
+    await kill(nb);
+    return entryTexts().single;
+  }
+
+  // The next start, whose first list goes as [first].
+  Future<Notebook> begin(First first) async {
+    final gate = Completer<void>();
+    lists = 0;
+    w.onMake = (n) => n.recoveryStoreForTest!.hook = (p) async {
+      if (p != 'list' || ++lists > 1) return;
+      if (first == First.fails) throw accessDenied();
+      if (first == First.hangs) await gate.future;
+    };
+    final at = clock.now;
+    final nb = await over(start(id));
+    w.onMake = null;
+    if (first == First.hangs)
+      expect(
+        clock.now - at,
+        greaterThanOrEqualTo(const Duration(seconds: 10)),
+        reason: 'set-up',
+      );
+    gate.complete();
+    await realIoUntil(
+      () => !nb.recoveryStoreForTest!.hasAbandonedJob,
+      'the list to end',
+    );
+    expect(
+      nb.recoveryStoreForTest!.indexed,
+      first == First.works,
+      reason: 'set-up',
+    );
+    return nb;
+  }
+
+  Future<void> leaveAndReturn(Notebook nb) async {
+    for (final p in [other, id]) {
+      await over(nb.open(p));
+      await settle(nb, const Duration(minutes: 1));
+    }
+  }
+
+  void expectNothingKept(Notebook nb) {
+    expect(w.recFiles(), isEmpty);
+    expect(nb.trouble.kind, TroubleKind.saved);
+  }
+
+  for (final first in First.values) {
+    group('the first list ${first.name}', () {
+      test(
+        'nothing is typed: what was kept is there once the page is opened again',
+        () => clock.run(() async {
+          await killedWith([add('word 0.')]);
+          final nb = await begin(first);
+          await settle(nb, const Duration(minutes: 2));
+          await leaveAndReturn(nb);
+          expect(words(nb.current!.page), ['note 0.', 'word 0.', 'word 99.']);
+          expect(words(inFile()), ['note 0.', 'word 0.', 'word 99.']);
+          expectNothingKept(nb);
+        }),
+      );
+
+      test(
+        'typed and saved: both are there',
+        () => clock.run(() async {
+          await killedWith([add('word 0.')]);
+          final nb = await begin(first);
+          add('word 5.', 700)(nb.current!);
+          await settle(nb, const Duration(minutes: 2));
+          expect(words(inFile()), containsAll(['word 5.', 'word 99.']));
+          await leaveAndReturn(nb);
+          expect(words(nb.current!.page), [
+            'note 0.',
+            'word 0.',
+            'word 5.',
+            'word 99.',
+          ]);
+          expectNothingKept(nb);
+        }),
+      );
+
+      for (final stays in [false, true]) {
+        test(
+          'typed and not saved, ${stays ? 'the page stays open' : 'then killed'}: both are kept',
+          () => clock.run(() async {
+            final a = await killedWith([add('word 0.')]);
+            final nb = await begin(first);
+            store.failWith = accessDenied();
+            add('word 5.', 700)(nb.current!);
+            await forward(nb, const Duration(seconds: 10));
+            expect(entryTexts().join(), contains('word 5.'));
+            expect(
+              (nb.trouble.kind, nb.trouble.kept),
+              (TroubleKind.failing, true),
+            );
+            if (first != First.works)
+              expect(entryTexts(), contains(a), reason: 'as it was');
+            if (!stays) {
+              await kill(nb);
+              final next = await over(start(id, true));
+              await settle(next, const Duration(minutes: 2));
+              expect(words(inFile()), [
+                'note 0.',
+                'word 0.',
+                'word 5.',
+                'word 99.',
+              ]);
+              expectNothingKept(next);
+              return;
+            }
+            store.failWith = null;
+            await settle(nb, const Duration(minutes: 2));
+            expect(words(inFile()), containsAll(['word 5.', 'word 99.']));
+            expect(nb.trouble.kind, TroubleKind.saved);
+            if (first != First.works)
+              expect(entryTexts(), [
+                a,
+              ], reason: 'only what this window wrote has gone');
+            await leaveAndReturn(nb);
+            expect(words(nb.current!.page), [
+              'note 0.',
+              'word 0.',
+              'word 5.',
+              'word 99.',
+            ]);
+            expectNothingKept(nb);
+          }),
+        );
+      }
+    });
+  }
+
+  test(
+    'it can not be listed for ten minutes: tried again at the pace of the backoff, until it can',
+    () => clock.run(() async {
+      await killedWith([add('word 0.')]);
+      final nb = await begin(First.fails);
+      var fails = true;
+      nb.recoveryStoreForTest!.hook = (p) async {
+        if (p != 'list') return;
+        lists++;
+        if (fails) throw accessDenied();
+      };
+      lists = 0;
+      await forward(nb, const Duration(minutes: 10));
+      // After 2, 4, 8 and 16 s, and then each 30.
+      expect(lists, inInclusiveRange(20, 24));
+      fails = false;
+      await over(nb.open(other));
+      await settle(nb, const Duration(minutes: 2));
+      expect(words(inFile()), contains('word 0.'));
+      lists = 0;
+      expect(nb.backoffScheduledForTest, isFalse);
+      await forward(nb, const Duration(minutes: 10));
+      expect(lists, 0, reason: 'nothing is left to try');
+    }),
+  );
+
+  test(
+    'with nothing kept it is listed until it can be, and not after',
+    () => clock.run(() async {
+      final made = await start();
+      id = made.currentId!;
+      await over(made.flush());
+      await kill(made);
+      final nb = await begin(First.fails);
+      await forward(nb, const Duration(minutes: 10));
+      expect(
+        (lists, nb.recoveryStoreForTest!.indexed, nb.backoffScheduledForTest),
+        (2, true, false),
+      );
+    }),
+  );
+
+  group('another window has the lock on recovery', () {
+    late _HeldElsewhere lock;
+    Future<Notebook> second({bool elsewhere = true}) async {
+      lock = _HeldElsewhere(File('${w.root.path}/app/recovery.lock'))
+        ..elsewhere = elsewhere;
+      addTearDown(lock.releaseForTest);
+      final nb = w.make(
+        lock: lock,
+        saveDelay: const Duration(milliseconds: 500),
+        backoffFirst: const Duration(seconds: 2),
+        backoffMax: const Duration(seconds: 30),
+      );
+      nb.recoveryStoreForTest!.hook = (p) async {
+        if (p == 'list') throw accessDenied();
+      };
+      await over(nb.load());
+      nb.recoveryStoreForTest!.uptime = () => clock.now;
+      await over(nb.open(id));
+      return nb;
+    }
+
+    test(
+      'the lock is lost before recovery could be listed: a save starts no backoff',
+      () => clock.run(() async {
+        await killedWith([add('word 0.')]);
+        final nb = await second(elsewhere: false);
+        expect(
+          (nb.recoveryStoreForTest!.indexed, nb.backoffScheduledForTest),
+          (false, true),
+          reason: 'set-up',
+        );
+        lock.elsewhere = true;
+        add('word 5.', 700)(nb.current!);
+        await forward(nb, const Duration(seconds: 1));
+        expect(words(inFile()), contains('word 5.'), reason: 'set-up');
+        expect(
+          (nb.recoveryStoreForTest!.indexed, nb.backoffScheduledForTest),
+          (false, false),
+        );
+      }),
+    );
+
+    test(
+      'the lock is taken late: what the other window kept stays as it is, beside the own',
+      () => clock.run(() async {
+        await killedWith([add('word 0.')]);
+        final mine = w.recFiles().single, others = entryTexts();
+        final name = mine.path;
+        await userDelete(mine);
+        final nb = await second();
+        nb.recoveryStoreForTest!.hook = null;
+        store.failWith = accessDenied();
+        add('word 5.', 700)(nb.current!);
+        await forward(nb, const Duration(seconds: 6));
+        File(name)
+            .writeAsStringSync(others.single); // the other window keeps it now
+        expect(nb.trouble.kind, TroubleKind.recoveryFailing, reason: 'set-up');
+        lock.elsewhere = false;
+        add('word 6.', 800)(nb.current!);
+        await forward(nb, const Duration(seconds: 40));
+        expect(entryTexts(), allOf(hasLength(2), contains(others.single)));
+        expect((nb.trouble.kind, nb.trouble.kept), (TroubleKind.failing, true));
+        store.failWith = null;
+        await settle(nb, const Duration(minutes: 1));
+        expect(entryTexts(), others);
+        await leaveAndReturn(nb);
+        expect(words(inFile()), [
+          'note 0.',
+          'word 0.',
+          'word 5.',
+          'word 6.',
+          'word 99.',
+        ]);
+        expectNothingKept(nb);
+      }),
+    );
+  });
+
+  test(
+    'a page that is not open is kept beside what could not be listed',
+    () => clock.run(() async {
+      final a = await killedWith([add('word 0.')]);
+      final nb = await begin(First.fails);
+      nb.recoveryStoreForTest!.hook = (p) async {
+        if (p == 'list') throw accessDenied();
+      };
+      await over(nb.open(other));
+      final base = inFile();
+      final out = await over(
+        nb.keepClosedForTest(
+          base.insertNode(box('word 5.', 700)),
+          base,
+          w.pages.path,
+        ),
+      );
+      expect(out.kind, KeepKind.kept, reason: out.why);
+      expect(nb.recoveryStoreForTest!.indexed, isFalse, reason: 'set-up');
+      expect(entryTexts(), allOf(hasLength(2), contains(a)));
+      nb.recoveryStoreForTest!.hook = null;
+      await settle(nb, const Duration(minutes: 2));
+      expect(words(inFile()), ['note 0.', 'word 0.', 'word 5.', 'word 99.']);
+      expectNothingKept(nb);
+    }),
+  );
+
+  // What is on the disk at each step of a replay, and what a start from there gives.
+  Future<void> expectAtAnyStep(void Function(String at) expectIt) async {
+    final states = <String, (String, Map<String, List<int>>)>{};
+    void see(String at) {
+      final d = diskNow(w.root);
+      states.putIfAbsent(
+        ([
+          for (final e in d.entries) '${e.key} ${contentHash(e.value)}',
+        ]..sort()).join('\n'),
+        () => (at, d),
+      );
+    }
+
+    see('the start');
+    w.onMake = (n) {
+      n.recoveryStoreForTest!.hook = (p) async => see(p);
+      n.syncHook = (p, _) async => see(p);
+    };
+    var nb = await over(start(id, true));
+    await settle(nb, const Duration(minutes: 1));
+    w.onMake = null;
+    see('the end');
+    expectIt('the end');
+    expect(states.length, greaterThan(3), reason: 'set-up');
+    for (final (at, disk) in [...states.values]) {
+      await kill(nb);
+      await putDiskBack(disk, [w.root], nb: nb);
+      nb = await over(start(id, true));
+      await settle(nb, const Duration(minutes: 1));
+      expectIt('killed at $at');
+      expect(w.recFiles(), isEmpty, reason: at);
+      expect(
+        w.pages.listSync().where((f) => f.path.contains(id)),
+        hasLength(1),
+        reason: at,
+      );
+    }
+  }
+
+  // A was kept, then B by a window that could not list A; both over the same page.
+  Future<Notebook> keptBeside(
+    List<Edit> a,
+    List<Edit> b, {
+    String? landed,
+  }) async {
+    final was = await killedWith(a);
+    final nb = await begin(First.fails);
+    if (landed != null) {
+      add(landed, 300)(nb.current!);
+      await forward(nb, const Duration(seconds: 1));
+      expect(words(inFile()), contains(landed), reason: 'set-up');
+    }
+    store.failWith = accessDenied();
+    for (final e in b) {
+      e(nb.current!);
+      await forward(nb, const Duration(seconds: 5));
+    }
+    expect(entryTexts(), hasLength(2), reason: 'set-up: one of each');
+    expect(entryTexts(), contains(was), reason: 'as it was');
+    return nb;
+  }
+
+  group('at the next start', () {
+    for (final (what, a, b, want)
+        in <
+          (String, List<Edit> Function(), List<Edit> Function(), List<String>)
+        >[
+          (
+            'both add a box',
+            () => [add('word 0.')],
+            () => [add('word 5.', 700)],
+            ['note 0.', 'word 0.', 'word 5.', 'word 99.'],
+          ),
+          (
+            'A adds and removes, B adds twice',
+            () => [add('word 0.'), remove('word 99.')],
+            () => [add('word 5.', 700), add('word 6.', 800)],
+            ['note 0.', 'word 0.', 'word 5.', 'word 6.'],
+          ),
+          (
+            'both remove the same box',
+            () => [remove('word 99.')],
+            () => [remove('word 99.')],
+            ['note 0.'],
+          ),
+          (
+            'each removes another box',
+            () => [remove('word 99.')],
+            () => [remove('note 0.')],
+            [],
+          ),
+        ]) {
+      test(
+        '$what: killed at any step, all of it is there once',
+        () => clock.run(() async {
+          await kill(await keptBeside(a(), b()));
+          await expectAtAnyStep((at) {
+            expect(words(inFile()), want, reason: at);
+            expect(
+              w.pageFile(id).readAsStringSync(),
+              isNot(contains('"conflicts"')),
+              reason: at,
+            );
+          });
+        }),
+      );
+    }
+
+    test(
+      'both edit the same box: both texts are there',
+      () => clock.run(() async {
+        await kill(await keptBeside([rename('from A.')], [rename('from B.')]));
+        await expectAtAnyStep((at) {
+          final text = w.pageFile(id).readAsStringSync();
+          expect(
+            text,
+            allOf(contains('from A.'), contains('from B.')),
+            reason: at,
+          );
+          expect(
+            inFile().nodes.whereType<BoxRecord>().where((b) => b.id == note.id),
+            hasLength(1),
+            reason: at,
+          );
+        });
+      }),
+    );
+
+    for (final removes in ['A', 'B']) {
+      test(
+        '$removes removes the box that the other edits: the edit is there',
+        () => clock.run(() async {
+          final edits = [rename('edited.')], gone = [remove('note 0.')];
+          await kill(
+            await keptBeside(
+              removes == 'A' ? gone : edits,
+              removes == 'A' ? edits : gone,
+            ),
+          );
+          await expectAtAnyStep((at) {
+            expect(
+              w.pageFile(id).readAsStringSync(),
+              contains('edited.'),
+              reason: at,
+            );
+            expect(words(inFile()), contains('word 99.'), reason: at);
+          });
+        }),
+      );
+    }
+
+    test(
+      'B is over a page that this window had saved meanwhile',
+      () => clock.run(() async {
+        await kill(
+          await keptBeside(
+            [add('word 0.')],
+            [add('word 6.', 800), remove('word 99.')],
+            landed: 'word 5.',
+          ),
+        );
+        await expectAtAnyStep(
+          (at) => expect(words(inFile()), [
+            'note 0.',
+            'word 0.',
+            'word 5.',
+            'word 6.',
+          ], reason: at),
+        );
+      }),
+    );
+
+    test(
+      'A is in the page already, and B removes what it added: it stays removed',
+      () => clock.run(() async {
+        final a = await killedWith([add('word 0.')]);
+        // Killed after the page was written, and before the entry went.
+        final page = readPage(entry(w.recFiles().single)['page'] as String);
+        w.pageFile(id).writeAsStringSync(writePage(page));
+        final nb = await begin(First.fails);
+        expect(words(nb.current!.page), contains('word 0.'), reason: 'set-up');
+        store.failWith = accessDenied();
+        remove('word 0.')(nb.current!);
+        await forward(nb, const Duration(seconds: 5));
+        expect(entryTexts(), hasLength(2), reason: 'set-up');
+        expect(entryTexts(), contains(a));
+        await kill(nb);
+        await expectAtAnyStep(
+          (at) => expect(words(inFile()), ['note 0.', 'word 99.'], reason: at),
+        );
+      }),
+    );
+
+    test(
+      'an encrypted box of each is carried as it is',
+      () => clock.run(() async {
+        final mine = _sealed('sealed-a', body: 'QUFBQQ=='),
+            theirs = _sealed('sealed-b', body: 'QkJCQg==');
+        await kill(
+          await keptBeside(
+            [(c) => c.insertBox(mine)],
+            [(c) => c.insertBox(theirs)],
+          ),
+        );
+        final kept = [
+          for (final f in w.recFiles())
+            ...readPage(entry(f)['page'] as String).nodes
+                .whereType<BoxRecord>()
+                .where((b) => b.typeId == 'noted.encrypted'),
+        ];
+        final before = {
+          for (final b in kept) b.id: jsonEncode(b.data!.decode()),
+        };
+        expect(before, hasLength(2), reason: 'set-up');
+        await expectAtAnyStep((at) {
+          final now = {
+            for (final b in inFile().nodes.whereType<BoxRecord>())
+              if (b.typeId == 'noted.encrypted')
+                b.id: jsonEncode(b.data!.decode()),
+          };
+          expect(now, before, reason: at);
+        });
+      }),
+    );
+  });
+
+  group('while the page is open', () {
+    test(
+      'A lands once it is left, after what this window has saved',
+      () => clock.run(() async {
+        final nb = await keptBeside(
+          [add('word 0.'), remove('word 99.')],
+          [add('word 5.', 700)],
+        );
+        store.failWith = null;
+        await settle(nb, const Duration(minutes: 1));
+        expect(words(inFile()), ['note 0.', 'word 5.', 'word 99.']);
+        expect(w.recFiles(), hasLength(1), reason: 'A waits');
+        await leaveAndReturn(nb);
+        expect(words(inFile()), ['note 0.', 'word 0.', 'word 5.']);
+        expectNothingKept(nb);
+      }),
+    );
+
+    test(
+      'Discard changes takes only what this window wrote',
+      () => clock.run(() async {
+        final nb = await keptBeside([add('word 0.')], [add('word 5.', 700)]);
+        store.failWith = null;
+        final was = entryTexts();
+        nb.cancelBackoffForTest();
+        await over(nb.discardChanges());
+        expect(
+          entryTexts().join(),
+          isNot(contains('word 5.')),
+          reason: '${was.length} before',
+        );
+        await settle(nb, const Duration(minutes: 1));
+        await leaveAndReturn(nb);
+        expect(words(inFile()), ['note 0.', 'word 0.', 'word 99.']);
+        expectNothingKept(nb);
+      }),
+    );
+
+    test(
+      'the page can not be saved and is left: no question, and both are kept',
+      () => clock.run(() async {
+        final nb = await keptBeside([add('word 0.')], [add('word 5.', 700)]);
+        final asked = <UserQuestion>[];
+        nb.questioner = (q, _) async {
+          asked.add(q);
+          return false;
+        };
+        await over(nb.open(other));
+        expect(nb.currentId, other);
+        expect(asked, isEmpty);
+        final kept = entryTexts().join();
+        expect(kept, allOf(contains('word 0.'), contains('word 5.')));
+        store.failWith = null;
+        await settle(nb, const Duration(minutes: 2));
+        expect(words(inFile()), ['note 0.', 'word 0.', 'word 5.', 'word 99.']);
+      }),
+    );
+
+    for (final yes in [true, false]) {
+      test(
+        'the page is deleted: Noted asks, and ${yes ? 'both go with it' : 'at no all stays'}',
+        () => clock.run(() async {
+          final nb = await keptBeside([add('word 0.')], [add('word 5.', 700)]);
+          store.failWith = null;
+          final asked = <UserQuestion>[];
+          nb.questioner = (q, _) async {
+            asked.add(q);
+            return yes;
+          };
+          nb.cancelBackoffForTest();
+          Object? why;
+          await over(
+            nb.delete(id).then<void>((_) {}, onError: (Object e) => why = e),
+          );
+          expect(asked, [UserQuestion.deleteKept], reason: '$why');
+          await settle(nb, const Duration(minutes: 1));
+          if (yes) {
+            expect(w.pageFile(id).existsSync(), isFalse);
+            expect(w.recFiles(), isEmpty);
+          } else {
+            await leaveAndReturn(nb);
+            expect(words(inFile()), [
+              'note 0.',
+              'word 0.',
+              'word 5.',
+              'word 99.',
+            ]);
+          }
+        }),
+      );
+    }
+
+    test(
+      'the page is moved to a binder: both go with it',
+      () => clock.run(() async {
+        final nb = await keptBeside([add('word 0.')], [add('word 5.', 700)]);
+        store.failWith = null;
+        final to = Directory('${w.root.path}/binder')..createSync();
+        await over(nb.addBinder(to.path));
+        await over(nb.moveToLocation(id, binderPath: to.path));
+        await settle(nb, const Duration(minutes: 1));
+        for (final p in [other, id]) {
+          await over(nb.open(p));
+          await settle(nb, const Duration(minutes: 1));
+        }
+        expect(w.pageFile(id).existsSync(), isFalse);
+        expect(
+          words(readPage(File('${to.path}/$id.canvas').readAsStringSync())),
+          ['note 0.', 'word 0.', 'word 5.', 'word 99.'],
+        );
+        expectNothingKept(nb);
+      }),
+    );
+
+    test(
+      'an AI write that is kept as well stays as it is',
+      () => clock.run(() async {
+        await killedWith([add('word 0.')]);
+        final base = inFile();
+        await RecoveryStore(w.rec).write(
+          folder: w.pages.path,
+          page: base.insertNode(box('from AI.', 900)),
+          baseText: writePage(base),
+          time: DateTime.now().toUtc(),
+          freshSlot: true,
+          ai: const RecoveryAiOrigin(
+            code: 'c',
+            hash: 'h',
+            box: 'ba',
+            mode: 'append',
+          ),
+        );
+        final before = entryTexts();
+        final nb = await begin(First.fails);
+        store.failWith = accessDenied();
+        add('word 5.', 700)(nb.current!);
+        await forward(nb, const Duration(seconds: 5));
+        expect(entryTexts(), allOf(hasLength(3), containsAll(before)));
+        store.failWith = null;
+        await settle(nb, const Duration(minutes: 1));
+        await leaveAndReturn(nb);
+        expect(words(inFile()), [
+          'note 0.',
+          'word 0.',
+          'word 5.',
+          'word 99.',
+        ], reason: 'no code allows the AI write');
+        expect(entryTexts().single, contains('from AI.'));
+      }),
+    );
+  });
+}
+
+/// A lock that another window holds, until it lets go.
+class _HeldElsewhere extends RecoveryLock {
+  _HeldElsewhere(super.file);
+
+  late bool elsewhere;
+
+  @override
+  bool check() => !elsewhere && super.check();
+
+  @override
+  RecoveryLockResult tryOnce() =>
+      elsewhere ? RecoveryLockResult.heldByOther : super.tryOnce();
+}
