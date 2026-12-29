@@ -1218,6 +1218,152 @@ void main() {
         });
       }
     }
+
+    // Codex 2026-12-29 R-10: the places given on Allow follow the arrival, not
+    // the order the lookups ended in.
+    group('on Allow the order is the arrival,', () {
+      late Completer<bool> gate;
+      late String asking;
+
+      // The page open, a code the user is asked about, and a question that waits.
+      Future<void> questioned(String what, {AiLinkTimings timings = const AiLinkTimings()}) async {
+        await ready(open: true, timings: timings);
+        if (what.startsWith('settings')) {
+          await syncedIn(a, (access) => access['writerPermission'] = AiWriterPermission.full.wire);
+          asking = code;
+        } else {
+          asking = await secondCode();
+        }
+        await a.nb.flush();
+        a.asked.clear();
+        gate = Completer<bool>();
+        a.nb.aiApprover = (r) {
+          a.asked.add(r.preview ?? r.message);
+          return gate.future;
+        };
+      }
+
+      Future<void> untilAsked() => realIoUntil(() => a.asked.isNotEmpty, 'the question');
+
+      for (final what in ['a code not allowed yet', 'settings loosened on another computer']) {
+        test('$what: the first write is still looked up when the second opens the question', () async {
+          await questioned(what);
+          late Future<AiLinkResponse> first;
+          final on = revision();
+          final hold = await held(() => first = a.nb.handleAiLink(append(asking, ' first', on: on)));
+          final second = a.nb.handleAiLink(append(asking, ' second'));
+          await untilAsked();
+          hold.complete();
+          await settle();
+          gate.complete(true);
+          expect(codeOf(await first), isNull);
+          expect(codeOf(await second), isNull);
+          expect(a.asked, hasLength(1));
+          await a.nb.flush();
+          expect(written(), ['first', 'second']);
+        });
+
+        test('$what: the second write is still looked up on Allow', () async {
+          await questioned(what);
+          final first = a.nb.handleAiLink(append(asking, ' first'));
+          await untilAsked();
+          late Future<AiLinkResponse> second;
+          final on = revision();
+          final hold = await held(() => second = a.nb.handleAiLink(append(asking, ' second', on: on)));
+          gate.complete(true);
+          await settle();
+          hold.complete();
+          expect(codeOf(await first), isNull);
+          expect(codeOf(await second), AiLinkCode.stale, reason: 'judged after the first');
+          expect(a.asked, hasLength(1));
+          await a.nb.flush();
+          expect(written(), ['first']);
+        });
+
+        test('$what: the first write is looked up before the Allow is recorded', () async {
+          await questioned(what);
+          late Future<AiLinkResponse> first;
+          final on = revision();
+          final hold = await held(() => first = a.nb.handleAiLink(append(asking, ' first', on: on)));
+          final second = a.nb.handleAiLink(append(asking, ' second', on: on));
+          await untilAsked();
+          final recording = await held(() => gate.complete(true));
+          hold.complete();
+          await settle();
+          expect(a.asked, hasLength(1), reason: 'no second question');
+          recording.complete();
+          expect(codeOf(await first), isNull);
+          expect(codeOf(await second), AiLinkCode.stale, reason: 'judged after the first');
+          expect(a.asked, hasLength(1));
+          await a.nb.flush();
+          expect(written(), ['first']);
+        });
+
+        test('$what: a second question, after one nobody answered', () async {
+          await questioned(what, timings: const AiLinkTimings(approval: Duration(seconds: 1)));
+          expect(codeOf(await a.nb.handleAiLink(append(asking, ' none'))), AiLinkCode.timeout);
+          a.asked.clear();
+          late Future<AiLinkResponse> first;
+          final on = revision();
+          final hold = await held(() => first = a.nb.handleAiLink(append(asking, ' first', on: on)));
+          final second = a.nb.handleAiLink(append(asking, ' second'));
+          await untilAsked();
+          hold.complete();
+          await settle();
+          gate.complete(true);
+          expect(codeOf(await first), isNull);
+          expect(codeOf(await second), isNull);
+          expect(a.asked, hasLength(1));
+          await a.nb.flush();
+          expect(written(), ['first', 'second']);
+        });
+      }
+
+      test('a write that arrives as the question is answered is asked no second time', () async {
+        await questioned('a code not allowed yet');
+        for (var hops = 0; hops < 60; hops++) {
+          asking = await secondCode();
+          await a.nb.flush();
+          gate = Completer<bool>();
+          a.asked.clear();
+          final first = a.nb.handleAiLink(append(asking, ' first'));
+          await untilAsked();
+          gate.complete(true);
+          for (var i = 0; i < hops; i++) {
+            await Future<void>.value();
+          }
+          final second = a.nb.handleAiLink(append(asking, ' second'));
+          expect(codeOf(await first), isNull, reason: '$hops hops');
+          expect(codeOf(await second), isNull, reason: '$hops hops');
+          expect(a.asked, hasLength(1), reason: '$hops hops');
+        }
+        await a.nb.flush();
+        expect(written(), [for (var i = 0; i < 60; i++) ...['first', 'second']]);
+      });
+
+      test('Ask before each write: the questions come in the order of arrival', () async {
+        await ready(open: true);
+        await syncedIn(a, (access) => access['askBeforeWrite'] = true);
+        await a.nb.flush();
+        a.asked.clear();
+        a.nb.aiApprover = (r) async {
+          a.asked.add(r.preview ?? r.message);
+          return true;
+        };
+        late Future<AiLinkResponse> first;
+        final on = revision();
+        final hold = await held(() => first = a.nb.handleAiLink(append(code, ' first', on: on)));
+        final second = a.nb.handleAiLink(append(code, ' second'));
+        await settle();
+        expect(a.asked, isEmpty, reason: 'the second waits for the first');
+        hold.complete();
+        expect(codeOf(await first), isNull);
+        expect(codeOf(await second), isNull);
+        expect(a.asked, ['Add: first', 'Add: second']);
+        await a.nb.flush();
+        expect(written(), ['first', 'second']);
+      });
+    });
   });
 
   // Test 1a: the saved file says Ask and the screen does not (another computer

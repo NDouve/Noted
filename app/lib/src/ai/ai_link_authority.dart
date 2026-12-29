@@ -11,6 +11,7 @@ import 'package:flutter/widgets.dart' show StringCharacters;
 import 'package:noted_core/noted_core.dart';
 
 import 'ai_access_service.dart';
+import 'ai_box_line.dart';
 import 'ai_grants_basis.dart';
 import 'ai_merge_service.dart';
 import 'approval_attention.dart';
@@ -573,35 +574,7 @@ class _AskInfo {
   bool open = false;
 }
 
-// A write's place in line for its box. The write is applied only when every
-// ticket ahead is done.
-class _BoxTicket {
-  _BoxTicket(this.prev, this.codeId);
-
-  // The ticket ahead; null once it is done (or there was none).
-  _BoxTicket? prev;
-  final String codeId;
-  final Completer<void> done = Completer<void>();
-
-  // Whether this write's per-write question is open now.
-  bool asking = false;
-}
-
-// The place a write reserved on arrival, until the write uses or gives it back.
-class _Reserved {
-  _BoxTicket? ticket;
-}
-
 typedef _Verified = ({AiCode? code, AiCode? known, AiLinkCode? error, DocCodeHit? hit, String? why});
-
-// A write of a code the user is asked about, in the order it arrived. Its
-// ticket is given when the code is allowed.
-class _Waiting {
-  _Waiting(this.box);
-
-  final String box;
-  _BoxTicket? ticket;
-}
 
 /// Decides every `ai-link/2` request (invariant 4): the code, its expiry, its
 /// role and target, the code's approval (asked once per code), the Writer
@@ -675,54 +648,11 @@ class AiLinkAuthority {
   // question isn't asked again in this run.
   final Set<String> _closedAsked = {};
 
-  // The last ticket for each box, by box id: writes to one box are applied in
-  // the order they arrived.
-  final Map<String, _BoxTicket> _boxTail = {};
+  final AiBoxLine _line = AiBoxLine();
 
-  // The writes of each code that isn't approved yet, in arrival order, until
-  // the question about the code is answered.
-  final Map<String, List<_Waiting>> _approvalOrder = {};
-
-  // Takes the next place for [box]. Synchronous, so arrival order is ticket
-  // order.
-  _BoxTicket _take(String box, String codeId) {
-    final prev = _boxTail[box];
-    final mine = _BoxTicket(prev, codeId);
-    _boxTail[box] = mine;
-    if (prev != null) {
-      unawaited(
-        prev.done.future.then((_) {
-          mine.prev = null;
-        }),
-      );
-    }
-    return mine;
-  }
-
-  // Gives the place back: [mine] is done once every ticket ahead is done, so a
-  // write that gave up early still holds the places behind it back.
-  void _release(String box, _BoxTicket mine) {
-    mine.asking = false;
-    void finish() {
-      if (!mine.done.isCompleted) mine.done.complete();
-      if (identical(_boxTail[box], mine)) _boxTail.remove(box);
-    }
-
-    final prev = mine.prev;
-    if (prev == null || prev.done.isCompleted) {
-      finish();
-    } else {
-      unawaited(prev.done.future.then((_) => finish()));
-    }
-  }
-
-  // Whether a ticket of the same code ahead of [mine] has its question open.
-  bool _askingAhead(_BoxTicket mine) {
-    for (var t = mine.prev; t != null; t = t.prev) {
-      if (!t.done.isCompleted && t.codeId == mine.codeId && t.asking) return true;
-    }
-    return false;
-  }
+  // The writes of each code that isn't approved yet, until the question about
+  // the code is answered.
+  final Map<String, List<AiWritePlace>> _approvalOrder = {};
 
   Duration _remaining(DateTime deadline) {
     final d = deadline.difference(DateTime.now());
@@ -740,22 +670,18 @@ class AiLinkAuthority {
     // code may read saved pages, which is slow, and a later write must not pass it
     // meanwhile. A reservation not used (the code is refused, or the user is asked
     // about it) is given back; the places behind it still wait for the ones ahead.
-    final reserved = _Reserved();
-    if (request is AiLinkWriteBox) {
-      final id = parseAiToken(request.code)?.id;
-      if (id != null) reserved.ticket = _take(request.box, id);
-    }
+    final id = request is AiLinkWriteBox ? parseAiToken(request.code)?.id : null;
+    final place = id == null ? null : _line.arrive((request as AiLinkWriteBox).box, id);
     try {
-      return await _handleOnGrants(request, clientOpen ?? () => true, reserved);
+      return await _handleOnGrants(request, clientOpen ?? () => true, place);
     } finally {
-      final t = reserved.ticket;
-      if (t != null && request is AiLinkWriteBox) _release(request.box, t);
+      if (place != null) _line.leave(place);
     }
   }
 
-  Future<AiLinkResponse> _handleOnGrants(AiLinkRequest request, bool Function() client, _Reserved reserved) async {
-    if (request.grants == null) return _handle(request, client, reserved);
-    final r = await _handle(request, () => client() && _grantsStand(request), reserved);
+  Future<AiLinkResponse> _handleOnGrants(AiLinkRequest request, bool Function() client, AiWritePlace? place) async {
+    if (request.grants == null) return _handle(request, client, place);
+    final r = await _handle(request, () => client() && _grantsStand(request), place);
     if (r is AiLinkError && r.code == AiLinkCode.busy && r.message == AiLinkCode.busy.defaultMessage && !_grantsStand(request)) {
       return AiLinkResponse.error(AiLinkCode.busy, localGrantsChangedText);
     }
@@ -768,7 +694,7 @@ class AiLinkAuthority {
   bool _grantsStand(AiLinkRequest request) =>
       !grantsFolderRefused(request) && grantsStandAt(service.aliases?.dir, request.grants);
 
-  Future<AiLinkResponse> _handle(AiLinkRequest request, bool Function() open, _Reserved reserved) async {
+  Future<AiLinkResponse> _handle(AiLinkRequest request, bool Function() open, AiWritePlace? place) async {
     if (request is AiLinkMalformed) {
       return AiLinkResponse.error(AiLinkCode.badRequest, request.message);
     }
@@ -782,7 +708,18 @@ class AiLinkAuthority {
     const late = (code: null, known: null, error: AiLinkCode.busy, hit: null, why: null);
     Future<_Verified> verify([Duration more = Duration.zero]) =>
         _verify(request.code, persisted: persisted).timeout(_remaining(deadline) + more, onTimeout: () => late);
-    final first = await verify();
+    bool asks(AiCode code, DocCodeHit? hit) => !code.isApproved || (hit != null && _loosened(code, hit));
+    var first = await verify();
+    // The user just allowed the code and that isn't recorded yet: not a second
+    // question. The write keeps its place meanwhile.
+    if (place != null) {
+      while (first.code != null && asks(first.code!, first.hit)) {
+        final recording = _line.recordingOf(place.codeId);
+        if (recording == null) break;
+        await recording.timeout(_remaining(deadline), onTimeout: () {});
+        first = await verify();
+      }
+    }
     // An Organize code reads as a binder Reader (0239): the pages its steward
     // reaches.
     if (first.error == AiLinkCode.badCode && request is AiLinkAccess) {
@@ -810,89 +747,77 @@ class AiLinkAuthority {
     final loosened = code.isApproved && hit != null && _loosened(code, hit);
 
     // A write uses the place it took on arrival. A code the user is asked about
-    // gets its places when it is allowed.
-    _BoxTicket? ticket;
-    _Waiting? waiting;
-    if (request is AiLinkWriteBox) {
-      final early = reserved.ticket;
-      reserved.ticket = null;
-      if (code.isApproved && !loosened) {
-        ticket = early ?? _take(request.box, code.id);
-      } else {
-        // The place would hold the writes behind it while the question is open.
-        if (early != null) _release(request.box, early);
-        waiting = _Waiting(request.box);
-        (_approvalOrder[code.id] ??= []).add(waiting);
+    // gets its places when it is allowed: until then they would hold the writes
+    // behind them.
+    if (place != null) {
+      place.looking = false;
+      if (!code.isApproved || loosened) {
+        _line.giveBack(place);
+        (_approvalOrder[code.id] ??= []).add(place);
       }
     }
-    try {
-      if (!code.isApproved || loosened) {
-        final refusal = await _approveCode(_appName(request), code, deadline, waiting: waiting, settingsChanged: loosened);
-        // Revoked or expired while the question was open: refuse.
-        final again = await verify(cutoffMargin);
-        if (again.error != null) {
-          final known = again.known ?? code;
-          _log(request, known, again.error!.wire);
-          return AiLinkResponse.error(again.error!, again.why);
-        }
-        code = again.code!;
-        hit = again.hit;
-        if (refusal != null) return done(AiLinkResponse.error(refusal));
-        try {
-          final h = hit;
-          if (loosened) {
-            if (h != null) service.store.setGrantedUnder(code.id, AiGrantedUnder.of(h.access));
-          } else if (h != null) {
-            // Approved on this machine only, under the box's settings as they
-            // are now (0115, B7, B8).
-            service.store.approveLocal(code.id, grantedUnder: AiGrantedUnder.of(h.access), box: h.box.id, page: h.pageId);
-          } else {
-            service.store.approveCode(code.id);
-          }
-          service.changed();
-        } on Object {
-          return done(AiLinkResponse.error(AiLinkCode.busy));
-        }
+    if (!code.isApproved || loosened) {
+      final refusal = await _approveCode(_appName(request), code, deadline, waiting: place, settingsChanged: loosened);
+      // Revoked or expired while the question was open: refuse.
+      final again = await verify(cutoffMargin);
+      if (again.error != null) {
+        final known = again.known ?? code;
+        _log(request, known, again.error!.wire);
+        return AiLinkResponse.error(again.error!, again.why);
       }
+      code = again.code!;
+      hit = again.hit;
+      if (refusal != null) return done(AiLinkResponse.error(refusal));
       try {
         final h = hit;
-        if (h != null) {
-          service.store.recordLocalUse(code.id, box: h.box.id, page: h.pageId);
+        if (loosened) {
+          if (h != null) service.store.setGrantedUnder(code.id, AiGrantedUnder.of(h.access));
+        } else if (h != null) {
+          // Approved on this machine only, under the box's settings as they
+          // are now (0115, B7, B8).
+          service.store.approveLocal(code.id, grantedUnder: AiGrantedUnder.of(h.access), box: h.box.id, page: h.pageId);
         } else {
-          service.store.recordUse(code.id);
+          service.store.approveCode(code.id);
         }
+        service.changed();
       } on Object {
         return done(AiLinkResponse.error(AiLinkCode.busy));
       }
-
-      final AiLinkResponse response;
-      switch (request) {
-        case AiLinkWriteBox():
-          final mine = ticket ?? waiting!.ticket!;
-          ticket = mine;
-          response = await _write(request, code, deadline, open, mine);
-        case AiLinkAccess():
-          response = await _access(request, code, deadline, open);
-        case AiLinkDescribeCode():
-          response = AiLinkResponse.described(
-            kind: code.target.kindName,
-            id: code.target.id,
-            role: code.roleName,
-            expires: code.expires?.toUtc().toIso8601String(),
-          );
-        case AiLinkMergeRequests():
-          response = await _mergeRequests(request, code, deadline, open);
-        case AiLinkProposeMerge():
-          response = await _proposeMerge(request, code, deadline, open);
-        case AiLinkSteward():
-        case AiLinkMalformed():
-          response = AiLinkResponse.error(AiLinkCode.badRequest);
-      }
-      return done(response);
-    } finally {
-      final held = ticket ?? waiting?.ticket;
-      if (held != null && request is AiLinkWriteBox) _release(request.box, held);
+      if (place != null) _line.recorded(place);
     }
+    try {
+      final h = hit;
+      if (h != null) {
+        service.store.recordLocalUse(code.id, box: h.box.id, page: h.pageId);
+      } else {
+        service.store.recordUse(code.id);
+      }
+    } on Object {
+      return done(AiLinkResponse.error(AiLinkCode.busy));
+    }
+
+    final AiLinkResponse response;
+    switch (request) {
+      case AiLinkWriteBox():
+        response = await _write(request, code, deadline, open, place!);
+      case AiLinkAccess():
+        response = await _access(request, code, deadline, open);
+      case AiLinkDescribeCode():
+        response = AiLinkResponse.described(
+          kind: code.target.kindName,
+          id: code.target.id,
+          role: code.roleName,
+          expires: code.expires?.toUtc().toIso8601String(),
+        );
+      case AiLinkMergeRequests():
+        response = await _mergeRequests(request, code, deadline, open);
+      case AiLinkProposeMerge():
+        response = await _proposeMerge(request, code, deadline, open);
+      case AiLinkSteward():
+      case AiLinkMalformed():
+        response = AiLinkResponse.error(AiLinkCode.badRequest);
+    }
+    return done(response);
   }
 
   // Checks the code as it is now: an older build's code against the store,
@@ -1683,7 +1608,7 @@ class AiLinkAuthority {
     DateTime deadline, {
     bool closedApp = false,
     void Function(bool allowed)? onAnswer,
-    _Waiting? waiting,
+    AiWritePlace? waiting,
     bool settingsChanged = false,
     String? stewardBinder,
   }) async {
@@ -1700,7 +1625,7 @@ class AiLinkAuthority {
         if (!_canWait(code.id)) return AiLinkCode.busy;
         _enter(code.id);
         final shown = _pendingShown[key] = _AskInfo();
-        asking = _pending[key] = _ask(
+        final question = _ask(
           shown: shown,
           codeId: code.id,
           app: app,
@@ -1712,22 +1637,23 @@ class AiLinkAuthority {
           deadline: deadline,
           settingsChanged: settingsChanged,
           stewardBinder: stewardBinder,
-        ).then((answer) {
-          // Before any request that joined resumes: on Allow, the writes still
-          // waiting get their places in the order they came; the list is
-          // cleared whatever the answer.
-          final order = _approvalOrder.remove(key);
-          if (answer == _Answer.allowed && order != null) {
-            for (final w in order) {
-              w.ticket = _take(w.box, key);
-            }
+        );
+        // In one step, so no write joins a question that has its answer. Before
+        // any request that joined resumes: on Allow, the writes still waiting get
+        // their places in the order they came; the list is cleared whatever the
+        // answer.
+        asking = _pending[key] = () async {
+          _Answer? answer;
+          try {
+            return answer = await question;
+          } finally {
+            final order = _approvalOrder.remove(key);
+            if (answer == _Answer.allowed && order != null) _line.allowed(order);
+            _pending.remove(key);
+            _pendingShown.remove(key);
+            _leave(code.id);
           }
-          return answer;
-        }).whenComplete(() {
-          _pending.remove(key);
-          _pendingShown.remove(key);
-          _leave(code.id);
-        });
+        }();
       }
       // Its own deadline passed with the question on screen: nobody answered in
       // time (the question's own end writes the record).
@@ -2146,16 +2072,17 @@ class AiLinkAuthority {
     AiCode code,
     DateTime deadline,
     bool Function() open,
-    _BoxTicket ticket,
+    AiWritePlace place,
   ) async {
     // One question per code: an earlier write of this code is being asked. Read
     // here only to turn a write away at once; whether to ask is read again after
     // the wait.
     final persisted = req.expectRevision != null;
-    if (await _askBefore(code, req.box, persisted: persisted) && _askingAhead(ticket)) {
+    if (await _askBefore(code, req.box, persisted: persisted) && _line.askingAhead(place)) {
       return AiLinkResponse.error(AiLinkCode.busy);
     }
     // Wait for the writes ahead, up to the deadline.
+    final ticket = place.ticket!;
     final ahead = ticket.prev;
     if (ahead != null && !ahead.done.isCompleted) {
       try {
