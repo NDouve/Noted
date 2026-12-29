@@ -5,7 +5,6 @@
 // The probes for a slow disk and for Windows' rule on open files (io_probe.dart):
 // off unless asked for, and refusing what Windows refuses.
 
-import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -85,10 +84,14 @@ void main() {
 
   test('userDelete waits for the read', () async {
     use(const {'NOTED_IO_HOLD': '150'});
-    var over = false;
-    unawaited(File(page.path).readAsString().then((_) => over = true));
+    final clock = Stopwatch()..start();
+    final read = File(page.path).readAsString();
     await userDelete(File(page.path));
-    expect((over, page.existsSync()), (true, false));
+    // By the time and not by the end of [read]: the file is free a moment before that is
+    // told, and a try of the delete can fall in between.
+    expect(clock.elapsedMilliseconds, greaterThanOrEqualTo(145));
+    expect(page.existsSync(), isFalse);
+    expect(await read, 'old');
   });
 
   test('a slow disk: a step takes that much longer, and nothing is refused', () async {
