@@ -282,9 +282,14 @@ void main() {
       await _pass(t, 2);
       look('typing');
     }
-    final kept = Polled(() => store.attempts - before > 1 && Directory('${dir.path}/recovery').listSync(recursive: true).any((f) => f.path.endsWith('.entry')));
+    // Before the clock goes on: the pause after the typing would save as well.
+    for (final going = inRealTime(); store.attempts - before < 2;) {
+      expect(going(), isTrue, reason: 'one was refused while typing');
+      await _ioRound(t);
+    }
+    final kept = Polled(() => Directory('${dir.path}/recovery').listSync(recursive: true).any((f) => f.path.endsWith('.entry')));
     for (final going = inRealTime(); !kept.holds();) {
-      expect(going(), isTrue, reason: 'a save was refused, and its edits are kept');
+      expect(going(), isTrue, reason: 'the refused edits are kept');
       await pumpIoRound(t);
     }
     expect(find.textContaining(_first, findRichText: true), findsOneWidget, reason: 'the box is unlocked still, and shows all of it');

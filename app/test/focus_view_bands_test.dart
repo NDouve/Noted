@@ -188,6 +188,7 @@ void main() {
         // Two saves close together: the first lets the kept edits go in more than one
         // pass, and one that sees an entry left for the next asks for another try. That
         // hour-long wait outlives the entry, and settling doesn't count a wait.
+        expect(nb.recoveryStoreForTest!.indexEntries.where(nb.isKeptEdit), isEmpty);
         nb.cancelBackoffForTest();
       },
     );
