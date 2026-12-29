@@ -342,3 +342,4 @@ One line per entry of `decisions.md`: number, status, title. Generated from `dec
 - 0338 Active: Local grants: AI apps on this computer read the binders the user chose, without a code
 - 0339 Active: The local server files entries to `Inbox.md` under a local grant
 - 0340 Active: A steward may replace text it didn't write, where the user allows it
+- 0341 Active: The core may only shrink: a size limit and an ownership count
