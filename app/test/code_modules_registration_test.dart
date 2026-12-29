@@ -236,6 +236,8 @@ void main() {
           key.currentState!.commands['noted.code.insert']!.enabled,
           isTrue,
         );
+        // The last change is saved, so no timer of it is left.
+        await io(t, () => nb.flush());
       },
     );
 
