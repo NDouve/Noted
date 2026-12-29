@@ -10,6 +10,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:flutter/foundation.dart' show debugPrint;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:noted/src/notebook.dart';
 import 'package:noted/src/recovery_lock.dart';
@@ -94,6 +95,8 @@ void main() {
     await over(nb.flush());
     other = await over(nb.createPage());
     await over(nb.open(id));
+    // On a slow disk the first save was kept as well: that entry goes first.
+    await settle(nb, Duration.zero);
     store.failWith = accessDenied();
     for (final e in a) {
       e(nb.current!);
@@ -360,39 +363,52 @@ void main() {
           // Kept before a list hangs: the retry of a save comes only after that.
           store.failWith = accessDenied();
           add('word 5.', 700)(nb.current!);
-          for (var i = 0; !nb.backoffScheduledForTest; i++) {
-            expect(i, lessThan(30), reason: 'set-up');
-            await forward(nb, const Duration(milliseconds: 100));
-          }
+          await forward(nb, const Duration(milliseconds: 500));
+          await realIoUntil(() => nb.backoffScheduledForTest, 'the save to fail');
         }
-        // Whichever retry comes first, the other comes within the 10 s that recovery
-        // gives a list.
-        expect(nb.recoveryListScheduledForTest, isTrue, reason: 'set-up');
+        String running() => nb.inFlightForTest ?? '';
+        await realIoUntil(() => !running().contains('recoverPending'), 'the last list to end');
+        // Neither retry is the list that hangs. Both come within the 10 s that recovery
+        // gives it: that of the save after 2 s, that of the list after 4 at most, as
+        // [begin] ends within 2 s of the first failure.
+        expect(
+          (nb.recoveryListScheduledForTest, nb.backoffScheduledForTest),
+          (true, saves),
+          reason: 'set-up',
+        );
         final gate = Completer<void>();
         addTearDown(() {
           if (!gate.isCompleted) gate.complete();
         });
-        var begun = 0;
+        var begun = 0, failed = 0;
         nb.recoveryStoreForTest!.hook = (p) async {
           if (p != 'list') return;
           begun++;
           await gate.future;
         };
-        if (!saves) unawaited(nb.recoverNowForTest());
-        // The passes that list recovery and run now, those that wait for their turn too.
-        var hung = false, retried = false;
+        final print = debugPrint;
+        debugPrint = (m, {wrapWidth}) {
+          if (m!.startsWith('Listing recovery failed')) failed++;
+          print(m, wrapWidth: wrapWidth);
+        };
+        addTearDown(() => debugPrint = print);
+        unawaited(nb.recoverNowForTest());
+        await realIoUntil(() => begun == 1, 'the list to hang');
+        var retried = false;
         for (var i = 0; i < 400; i++) {
           await forward(nb, const Duration(milliseconds: 100));
-          final running = nb.inFlightForTest ?? '';
-          if (running.contains('recoverPending running')) {
-            hung = true;
-            retried |= running.contains('trying what waits again');
-          }
-          expect(running, isNot(contains('recoverPending x')));
-          expect(begun, lessThanOrEqualTo(1));
+          // The save of a retry comes before its list, and takes real time.
+          await realIoUntil(() => !running().contains('save of page'), 'the save to end');
+          // The passes that list recovery now, those that wait for their turn too.
+          final now = running();
+          expect(now, isNot(contains('recoverPending x')));
+          expect(begun, 1);
+          retried |= now.contains('recoverPending') && now.contains('trying what waits again');
         }
-        gate.complete();
-        expect((begun, hung, retried), (1, true, saves), reason: 'set-up');
+        expect(retried, saves, reason: 'set-up');
+        // Each retry waits 2, 4, 8, 16 and then 30 s: at most four of those waits end
+        // within 40 s, wherever they begin. And the list that hung.
+        expect(failed, inInclusiveRange(2, saves ? 9 : 5));
       }),
     );
   }
