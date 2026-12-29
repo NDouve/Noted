@@ -21097,7 +21097,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
         debugPrint('Retiring the kept changes of page ${saved.id} failed: $e');
       }
     }
-    if (rec != null && rec.indexEntries.any((e) => _keepsBackoff(rec, e)) || _issueRetries) _backoff.schedule();
+    if (rec != null && (_neverListed(rec) || rec.indexEntries.any((e) => _keepsBackoff(rec, e))) || _issueRetries) _backoff.schedule();
   }
 
   // Deletes the entries holding generations [gens] (of [session], if given),
@@ -21395,6 +21395,9 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   // own session holds its edits.
   Future<void> _recoverPending({String? onlyLoc}) => _inFlight('recoverPending', () => _recoverPendingInner(onlyLoc: onlyLoc));
 
+  // Whether what an earlier Noted kept is still unknown, and can be asked for.
+  bool _neverListed(RecoveryStore rec) => !rec.indexed && !_disposed && _lockProblem() == null;
+
   Future<void> _recoverPendingInner({String? onlyLoc}) async {
     final rec = _recovery;
     if (rec == null) return;
@@ -21419,9 +21422,10 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
         return tx.list();
       });
     } on Object catch (e) {
-      // The index keeps what it knew; the next tick lists again. With nothing
-      // known to be kept there is none: the next keep, or the next start, lists.
+      // The index keeps what it knew; the next tick lists again. There is none when
+      // recovery was listed before and nothing is known to be kept.
       debugPrint('Listing recovery failed: $e');
+      if (_neverListed(rec)) _backoff.schedule();
       _tryKeptAgain(rec, (_) => true);
       return;
     }
