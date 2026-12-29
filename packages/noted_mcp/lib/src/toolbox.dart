@@ -513,6 +513,15 @@ final class NotedToolbox {
       if (type != null && type != 'note' && type != 'flow' && type != 'ai') return _error('type must be "note", "flow" or "ai".');
     }
     if (args['label'] != null && _labelOps.contains(op) && !stewardLabelArg(args['label']).ok) return _error(stewardLabelArgText);
+    if (op == 'edit_box') {
+      final expect = args[stewardExpectRevisionKey];
+      final replace = args['mode'] == 'replace' && !args.containsKey('ops');
+      if (expect != null && (expect is! String || replace && !RegExp(r'^[0-9a-f]{16}$').hasMatch(expect.trim()))) {
+        return _error('expect_revision must be a revision from a read (16 hex characters).');
+      }
+      if (expect != null && args['label'] != null) return _error(stewardLabelWithRevisionText);
+      if (replace && args['content'] is! String) return _error(stewardReplaceNeedsContentText);
+    }
     return null;
   }
 
@@ -603,6 +612,15 @@ final class NotedToolbox {
     if (parseAiToken(c) == null) return _badCode;
     if (!aiLinkStewardOps.contains(op)) return _error('Unknown steward tool.');
     if (_stewardRefused(op, args) case final refused?) return refused;
+    // Only a note box's replace is made over a revision; elsewhere the key says
+    // nothing and isn't sent on (as for write_box, an append is never conditional).
+    if (args.containsKey(stewardExpectRevisionKey)) {
+      final expect = args[stewardExpectRevisionKey];
+      args = {...args}..remove(stewardExpectRevisionKey);
+      if (op == 'edit_box' && args['mode'] == 'replace' && !args.containsKey('ops') && expect is String) {
+        args[stewardExpectRevisionKey] = expect.trim();
+      }
+    }
     // A flow box's create and edit go as their own link ops, so an older app
     // refuses them instead of making or writing a note box.
     if (op == 'create_box' && args['type'] == 'flow') op = 'create_flow_box';

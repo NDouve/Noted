@@ -536,7 +536,10 @@ final class _Settled {
   // Takes in what the version [other], which the choice doesn't show, revokes
   // ([withRestrictionsOf]); it never grants. False when the kept version can't
   // hold it, or it isn't known here: [other] must then stay recorded.
-  bool restrict(BoxRecord? other) {
+  bool restrict(BoxRecord? other) => _restrict(other, rights: true);
+
+  // [rights]: with the rights to replace others' text that [other] has off.
+  bool _restrict(BoxRecord? other, {required bool rights}) {
     final codec = _codec;
     if (other == null) return true; // not a Noted box: no settings
     if (_into == null && sameBoxVersion(other, _kept)) return true;
@@ -545,7 +548,12 @@ final class _Settled {
     if (codec == null || _data == null) return false;
     final o = _decoded(other, codec);
     if (o == null) return false;
-    final r = withRestrictionsOf(_settings, codec.boxSettings(o), closedWrites: other.typeId == stewardBoxTypeId);
+    final r = withRestrictionsOf(
+      _settings,
+      codec.boxSettings(o),
+      closedWrites: other.typeId == stewardBoxTypeId,
+      replaceOthers: rights,
+    );
     if (!r.ok) return false;
     if (identical(r.value, _settings)) return true;
     if (_kept.isSealed || codec.withBoxSettings(_data, r.value) == null) return false;
@@ -554,8 +562,9 @@ final class _Settled {
   }
 
   // Whether the kept version already has what [other] revokes. False when that
-  // isn't known here.
-  bool holds(BoxRecord? other) => restrict(other) && !_changed;
+  // isn't known here. Not a right to replace others' text: the user may have
+  // switched it on since.
+  bool holds(BoxRecord? other) => _restrict(other, rights: false) && !_changed;
 
   bool get _changed => RawJson.encode(_settings).text != RawJson.encode(_before).text;
 

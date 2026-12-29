@@ -244,12 +244,17 @@ const String aiLinkFeatureAlias = 'alias1';
 /// before it changes anything ([AiLinkRequest.grants]).
 const String aiLinkFeatureGrants = 'grants1';
 
+/// The feature that says the app compares the `expect_revision` of a steward's
+/// `edit_box` (an older app would replace without looking at it).
+const String aiLinkFeatureCorrect = 'correct1';
+
 /// What this build of the app takes beyond the base protocol.
 const List<String> aiLinkFeatures = [
   aiLinkFeatureRevision,
   aiLinkFeatureEntry,
   aiLinkFeatureAlias,
   aiLinkFeatureGrants,
+  aiLinkFeatureCorrect,
 ];
 
 /// The proof line (without the newline) the app answers a hello with.

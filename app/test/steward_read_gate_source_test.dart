@@ -43,6 +43,10 @@ const Map<String, (int, String)> _allowed = {
     1,
     'the version file beside the app, not a page file',
   ),
+  'app/lib/src/steward_history.dart|readAsBytes': (
+    6,
+    "the kept texts in the app's own folder, not a page file",
+  ),
 };
 
 /// notebook.dart's unguarded reads: `member|name` -> (how many, why it is not
@@ -254,6 +258,7 @@ class A {
   test('the steward and AI-link files read pages only through _stewardPageRead', () {
     final files = <File>[
       File('lib/src/notebook_steward.dart'),
+      File('lib/src/notebook_correct.dart'),
       File('lib/src/ai_access_note.dart'),
       ...Directory('lib/src').listSync().whereType<File>().where(
         (f) => RegExp(r'[\\/]steward_[^\\/]*\.dart$').hasMatch(f.path),

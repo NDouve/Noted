@@ -619,10 +619,10 @@ void main() {
     expect(File('pubspec.yaml').readAsLinesSync(), contains('version: $notedServerVersion'));
   });
 
-  test('the server is 0.17.0', () async {
+  test('the server is 0.18.0', () async {
     await connect();
     final init = lastInit;
-    expect(init.serverInfo.version, '0.17.0');
+    expect(init.serverInfo.version, '0.18.0');
   });
 
   test('the link client sends a request for Writer codes only to an app that lists alias1', () async {

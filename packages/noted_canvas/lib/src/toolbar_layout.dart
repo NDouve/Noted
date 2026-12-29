@@ -293,6 +293,9 @@ const ToolbarLayout _insertTools = [
     'noted.steward.level.read',
     'noted.steward.level.write',
     'noted.steward.level.organize',
+    // On a note box: the steward may replace the user's text, and what it replaced.
+    'noted.steward.replaceOthers',
+    'noted.steward.versions',
     // Rollover (task 8): the mode of the selected note or AI box and its size limit.
     'noted.steward.rollover.off',
     'noted.steward.rollover.size',

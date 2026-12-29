@@ -28,6 +28,12 @@ abstract final class StewardCommands {
 
   /// "Assign to the steward" on the selected box that no steward owns now.
   static const String assign = 'noted.steward.assign';
+
+  /// "Steward: allow replacing text I wrote" on the selected note box.
+  static const String replaceOthers = 'noted.steward.replaceOthers';
+
+  /// "Previous versions…" of the selected note box.
+  static const String versions = 'noted.steward.versions';
 }
 
 /// The steward box (0239): the rules the steward follows, its connected
@@ -53,6 +59,31 @@ final class StewardBoxModule extends BoxModule<StewardBoxData> {
   @override
   Widget buildView(BuildContext context, BoxContext<StewardBoxData> box) =>
       _StewardBox(box: box, editable: false, actions: actions);
+
+  /// What the menu of box [boxId] offers besides the canvas's own entries: a
+  /// command per [StewardActions.replaceChoices], and its previous versions.
+  /// Whoever shows the menu disposes them.
+  List<Command> boxCommands(String boxId) {
+    final a = actions;
+    if (a == null) return const [];
+    return [
+      for (final r in a.replaceChoices(boxId))
+        Command(
+          id: '${StewardCommands.replaceOthers}.${r.allow ? 'allow' : 'stop'}.${r.key}',
+          label: r.label,
+          icon: Icons.published_with_changes_rounded,
+          invoke: r.run,
+        ),
+      if (a.hasPreviousVersions(boxId))
+        Command(
+          id: StewardCommands.versions,
+          label: 'Previous versions…',
+          icon: Icons.history_rounded,
+          whileReadOnly: true,
+          invoke: () => a.showPreviousVersions(boxId),
+        ),
+    ];
+  }
 
   /// "Steward: Read / Write / Organize" for the selected note or flow box, or
   /// AI box the steward made (Read and Organize only), for the one steward
@@ -111,6 +142,41 @@ final class StewardBoxModule extends BoxModule<StewardBoxData> {
             await a.setStewardLevel(id, k, level);
           },
         ),
+      Command(
+        id: StewardCommands.replaceOthers,
+        label: 'Steward: allow replacing text I wrote',
+        icon: Icons.published_with_changes_rounded,
+        enabled: () {
+          final id = selected();
+          return !c.readOnly && id != null && a.replaceChoices(id).isNotEmpty;
+        },
+        checked: () {
+          final id = selected();
+          return id != null && a.replaceChoices(id).any((r) => r.on);
+        },
+        listenable: c,
+        invoke: () async {
+          final id = selected();
+          final choices = id == null ? const <StewardReplaceChoice>[] : a.replaceChoices(id);
+          if (choices.length > 1) return a.chooseReplace(id!);
+          await choices.firstOrNull?.run();
+        },
+      ),
+      Command(
+        id: StewardCommands.versions,
+        label: 'Previous versions…',
+        icon: Icons.history_rounded,
+        whileReadOnly: true,
+        enabled: () {
+          final id = selected();
+          return id != null && a.hasPreviousVersions(id);
+        },
+        listenable: c,
+        invoke: () async {
+          final id = selected();
+          if (id != null) await a.showPreviousVersions(id);
+        },
+      ),
       for (final (mode, label) in const [('off', 'Off'), ('size', 'Size limit'), ('steward', 'Steward-controlled')])
         Command(
           id: StewardCommands.rollover(mode),

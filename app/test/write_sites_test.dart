@@ -386,6 +386,12 @@ const List<Site> writeSites = [
     _private,
   ),
   (
+    'app/lib/src/steward_history.dart',
+    'await tmp.writeAsBytes(bytes, flush: true);',
+    1,
+    _ownTemp,
+  ),
+  (
     'app/lib/src/recovery_store.dart',
     'await tmp.writeAsString(text, flush: true);',
     2,
