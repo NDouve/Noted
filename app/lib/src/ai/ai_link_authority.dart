@@ -1967,7 +1967,7 @@ class AiLinkAuthority {
     String? replaceIn,
     List<AiWriterCodeRow>? writerCodes,
     // Exactly what is asked about, where the missed line can read the same for
-    // another box or permission.
+    // another box or permission; the level asked for is added to it.
     String? missedKey,
     Future<void>? cut,
     DateTime? cutoffAt,
@@ -2017,7 +2017,7 @@ class AiLinkAuthority {
             replaceIn: replaceIn,
             writerCodes: writerCodes,
           ),
-          key: missedKey,
+          key: missedKey == null ? null : jsonEncode([missedKey, autoCommitLevel.name]),
         );
       }
       attention.ended(missed: missed);

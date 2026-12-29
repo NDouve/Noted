@@ -361,6 +361,34 @@ void main() {
       expect(counts(), [1, 2]);
     });
 
+    // Codex 2026-12-29 R-5: a question for more rights is another question.
+    test('one box, Write and then Organize: one notice per level, and each repeat merges with its own', () async {
+      final t = await twoUnconfirmed();
+      final id = parseAiToken(t.code)!.id;
+      final note = createBox(nb.modules.codecs.codecFor('noted.note')!, const Bounds(40, 600, 300, 40));
+      nb.current!.insertBox(note);
+      // The level as another computer set it: here only Read is confirmed.
+      Future<void> loosenedTo(StewardLevel level) async {
+        await nb.setStewardLevel(note.id, id, StewardLevel.read);
+        await nb.setStewardLevel(note.id, id, level);
+        await confirmHere(id, note.id, StewardLevel.read);
+        await nb.flush();
+      }
+
+      await loosenedTo(StewardLevel.write);
+      expectCode(await move(t.code, note.id), AiLinkCode.timeout);
+      expect(counts(), [1]);
+      await loosenedTo(StewardLevel.organize);
+      expectCode(await move(t.code, note.id), AiLinkCode.timeout);
+      expect([for (final a in asked) a.autoCommitLevel], [StewardLevel.write, StewardLevel.organize]);
+      expect(counts(), [1, 1]);
+      expectCode(await move(t.code, note.id), AiLinkCode.timeout);
+      expect(counts(), [1, 2]);
+      await loosenedTo(StewardLevel.write);
+      expectCode(await move(t.code, note.id), AiLinkCode.timeout);
+      expect(counts()..sort(), [2, 2]);
+    });
+
     test('on a request for a Writer code: one notice per box', () async {
       final t = await twoUnconfirmed();
       for (final box in [t.a, t.b]) {
