@@ -732,6 +732,25 @@ void main() {
       }),
     );
 
+    test(
+      'the page can not be saved and Noted quits: no question, and both are there next time',
+      () => clock.run(() async {
+        final nb = await keptBeside([add('word 0.')], [add('word 5.', 700)]);
+        final asked = <UserQuestion>[];
+        nb.questioner = (q, _) async {
+          asked.add(q);
+          return false;
+        };
+        expect(await over(nb.prepareToExit()), isTrue);
+        expect(asked, isEmpty);
+        await kill(nb);
+        final next = await over(start(id, true));
+        await settle(next, const Duration(minutes: 1));
+        expect(words(inFile()), ['note 0.', 'word 0.', 'word 5.', 'word 99.']);
+        expectNothingKept(next);
+      }),
+    );
+
     for (final yes in [true, false]) {
       test(
         'the page is deleted: Noted asks, and ${yes ? 'both go with it' : 'at no all stays'}',
