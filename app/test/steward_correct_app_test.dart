@@ -394,6 +394,90 @@ void main() {
         expect(asked, isEmpty);
       });
     }
+
+    // As the box is when Write was given on another computer.
+    void unconfirmLevel() {
+      final all = jsonDecode(service.store.file.readAsStringSync()) as Map<String, Object?>;
+      expect(all.remove('stewardLevelsConfirmed'), isNotNull);
+      service.store.file.writeAsStringSync(jsonEncode(all));
+    }
+
+    Future<void> openAnother() async => nb.open(await nb.createPage(binderPath: nb.binderOfPage(p1)!));
+
+    test('a closed page, Write and the right given elsewhere, and the level could not be read: busy, and the next try asks (R-23)', () async {
+      await boot();
+      final box = await note();
+      await openAnother();
+      unconfirm(p1, box);
+      unconfirmLevel();
+      final folder = File(nb.pageFileForTest(p1)!).absolute.parent.path;
+      final store = gates.lastWhere((g) => g.directory.absolute.path == folder);
+      var failed = 0;
+      // Fails the level check's own read, once; the reads before it pass.
+      Future<void> read() async {
+        if (!'${StackTrace.current}'.contains('_unconfirmedLevel')) {
+          store.beforeReadOnce = read;
+          return;
+        }
+        failed++;
+        throw const FileSystemException('held for a moment');
+      }
+
+      store.beforeReadOnce = read;
+      refused(await replace(p1, box), AiLinkCode.busy, p1, box);
+      expect(failed, 1);
+      expect(asked, isEmpty);
+      final r = await replace(p1, box);
+      expect(r, isA<AiLinkStewardDone>(), reason: r.encode());
+      expect(asked.map((a) => a.replaceOthers), [false, true], reason: 'the level, then the right');
+      expect(textOf(inFile(p1, box)), newText);
+      expect(records(), hasLength(1));
+    });
+
+    for (final open in [true, false]) {
+      test('the level is no longer confirmed when the job starts, page ${open ? 'open' : 'closed'}: busy, and the next try asks (R-23)', () async {
+        await boot();
+        final box = await note();
+        if (!open) await openAnother();
+        nb.stewardJobQueuedHook = (_) async => unconfirmLevel();
+        refused(await replace(p1, box), AiLinkCode.busy, p1, box);
+        expect(asked, isEmpty);
+        nb.stewardJobQueuedHook = null;
+        expect((await replace(p1, box)).ok, isTrue);
+        expect(asked, hasLength(1));
+      });
+    }
+
+    test('the same for a replace without the right or a revision; an append answers as before (R-23)', () async {
+      await boot();
+      final box = await note(on: false);
+      nb.stewardJobQueuedHook = (_) async => unconfirmLevel();
+      refused(await replace(p1, box, rev: null), AiLinkCode.busy, p1, box);
+      await nb.setStewardLevel(box, codeId, StewardLevel.write);
+      await nb.flush();
+      final r = await nb.handleAiLink(
+        AiLinkSteward(
+          code: code,
+          session: 's',
+          app: 'Test',
+          stewardOp: 'edit_box',
+          args: {'page_id': p1, 'box_id': box, 'mode': 'append', 'content': 'more'},
+        ),
+      );
+      refused(r, AiLinkCode.notApproved, p1, box);
+      expect(asked, isEmpty);
+    });
+
+    test('a No to the level is a denial, page open or closed (R-23)', () async {
+      await boot();
+      final box = await note();
+      unconfirmLevel();
+      decide = (_) async => false;
+      refused(await replace(p1, box), AiLinkCode.notApproved, p1, box);
+      await openAnother();
+      refused(await replace(p1, box), AiLinkCode.notApproved, p1, box);
+      expect(asked.map((a) => a.replaceOthers), [false, false]);
+    });
   });
 
   group('the revision and the box as it is', () {

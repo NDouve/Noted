@@ -15137,7 +15137,8 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
           final json = live.codec.encode(live.data);
           if (json is! Map<String, Object?>) return AiLinkCode.notWritable;
           final why = stewardEditRefusal(json, code, mode, confirmedHere: _confirmedLevel(hit, pageId, boxId), steward: _stewardRef(hit));
-          if (why == stewardAutoCommitUnconfirmed) return AiLinkCode.notApproved;
+          // Nobody said No to this call (0260): a replace is told to try again.
+          if (why == stewardAutoCommitUnconfirmed) return replaces ? AiLinkCode.busy : AiLinkCode.notApproved;
           if (why != null) return AiLinkResponse.error(AiLinkCode.notPermitted, why);
           // [_stewardCorrect] makes every replace with a revision: the box changed since.
           if (replaces && args[stewardExpectRevisionKey] != null) return AiLinkResponse.error(AiLinkCode.busy, _stewardBusyText);
