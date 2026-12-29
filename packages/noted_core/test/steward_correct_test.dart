@@ -15,6 +15,7 @@ import 'package:noted_core/noted_core.dart';
 const _s = 'stewardbox000001';
 const _other = 'stewardbox000002';
 const _code = 'aaaa0000aaaa0000';
+const _later = '{"replaceOthers":{"$_s":true}}';
 const _ref = StewardRef(id: _s, held: {_code}, live: {_code});
 const _otherRef = StewardRef(id: _other, held: {'bbbb0000bbbb0000'}, live: {'bbbb0000bbbb0000'});
 
@@ -405,6 +406,85 @@ void main() {
         rev: 'v',
       )!;
       expect(of(copy.box), isNull);
+    });
+  });
+
+  group('Save a copy elsewhere loses only the right (R-18)', () {
+    // Odd spacing, a number form and unknown keys: any rewrite would show.
+    String data(String right) =>
+        '{ "document" : {"type":"page"}, "n": 2e0, "settings" : {"v":1, "new":[1.0],"owner":{"kind":"steward","code":"$_code"},'
+        '"steward":{"access":{"$_s":"organize"}$right, "autoCommit":["$_code"]}} }';
+    const right = ',"replaceOthers":{"$_s":true}';
+
+    BoxRecord record(String text, {String id = 'b1', String type = 'noted.note', int version = 1, String rev = 'r'}) => BoxRecord.create(
+      id: id,
+      typeId: type,
+      dataVersion: version,
+      bounds: const Bounds(0, 0, 100, 50),
+      data: RawJson.trusted(text),
+      snapshotText: 'x',
+      rev: rev,
+    );
+    BoxRecord recording(BoxRecord mine, List<BoxRecord> others) =>
+        mine.withConflicts([for (final (i, o) in others.indexed) BoxConflict.other(node: o.toRaw(), at: i, device: 'D')]);
+    BoxRecord cleaned(BoxRecord b) => withoutReplaceRight(_page([b])).node(b.id)! as BoxRecord;
+
+    test('every other byte of the data stays, under a new revision', () {
+      for (final type in ['noted.note', aiBoxTypeId, flowTypeId]) {
+        final b = record(data(right), type: type);
+        final c = cleaned(b);
+        expect(c.data!.text, data(''), reason: type);
+        expect(c.id, 'b1');
+        expect(c.rev, isNot('r'));
+        expect(c.baseRev, 'r');
+      }
+    });
+
+    test('left byte for byte: nothing to take, sealed, encrypted, another type or data version, settings or data that do not read', () {
+      final sealed = record(data(right));
+      final marked = sealed.fields.set('noted', sealed.noted.set('encrypted', const RawJson.trusted('true')).toRaw());
+      for (final b in [
+        record(data('')),
+        sealed.withSeal(BoxSeal(rev: sealed.rev, at: 1, by: 'user')),
+        record(data(right), type: 'vendor.chart'),
+        record(data(right), version: 2),
+        record(data(right).replaceFirst('"v":1', '"v":2')),
+        record('{"document":{},"settings":7}'),
+        record('[1]'),
+        BoxRecord.tryRead(marked, marked.toRaw())!,
+      ]) {
+        final p = _page([b]);
+        expect(identical(withoutReplaceRight(p), p), isTrue, reason: b.toRaw().text);
+      }
+    });
+
+    test('a recorded version at any depth loses it, and settling brings it back by no choice', () {
+      final deep = record(data(right).replaceFirst('2e0', '3e0'), rev: 'r3');
+      final other = recording(record(data(right).replaceFirst('2e0', '4e0'), rev: 'r2'), [deep]);
+      final vendor = record(data(right), type: 'vendor.chart', rev: 'r4');
+      final p = withoutReplaceRight(_page([recording(record(data(right)), [other, vendor])]));
+      final b = p.node('b1')! as BoxRecord;
+      expect(b.conflicts.last.node, vendor.toRaw(), reason: 'not this build\'s to change');
+      expect(b.conflicts.first.device, 'D');
+      expect((readNode(b.conflicts.first.node!, fallbackId: 'b1') as BoxRecord).data!.text, data('').replaceFirst('2e0', '4e0'));
+      expect((readNode(b.conflicts.first.inner.single.node!, fallbackId: 'b1') as BoxRecord).data!.text, data('').replaceFirst('2e0', '3e0'));
+      for (final codec in [null, const _NoteCodec()]) {
+        for (final settle in [keepMine, keepOther, placeBoth]) {
+          final once = settle(p, 'b1', codec: codec);
+          expect(once, isNot(same(p)));
+          for (final n in once.nodes.whereType<BoxRecord>()) {
+            if (n.typeId == 'noted.note') expect(n.data!.text, isNot(contains('replaceOthers')));
+          }
+        }
+      }
+    });
+
+    test('a box whose recorded versions do not all read keeps them as written', () {
+      final b = record(data(right));
+      final fields = b.fields.set('noted', b.noted.set('conflicts', const RawJson.trusted('[ {"later":$_later} ]')).toRaw());
+      final c = cleaned(BoxRecord.tryRead(fields, fields.toRaw())!);
+      expect(c.data!.text, data(''));
+      expect(c.noted['conflicts']!.text, '[ {"later":$_later} ]');
     });
   });
 

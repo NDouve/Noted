@@ -80,8 +80,9 @@ const Map<String, (int, String)> _callers = {
   ),
   // --- noted_core ----------------------------------------------------------
   'packages/noted_core/lib/src/ai/box_settings.dart|withContent': (
-    1,
-    'rawBoxForCopy: only on copies, made with BoxRecord.unsealedCopy first (placeBoth, withoutCopiedSettings)',
+    2,
+    'rawBoxForCopy: only on copies, made with BoxRecord.unsealedCopy first (placeBoth, withoutCopiedSettings); '
+        'withoutReplaceRight skips a sealed record',
   ),
   'packages/noted_core/lib/src/edit/page_history.dart|commitBox': (
     2,

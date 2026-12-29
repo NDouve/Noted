@@ -27284,12 +27284,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     // create, every attachment publish and the page's publish, never a fresh one (t2c).
     final saveCheck = captureCoordinationCheck([dir.path]);
     final newPageId = newId();
-    // Cleaned as every other copy: no codes, owner, steward right or seal.
-    final copy = withoutCopiedSettings(
-      page.withMeta(page.meta.withId(newPageId).withPlacement(parentId: null, order: 0)),
-      modules.codecs,
-      skipTypes: disallowedBoxTypesFor(oldId),
-    );
+    final copy = withoutReplaceRight(page.withMeta(page.meta.withId(newPageId).withPlacement(parentId: null, order: 0)));
     final left = <String>[];
     final sources = <Directory>[
       ?(loc == null ? null : Directory('${_storeOrFolder(loc).directory.path}${Platform.pathSeparator}${assetsFolderName(oldId)}')),

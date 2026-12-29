@@ -789,6 +789,85 @@ BoxRecord rawBoxForCopy(BoxRecord box) {
   );
 }
 
+/// [page] without any right to replace others' text
+/// (`steward.replaceOthers`), for a copy that keeps all the rest (*Save a copy
+/// elsewhere*): box ids, seals, codes, owner and levels, a tracker's review
+/// and applied proposals. The right goes from the settings of every box
+/// [rawBoxForCopy] would change, and from the versions recorded on a box at
+/// any depth, so settling a conflict in the copy doesn't bring it back. Only
+/// that member is cut; nothing is decoded by a module. A changed version gets
+/// a new `rev`.
+///
+/// Untouched, byte for byte: any other type or data version, an encrypted box,
+/// data or settings this build can't read, a box whose recorded versions don't
+/// all read ([conflictsAllReadable]; its own settings are cleaned), and the
+/// content of a sealed record, where the right grants nothing (0255).
+NotedPage withoutReplaceRight(NotedPage page) {
+  var out = page;
+  for (final n in page.nodes) {
+    if (n is! BoxRecord) continue;
+    final b = _boxWithoutRight(n, conflictsAllReadable(n));
+    if (!identical(b, n)) out = out.replaceNode(b);
+  }
+  return out;
+}
+
+BoxRecord _boxWithoutRight(BoxRecord box, bool versions) {
+  var b = box;
+  final data = box.data;
+  if (data != null && data.isObject && box.dataVersion == 1 && _coreSettingsTypes.contains(box.typeId) && !isEncryptedBox(box) && !box.isSealed) {
+    final next = _dataWithoutRight(data.text);
+    if (next != data.text) {
+      b = b.withContent(
+        data: RawJson.trusted(next),
+        dataVersion: b.dataVersion,
+        snapshotText: b.snapshotText,
+        newRev: newId(),
+        device: b.device,
+        at: b.editedAt,
+      );
+    }
+  }
+  if (!versions || !box.isConflicted) return b;
+  final records = box.conflicts;
+  final clean = [for (final k in records) _recordWithoutRight(k)];
+  return clean.indexed.every((e) => identical(e.$2, records[e.$1])) ? b : b.withConflicts(clean);
+}
+
+BoxConflict _recordWithoutRight(BoxConflict k) {
+  final node = k.node;
+  final box = node == null ? null : readNode(node, fallbackId: '');
+  if (box is! BoxRecord) return k;
+  final clean = _boxWithoutRight(box, true);
+  if (identical(clean, box)) return k;
+  final text = _withMember(k.raw.text, 'node', (_) => clean.toRaw().text);
+  return BoxConflict.tryRead(RawJson.trusted(text))!;
+}
+
+String _dataWithoutRight(String data) {
+  try {
+    return _withMember(data, boxSettingsKey, (settings) {
+      if (!isKnownBoxSettings(jsonDecode(settings))) return settings;
+      return _withMember(settings, 'steward', (steward) {
+        if (!RawJson.trusted(steward).isObject) return steward;
+        return utf8.decode(removeTopLevelMembers(utf8.encode(steward), const [stewardReplaceOthersKey]));
+      });
+    });
+  } on FormatException {
+    return data;
+  }
+}
+
+// The JSON object [text] with [change] made to the text of each member [key]
+// (one written twice is changed at both places); every other byte stays.
+String _withMember(String text, String key, String Function(String value) change) {
+  var out = text;
+  for (final (name, start, end) in JsonSpanReader.objectEntrySpans(text).reversed) {
+    if (name == key) out = out.replaceRange(start, end, change(text.substring(start, end)));
+  }
+  return out;
+}
+
 /// Whether a box of [typeId] may hold settings the core reads (codes and their
 /// tombstones), as far as is known without its module.
 bool mayHoldBoxSettings(String typeId) => typeId == stewardBoxTypeId || _coreSettingsTypes.contains(typeId);
