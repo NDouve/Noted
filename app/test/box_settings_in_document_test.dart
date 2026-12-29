@@ -10,6 +10,7 @@ import 'package:flutter/widgets.dart' show BuildContext, SizedBox, Widget;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:noted/main.dart';
 import 'package:noted/src/ai/ai_access_service.dart';
+import 'package:noted/src/ai/ai_link_authority.dart' show AiLinkTimings;
 import 'package:noted/src/notebook.dart';
 import 'package:noted/src/recovery_store.dart';
 import 'package:noted_box_ai/noted_box_ai.dart';
@@ -108,11 +109,12 @@ class _HoldStore extends PageStore {
 }
 
 class _Machine {
-  _Machine(this.data, this.pages, {this.countDecodes = false, this.store});
+  _Machine(this.data, this.pages, {this.countDecodes = false, this.store, this.timings = const AiLinkTimings()});
 
   final Directory data;
   final Directory pages;
   final PageStore? store;
+  final AiLinkTimings timings;
 
   /// With [countDecodes], the AI box's codec counts its decodes in [decodes].
   final bool countDecodes;
@@ -128,6 +130,7 @@ class _Machine {
     saveDelay: Duration.zero,
     bindersFile: File('${data.path}/binders.json'),
     aiAccess: service,
+    aiTimings: timings,
   );
   final List<String> asked = [];
 
@@ -1068,6 +1071,153 @@ void main() {
     final text = (readPage(file.readAsStringSync()).node('aibox')! as BoxRecord).snapshotText;
     expect(text.indexOf(' first'), greaterThanOrEqualTo(0), reason: text);
     expect(text.indexOf(' first'), lessThan(text.indexOf(' second')), reason: text);
+  });
+
+  // Codex 2026-12-29 R-2: every write has its place from its arrival on, before
+  // its code is looked up, whether it names a revision or not.
+  group('a write takes its place in line on arrival:', () {
+    late _HoldStore store;
+    late _Machine a;
+    late String id;
+    late String code;
+
+    AiLinkWriteBox append(String code, String content, {String? on}) =>
+        AiLinkWriteBox(code: code, session: 's', app: 'Test', box: 'aibox', mode: AiLinkMode.append, content: content, expectRevision: on);
+    BoxRecord saved() => readPage(File('${pages.path}/$id.canvas').readAsStringSync()).node('aibox')! as BoxRecord;
+    String revision() => boxContentRevision(saved().data!.decode());
+    AiLinkCode? codeOf(AiLinkResponse r) => r is AiLinkError ? r.code : null;
+    List<String?> written() => [for (final m in RegExp(' (first|second)').allMatches(saved().snapshotText)) m[1]];
+
+    // A box whose Writer code [code] was allowed once, its page open or closed.
+    Future<void> ready({bool open = false, AiLinkTimings timings = const AiLinkTimings()}) async {
+      store = _HoldStore(pages);
+      a = _Machine(await Directory('${root.path}/a').create(), pages, store: store, timings: timings);
+      machines.add(a);
+      await a.start();
+      id = await withBox(a);
+      code = await a.service.connect('aibox', role: AiCodeRole.writer, label: 'Doc chat');
+      expect((await a.write(code, content: 'warm up')).ok, isTrue, reason: 'allowed once');
+      if (!open) await a.nb.createPage();
+      await a.nb.flush();
+    }
+
+    // A second live Writer code of the box, as a merge of two computers leaves.
+    Future<String> secondCode() async {
+      final t = newAiToken();
+      await syncedIn(a, (access) {
+        final codes = (access['codes']! as List).cast<Map<Object?, Object?>>();
+        access['codes'] = [...codes, {...codes.first, 'id': t.id, 'hash': t.hash, 'label': 'Second'}];
+      });
+      return t.token;
+    }
+
+    // The next lookup that reads a saved page waits for the result.
+    Future<Completer<void>> held(void Function() send) async {
+      final hold = Completer<void>();
+      store.hold = hold;
+      send();
+      await realIoUntil(() => store.hold == null, 'the lookup to read the saved page');
+      return hold;
+    }
+
+    // no-fixed-wait: what a write that may not go ahead does is not seen; the test fails if it did
+    Future<void> settle() => Future<void>.delayed(const Duration(milliseconds: 50));
+
+    for (final open in [true, false]) {
+      for (final conditional in [true, false]) {
+        test('${open ? 'open' : 'closed'} page, ${conditional ? 'a conditional write, then one without a revision' : 'a write without a revision, then a conditional one'}', () async {
+          await ready(open: open);
+          final on = revision();
+          late Future<AiLinkResponse> first;
+          void send() => first = a.nb.handleAiLink(append(code, ' first', on: conditional ? on : null));
+          // On the open page a write without a revision reads no saved page.
+          Completer<void>? hold;
+          if (open && !conditional) {
+            send();
+          } else {
+            hold = await held(send);
+          }
+          final second = a.nb.handleAiLink(append(code, ' second', on: conditional ? null : on));
+          await settle();
+          hold?.complete();
+          expect(codeOf(await first), isNull);
+          expect(codeOf(await second), conditional ? isNull : AiLinkCode.stale, reason: 'judged after the first');
+          await a.nb.flush();
+          expect(written(), ['first', if (conditional) 'second']);
+        });
+      }
+    }
+
+    test('one whose code is refused gives it back', () async {
+      await ready();
+      late Future<AiLinkResponse> first;
+      final hold = await held(() => first = a.nb.handleAiLink(append(newAiToken().token, ' first')));
+      final second = a.nb.handleAiLink(append(code, ' second'));
+      await settle();
+      hold.complete();
+      expect(codeOf(await first), AiLinkCode.badCode);
+      expect(codeOf(await second.timeout(const Duration(seconds: 20))), isNull);
+    });
+
+    test('one whose client has gone gives it back', () async {
+      await ready();
+      var connected = true;
+      late Future<AiLinkResponse> first;
+      final hold = await held(() => first = a.nb.handleAiLink(append(code, ' first'), () => connected));
+      final second = a.nb.handleAiLink(append(code, ' second'));
+      connected = false;
+      hold.complete();
+      expect(codeOf(await first), AiLinkCode.busy);
+      expect(codeOf(await second.timeout(const Duration(seconds: 20))), isNull);
+      expect(written(), ['second']);
+    });
+
+    test('one whose lookup never ends answers busy at its deadline and gives it back', () async {
+      await ready(timings: const AiLinkTimings(deadline: Duration(seconds: 3)));
+      late Future<AiLinkResponse> first;
+      final hold = await held(() => first = a.nb.handleAiLink(append(code, ' first')));
+      expect(codeOf(await first.timeout(const Duration(seconds: 20))), AiLinkCode.busy);
+      expect(codeOf(await a.nb.handleAiLink(append(code, ' second'))), isNull);
+      hold.complete();
+      await settle();
+      await a.nb.flush();
+      expect(written(), ['second']);
+    });
+
+    for (final conditional in [true, false]) {
+      for (final what in ['a code not allowed yet', 'settings loosened on another computer']) {
+        test('a question about $what holds no other write (${conditional ? 'with' : 'without'} a revision)', () async {
+          await ready(open: true);
+          final other = await secondCode();
+          final String asking;
+          if (what.startsWith('settings')) {
+            // [other] is allowed under the settings as they are after.
+            await syncedIn(a, (access) => access['writerPermission'] = AiWriterPermission.full.wire);
+            expect((await a.write(other, content: ' other')).ok, isTrue);
+            asking = code;
+          } else {
+            asking = other;
+          }
+          await a.nb.flush();
+          final behind = asking == code ? other : code;
+          final gate = Completer<bool>();
+          a.asked.clear();
+          a.nb.aiApprover = (r) {
+            a.asked.add(r.message);
+            return gate.future;
+          };
+          final first = a.nb.handleAiLink(append(asking, ' first', on: conditional ? revision() : null));
+          await realIoUntil(() => a.asked.isNotEmpty, 'the question');
+          expect(codeOf(await a.nb.handleAiLink(append(behind, ' second')).timeout(const Duration(seconds: 20))), isNull);
+          expect(gate.isCompleted, isFalse);
+          gate.complete(true);
+          expect(codeOf(await first), conditional ? AiLinkCode.stale : isNull);
+          expect(a.asked, hasLength(1));
+          await a.nb.flush();
+          expect(written(), ['second', if (!conditional) 'first']);
+        });
+      }
+    }
   });
 
   // Test 1a: the saved file says Ask and the screen does not (another computer

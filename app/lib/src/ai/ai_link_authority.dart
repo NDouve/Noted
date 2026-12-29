@@ -587,13 +587,14 @@ class _BoxTicket {
   bool asking = false;
 }
 
-// The place a conditional write reserved on arrival, until the write uses or
-// gives it back.
+// The place a write reserved on arrival, until the write uses or gives it back.
 class _Reserved {
   _BoxTicket? ticket;
 }
 
-// A write of a code that isn't approved yet, in the order it arrived. Its
+typedef _Verified = ({AiCode? code, AiCode? known, AiLinkCode? error, DocCodeHit? hit, String? why});
+
+// A write of a code the user is asked about, in the order it arrived. Its
 // ticket is given when the code is allowed.
 class _Waiting {
   _Waiting(this.box);
@@ -735,13 +736,12 @@ class AiLinkAuthority {
   /// they aren't at the revision it names: every check right before a change
   /// asks `open` first (discovery R-3).
   Future<AiLinkResponse> handle(AiLinkRequest request, {bool Function()? clientOpen}) async {
-    // A write that names `expect_revision` has its code verified on the saved
-    // pages, which is slow: its place in line for its box is reserved on arrival,
-    // before that read, so a later write with the same code does not pass it. A
-    // reservation not used (the code is refused, or isn't approved yet) is given
-    // back; the places behind it still wait for the ones ahead.
+    // A write's place in line for its box is reserved on arrival: looking up its
+    // code may read saved pages, which is slow, and a later write must not pass it
+    // meanwhile. A reservation not used (the code is refused, or the user is asked
+    // about it) is given back; the places behind it still wait for the ones ahead.
     final reserved = _Reserved();
-    if (request is AiLinkWriteBox && request.expectRevision != null) {
+    if (request is AiLinkWriteBox) {
       final id = parseAiToken(request.code)?.id;
       if (id != null) reserved.ticket = _take(request.box, id);
     }
@@ -777,7 +777,12 @@ class AiLinkAuthority {
     // A write that names `expect_revision` is judged on the saved pages (0264):
     // its code is looked up there, under their saved ancestry.
     final persisted = request is AiLinkWriteBox && request.expectRevision != null;
-    final first = await _verify(request.code, persisted: persisted);
+    // A lookup that never ends must not hold the box: busy at the deadline, or
+    // soon after it for one that follows a question.
+    const late = (code: null, known: null, error: AiLinkCode.busy, hit: null, why: null);
+    Future<_Verified> verify([Duration more = Duration.zero]) =>
+        _verify(request.code, persisted: persisted).timeout(_remaining(deadline) + more, onTimeout: () => late);
+    final first = await verify();
     // An Organize code reads as a binder Reader (0239): the pages its steward
     // reaches.
     if (first.error == AiLinkCode.badCode && request is AiLinkAccess) {
@@ -800,28 +805,31 @@ class AiLinkAuthority {
     final misfit = _fit(code, request, hit);
     if (misfit != null) return done(AiLinkResponse.error(misfit));
 
-    // A write takes its place in line for its box now, so arrival order is
-    // kept. A code that isn't approved yet gets its places when it is allowed.
+    // Approved here, but the box's settings were loosened on another computer
+    // since: asked again before anything is done (B8).
+    final loosened = code.isApproved && hit != null && _loosened(code, hit);
+
+    // A write uses the place it took on arrival. A code the user is asked about
+    // gets its places when it is allowed.
     _BoxTicket? ticket;
     _Waiting? waiting;
     if (request is AiLinkWriteBox) {
       final early = reserved.ticket;
       reserved.ticket = null;
-      if (code.isApproved) {
+      if (code.isApproved && !loosened) {
         ticket = early ?? _take(request.box, code.id);
       } else {
-        // Not approved: it takes its places when it is allowed (the reservation
-        // would hold the writes behind it while the question is open).
+        // The place would hold the writes behind it while the question is open.
         if (early != null) _release(request.box, early);
         waiting = _Waiting(request.box);
         (_approvalOrder[code.id] ??= []).add(waiting);
       }
     }
     try {
-      if (!code.isApproved) {
-        final refusal = await _approveCode(_appName(request), code, deadline, waiting: waiting);
+      if (!code.isApproved || loosened) {
+        final refusal = await _approveCode(_appName(request), code, deadline, waiting: waiting, settingsChanged: loosened);
         // Revoked or expired while the question was open: refuse.
-        final again = await _verify(request.code, persisted: persisted);
+        final again = await verify(cutoffMargin);
         if (again.error != null) {
           final known = again.known ?? code;
           _log(request, known, again.error!.wire);
@@ -832,32 +840,15 @@ class AiLinkAuthority {
         if (refusal != null) return done(AiLinkResponse.error(refusal));
         try {
           final h = hit;
-          if (h != null) {
+          if (loosened) {
+            if (h != null) service.store.setGrantedUnder(code.id, AiGrantedUnder.of(h.access));
+          } else if (h != null) {
             // Approved on this machine only, under the box's settings as they
             // are now (0115, B7, B8).
             service.store.approveLocal(code.id, grantedUnder: AiGrantedUnder.of(h.access), box: h.box.id, page: h.pageId);
           } else {
             service.store.approveCode(code.id);
           }
-          service.changed();
-        } on Object {
-          return done(AiLinkResponse.error(AiLinkCode.busy));
-        }
-      } else if (hit != null && _loosened(code, hit)) {
-        // Approved here, but the box's settings were loosened on another
-        // computer since: asked again before anything is done (B8).
-        final refusal = await _approveCode(_appName(request), code, deadline, waiting: waiting, settingsChanged: true);
-        final again = await _verify(request.code, persisted: persisted);
-        if (again.error != null) {
-          final known = again.known ?? code;
-          _log(request, known, again.error!.wire);
-          return AiLinkResponse.error(again.error!, again.why);
-        }
-        code = again.code!;
-        hit = again.hit;
-        if (refusal != null) return done(AiLinkResponse.error(refusal));
-        try {
-          if (hit != null) service.store.setGrantedUnder(code.id, AiGrantedUnder.of(hit.access));
           service.changed();
         } on Object {
           return done(AiLinkResponse.error(AiLinkCode.busy));
@@ -907,7 +898,7 @@ class AiLinkAuthority {
   // Checks the code as it is now: an older build's code against the store,
   // else a code that lives in an AI box's settings (0239), found by the host
   // and composed with this machine's local row. [hit] is set for the latter.
-  Future<({AiCode? code, AiCode? known, AiLinkCode? error, DocCodeHit? hit, String? why})> _verify(String text, {bool persisted = false}) async {
+  Future<_Verified> _verify(String text, {bool persisted = false}) async {
     final legacy = _verifyLegacy(text);
     final moved = legacy.code != null && isMovedToDocument(legacy.code!);
     // An older build's code, unless its box has moved it into its settings. One

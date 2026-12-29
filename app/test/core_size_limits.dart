@@ -7,7 +7,7 @@
 /// The files over 1,500 lines, each with its exact count. `notebook.dart`
 /// counts with its parts.
 const Map<String, int> fileLineLimits = {
-  'app/lib/src/ai/ai_link_authority.dart': 2424,
+  'app/lib/src/ai/ai_link_authority.dart': 2415,
   'app/lib/src/icloud_folders.dart': 2222,
   'app/lib/src/notebook.dart': 35309,
   'app/lib/src/page_tree_view.dart': 1858,
