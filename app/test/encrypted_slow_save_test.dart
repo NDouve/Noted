@@ -95,6 +95,13 @@ Future<void> _pass(WidgetTester t, [int steps = 10]) async {
   }
 }
 
+// One round of a wait for file work while the test's clock stands still: with
+// [pumpIoRound] a long wait is a pause in the typing, and that saves as well.
+Future<void> _ioRound(WidgetTester t) async {
+  await t.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 10)));
+  await t.pump();
+}
+
 // The app with an empty encrypted box, unlocked and saved, whose editor has the keyboard.
 Future<({Directory dir, Notebook nb, FailStore store, EncryptedAccessService access})> _withBox(WidgetTester t, {Duration saveDelay = Duration.zero}) async {
   t.view.physicalSize = const Size(1280, 800);
@@ -263,19 +270,23 @@ void main() {
     // For 9 s, a key each 200 ms; saves are refused from the fourth on.
     for (var i = 0; i < 45; i++) {
       if (i == 20) {
-        expect(store.attempts - before, 1, reason: 'one after 3 s');
         final written = Polled(() => page.readAsStringSync() != empty);
         for (final going = inRealTime(); !written.holds();) {
-          expect(going(), isTrue, reason: 'the save ends');
-          await pumpIoRound(t);
+          expect(going(), isTrue, reason: 'the save after 3 s ends');
+          await _ioRound(t);
         }
+        expect(store.attempts - before, 1, reason: 'one after 3 s');
         store.failWith = accessDenied();
       }
       t.testTextInput.enterText('$_first ${'x' * i}');
       await _pass(t, 2);
       look('typing');
     }
-    expect(store.attempts - before, greaterThan(1), reason: 'set-up: one was refused');
+    // Before the clock goes on: the pause after the typing would save as well.
+    for (final going = inRealTime(); store.attempts - before < 2;) {
+      expect(going(), isTrue, reason: 'one was refused while typing');
+      await _ioRound(t);
+    }
     final kept = Polled(() => Directory('${dir.path}/recovery').listSync(recursive: true).any((f) => f.path.endsWith('.entry')));
     for (final going = inRealTime(); !kept.holds();) {
       expect(going(), isTrue, reason: 'the refused edits are kept');
@@ -283,7 +294,8 @@ void main() {
     }
     expect(find.textContaining(_first, findRichText: true), findsOneWidget, reason: 'the box is unlocked still, and shows all of it');
     store.failWith = null;
-    await t.runAsync(nb.flush);
+    // Not in runAsync: a save that is under way may need the test's clock, which stands still there.
+    unawaited(nb.flush());
     await settleSaves(t, nb);
     look('at the end');
     nb.syncHook = null;
