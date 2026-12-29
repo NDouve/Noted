@@ -361,7 +361,8 @@ void main() {
     }
 
     // Runs [remove]; [arrive] runs while its retire waits behind a save.
-    Future<void> inTheWait(Future<void> Function() remove, FutureOr<void> Function() arrive) async {
+    // [already]: the binder file says `retired` from before.
+    Future<void> inTheWait(Future<void> Function() remove, FutureOr<void> Function() arrive, {bool already = false}) async {
       await settleNotebooks(notebooks: [nb]);
       var queued = false;
       final h = holdSaves(() => (nb.unsavedDescription ?? '').contains('binder steward change'));
@@ -369,7 +370,7 @@ void main() {
       final removing = remove();
       await Future.any([h.held, removing]);
       expect(queued, isTrue, reason: 'the retire waited');
-      expect(retired(), isFalse);
+      expect(retired(), already);
       NotebookSteward.stewardPageReadHookForTest = null;
       // Outside the save, as sync and the person act.
       await arrive();
@@ -453,7 +454,7 @@ void main() {
       await inTheWait(() => nb.delete(home), () => sync((p) => p.removeNode(box)));
       expect(pageFile(home).existsSync(), isFalse);
       expect(retired(), isFalse);
-      expect(savedBinder().steward!.data.closedWrites, isTrue);
+      expect(savedBinder().steward!.data.closedWrites, isFalse);
 
       pageFile(home).writeAsStringSync(older);
       await nb.checkFile(pageFile(home).path);
@@ -491,7 +492,49 @@ void main() {
         if (kept != null) await nb.deleteOriginals(kept!);
         await expectGoneAndRevoked();
       });
+
+      // Codex 2026-12-29 R-9: the same when the box goes. Closed writes stayed
+      // on in a steward that was retired before, so the server accepted them.
+      for (final already in [false, true]) {
+        test('$what, the box gone by sync during the wait${already ? ', retired before' : ''}: closed writes and the code stay off', () async {
+          final full = disk();
+          if (already) {
+            await nb.open(home);
+            nb.current!.delete(box);
+            await nb.flush();
+            await nb.open(await nb.createPage(binderPath: binderPath));
+            await nb.flush();
+          }
+          expect(retired(), already);
+          expect(savedBinder().steward!.data.closedWrites, isTrue);
+          pageFile(home).writeAsStringSync(writePage(revokedAndOff(full)));
+          CopiedMove? kept;
+          await inTheWait(() async => kept = await remove(), () => sync((p) => p.removeNode(box)), already: already);
+          if (kept != null) await nb.deleteOriginals(kept!);
+          expect(pageFile(home).existsSync(), isFalse);
+          expect(savedBinder().steward!.data.closedWrites, isFalse);
+          expect(revokedInBinderFile(), isTrue);
+          expect(retired(), already, reason: 'nobody retired the box now');
+          expect(await codeWorks(), isFalse);
+        });
+      }
     }
+
+    test('delete, the page not readable during the wait: refused, and what was read first stays', () async {
+      final full = disk();
+      await nb.open(home);
+      nb.current!.delete(box);
+      await nb.flush();
+      await nb.open(await nb.createPage(binderPath: binderPath));
+      await nb.flush();
+      pageFile(home).writeAsStringSync(writePage(revokedAndOff(full)));
+      String? refused;
+      await inTheWait(() async => refused = await refusalOf(() => nb.delete(home)), () => pageFile(home).writeAsStringSync('{'), already: true);
+      expect(refused, stewardRetireRefusedText);
+      expect(pageFile(home).existsSync(), isTrue);
+      expect(savedBinder().steward!.data.closedWrites, isFalse);
+      expect(revokedInBinderFile(), isTrue);
+    });
 
     // On the chain the file is read once, but the text the change is made from
     // was read before it.
@@ -524,7 +567,8 @@ void main() {
           }
           expect(arrived, isTrue);
           expect(revokedInBinderFile(), isTrue);
-          if (!gone) expect(savedBinder().steward!.data.closedWrites, isFalse);
+          expect(savedBinder().steward!.data.closedWrites, isFalse);
+          if (gone) expect(retired(), isFalse, reason: 'nobody retired the box now');
         });
       }
     }

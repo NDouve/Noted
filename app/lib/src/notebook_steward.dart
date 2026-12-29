@@ -1620,18 +1620,20 @@ extension NotebookSteward on Notebook {
     // Read before the chain: a page without the box waits for no save.
     final first = await _stewardVersionsOn(s, from.box, ids);
     final read = [...seen, ...?first];
-    // Gone since a reading: the codes it revoked stay revoked, should an older
-    // version of the page come back. Not `retired`: nobody retired it.
-    final revoked = stewardBoxRestrictions(read, baselineClosedWrites: false).revoked;
-    if (first == null && revoked.isEmpty) return;
-    Future<void> retire(List<StewardBoxData>? now) => now != null
-        ? _stewardRetireNow(s, from.box, [...read, ...now])
-        : _stewardRetireChange(s, (b) {
-            final st = b.steward;
-            return st == null ? b : b.withSteward(st.restricted(revoked: revoked).json);
-          });
+    final r = stewardBoxRestrictions(read, baselineClosedWrites: true);
+    if (first == null && r.revoked.isEmpty && !r.closedOff) return;
+    // Gone or not readable since a reading: what it restricted stays, should an older
+    // version come back. `retired` stays as it is: nobody retired the box now.
+    Future<void> retire(List<StewardBoxData>? now) => _stewardRetireNow(s, from.box, [...read, ...?now], gone: now == null);
     if (nowOnChain) return retire(first);
-    await _afterSaves(() async => retire(await _stewardVersionsOn(s, from.box, ids)), what: 'binder steward change of ${s.path}');
+    await _afterSaves(() async {
+      try {
+        return retire(await _stewardVersionsOn(s, from.box, ids));
+      } on NotebookException {
+        await retire(null);
+        rethrow;
+      }
+    }, what: 'binder steward change of ${s.path}');
   }
 
   // Every version of the migrated box [box] as saved now, or null when it is
@@ -1669,18 +1671,19 @@ extension NotebookSteward on Notebook {
     ];
   }
 
-  // [onDisk] with what [versions] of the migrated box [box] restrict, retired.
-  Binder _stewardRetired(Binder onDisk, String box, List<StewardBoxData> versions) {
+  // [onDisk] with what [versions] of the migrated box [box] restrict, retired
+  // unless the box is [gone].
+  Binder _stewardRetired(Binder onDisk, String box, List<StewardBoxData> versions, {bool gone = false}) {
     final st = onDisk.steward;
     final f = st?.migratedFrom;
     if (st == null || f == null || f.box != box) return onDisk;
     final r = stewardBoxRestrictions(versions, baselineClosedWrites: f.closedWrites);
-    final next = st.restricted(revoked: r.revoked, closedOff: r.closedOff).withMigratedFrom(f.withRetired(true));
-    return onDisk.withSteward(next.json);
+    final next = st.restricted(revoked: r.revoked, closedOff: r.closedOff);
+    return onDisk.withSteward((gone ? next : next.withMigratedFrom(f.withRetired(true))).json);
   }
 
-  Future<void> _stewardRetireNow(BinderSection s, String box, List<StewardBoxData> versions) =>
-      _stewardRetireChange(s, (b) => _stewardRetired(b, box, versions));
+  Future<void> _stewardRetireNow(BinderSection s, String box, List<StewardBoxData> versions, {bool gone = false}) =>
+      _stewardRetireChange(s, (b) => _stewardRetired(b, box, versions, gone: gone));
 
   // [_stewardChangeNow]; a refusal says the box can't be checked.
   Future<void> _stewardRetireChange(BinderSection s, Binder Function(Binder onDisk) apply) async {
@@ -1715,10 +1718,7 @@ extension NotebookSteward on Notebook {
       final next = _stewardRetired(read.binder, from.box, versions).steward;
       if (st != null && next != null && st.equals(next)) return;
     }
-    await _afterSaves(
-      () => _stewardRetireNow(s, from.box, versions),
-      what: 'binder steward change of ${s.path}',
-    );
+    await _afterSaves(() => _stewardRetireNow(s, from.box, versions), what: 'binder steward change of ${s.path}');
   }
 
   // The migrated box of [b] as [page] of [loc] holds it.
