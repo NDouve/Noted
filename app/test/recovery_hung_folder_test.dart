@@ -960,7 +960,7 @@ void main() {
         ..stallId = open
         ..attempts = 0;
       await clock.forward(const Duration(minutes: 2), ioOf(nb));
-      expect(good(), contains('words of good'));
+      await realIoUntil(() => good().contains('words of good'), 'the entry of the other folder to land');
       store
         ..stall = null
         ..failWith = null;

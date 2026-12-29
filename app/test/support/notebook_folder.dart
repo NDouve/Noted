@@ -113,7 +113,10 @@ Future<void> settleNotebooks({
         for (final n in list)
           n.saveDelay <= short || (n.unsavedDescription?.contains('autosave timer') ?? false) ? n.saveDelay : short,
       ].fold(Duration.zero, (a, b) => a > b ? a : b);
-      await tester.pump(delay + const Duration(milliseconds: 1));
+      // With work under way at least as long as the real delay below: it can be in a
+      // pause before it tries a file again, of up to 800 ms of the test's time.
+      const pace = Duration(milliseconds: 30);
+      await tester.pump(busy != null && delay < pace ? pace : delay + const Duration(milliseconds: 1));
       await tester.runAsync(() => realIoPause(busy == null ? 10 : 30));
     } else {
       await realIoPause(busy == null ? 10 : 30);
