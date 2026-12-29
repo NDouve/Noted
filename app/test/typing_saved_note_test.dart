@@ -12,6 +12,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:noted_core/noted_core.dart';
 
 import 'support/real_io.dart';
+import 'support/settle_saves.dart';
 import 'support/shell_world.dart';
 
 void main() {
@@ -64,8 +65,8 @@ void main() {
       t.testTextInput.updateEditingValue(value);
       for (var k = 0; k < 4; k++) {
         await t.pump(const Duration(milliseconds: 50));
-        await t.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 5)));
       }
+      await letWorkEnd(t, w.nb);
       expect(text(), contains(typed.trim()));
       seen.add(
         '$i: ${noteSelection(t)} ${[
