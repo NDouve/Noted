@@ -476,6 +476,44 @@ void main() {
     });
   }
 
+  // Codex 2026-12-29 R-6: a link is the place it starts at, not its address.
+  testWidgets('read-only: a click on each of two links to one address in one paragraph is not a double click', (t) async {
+    Map<String, Object?> link(String text) => {
+      'insert': text,
+      'attributes': {'href': _href},
+    };
+    await pump(t, readOnly: true, note: _note([link('first'), {'insert': ' and '}, link('second')]));
+    final b = c.page.node('n')!.bounds!;
+    // Where each link is on the screen, by the text offset it starts at.
+    final at = <int, Offset>{};
+    final root = t.renderObject(find.byType(NoteLightView));
+    for (var x = 4.0; x < b.width; x += 4) {
+      final p = canvas(t).view!.toScreen(Offset(b.x + x, b.y + 14)) + const Offset(0, CommandToolbar.height);
+      if (lightHitTest(root, p)?.linkStart case final start?) at.putIfAbsent(start, () => p + const Offset(4, 0));
+    }
+    expect(at.keys, [0, 10]);
+
+    await t.tapAt(at[0]!);
+    await t.pump(const Duration(milliseconds: 100));
+    await t.tapAt(at[10]!);
+    await t.pump(const Duration(milliseconds: 100));
+    expect(opened, isEmpty);
+    expect(key, findsNothing, reason: 'the second link waits for its own second click');
+    await t.pump(const Duration(milliseconds: 120));
+    await frames(t);
+    expectViewDialog(t);
+    expect(opened, isEmpty);
+    await t.tap(find.text('Close'));
+    await frames(t);
+
+    await t.tapAt(at[10]!);
+    await t.pump(const Duration(milliseconds: 100));
+    await t.tapAt(at[10]!);
+    await frames(t);
+    expect(opened, [_href]);
+    expect(key, findsNothing);
+  });
+
   testWidgets('read-only: Open link in the dialog opens the address', (t) async {
     await pump(t, readOnly: true);
     await clickLink(t);

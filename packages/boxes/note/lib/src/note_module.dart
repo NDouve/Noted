@@ -787,7 +787,7 @@ class _NoteEditorState extends State<_NoteEditor>
     // A click on a link does what it does in the editor (0267).
     final href = hit.href;
     if (href != null && !widget.editable) {
-      readLinkClick(this, '${hit.node.path}:$href', href, onMenu: () {
+      readLinkClick(this, '${hit.node.path}:${hit.linkStart}', href, onMenu: () {
         if (mounted) unawaited(_viewLink(href));
       });
       return;

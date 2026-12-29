@@ -230,9 +230,10 @@ void clickLink(
   (span.recognizer! as TapGestureRecognizer).onTap!();
 }
 
-/// A click on the link [href] at [link] in the light view of a note that can't
-/// be edited, with the rules of [linkTextSpanDecorator]: [onMenu] is called for
-/// a single click. [note] is what holds the wait ([cancelReadLinkClick]).
+/// A click on the link [href] at [link] (its block and where it starts there)
+/// in the light view of a note that can't be edited, with the rules of
+/// [linkTextSpanDecorator]: [onMenu] is called for a single click. [note] is
+/// what holds the wait ([cancelReadLinkClick]).
 void readLinkClick(Object note, String link, String href, {required VoidCallback onMenu}) {
   final clicks = _linkClicks[note] ??= _LinkClicks();
   final second = clicks.waiting && clicks.link == link;
