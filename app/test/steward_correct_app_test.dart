@@ -709,6 +709,82 @@ void main() {
       expect(records(), hasLength(1));
     });
 
+    // The replace fails after its last check said yes: only the file says whether
+    // it landed, whatever the error is.
+    for (final (name, late_) in const <(String, Exception)>[
+      ('the folder can not be reached', FolderUnavailableException()),
+      ('the page is locked', NotebookException('late')),
+      ('a system error', FileSystemException('late')),
+    ]) {
+      for (final open in [true, false]) {
+        final where = open ? 'an open page' : 'a closed page';
+
+        Future<(String, File)> ready() async {
+          await boot();
+          final box = await note();
+          final file = File(nb.pageFileForTest(p1)!);
+          if (!open) await nb.open(await nb.createPage(binderPath: nb.binderOfPage(p1)!));
+          return (box, file);
+        }
+
+        test('$where, $name after the replace landed: it is answered as done, with the record kept', () async {
+          final (box, _) = await ready();
+          for (final store in gates) {
+            store.afterSaveOnce = () async => throw late_;
+          }
+          final r = await replace(p1, box);
+          expect(r, isA<AiLinkStewardDone>(), reason: r.encode());
+          expect(textOf(inFile(p1, box)), newText);
+          if (open) expect(textOf(shown(box)), newText);
+          expect(records(), hasLength(1));
+        });
+
+        test('$where, $name, and the earlier file is back: it may have been saved, with the record kept', () async {
+          final (box, file) = await ready();
+          final before = file.readAsBytesSync();
+          for (final store in gates) {
+            store.afterSaveOnce = () async {
+              file.writeAsBytesSync(before);
+              throw late_;
+            };
+          }
+          final r = await replace(p1, box);
+          expect((r as AiLinkError).code, AiLinkCode.saveFailed);
+          expect(r.message, aiReplaceUnsureText);
+          expect(records(), hasLength(1));
+        });
+      }
+    }
+
+    test('a replace that fails before its last check replaced nothing: the record goes', () async {
+      await boot();
+      final box = await note();
+      for (final store in gates) {
+        store.failReplace = const FolderUnavailableException();
+      }
+      final r = await replace(p1, box);
+      for (final store in gates) {
+        store.failReplace = null;
+      }
+      refused(r, AiLinkCode.saveFailed, p1, box);
+      expect((r as AiLinkError).message, contains('nothing was replaced'));
+    });
+
+    test('a replace the system refused for certain replaced nothing: the record goes', () async {
+      await boot();
+      final box = await note();
+      final file = File(nb.pageFileForTest(p1)!), before = file.readAsBytesSync();
+      for (final store in gates) {
+        store.afterSaveOnce = () async {
+          file.writeAsBytesSync(before); // as a refused publish leaves it
+          throw const PublishNotInstalled('refused', '', null);
+        };
+      }
+      final r = await replace(p1, box);
+      refused(r, AiLinkCode.saveFailed, p1, box);
+      expect((r as AiLinkError).message, contains('nothing was replaced'));
+    });
+
     // The publication's final check fails once, as in steward_app_test's R-3.
     test('an unconfirmed publication keeps the record and says so', () async {
       await boot();
