@@ -90,6 +90,11 @@ Future<Notebook> start([String? id, bool healthy = false]) async {
   return nb;
 }
 
+// A hook of recovery that never hangs: [forward] waits for recovery all the same.
+Future<void> refuseDeletes(String point) async {
+  if (point == 'delete') throw accessDenied();
+}
+
 // Lets [d] pass. The file work ends between two timers, up to where a save or
 // recovery stops: that is seen, not timed, so a slow machine changes nothing.
 Future<void> forward(Notebook nb, Duration d) => clock.forward(d, () async {
@@ -97,7 +102,7 @@ Future<void> forward(Notebook nb, Duration d) => clock.forward(d, () async {
   if (rec == null) return;
   for (var i = 0; i < 100; i++) {
     await realIoPause(4);
-    if (rec.hook != null || rec.hasAbandonedJob) {
+    if (rec.hook != null && rec.hook != refuseDeletes || rec.hasAbandonedJob) {
       if (i >= 4) return;
       continue;
     }
@@ -367,9 +372,7 @@ Future<({List<String> bad, int states})> killedAnywhere(Stop stop, List<String> 
   if (third) {
     store.stopAt(nb, Stop.write);
     await forward(nb, const Duration(seconds: 6));
-    nb.recoveryStoreForTest!.hook = (point) async {
-      if (point == 'delete') throw accessDenied();
-    };
+    nb.recoveryStoreForTest!.hook = refuseDeletes;
     store.at = null;
     store.returns.complete();
     store.returns = Completer();

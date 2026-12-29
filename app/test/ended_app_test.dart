@@ -153,4 +153,25 @@ void main() {
       expect(page.readAsBytesSync(), before);
     },
   );
+
+  test('a replay by the open of its page that the ended Noted had begun is waited for, and named', () async {
+    final id = nb.currentId!, page = w.pageFile(id);
+    await nb.createPage();
+    await until(() => nb.inFlightForTest == null, what: 'the new page to be saved');
+    final before = page.readAsStringSync(), base = readPage(before);
+    await nb.recoveryStoreForTest!.write(folder: w.pages.path, page: base.withMeta(base.meta.withTitle('Kept')), baseText: before, time: DateTime.now());
+    final begun = Completer<void>();
+    nb.syncHook = (point, path) async {
+      if (point != 'recover-reread' || !samePath(path, page.path)) return;
+      if (!begun.isCompleted) begun.complete();
+      await gate.future;
+    };
+    unawaited(nb.open(id).then<void>((_) {}, onError: (Object _) {}));
+    await begun.future.timeout(const Duration(seconds: 10));
+    w.crash(nb);
+    await expectLater(
+      endedWork(nb, limit: const Duration(milliseconds: 50)),
+      throwsA(isA<TestFailure>().having((e) => e.message, 'message', contains('replayPage'))),
+    );
+  });
 }

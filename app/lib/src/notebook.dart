@@ -21587,7 +21587,9 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
 
   // Replays the kept changes of page [id], which the caller has marked busy.
   // True if nothing is left to replay for it; null never.
-  Future<bool?> _replayPage(String id) async {
+  Future<bool?> _replayPage(String id) => _inFlight('replayPage', () => _replayPageInner(id));
+
+  Future<bool?> _replayPageInner(String id) async {
     final rec = _recovery;
     if (rec == null) return true;
     if (_lockProblem() != null) return false;
