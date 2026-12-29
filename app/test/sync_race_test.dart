@@ -630,8 +630,8 @@ void main() {
         throw const FileSystemException('busy');
       };
       await nb.createPage();
+      await realIoUntil(() => reached, 'the save that the leave did not wait for');
       gate.complete();
-      expect(reached, isTrue, reason: 'the save was under way when the leave timed out');
       final entry = (await nb.pendingRecovery()).entries.where((e) => e.pageId == id).single;
       expect(entry.page.node(mine.id), isNotNull);
       expect(entry.baseText, atSnapshot);
@@ -669,8 +669,8 @@ void main() {
         throw const FileSystemException('busy');
       };
       await nb.createPage();
+      await realIoUntil(() => reached, 'the save that the leave did not wait for');
       gate.complete();
-      expect(reached, isTrue, reason: 'the save was under way when the leave timed out');
       final entry = (await nb.pendingRecovery()).entries.where((e) => e.pageId == id).single;
       expect(entry.page.node(mine.id), isNotNull);
       expect(entry.baseText, atSnapshot, reason: 'the page as last read, not the returning file');

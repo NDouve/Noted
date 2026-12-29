@@ -17,6 +17,8 @@ import 'package:noted/src/save_trouble.dart';
 import 'package:noted_core/noted_core.dart';
 import 'package:noted_core/src/storage/dataless.dart' show debugDatalessAbi, debugResetDataless;
 
+import 'support/settle_saves.dart';
+import 'support/notebook_folder.dart';
 import 'support/page_reads.dart';
 import 'support/same_path.dart';
 import 'support/io_trace.dart' show IoRules, TracingIoOverrides, ioRules;
@@ -662,6 +664,7 @@ void main() {
         nb.recoveryStoreForTest!.hook = null;
         nb.current!.delete(box);
         await nb.flush();
+        await settleNotebooks(notebooks: [nb]);
         expect(readPage(w.pageFile(id).readAsStringSync()).nodes, isEmpty);
         expect(w.recFiles(), isEmpty, reason: 'the next landed save retired it');
         expect(await nb.prepareToExit(), isTrue);
@@ -824,6 +827,7 @@ void main() {
       nb.current!.createBoxAt(const Bounds(90, 90, 0, 0));
       await nb.flush();
       await nb.flush();
+      await settleNotebooks(notebooks: [nb]);
       expect(w.recFiles(), isEmpty, reason: 'the next landed save retired it');
       expect(w.pageFile(id).readAsStringSync(), contains(box));
     });
@@ -840,6 +844,7 @@ void main() {
       expect(textOf(w.pageFile(id)), contains(x));
       nb.current!.delete(x); // the user deletes X and saves; deletes still fail
       await nb.flush();
+      await settleNotebooks(notebooks: [nb]);
       expect(textOf(w.pageFile(id)), isNot(contains(x)));
       expect(w.recFiles(), hasLength(1));
       expect(nb.supersededCountForTest, 1);
@@ -882,6 +887,7 @@ void main() {
         await nb.flush();
       }
       expect(textOf(w.pageFile(id)), isNot(contains(x)));
+      await settleNotebooks(notebooks: [nb]);
       expect(w.recFiles(), hasLength(1));
       await nb.createPage();
       nb.recoveryStoreForTest!.hook = null;
@@ -1058,6 +1064,7 @@ void main() {
       await nb.createPage();
       await nb.open(id);
       expect(nb.supersededCountForTest, 1);
+      await settleNotebooks(notebooks: [nb]);
       final held = w.recFiles().single.readAsStringSync();
       nb.recoveryStoreForTest!.hook = null;
       nb.current!.delete(x);
@@ -1198,8 +1205,7 @@ void main() {
       expect(again.current!.readOnly, isTrue, reason: 'a settle entry is still waiting: a preview');
       await again.createPage();
       again.recoveryStoreForTest!.hook = null;
-      await again.recoverNowForTest();
-      await again.recoverNowForTest();
+      await recoverUntil(again, () => w.recFiles().isEmpty, 'the entry to be settled and retired');
       expect(w.recFiles(), isEmpty, reason: 'settled and retired');
       expect(again.landedTextCount, 0);
     });

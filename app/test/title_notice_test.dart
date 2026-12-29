@@ -21,6 +21,7 @@ import 'package:noted/src/save_trouble.dart' show KeptNotice;
 import 'package:noted_canvas/noted_canvas.dart' show DesignType;
 import 'package:noted_core/noted_core.dart';
 
+import 'support/real_io.dart';
 import 'support/lost_publish.dart';
 import 'support/notebook_folder.dart';
 import 'support/same_path.dart';
@@ -308,8 +309,17 @@ void main() {
     await pass(tester, 10);
   }
 
-  Future<void> useMine(WidgetTester tester) async {
+  // [says]: the message that comes. It is looked for as the files are waited for, since
+  // it goes again after some seconds.
+  Future<void> useMine(WidgetTester tester, {String? says}) async {
     await tester.tap(find.text('Use mine'));
+    if (says != null) {
+      final inTime = inRealTime();
+      while (find.textContaining(says).evaluate().isEmpty && inTime()) {
+        await frames(tester, 1);
+      }
+      expect(find.textContaining(says), findsOneWidget);
+    }
     await filesDone(tester);
   }
 
@@ -360,9 +370,8 @@ void main() {
       if (open) await shown(tester, () => nb.open(a));
       await give(tester, TitleNotice(pageId: a, theirs: titleOf(a), ours: 'Mine'));
       await tester.runAsync(() => putTheirsWhenFree(pathOf(a), writePage(titled(readPage(File(pathOf(a)).readAsStringSync()), 'Third'))));
-      await useMine(tester);
+      await useMine(tester, says: 'The title was changed again since');
       expect(titleOf(a), 'Third');
-      expect(find.textContaining('The title was changed again since'), findsOneWidget);
       await pass(tester, 60);
       expect(find.text('The title of "Third" was changed elsewhere. Yours was "Mine".'), findsOneWidget);
       await useMine(tester);

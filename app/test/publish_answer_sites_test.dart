@@ -29,6 +29,7 @@ import 'package:noted_core/noted_core.dart';
 // ignore: implementation_imports
 import 'package:noted_core/src/storage/exclusive_publish.dart' show nonLinkPublisher;
 
+import 'support/settle_saves.dart';
 import 'support/lost_publish.dart';
 import 'support/notebook_folder.dart';
 import 'support/same_path.dart';
@@ -77,7 +78,7 @@ void main() {
     );
     opened.add(nb);
     beforeLoad?.call(nb);
-    await nb.load();
+    await loadAndReplay(nb);
     await nb.flush();
     return nb;
   }
@@ -661,6 +662,7 @@ void main() {
           }
           keepAnswers();
           await nb.checkFolders();
+          await replayEnded(nb);
           expect(holds(kept, bytes) || holds(assets, bytes), isTrue);
           if (replaced) {
             expect(holds(assets, theirBytes), isTrue);

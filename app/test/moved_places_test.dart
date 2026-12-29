@@ -83,6 +83,7 @@ void main() {
     await nb.flush();
     await nb.checkFolders();
     await nb.flush();
+    await settleNotebooks(notebooks: [nb]); // recovery lets the entry go
     return nb;
   }
 

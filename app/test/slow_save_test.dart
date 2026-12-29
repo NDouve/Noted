@@ -132,7 +132,11 @@ void main() {
     // A poll: a slow machine gets more of them, not longer ones.
     for (var i = 0; i < 100 * realIoScale; i++) {
       await Future<void>.delayed(const Duration(milliseconds: 8));
-      await nb.recoveryStoreForTest!.transaction((tx) async {});
+      try {
+        await nb.recoveryStoreForTest!.transaction((tx) async {});
+      } on RecoveryTimeout {
+        continue; // a slow step that recovery no longer waits for: not ended yet
+      }
       final unsaved = nb.unsavedDescription; // its autosave waits for the clock
       final busy = nb.inFlightForTest;
       if (i >= 2 && (busy == null || busy == unsaved)) return;
@@ -328,8 +332,12 @@ void main() {
       final next = await killed(s.nb, () {
         w.pageFile(id).writeAsStringSync(file(s.before, s.published));
       });
-      await clock.forward(const Duration(minutes: 1), ioOf(next));
-      await realIoUntil(() => next.inFlightForTest == null && !next.recoveryStoreForTest!.indexEntries.any(next.isKeptEdit), 'the edits to land');
+      // A step that took too long is tried again when the clock has moved on.
+      final inTime = inRealTime();
+      do {
+        if (!inTime()) fail('timed out waiting for the edits to land');
+        await clock.forward(const Duration(minutes: 1), ioOf(next));
+      } while (next.inFlightForTest != null || next.recoveryStoreForTest!.indexEntries.any(next.isKeptEdit));
       expectAsTyped(w.pageFile(id).readAsStringSync(), other: other);
       expectAsTyped(writePage(next.current!.page), other: other);
     }));

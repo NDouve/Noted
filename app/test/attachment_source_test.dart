@@ -12,11 +12,13 @@ import 'package:noted/main.dart';
 import 'package:noted/src/attachment_copy.dart';
 import 'package:noted/src/notebook.dart';
 import 'package:noted/src/recovery_store.dart';
+import 'package:noted/src/save_trouble.dart';
 import 'package:noted_box_attachments/noted_box_attachments.dart';
 import 'package:noted_box_plan/noted_box_plan.dart';
 import 'package:noted_canvas/noted_canvas.dart';
 import 'package:noted_core/noted_core.dart';
 
+import 'support/settle_saves.dart';
 import 'support/counting_io.dart';
 import 'support/io_trace.dart' show IoTrace, TracingFile;
 import 'support/notebook_folder.dart';
@@ -139,8 +141,9 @@ void main() {
     nb.dispose();
     store.failWith = null;
     final fresh = make(at: PageStore(pages));
-    await fresh.load();
+    await loadAndReplay(fresh);
     await fresh.open(a);
+    await realIoUntil(() => fresh.trouble.kind != TroubleKind.preview, 'the kept edits to land');
     await fresh.flush();
     expect(refs(fresh).keys.toSet(), containsAll(ids.keys), reason: 'the boxes are on the page');
     for (final e in ids.entries) {
@@ -372,6 +375,7 @@ void main() {
       asset(a, bytes).deleteSync();
       nb.current!.undo();
       await nb.createPage();
+      await settleNotebooks(notebooks: [nb]); // recovery lets a late save's entry go
       expect(holders(bytes), [isPath(pageFile(a).path)]);
       await survivesRestart(nb, a, {id: bytes});
     });

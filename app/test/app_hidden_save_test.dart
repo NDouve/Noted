@@ -15,6 +15,7 @@ import 'package:noted_box_flow/noted_box_flow.dart' show FlowCodec;
 import 'package:noted_canvas/noted_canvas.dart' show CanvasController;
 import 'package:noted_core/noted_core.dart';
 
+import 'support/settle_saves.dart';
 import 'support/real_io.dart';
 import 'support/trouble_world.dart';
 
@@ -107,7 +108,7 @@ void main() {
     await t.runAsync(() async {
       w.crash(nb);
       w.storeFor(w.pages).failWith = null;
-      await w.make().load();
+      await loadAndReplay(w.make());
     });
     expect(readPage(w.pageFile(id).readAsStringSync()).nodes, hasLength(before + 1));
     await close(t);
