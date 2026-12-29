@@ -47,6 +47,8 @@ class ShellWorld {
     MicrosoftAccount? microsoft,
     FilePicker? picker,
     Future<String?> Function()? pickFolder,
+    Duration saveDelay = Duration.zero,
+    Duration longestSaveWait = const Duration(seconds: 3),
   }) async {
     t.view.physicalSize = size * dpr;
     t.view.devicePixelRatio = dpr;
@@ -60,7 +62,8 @@ class ShellWorld {
       nb = Notebook(
         PageStore(Directory('${dir.path}/pages')..createSync()),
         buildModules(),
-        saveDelay: Duration.zero,
+        saveDelay: saveDelay,
+        longestSaveWait: longestSaveWait,
         bindersFile: picker == null ? null : File('${dir.path}/app/binders.json'),
         attachmentPicker: picker,
         pickFolder: pickFolder,

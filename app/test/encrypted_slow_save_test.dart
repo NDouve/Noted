@@ -87,6 +87,79 @@ List<String> _formsIn(List<int> bytes, String text) {
   return found;
 }
 
+// Time and the files go on together.
+Future<void> _pass(WidgetTester t, [int steps = 10]) async {
+  for (var i = 0; i < steps; i++) {
+    await t.pump(const Duration(milliseconds: 100));
+    await t.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 5)));
+  }
+}
+
+// The app with an empty encrypted box, unlocked and saved, whose editor has the keyboard.
+Future<({Directory dir, Notebook nb, FailStore store, EncryptedAccessService access})> _withBox(WidgetTester t, {Duration saveDelay = Duration.zero}) async {
+  t.view.physicalSize = const Size(1280, 800);
+  t.view.devicePixelRatio = 1;
+  addTearDown(t.view.reset);
+  FlutterSecureStorage.setMockInitialValues({});
+  late Directory dir;
+  late Notebook nb;
+  late FailStore store;
+  late EncryptedAccessService access;
+  await t.runAsync(() async {
+    dir = await Directory.systemTemp.createTemp('noted_hung_marker');
+    access = EncryptedAccessService(
+      currentPageId: () => nb.currentId,
+      binderIdOfPage: (_) => null,
+      binderTitle: (_) => null,
+      searchScope: () => nb.searchScope(),
+      disallowedBoxTypes: (id) => nb.disallowedBoxTypesFor(id),
+      setCaptureExcluded: (_) async {},
+      clipboard: SecureClipboard(platform: ClipboardPlatform.linux),
+      platform: TargetPlatform.windows,
+      web: false,
+    );
+    store = FailStore(Directory('${dir.path}/pages')..createSync());
+    nb = Notebook(
+      store,
+      buildModules(encryptedAccess: access, encryptedDerive: _derive),
+      saveDelay: saveDelay,
+      bindersFile: File('${dir.path}/binders.json'),
+      templatesDirectory: Directory('${dir.path}/templates'),
+      recoveryDirectory: Directory('${dir.path}/recovery'),
+    );
+    await nb.loadChecked();
+  });
+  appEncryptedAccess = access;
+  addTearDown(() => appEncryptedAccess = null);
+  final settings = AppSettings(File('${dir.path}/settings.json'), profileMarker: File('${dir.path}/binders.json'));
+  await t.pumpWidget(NotedApp(notebook: nb, settings: settings));
+  await _pass(t);
+  final canvas = t.state<PageCanvasState>(find.byType(PageCanvas));
+  unawaited(canvas.commands[EncryptedCommands.insert]!.run());
+  final dialog = find.byKey(const ValueKey('enc-passphrase-dialog'));
+  for (var i = 0; i < 100 && dialog.evaluate().isEmpty; i++) {
+    await _pass(t, 1);
+  }
+  await t.pumpAndSettle();
+  await t.enterText(find.byKey(const ValueKey('enc-passphrase')), 'hung save passphrase');
+  await t.enterText(find.byKey(const ValueKey('enc-passphrase-confirm')), 'hung save passphrase');
+  await t.tap(find.byKey(const ValueKey('enc-ok')));
+  await t.pumpAndSettle();
+  await settleSaves(t, nb);
+  return (dir: dir, nb: nb, store: store, access: access);
+}
+
+// The app and its files go.
+Future<void> _close(WidgetTester t, Directory dir, Notebook nb, EncryptedAccessService access) async {
+  await t.pumpWidget(const SizedBox());
+  access.dispose();
+  await settleNotebooks(tester: t, under: dir);
+  await t.runAsync(() async {
+    nb.dispose();
+    await deleteTestFolder(dir);
+  });
+}
+
 void main() {
   test('the search finds each form', () {
     final utf16 = [for (final u in _first.codeUnits) ...[u, 0]];
@@ -103,63 +176,8 @@ void main() {
   });
 
   testWidgets('text typed in an encrypted box while a save does not return is kept encrypted', (t) async {
-    t.view.physicalSize = const Size(1280, 800);
-    t.view.devicePixelRatio = 1;
-    addTearDown(t.view.reset);
-    FlutterSecureStorage.setMockInitialValues({});
-    late Directory dir;
-    late Notebook nb;
-    late FailStore store;
-    late EncryptedAccessService access;
-    await t.runAsync(() async {
-      dir = await Directory.systemTemp.createTemp('noted_hung_marker');
-      access = EncryptedAccessService(
-        currentPageId: () => nb.currentId,
-        binderIdOfPage: (_) => null,
-        binderTitle: (_) => null,
-        searchScope: () => nb.searchScope(),
-        disallowedBoxTypes: (id) => nb.disallowedBoxTypesFor(id),
-        setCaptureExcluded: (_) async {},
-        clipboard: SecureClipboard(platform: ClipboardPlatform.linux),
-        platform: TargetPlatform.windows,
-        web: false,
-      );
-      store = FailStore(Directory('${dir.path}/pages')..createSync());
-      nb = Notebook(
-        store,
-        buildModules(encryptedAccess: access, encryptedDerive: _derive),
-        saveDelay: Duration.zero,
-        bindersFile: File('${dir.path}/binders.json'),
-        templatesDirectory: Directory('${dir.path}/templates'),
-        recoveryDirectory: Directory('${dir.path}/recovery'),
-      );
-      await nb.loadChecked();
-    });
-    appEncryptedAccess = access;
-    addTearDown(() => appEncryptedAccess = null);
-    final settings = AppSettings(File('${dir.path}/settings.json'), profileMarker: File('${dir.path}/binders.json'));
-    await t.pumpWidget(NotedApp(notebook: nb, settings: settings));
-    // Time and the files go on together.
-    Future<void> pass([int steps = 10]) async {
-      for (var i = 0; i < steps; i++) {
-        await t.pump(const Duration(milliseconds: 100));
-        await t.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 5)));
-      }
-    }
-
-    await pass();
-    final canvas = t.state<PageCanvasState>(find.byType(PageCanvas));
-    unawaited(canvas.commands[EncryptedCommands.insert]!.run());
-    final dialog = find.byKey(const ValueKey('enc-passphrase-dialog'));
-    for (var i = 0; i < 100 && dialog.evaluate().isEmpty; i++) {
-      await pass(1);
-    }
-    await t.pumpAndSettle();
-    await t.enterText(find.byKey(const ValueKey('enc-passphrase')), 'hung save passphrase');
-    await t.enterText(find.byKey(const ValueKey('enc-passphrase-confirm')), 'hung save passphrase');
-    await t.tap(find.byKey(const ValueKey('enc-ok')));
-    await t.pumpAndSettle();
-    await settleSaves(t, nb);
+    final (:dir, :nb, :store, :access) = await _withBox(t);
+    Future<void> pass([int steps = 10]) => _pass(t, steps);
 
     List<File> kept() => [
       if (Directory('${dir.path}/recovery').existsSync())
@@ -218,12 +236,58 @@ void main() {
     await settleSaves(t, nb);
     expect(kept(), isEmpty);
     expect(File('${dir.path}/pages/${nb.currentId}.canvas').readAsStringSync(), contains(last!));
-    await t.pumpWidget(const SizedBox());
-    access.dispose();
-    await settleNotebooks(tester: t, under: dir);
-    await t.runAsync(() async {
-      nb.dispose();
-      await deleteTestFolder(dir);
-    });
+    await _close(t, dir, nb, access);
+  });
+
+  testWidgets('typed on without a pause in an encrypted box: what is saved meanwhile is encrypted, and so is each file on the way', (t) async {
+    final (:dir, :nb, :store, :access) = await _withBox(t, saveDelay: const Duration(milliseconds: 500));
+    final page = File('${dir.path}/pages/${nb.currentId}.canvas');
+    // No file holds any of it: not the page, one half written, one set aside, or recovery's.
+    void look(String when) {
+      for (final f in dir.listSync(recursive: true).whereType<File>()) {
+        final List<int> bytes;
+        try {
+          bytes = f.readAsBytesSync();
+        } on FileSystemException {
+          continue; // replaced since it was listed
+        }
+        expect(_formsIn(bytes, _first), isEmpty, reason: '$when: ${f.path}');
+      }
+    }
+
+    nb.syncHook = (point, _) async => look(point);
+    store.onAttempt = () => look('write');
+    debugAfterMoveAside = (_) async => look('aside');
+    addTearDown(() => debugAfterMoveAside = null);
+    final empty = page.readAsStringSync(), before = store.attempts;
+    // For 9 s, a key each 200 ms; saves are refused from the fourth on.
+    for (var i = 0; i < 45; i++) {
+      if (i == 20) {
+        expect(store.attempts - before, 1, reason: 'one after 3 s');
+        final written = Polled(() => page.readAsStringSync() != empty);
+        for (final going = inRealTime(); !written.holds();) {
+          expect(going(), isTrue, reason: 'the save ends');
+          await pumpIoRound(t);
+        }
+        store.failWith = accessDenied();
+      }
+      t.testTextInput.enterText('$_first ${'x' * i}');
+      await _pass(t, 2);
+      look('typing');
+    }
+    expect(store.attempts - before, greaterThan(1), reason: 'set-up: one was refused');
+    final kept = Polled(() => Directory('${dir.path}/recovery').listSync(recursive: true).any((f) => f.path.endsWith('.entry')));
+    for (final going = inRealTime(); !kept.holds();) {
+      expect(going(), isTrue, reason: 'the refused edits are kept');
+      await pumpIoRound(t);
+    }
+    expect(find.textContaining(_first, findRichText: true), findsOneWidget, reason: 'the box is unlocked still, and shows all of it');
+    store.failWith = null;
+    await t.runAsync(nb.flush);
+    await settleSaves(t, nb);
+    look('at the end');
+    nb.syncHook = null;
+    store.onAttempt = null;
+    await _close(t, dir, nb, access);
   });
 }
