@@ -54,6 +54,9 @@ const String badCodeText =
     'The code or alias is not valid: it may be mistyped, revoked or expired. Ask the user to check it in Noted. '
     "Don't ask for a code in the chat.";
 
+/// Said with every refusal of a rollover whose archive copy is there.
+const String rolloverCopyStaysText = 'The archive copy stays on the archive page.';
+
 /// What the AI is told when a tool that needs a code got none.
 String noCodeText(String tool) =>
     '$tool needs code_alias: the name the user saved a code under in Noted. Ask the user to save it there. '
@@ -796,7 +799,24 @@ final class NotedToolbox {
     if (running != null) return toApp(running);
     final r = await _closed.steward(code, op, args);
     if (r.runningNow != null) return toApp(r.runningNow!);
-    return (response: r.response!, viaApp: false, labelRefused: false, labelledFirst: false);
+    final response = r.response!;
+    return (
+      response: r.copyStays && response is AiLinkError ? _copyStays(response) : response,
+      viaApp: false,
+      labelRefused: false,
+      labelledFirst: false,
+    );
+  }
+
+  // The refusal [e] of a rollover whose archive copy is there, in words that say
+  // so. As `busy`, whose own message is told whatever [e]'s code was; an expired
+  // code reads as [_unexpire] has it.
+  static AiLinkError _copyStays(AiLinkError e) {
+    final told = _unexpire(e) as AiLinkError;
+    final own = told.message != told.code.defaultMessage && told.code != AiLinkCode.notApproved;
+    final why = (own ? told.message : linkErrorOutput(told).text).replaceAll(' Nothing was changed.', '');
+    final said = why.contains('archive copy stays') || why.contains('stays on the archive page');
+    return AiLinkError(AiLinkCode.busy, said ? why : '$why $rolloverCopyStaysText');
   }
 
   // ---------------------------------------------------------------------------

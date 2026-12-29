@@ -354,6 +354,13 @@ void main() {
       expect(texts(copies().single), ['one', 'two', 'three']);
     });
 
+    test('before the box is cleared, the copy found from one cut short: the same', () async {
+      await expectLater(roll(seam: (step, w) async => step == 'copied' ? throw StateError('crash') : null), throwsStateError);
+      expect(await rollGranted('beforeClear'), (text: localGrantsChangedCopyText, isError: true));
+      expect(texts(copies().single), ['one', 'two', 'three']);
+      expect(texts(liveBox()), ['one', 'two', 'three']);
+    });
+
     test('not changed: rolled over', () async {
       expect((await rollGranted(null)).isError, isFalse);
       expect(texts(liveBox()), ['']);
@@ -612,7 +619,14 @@ void main() {
       final out = await roll();
       expect(copies(), hasLength(1));
       expect(texts(liveBox()), ['one', 'two', 'three']);
-      expect(out.text, aiPublicationUnsureText);
+      expect(out.text, 'Noted could not save the change. $rolloverCopyStaysText');
+    });
+
+    test('the clear is installed, then its publish fails: it may have been saved, and the copy stays', () async {
+      failPublishOf(livePage, installs: true);
+      final out = await roll();
+      expect(copies(), hasLength(1));
+      expect(out, (text: '$aiPublicationUnsureText $rolloverCopyStaysText', isError: true));
     });
 
     test('2d:after a race and a crash every removed entry is in a file on disk', () async {
@@ -773,6 +787,137 @@ void main() {
       );
       expect(out.isError, isTrue);
       expect(texts(liveBox()), ['one', 'two', 'three']);
+    });
+  });
+
+  // Each way the clear is refused once the archive copy is there, whether this
+  // rollover made it or found it from one that was cut short.
+  group('once the copy is there, a refusal says that it stays, never that nothing was changed (RA-1):', () {
+    void onLivePage(NotedPage Function(NotedPage p) change) =>
+        File(pagePath(livePage)).writeAsStringSync(writePage(change(read(livePage))));
+    void changeSteward(Map<String, Object?> Function(Map<String, Object?> d) change) => onLivePage((p) {
+      final b = p.node('stw')! as BoxRecord;
+      final d = (b.data!.decode()! as Map).cast<String, Object?>();
+      return p.replaceNode(b.withContent(data: RawJson.encode(change(d)), dataVersion: 1, snapshotText: '', newRev: 'r-stw2'));
+    });
+
+    final sites = <String, (String, void Function(), String)>{
+      'the live page can\'t be read': ('beforeClear', () => File(pagePath(livePage)).writeAsStringSync('{'), 'No such box'),
+      'the live page is gone': ('beforeClear', () => File(pagePath(livePage)).deleteSync(), 'No such box'),
+      'the box is gone': ('beforeClear', () => onLivePage((p) => p.removeNode(_log)), 'No such box'),
+      'the live page turns the box type off': (
+        'beforeClear',
+        () => onLivePage((p) => p.withMeta(p.meta.withBoxType('noted.note', false))),
+        'does not take writes',
+      ),
+      'rollover is off': (
+        'beforeClear',
+        () => editLive((k) => k, onSettings: (s) => {...s, 'rollover': {'mode': 'off'}}),
+        rolloverOffText,
+      ),
+      'the entries changed': ('beforeClear', () => editLive((k) => [_para('ONE'), ...k.skip(1)]), rolloverPrefixText),
+      'the last check, no longer approved': ('beforeClear', () => File('${data.path}/ai-access.json').deleteSync(), 'Approve this code'),
+      'the last check, the code is revoked': (
+        'beforeClear',
+        () => changeSteward((d) => {...d, 'codes': <Object?>[]}),
+        'not valid',
+      ),
+      'the last check, closed writes are off': (
+        'beforeClear',
+        () => changeSteward((d) => {...d, 'closedWrites': false}),
+        stewardClosedOffText,
+      ),
+      'the last check, the archive page is gone': ('beforeClear', () => File(pagePath(archivePage)).deleteSync(), 'No such page'),
+      'the last check, the archive page turns the box type off': (
+        'beforeClear',
+        () => replaceArchive((p) => p.withMeta(p.meta.withBoxType('noted.note', false))),
+        'does not allow this kind of box',
+      ),
+      'the copy can\'t be verified': (
+        'copied',
+        () => replaceArchive((p) => p.removeNode(copies().single.id)),
+        'could not be verified',
+      ),
+    };
+    for (final resumed in [false, true]) {
+      for (final MapEntry(key: name, value: (at, change, why)) in sites.entries) {
+        test('$name${resumed ? ', the copy found' : ''}', () async {
+          if (resumed) {
+            await expectLater(roll(seam: (step, w) async => step == 'copied' ? throw StateError('crash') : null), throwsStateError);
+          }
+          final cleared = <String>[];
+          final out = await roll(
+            seam: (step, w) async {
+              if (step == at) change();
+              if (step == 'live-writer') cleared.add(step);
+            },
+          );
+          expect(cleared, isEmpty, reason: 'the clear was not begun');
+          expect(out.isError, isTrue);
+          expect(out.text, allOf(contains(why), contains('stays on the archive page')));
+          expect(out.text.toLowerCase(), isNot(contains('nothing was changed')));
+        });
+      }
+    }
+
+    test('the time limit passed, the copy found', () async {
+      await expectLater(roll(seam: (step, w) async => step == 'copied' ? throw StateError('crash') : null), throwsStateError);
+      const limit = Duration(seconds: 2);
+      final out = await roll(
+        limit: limit,
+        seam: (step, w) async {
+          if (step == 'beforeClear') await Future<void>.delayed(limit + const Duration(milliseconds: 300));
+        },
+      );
+      expect(out.text, allOf(startsWith('Noted is busy'), endsWith(rolloverCopyStaysText), isNot(contains('othing was changed'))));
+      expect(texts(liveBox()), ['one', 'two', 'three']);
+    });
+
+    test('the page keeps changing', () async {
+      final out = await roll(
+        seam: (step, w) async {
+          if (step == 'live-writer') w.beforeAside = () async => appendLive('more');
+        },
+      );
+      expect(out.text, 'The page keeps changing. The archive copy stays; try again.');
+      expect(texts(liveBox()), ['one', 'two', 'three', 'more', 'more', 'more']);
+    });
+
+    test('the copy goes while the clear prepares: it could not be verified', () async {
+      final out = await roll(
+        seam: (step, w) async {
+          if (step == 'live-writer') w.beforeAside = () async => replaceArchive((p) => p.removeNode(copies().single.id));
+        },
+      );
+      expect(out.text, contains('could not be verified'));
+      expect(texts(liveBox()), ['one', 'two', 'three']);
+    });
+
+    test('a code used by its name: revoked and expired read alike (0272)', () async {
+      final said = <String>{};
+      final before = File(pagePath(livePage)).readAsStringSync();
+      for (final expired in [true, false]) {
+        File(pagePath(livePage)).writeAsStringSync(before);
+        final out = await runZoned(
+          () => roll(
+            seam: (step, w) async {
+              if (step != 'beforeClear') return;
+              changeSteward(
+                (d) => {
+                  ...d,
+                  'codes': [
+                    if (expired)
+                      for (final c in d['codes']! as List) {...(c as Map).cast<String, Object?>(), 'expires': '2026-01-03T00:00:00.000Z'},
+                  ],
+                },
+              );
+            },
+          ),
+          zoneValues: {viaAliasKey: true},
+        );
+        said.add(out.text);
+      }
+      expect(said, {'$badCodeText $rolloverCopyStaysText'});
     });
   });
 
