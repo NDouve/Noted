@@ -34,16 +34,26 @@ List<String> exportRefusedRoots(
     }
   }
 
+  // An XDG variable that is empty or not an absolute path counts as not set,
+  // as the XDG specification says.
+  String? xdg(String name, String underHome) {
+    final set = env[name];
+    if (set != null && Directory(set).isAbsolute) return set;
+    final home = env['HOME'];
+    return home == null ? null : '$home/$underHome';
+  }
+
   if (os == 'windows') {
     add(env['LOCALAPPDATA'], const ['Noted']);
     add(env['APPDATA'], const ['Noted']);
   } else if (os == 'macos') {
     add(env['HOME'], const ['Library/Application Support/Noted', 'Library/Caches/Noted', '.noted']);
   } else {
-    add(env['XDG_DATA_HOME'] ?? (env['HOME'] == null ? null : '${env['HOME']}/.local/share'), const ['Noted']);
-    add(env['XDG_CONFIG_HOME'] ?? (env['HOME'] == null ? null : '${env['HOME']}/.config'), const ['Noted']);
+    // Noted keeps data here under both spellings, and they differ on Linux.
+    add(xdg('XDG_DATA_HOME', '.local/share'), const ['Noted', 'noted']);
+    add(xdg('XDG_CONFIG_HOME', '.config'), const ['Noted']);
     add(env['HOME'], const ['.noted']);
-    add(env['XDG_CACHE_HOME'] ?? (env['HOME'] == null ? null : '${env['HOME']}/.cache'), const ['Noted']);
+    add(xdg('XDG_CACHE_HOME', '.cache'), const ['Noted']);
   }
   return out;
 }

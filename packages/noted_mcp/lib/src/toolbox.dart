@@ -111,6 +111,11 @@ ToolOutput linkErrorOutput(AiLinkError e) {
     AiLinkCode.busy when e.message == localGrantsChangedText => localGrantsChangedText,
     AiLinkCode.busy when e.message == aiEntryLogText => aiEntryLogText,
     AiLinkCode.busy when e.message == aiEntryOpenNotedText => aiEntryOpenNotedText,
+    // Ask before each write: a retry the app can't settle is not asked about,
+    // and the AI is told the first try may have landed.
+    AiLinkCode.busy when e.message == aiEntryUnsureText => aiEntryUnsureText,
+    AiLinkCode.busy when e.message == aiAskChangedText => aiAskChangedText,
+    AiLinkCode.busy when e.message == aiPageAboveUnreadableText => aiPageAboveUnreadableText,
     AiLinkCode.busy when e.message == storeUnreadableText => storeUnreadableText,
     AiLinkCode.busy when e.message == lockUnusableText => lockUnusableText,
     AiLinkCode.busy when e.message == openNotedOnceText => openNotedOnceText,
@@ -490,7 +495,7 @@ final class NotedToolbox {
     final m = AiLinkMode.fromWire(mode);
     if (m == null) return _error('mode must be "append", "replace_ai" or "replace".');
     if (boxId.isEmpty) return _error('box_id is required.');
-    if (m != AiLinkMode.append && expectRevision != null && !RegExp(r'^[0-9a-f]{16}$').hasMatch(expectRevision.trim())) {
+    if (expectRevision != null && !RegExp(r'^[0-9a-f]{16}$').hasMatch(expectRevision.trim())) {
       return _error('expect_revision must be a revision from a read (16 hex characters).');
     }
     if (entryId != null) {
@@ -530,8 +535,8 @@ final class NotedToolbox {
 
   /// Asks the app to write [content] (markdown) to the AI box [boxId] with
   /// the Writer [code]. [expectRevision] (a `revision` from a read) makes a
-  /// replace refuse as `stale` when the box has changed since; an append
-  /// ignores it. [entryId] (an append only) is the AI's own id for the entry:
+  /// write, an append too, refuse as `stale` when the box has changed since.
+  /// [entryId] (an append only) is the AI's own id for the entry:
   /// sent again, it is not written twice.
   Future<ToolOutput> writeBox({
     required String boxId,
@@ -550,8 +555,7 @@ final class NotedToolbox {
     if (parseAiToken(c) == null) return _badCode;
     if (_writeRefused(boxId, mode, expectRevision, entryId) case final refused?) return refused;
     final m = AiLinkMode.fromWire(mode)!;
-    // An append never loses anything, so it is not made conditional.
-    final expect = m == AiLinkMode.append ? null : expectRevision?.trim();
+    final expect = expectRevision?.trim();
     final request = AiLinkWriteBox(
       code: c,
       session: session,
@@ -613,7 +617,7 @@ final class NotedToolbox {
     if (!aiLinkStewardOps.contains(op)) return _error('Unknown steward tool.');
     if (_stewardRefused(op, args) case final refused?) return refused;
     // Only a note box's replace is made over a revision; elsewhere the key says
-    // nothing and isn't sent on (as for write_box, an append is never conditional).
+    // nothing and isn't sent on (unlike write_box, a steward's append is not conditional).
     if (args.containsKey(stewardExpectRevisionKey)) {
       final expect = args[stewardExpectRevisionKey];
       args = {...args}..remove(stewardExpectRevisionKey);

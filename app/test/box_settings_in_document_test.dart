@@ -3,18 +3,24 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 
+import 'package:flutter/widgets.dart' show BuildContext, SizedBox, Widget;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:noted/main.dart';
 import 'package:noted/src/ai/ai_access_service.dart';
 import 'package:noted/src/notebook.dart';
 import 'package:noted/src/recovery_store.dart';
 import 'package:noted_box_ai/noted_box_ai.dart';
+import 'package:noted_box_note/noted_box_note.dart' show NoteModule;
+import 'package:noted_canvas/noted_canvas.dart';
 import 'package:noted_core/noted_core.dart';
+import 'package:noted_core/src/storage/dataless.dart' show debugMarkDataless, debugUnmarkDataless;
 
 import 'support/notebook_folder.dart';
 import 'support/raw_fields.dart';
+import 'support/real_io.dart';
 
 // Box codes and Writer settings in the AI box's own record (0239; design
 // 2026-11-09-settings-in-document, revision 2): issuing, revoking and changing
@@ -23,15 +29,102 @@ import 'support/raw_fields.dart';
 
 const _codec = AiCodec();
 
+// The AI box's codec, counting its decodes (AiCodec is final).
+class _CountingAiCodec extends BoxCodec<AiBoxData> {
+  _CountingAiCodec(this.onDecode);
+
+  static const AiCodec _inner = AiCodec();
+  final void Function() onDecode;
+
+  @override
+  String get typeId => _inner.typeId;
+  @override
+  int get dataVersion => _inner.dataVersion;
+  @override
+  BoxApiVersion get apiVersion => _inner.apiVersion;
+  @override
+  BoxSizing get sizing => _inner.sizing;
+  @override
+  AiBoxData create() => _inner.create();
+  @override
+  AiBoxData decode(Object? json, int storedVersion) {
+    onDecode();
+    return _inner.decode(json, storedVersion);
+  }
+
+  @override
+  Object? encode(AiBoxData data) => _inner.encode(data);
+  @override
+  String snapshotText(AiBoxData data) => _inner.snapshotText(data);
+  @override
+  AiExposure aiExposure(AiBoxData data) => _inner.aiExposure(data);
+  @override
+  bool get hasBoxSettings => true;
+  @override
+  Object? boxSettings(AiBoxData data) => _inner.boxSettings(data);
+  @override
+  AiBoxData? withBoxSettings(AiBoxData data, Object? settings) => _inner.withBoxSettings(data, settings);
+  @override
+  AiBoxData? aiWrite(AiBoxData data, AiWrite write) => _inner.aiWrite(data, write);
+  @override
+  MergeResult<AiBoxData> merge(AiBoxData base, AiBoxData mine, AiBoxData theirs) => _inner.merge(base, mine, theirs);
+}
+
+class _CountingAiModule extends BoxModule<AiBoxData> {
+  _CountingAiModule(this.codec);
+
+  @override
+  final BoxCodec<AiBoxData> codec;
+  @override
+  Widget buildEditor(BuildContext context, BoxContext<AiBoxData> box) => const SizedBox();
+  @override
+  Widget buildView(BuildContext context, BoxContext<AiBoxData> box) => const SizedBox();
+}
+
+// A page store whose next read (a load or a text read) waits for [hold].
+class _HoldStore extends PageStore {
+  _HoldStore(super.directory);
+
+  Completer<void>? hold;
+
+  Future<void> _gate() async {
+    final h = hold;
+    if (h == null) return;
+    hold = null;
+    await h.future;
+  }
+
+  @override
+  Future<NotedPage> load(String pageId) async {
+    await _gate();
+    return super.load(pageId);
+  }
+
+  @override
+  Future<String> readText(String pageId) async {
+    await _gate();
+    return super.readText(pageId);
+  }
+}
+
 class _Machine {
-  _Machine(this.data, this.pages);
+  _Machine(this.data, this.pages, {this.countDecodes = false, this.store});
 
   final Directory data;
   final Directory pages;
+  final PageStore? store;
+
+  /// With [countDecodes], the AI box's codec counts its decodes in [decodes].
+  final bool countDecodes;
+  int decodes = 0;
   late final AiAccessService service = AiAccessService(dataFolder: data);
   late final Notebook nb = Notebook(
-    PageStore(pages),
-    buildModules(aiAccess: service),
+    store ?? PageStore(pages),
+    countDecodes
+        ? (ModuleRegistry()
+            ..register(const NoteModule(), alwaysOn: true, isDefault: true)
+            ..register(_CountingAiModule(_CountingAiCodec(() => decodes++))))
+        : buildModules(aiAccess: service),
     saveDelay: Duration.zero,
     bindersFile: File('${data.path}/binders.json'),
     aiAccess: service,
@@ -93,8 +186,8 @@ void main() {
     await deleteTestFolder(root);
   });
 
-  Future<_Machine> machine(String name, {bool allow = true}) async {
-    final m = _Machine(await Directory('${root.path}/$name').create(), pages);
+  Future<_Machine> machine(String name, {bool allow = true, bool count = false}) async {
+    final m = _Machine(await Directory('${root.path}/$name').create(), pages, countDecodes: count);
     machines.add(m);
     await m.start(allow: allow);
     return m;
@@ -448,8 +541,8 @@ void main() {
   // One machine with an approved older entry, the Full permission, and a
   // migration cut at [step] by a thrown error.
   late String lastPageBefore;
-  Future<(_Machine, String, String, String)> crashedAt(String step, {AiCodeRole role = AiCodeRole.writer}) async {
-    final a = await machine('crash_$step');
+  Future<(_Machine, String, String, String)> crashedAt(String step, {AiCodeRole role = AiCodeRole.writer, bool count = false}) async {
+    final a = await machine('crash_$step', count: count);
     final id = await withBox(a);
     await a.nb.flush();
     final issued = a.service.store.issue(target: AiCodeTarget.box('aibox', page: id), role: role, label: 'Old');
@@ -717,6 +810,308 @@ void main() {
     final r = await a.write(code, mode: AiLinkMode.replace, content: 'x');
     expect(a.asked, hasLength(1), reason: 'the record asks, so the write was put to the user: $r');
   });
+
+  // 0264, rule 4: Ask is read on the record being judged. A document code's
+  // box turns Ask on after the authority decided: busy, no row, nothing written;
+  // the retry is asked.
+  for (final conditional in [true, false]) {
+    test('a document code: Ask turned on in the box after the authority decided (${conditional ? 'with' : 'without'} expect_revision): busy, nothing written, the retry is asked', () async {
+      final a = await machine('a');
+      final id = await withBox(a);
+      final code = await a.service.connect('aibox', role: AiCodeRole.writer, label: 'Doc chat');
+      expect((await a.write(code, content: 'warm up')).ok, isTrue, reason: 'the connection is approved once');
+      a.asked.clear();
+      await a.nb.flush();
+      final file = File('${pages.path}/$id.canvas');
+      final box = readPage(file.readAsStringSync()).node('aibox')! as BoxRecord;
+      final read = boxContentRevision(box.data!.decode());
+      a.nb.aiLookupHook = (_) async {
+        a.nb.aiLookupHook = null;
+        await syncedIn(a, (access) => access['askBeforeWrite'] = true);
+      };
+      Future<AiLinkResponse> send() => a.nb.handleAiLink(
+        AiLinkWriteBox(
+          code: code,
+          session: 's',
+          app: 'Test',
+          box: 'aibox',
+          mode: AiLinkMode.append,
+          content: 'hello',
+          expectRevision: conditional ? read : null,
+        ),
+      );
+      final r = await send();
+      expect(r, isA<AiLinkError>());
+      expect((r as AiLinkError).code, AiLinkCode.busy);
+      expect(r.message, aiAskChangedText);
+      expect(a.asked, isEmpty);
+      final r2 = await send();
+      expect(a.asked, hasLength(1), reason: 'the retry is asked: $r2');
+    });
+  }
+
+  // Test 1d: the same with an older build's code, listed in the box's settings
+  // and not yet marked moved: the box's Ask is read on the judged record.
+  test('an older build\'s code: Ask turned on in the box after the authority decided: busy, nothing written, the retry is asked', () async {
+    final (a, id, code, _) = await crashedAt('afterCommit');
+    expect(isMovedToDocument(a.service.store.codes().single), isFalse);
+    final file = File('${pages.path}/$id.canvas');
+    final read = boxContentRevision((readPage(file.readAsStringSync()).node('aibox')! as BoxRecord).data!.decode());
+    a.asked.clear();
+    a.nb.aiLookupHook = (_) async {
+      a.nb.aiLookupHook = null;
+      await syncedIn(a, (access) => access['askBeforeWrite'] = true);
+    };
+    Future<AiLinkResponse> send() => a.nb.handleAiLink(
+      AiLinkWriteBox(code: code, session: 's', app: 'Test', box: 'aibox', mode: AiLinkMode.append, content: 'hello', expectRevision: read),
+    );
+    final r = await send();
+    expect(r, isA<AiLinkError>());
+    expect((r as AiLinkError).code, AiLinkCode.busy);
+    expect(r.message, aiAskChangedText);
+    expect(a.asked.where((m) => !m.contains('Allow?') || m.contains('before')), isEmpty);
+    expect(file.readAsStringSync(), isNot(contains('hello')));
+  });
+
+  // Codex 2026-12-17 R-3: the page's saved parentId puts it under a parent that
+  // disallows AI boxes, the page tree has not heard of it: the persisted Ask
+  // lookup applies the saved ancestry before it decodes the box's settings, so a
+  // disallowed AI box is never decoded.
+  test('a document code on a page the saved parent disallows AI boxes under: refused as a code that is not valid, and the box is never decoded', () async {
+    final a = await machine('a', count: true);
+    final id = await withBox(a);
+    final code = await a.service.connect('aibox', role: AiCodeRole.writer, label: 'Doc chat');
+    expect((await a.write(code, content: 'warm up')).ok, isTrue);
+    await a.nb.flush();
+    final parent = await a.nb.createPage(); // the page `id` is closed now
+    await a.nb.setBoxType(parent, aiBoxTypeId, false);
+    await a.nb.flush();
+    final file = File('${pages.path}/$id.canvas');
+    final disk = readPage(file.readAsStringSync());
+    final read = boxContentRevision((disk.node('aibox')! as BoxRecord).data!.decode());
+    file.writeAsStringSync(writePage(disk.withMeta(disk.meta.withParent(parent))));
+    final bytes = file.readAsBytesSync();
+    a.decodes = 0;
+    final r = await a.nb.handleAiLink(
+      AiLinkWriteBox(code: code, session: 's', app: 'Test', box: 'aibox', mode: AiLinkMode.append, content: ' more', expectRevision: read),
+    );
+    expect(r, isA<AiLinkError>());
+    expect((r as AiLinkError).code, AiLinkCode.badCode, reason: r.message);
+    expect(a.decodes, 0, reason: 'the disallowed AI box was decoded');
+    expect(file.readAsBytesSync(), bytes);
+  });
+
+  // The same for an older build's code listed in the box's settings and not yet
+  // marked moved: the persisted older-build Ask lookup applies the saved ancestry
+  // before it decodes the box's settings.
+  test('an older build\'s code on a page the saved parent disallows AI boxes under: refused, and the box is never decoded', () async {
+    final (a, id, code, _) = await crashedAt('afterCommit', count: true);
+    expect(isMovedToDocument(a.service.store.codes().single), isFalse);
+    final parent = await a.nb.createPage(); // the page `id` is closed now
+    await a.nb.setBoxType(parent, aiBoxTypeId, false);
+    await a.nb.flush();
+    final file = File('${pages.path}/$id.canvas');
+    final disk = readPage(file.readAsStringSync());
+    final read = boxContentRevision((disk.node('aibox')! as BoxRecord).data!.decode());
+    file.writeAsStringSync(writePage(disk.withMeta(disk.meta.withParent(parent))));
+    final bytes = file.readAsBytesSync();
+    a.decodes = 0;
+    final r = await a.nb.handleAiLink(
+      AiLinkWriteBox(code: code, session: 's', app: 'Test', box: 'aibox', mode: AiLinkMode.append, content: ' more', expectRevision: read),
+    );
+    expect(r, isA<AiLinkError>());
+    expect((r as AiLinkError).code, AiLinkCode.notWritable, reason: r.message);
+    expect(a.decodes, 0, reason: 'the disallowed AI box was decoded');
+    expect(file.readAsBytesSync(), bytes);
+  });
+
+  // Codex 2026-12-17 R-4: the search for a code (no page hint on this machine)
+  // meets another page's AI box first, whose saved parent can't be read now. That
+  // page's box is never decoded, and the search goes on to the page that holds
+  // the code.
+  test('a code is found past an unrelated page whose saved parent can not be read: the conditional write lands', () async {
+    final a = await machine('a');
+    final unrelated = a.nb.currentId!;
+    a.nb.current!.insertBox(_aiBox(id: 'other'));
+    await a.nb.flush();
+    final parent = await a.nb.createPage();
+    await a.nb.flush();
+    final u = File('${pages.path}/$unrelated.canvas');
+    final disk = readPage(u.readAsStringSync());
+    u.writeAsStringSync(writePage(disk.withMeta(disk.meta.withParent(parent))));
+    // A second computer: no local row, so no hint where the code is. The page
+    // that holds it arrives last, so the search meets the unrelated one first.
+    final b = await machine('b');
+    final target = await a.nb.createPage();
+    a.nb.current!.insertBox(_aiBox());
+    await a.nb.flush();
+    final code = await a.service.connect('aibox', role: AiCodeRole.writer, label: 'Doc chat');
+    await a.nb.flush();
+    await b.nb.checkFile('${pages.path}${Platform.pathSeparator}$target.canvas');
+    final read = boxContentRevision((readPage(File('${pages.path}/$target.canvas').readAsStringSync()).node('aibox')! as BoxRecord).data!.decode());
+    final path = '${pages.path}${Platform.pathSeparator}$parent.canvas';
+    debugMarkDataless(path);
+    addTearDown(() => debugUnmarkDataless(path));
+    final r = await b.nb.handleAiLink(
+      AiLinkWriteBox(code: code, session: 's', app: 'Test', box: 'aibox', mode: AiLinkMode.append, content: ' found', expectRevision: read),
+    );
+    expect(r.ok, isTrue, reason: r is AiLinkError ? r.message : '');
+    expect(' found'.allMatches((readPage(File('${pages.path}/$target.canvas').readAsStringSync()).node('aibox')! as BoxRecord).snapshotText), hasLength(1));
+  });
+
+  // A page above a page with AI boxes is damaged for good. A code whose id those
+  // boxes don't have in their text is known not to be there; one they have may
+  // be there, and the refusal says that trying again doesn't help.
+  for (final named in [false, true]) {
+    test('a conditional write with a code no readable page grants, under a damaged page above: ${named ? 'its id is in the box\'s text: refused, and told that trying again does not help' : 'bad_code'}', () async {
+      final a = await machine('a', count: true);
+      final id = await withBox(a);
+      final code = await a.service.connect('aibox', role: AiCodeRole.writer, label: 'Doc chat');
+      await a.nb.flush();
+      final parent = await a.nb.createPage();
+      await a.nb.createPage();
+      final file = File('${pages.path}/$id.canvas');
+      final disk = readPage(file.readAsStringSync());
+      final read = boxContentRevision((disk.node('aibox')! as BoxRecord).data!.decode());
+      file.writeAsStringSync(writePage(disk.withMeta(disk.meta.withParent(parent))));
+      File('${pages.path}/$parent.canvas').writeAsStringSync('{"nodes": [');
+      // A second computer has no local row, so no hint where the code is.
+      final b = await machine('b', count: true);
+      final sent = named ? code : code.replaceFirst(parseAiToken(code)!.id, '0123456789abcdef');
+      expect(parseAiToken(sent), isNotNull);
+      b.decodes = 0;
+      final r = await b.nb.handleAiLink(
+        AiLinkWriteBox(code: sent, session: 's', app: 'Test', box: 'aibox', mode: AiLinkMode.append, content: ' x', expectRevision: read),
+      );
+      expect(r, isA<AiLinkError>());
+      expect((r as AiLinkError).code, named ? AiLinkCode.busy : AiLinkCode.badCode, reason: r.message);
+      if (named) expect(r.message, aiPageAboveUnreadableText);
+      expect(r.message, isNot(contains(parent)));
+      expect(b.decodes, 0, reason: 'a box under an unreadable page is not decoded');
+    });
+  }
+
+  // An older build's code its box's settings list, not yet marked moved, and Ask
+  // on in the box: whether to ask is read on the page that holds the box now,
+  // whatever page the machine's row names.
+  for (final conditional in [true, false]) {
+    for (final kind in ['the box moved to another page', 'the row names no page']) {
+      test('an older build\'s code, Ask on in the box, $kind (${conditional ? 'with' : 'without'} expect_revision): asked once, then written', () async {
+        final (a, id, code, _) = await crashedAt('afterCommit');
+        await syncedIn(a, (access) => access['askBeforeWrite'] = true);
+        var at = id;
+        if (kind.startsWith('the box')) {
+          final settings = a.settings(id);
+          at = await a.nb.createPage();
+          a.nb.current!.insertBox(_aiBox(settings: jsonDecode(jsonEncode(settings).replaceAll(id, at))));
+          await a.nb.flush();
+          final old = File('${pages.path}/$id.canvas');
+          old.writeAsStringSync(writePage(readPage(old.readAsStringSync()).removeNode('aibox')));
+          await a.nb.checkFile(old.path);
+        } else {
+          final store = File('${a.data.path}/$aiAccessFileName');
+          final doc = jsonDecode(store.readAsStringSync()) as Map;
+          ((doc['codes'] as List).single as Map)['target'].remove('page');
+          store.writeAsStringSync(jsonEncode(doc));
+          expect(a.service.store.codes().single.target.page, isNull);
+        }
+        expect(isMovedToDocument(a.service.store.codes().single), isFalse);
+        BoxRecord saved() => readPage(File('${pages.path}/$at.canvas').readAsStringSync()).node('aibox')! as BoxRecord;
+        a.asked.clear();
+        final r = await a.nb.handleAiLink(
+          AiLinkWriteBox(
+            code: code,
+            session: 's',
+            app: 'Test',
+            box: 'aibox',
+            mode: AiLinkMode.append,
+            content: 'hello',
+            expectRevision: conditional ? boxContentRevision(saved().data!.decode()) : null,
+          ),
+        );
+        expect(r.ok, isTrue, reason: r is AiLinkError ? r.message : '');
+        expect(a.asked, hasLength(1));
+        expect('hello'.allMatches(saved().snapshotText), hasLength(1));
+      });
+    }
+  }
+
+  // Codex 2026-12-17 R-3: a conditional write's saved-page verification of its
+  // code is slow; an unconditional write with the same code arrives meanwhile.
+  // The earlier write takes its place in line first, so it is not stale.
+  test('a conditional write whose saved-page verification is slow is applied before the later write with the same code', () async {
+    final store = _HoldStore(pages);
+    final a = _Machine(await Directory('${root.path}/a').create(), pages, store: store);
+    machines.add(a);
+    await a.start();
+    final id = await withBox(a);
+    final code = await a.service.connect('aibox', role: AiCodeRole.writer, label: 'Doc chat');
+    expect((await a.write(code, content: 'warm up')).ok, isTrue, reason: 'the connection is approved once');
+    await a.nb.flush();
+    final file = File('${pages.path}/$id.canvas');
+    final read = boxContentRevision((readPage(file.readAsStringSync()).node('aibox')! as BoxRecord).data!.decode());
+    final hold = Completer<void>();
+    store.hold = hold;
+    final first = a.nb.handleAiLink(
+      AiLinkWriteBox(code: code, session: 's', app: 'Test', box: 'aibox', mode: AiLinkMode.append, content: ' first', expectRevision: read),
+    );
+    await realIoUntil(() => store.hold == null, 'the verification to read the saved page');
+    expect(store.hold, isNull, reason: 'the verification is reading the saved page');
+    final second = a.write(code, content: ' second');
+    // no-fixed-wait: the second write takes its place in line unseen; the test fails if it were first
+    await Future<void>.delayed(const Duration(milliseconds: 50));
+    hold.complete();
+    final r1 = await first;
+    final r2 = await second;
+    expect(r1.ok, isTrue, reason: r1 is AiLinkError ? r1.message : '');
+    expect(r2.ok, isTrue, reason: r2 is AiLinkError ? r2.message : '');
+    final text = (readPage(file.readAsStringSync()).node('aibox')! as BoxRecord).snapshotText;
+    expect(text.indexOf(' first'), greaterThanOrEqualTo(0), reason: text);
+    expect(text.indexOf(' first'), lessThan(text.indexOf(' second')), reason: text);
+  });
+
+  // Test 1a: the saved file says Ask and the screen does not (another computer
+  // set it; the app has not taken it in): the first conditional request is asked.
+  for (final allow in [true, false]) {
+    test('Ask in the saved file, not on the screen: the conditional write is asked first (${allow ? 'yes: lands once' : 'no: refused, nothing written'})', () async {
+      final a = await machine('a');
+      final id = await withBox(a);
+      final code = await a.service.connect('aibox', role: AiCodeRole.writer, label: 'Doc chat');
+      expect((await a.write(code, content: 'warm up')).ok, isTrue, reason: 'the connection is approved once');
+      await a.nb.flush();
+      final file = File('${pages.path}/$id.canvas');
+      // The file as another computer saved it: Ask on in the box's settings.
+      final disk = readPage(file.readAsStringSync());
+      final box = disk.node('aibox')! as BoxRecord;
+      final data = _codec.decode(box.data!.decode(), 1);
+      final next = _codec.withBoxSettings(
+        data,
+        boxSettingsWith(_codec.boxSettings(data), (s) => (s['access']! as Map)['askBeforeWrite'] = true),
+      )!;
+      file.writeAsStringSync(
+        writePage(disk.replaceNode(box.withContent(data: RawJson.encode(_codec.encode(next)), dataVersion: _codec.dataVersion, snapshotText: box.snapshotText, newRev: 'sync-ask'))),
+      );
+      final read = boxContentRevision((readPage(file.readAsStringSync()).node('aibox')! as BoxRecord).data!.decode());
+      a.asked.clear();
+      a.nb.aiApprover = (r) async {
+        a.asked.add(r.message);
+        return allow;
+      };
+      final r = await a.nb.handleAiLink(
+        AiLinkWriteBox(code: code, session: 's', app: 'Test', box: 'aibox', mode: AiLinkMode.append, content: ' once', expectRevision: read),
+      );
+      expect(a.asked, hasLength(1), reason: 'the saved record asks, so the write was put to the user: $r');
+      await a.nb.flush();
+      final text = file.readAsStringSync();
+      if (allow) {
+        expect(r.ok, isTrue, reason: r is AiLinkError ? r.message : '');
+        expect(' once'.allMatches((readPage(text).node('aibox')! as BoxRecord).snapshotText), hasLength(1));
+      } else {
+        expect(r.ok, isFalse);
+        expect(text, isNot(contains(' once')));
+      }
+    });
+  }
 
   test('a page that fails to load is not a "no objection" for an unmarked entry (3j)', () async {
     final (a, id, _, _) = await crashedAt('afterCommit', role: AiCodeRole.reader);

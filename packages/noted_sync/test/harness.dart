@@ -97,6 +97,7 @@ class Harness {
     String? root,
     RemoteDriver? driver,
     bool binderRoot = false,
+    int recheckBytes = PullEngine.recheckBytesPerRound,
   }) =>
       PullEngine(
         workingCopy: work,
@@ -115,6 +116,7 @@ class Harness {
         clock: clock,
         onStep: onStep,
         binderRoot: binderRoot,
+        recheckBytes: recheckBytes,
       );
 
   /// An engine that throws [Killed] at [step] (the [nth] time it is reached).

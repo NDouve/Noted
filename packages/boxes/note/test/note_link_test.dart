@@ -93,6 +93,8 @@ void main() {
 
   PageCanvasState canvas(WidgetTester t) => t.state<PageCanvasState>(find.byType(PageCanvas));
 
+  // A click on a link's glyphs also opens its dialog: a note whose text is a link
+  // is entered beside it (dx 340).
   Future<EditorState> focusNote(WidgetTester t, {double dx = 20}) async {
     final b = c.page.node('n')!.bounds!;
     await t.tapAt(canvas(t).view!.toScreen(Offset(b.x + dx, b.y + 10)) + const Offset(0, CommandToolbar.height));
@@ -674,7 +676,7 @@ void main() {
         'attributes': {'href': 'https://open.example'},
       },
     ]);
-    await focusNote(t, dx: 40);
+    await focusNote(t, dx: 340);
     await t.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
     final b = c.page.node('n')!.bounds!;
     await t.tapAt(canvas(t).view!.toScreen(Offset(b.x + 60, b.y + 14)) + const Offset(0, CommandToolbar.height));
@@ -813,7 +815,7 @@ void main() {
           'attributes': {'href': href},
         },
       ]);
-      await focusNote(t, dx: 40);
+      await focusNote(t, dx: 340);
       await t.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
       final b = c.page.node('n')!.bounds!;
       await t.tapAt(canvas(t).view!.toScreen(Offset(b.x + 60, b.y + 14)) + const Offset(0, CommandToolbar.height));
@@ -882,7 +884,7 @@ void main() {
           'attributes': {'href': 'file:///C:/tools/keys.jar'},
         },
       ]);
-      final editor = await focusNote(t, dx: 40);
+      final editor = await focusNote(t, dx: 340);
       final node = editor.document.root.children.first;
       editor.selection = Selection.single(path: node.path, startOffset: 0, endOffset: 10);
       await frames(t);
@@ -1075,7 +1077,7 @@ void main() {
         await pump(t, [
           {'insert': 'linked words here'},
         ]);
-        final editor = await focusNote(t, dx: 40);
+        final editor = await focusNote(t, dx: 340);
         editor.selection = Selection.single(path: [0], startOffset: 0, endOffset: 10);
         await frames(t);
         await ctrlK(t);
@@ -1107,7 +1109,7 @@ void main() {
           'attributes': {'href': 'ms-msdt:/id keys'},
         },
       ]);
-      final editor = await focusNote(t, dx: 40);
+      final editor = await focusNote(t, dx: 340);
       final node = editor.document.root.children.first;
       editor.selection = Selection.single(path: node.path, startOffset: 0, endOffset: 10);
       await frames(t);

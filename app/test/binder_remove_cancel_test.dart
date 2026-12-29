@@ -12,6 +12,7 @@ import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:noted/src/notebook.dart';
+import 'package:noted/src/save_trouble.dart';
 import 'package:noted_core/noted_core.dart';
 
 import 'support/trouble_world.dart';
@@ -48,6 +49,63 @@ void main() {
   }
 
   const id = 'a000000000000001';
+
+  // A cover change of [path] that can't be written until the page's
+  // question; its loss is confirmed, and leaving the page is declined after
+  // [meanwhile].
+  Future<void> refusedCover(Notebook nb, String path, {Future<void> Function()? meanwhile}) async {
+    final file = BinderStore(Directory(path)).file;
+    Future<void> readOnly(bool on) async => Platform.isWindows
+        ? await Process.run('attrib', [on ? '+R' : '-R', file.path])
+        : await Process.run('chmod', [on ? '444' : '644', file.path]);
+    await readOnly(true);
+    addTearDown(() => readOnly(false));
+    expect(await nb.updateBinder(path, title: 'Draft'), isFalse);
+    nb.questioner = (q, t) async {
+      if (q == UserQuestion.discardCoverChanges) return true;
+      await readOnly(false);
+      await meanwhile?.call();
+      return false;
+    };
+  }
+
+  String titleOf(String path) => Binder.parse(BinderStore(Directory(path)).file.readAsStringSync()).title;
+
+  test('declining to leave the page after the loss of a cover change was confirmed: the change is kept and lands', () async {
+    final (nb, path) = await stuckBinder(id);
+    await refusedCover(nb, path);
+    await expectLater(nb.removeBinder(path), throwsA(isA<LeaveCancelled>()));
+    expect(nb.coverPendingFor(path), hasLength(1));
+    expect(nb.binders.single.title, 'Draft');
+    await until(() => nb.coverPendingFor(path).isEmpty);
+    expect(titleOf(path), 'Draft');
+  });
+
+  test('the same, the binder reopened during the question: the change is kept and lands', () async {
+    final (nb, path) = await stuckBinder(id);
+    final section = nb.binders.single;
+    await refusedCover(nb, path, meanwhile: () => nb.reopenForTest(path));
+    await expectLater(nb.removeBinder(path), throwsA(isA<LeaveCancelled>()));
+    expect(nb.binders.single, isNot(same(section)));
+    expect(nb.coverPendingFor(path), hasLength(1));
+    expect(nb.binders.single.title, 'Draft');
+    await until(() => nb.coverPendingFor(path).isEmpty);
+    expect(titleOf(path), 'Draft');
+  });
+
+  test('the same, a newer change of the same field made during the question: the newer one stays', () async {
+    final (nb, path) = await stuckBinder(id);
+    late Future<bool> newer;
+    await refusedCover(nb, path, meanwhile: () async {
+      newer = nb.updateBinder(path, title: 'Newer');
+      await newer;
+    });
+    await expectLater(nb.removeBinder(path), throwsA(isA<LeaveCancelled>()));
+    expect(nb.binders.single.title, 'Newer');
+    await until(() => nb.coverPendingFor(path).isEmpty);
+    await nb.runOnChainForTest(() async {});
+    expect(titleOf(path), 'Newer');
+  });
 
   test('declining to leave the page keeps the binder listed, its id recorded and not removed', () async {
     final (nb, path) = await stuckBinder(id);

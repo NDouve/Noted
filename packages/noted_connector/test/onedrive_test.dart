@@ -625,6 +625,190 @@ void main() {
     expect((await read(c)).$1, isNot('ok'), reason: 'and it stays away without OneDrive');
   });
 
+  group('a folder that is gone from OneDrive while the disk is full', () {
+    late FaultyDisk disk;
+    late Client c;
+    setUp(() => disk = FaultyDisk()..install());
+    tearDown(() => disk.remove());
+
+    // Trips and Taxes are copied and read, then there is no room and Trips is gone.
+    Future<void> gone() async {
+      c = await connected(folders: ['Noted/Trips', 'Noted/Taxes'], binders: ['b1', 'b2']);
+      expect([(await read(c)).$1, (await read(c, form)).$1], ['ok', 'ok']);
+      microsoft.graph.delete('Noted/Trips');
+      disk.isFull = true;
+    }
+
+    // It is back as it was, but for the text of its page.
+    void back() {
+      final graph = microsoft.graph..failNoMore();
+      final folder = graph.items.values.singleWhere((i) => i.name == 'Trips');
+      for (final i in graph.items.values) {
+        if (i == folder || i.parent == folder.id) i.gone = false;
+      }
+      graph
+        ..rename('Noted/Trips', 'Trips')
+        ..rename('Noted/Trips/$binderFileName', binderFileName)
+        ..replaceFile('Noted/Trips/$lisbon.canvas', pageBytes(note(lisbon, 'Lisbon', 'The tram is back.')));
+    }
+
+    final isFresh = startsWith('\n');
+    final isOld = contains('OneDrive can\'t be reached now');
+
+    Future<void> gets(String status, Matcher says, {String page = lisbon, String? reason}) async {
+      final (got, data) = await read(c, page);
+      expect(got, status, reason: reason ?? data);
+      expect(data, says, reason: reason);
+    }
+
+    Future<void> isAway({String reason = ''}) async {
+      for (var i = 0; i < 2; i++) {
+        final (status, data) = await read(c);
+        expect(status, isNot('ok'), reason: reason);
+        expect(data, isNot(contains('tram')), reason: reason);
+      }
+    }
+
+    test('is served no more, also after a restart without network, and the other folders are when a new copy finds room', () async {
+      await gone();
+      disk.onDelete = (path) => path.endsWith('journal.json') ? () => disk.isFull = false : null;
+      await isAway();
+      expect(disk.refused, [startsWith('make ')], reason: 'the first new copy had no room, the second had');
+      await gets('ok', allOf(isFresh, contains('Due in March.')), page: form);
+      expect(cached().where((p) => p.contains(lisbon)), isEmpty);
+      goOffline();
+      await isAway(reason: 'out of reach');
+      await gets('ok', isOld, page: form);
+      await bench.restart();
+      await isAway(reason: 'restarted, out of reach');
+      microsoft.graph.failNoMore();
+      await gets('ok', isFresh, page: form);
+      back();
+      await _until(() async => (await read(c)).$2.contains('The tram is back.'));
+    });
+
+    test('is served no more when there is no room for a new copy either; the other folders are with their age, until one changes', () async {
+      await gone();
+      await isAway();
+      expect(cached().where((p) => p.contains(lisbon)), isEmpty);
+      await gets('ok', isOld, page: form);
+      microsoft.graph.replaceFile('Noted/Taxes/$form.canvas', pageBytes(note(form, 'Form 12', 'Due in May.')));
+      clock.time = clock.time.add(const Duration(minutes: 1));
+      await gets('storage_unavailable', contains(OneDriveStorage.changing), page: form);
+      await bench.restart();
+      await gets('storage_unavailable', contains(OneDriveStorage.incomplete), page: form);
+      // Room again, but no network.
+      disk.isFull = false;
+      goOffline();
+      await bench.restart();
+      await isAway(reason: 'restarted, out of reach');
+      microsoft.graph.failNoMore();
+      await gets('ok', allOf(isFresh, contains('Due in May.')), page: form);
+      await isAway();
+      back();
+      await _until(() async => (await read(c)).$2.contains('The tram is back.'));
+    });
+
+    test('and whose copies can\'t be ended is withheld and tried again each time it is heard, until the server restarts without network', () async {
+      await gone();
+      disk.keeps = (path) => path.endsWith('journal.json');
+      for (var i = 0; i < 3; i++) {
+        disk.refused.clear();
+        expect((await read(c)).$1, isNot('ok'));
+        expect(disk.refused, containsAllInOrder([startsWith('make '), 'delete journal.json']));
+      }
+      goOffline();
+      await isAway(reason: 'out of reach');
+      expect(cached(), contains(endsWith('$lisbon.canvas')));
+      await bench.restart();
+      await gets('ok', isOld, reason: 'a known limit');
+      microsoft.graph.failNoMore();
+      disk
+        ..isFull = false
+        ..keeps = null;
+      await isAway(reason: 'heard again');
+      await _until(() => !cached().any((p) => p.contains(lisbon)));
+    });
+
+    test('and is back while its copies couldn\'t be ended is served from them only once it is listed', () async {
+      await gone();
+      disk.keeps = (path) => path.endsWith('journal.json');
+      await isAway();
+      back();
+      goOffline();
+      await isAway(reason: 'not listed yet');
+      microsoft.graph.failNoMore();
+      disk
+        ..isFull = false
+        ..keeps = null;
+      await _until(() async => (await read(c)).$1 == 'ok');
+      await gets('ok', allOf(isFresh, contains('The tram is back.')));
+    });
+
+    test('isn\'t served when the server ends before the copy is deleted whole', () async {
+      await gone();
+      // What a stop after the journal leaves.
+      disk.keeps = (path) => path.endsWith('.canvas');
+      await isAway();
+      expect(cached().where((p) => p.contains(lisbon)), hasLength(1));
+      disk
+        ..isFull = false
+        ..keeps = null;
+      goOffline();
+      await bench.restart();
+      await isAway(reason: 'restarted, out of reach');
+    });
+
+    test('isn\'t taken for gone by a listing that failed, was refused or was cut off', () async {
+      await gone();
+      final files = cached().toSet();
+      for (final (status, lose, says) in [(503, false, isOld), (200, true, isOld), (403, false, contains(OneDriveStorage.refused))]) {
+        microsoft.graph.fail('/delta', status: status, retryAfter: '1', lose: lose, times: 1000);
+        if (status == 403) disk.isFull = false;
+        expect((await read(c)).$2, says, reason: '$status');
+        expect(cached().toSet(), files, reason: '$status');
+        microsoft.graph.failNoMore();
+      }
+    });
+
+    test('isn\'t heard of while its damaged copy can\'t be made anew: the old one is served with its age', () async {
+      c = await connected(folders: ['Noted/Trips', 'Noted/Taxes'], binders: ['b1', 'b2']);
+      microsoft.graph.addFile('Noted/Trips/c000000000000001.canvas', pageBytes(note('c000000000000001', 'Porto', 'The boat is blue.')));
+      expect((await read(c, 'c000000000000001')).$1, 'ok');
+      File(cached().singleWhere((p) => p.endsWith('$lisbon.canvas') && p.contains('work'))).writeAsBytesSync(utf8.encode('damaged'));
+      microsoft.graph.delete('Noted/Trips');
+      disk.isFull = true;
+      goOffline();
+      await read(c);
+      microsoft.graph.failNoMore();
+      // A known limit.
+      await _until(() async => (await read(c, 'c000000000000001')).$1 == 'ok');
+      await gets('ok', isOld, page: 'c000000000000001');
+      disk.isFull = false;
+      await isAway();
+      expect((await read(c, 'c000000000000001')).$1, isNot('ok'));
+    });
+
+    test('and is taken off the chosen folders while its copies are deleted leaves none', () async {
+      await gone();
+      var asked = 0;
+      disk.onDelete = (path) => !path.endsWith('journal.json')
+          ? null
+          : () {
+              if (asked++ > 0) return;
+              disk.isFull = false;
+              bench.store.change('folder_removed', {'item': microsoft.graph.items.values.singleWhere((i) => i.name == 'Trips').id});
+              drive().follow();
+            };
+      // The change of the folders reaches this call.
+      expect((await read(c, form)).$1, 'try_again');
+      expect(asked, greaterThan(0));
+      expect((await read(c, form)).$1, 'ok');
+      await _until(() => Directory('${bench.dataPath}/cache').listSync().length == 1);
+      expect((await read(c)).$1, isNot('ok'));
+    });
+  });
+
   test('a page that got a restriction on OneDrive is not read any more', () async {
     final c = await connected();
     expect((await read(c)).$1, 'ok');
@@ -820,6 +1004,84 @@ void main() {
         expect(mirror.copy!.files.first.path, at);
       }
     });
+
+    // Reads the copy after [change], and again after the refresh [number]: whether the page is there.
+    Future<bool> heals(int number) async {
+      change();
+      final first = await mirror.read(mirror.copy!);
+      await mirror.refresh(number);
+      if (first != null) {
+        expect(first['$lisbon.canvas'], isNull);
+        return false;
+      }
+      return (await mirror.read(mirror.copy!))!['$lisbon.canvas'] != null;
+    }
+
+    test('is made anew a second time too, and then once an hour for a disk that damages it each time', () async {
+      mirror = await mirrored();
+      expect(await heals(2), isTrue);
+      expect(await heals(3), isTrue, reason: 'as the first time');
+      final before = microsoft.graph.requests.where((r) => r.path.endsWith('/content')).length;
+      for (var i = 4; i < 8; i++) {
+        expect(await heals(i), isFalse);
+      }
+      expect(microsoft.graph.requests.where((r) => r.path.endsWith('/content')).length, before);
+      clock.time = clock.time.add(const Duration(hours: 1));
+      expect(await heals(8), isTrue);
+      expect(await heals(9), isFalse);
+    });
+
+    test('and was never read whole since it was made anew, is made anew again after an hour, but not twice at once', () async {
+      mirror = await mirrored();
+      change();
+      expect(await mirror.read(mirror.copy!), isNull);
+      await mirror.refresh(2);
+      expect(await heals(3), isFalse);
+      clock.time = clock.time.add(const Duration(hours: 1));
+      goOffline();
+      change();
+      expect(await mirror.read(mirror.copy!), isNull);
+      await mirror.refresh(4);
+      clock.time = clock.time.add(const Duration(hours: 1));
+      // The new copy is still on its way: the old one is served without the file.
+      expect(await mirror.read(mirror.copy!), {binderFileName: isNotNull, '$lisbon.canvas': isNull, '$form.canvas': isNotNull});
+      microsoft.graph.failNoMore();
+      await mirror.refresh(5);
+      expect((await mirror.read(mirror.copy!))!['$lisbon.canvas'], isNotNull);
+    });
+  });
+
+  test('a copy whose files are deleted since its folder is gone isn\'t taken for damaged by a read under way', () async {
+    final mirror = await mirrored(), graph = microsoft.graph;
+    final names = [for (final f in mirror.copy!.files) f.name];
+    var number = 2;
+    // Until damage of any file here says that making the copy anew doesn't help now.
+    for (final name in [...names, names.first]) {
+      File(mirror.copy!.files.singleWhere((f) => f.name == name).path!).writeAsStringSync('damaged');
+      expect(await mirror.read(mirror.copy!), isNull);
+      await mirror.refresh(number++);
+      expect((await mirror.read(mirror.copy!))![name], isNotNull);
+    }
+    final copy = mirror.copy!, disk = FaultyDisk()..install();
+    addTearDown(disk.remove);
+    Future<Map<String, List<int>?>?>? reading;
+    int? before, during;
+    graph
+      ..slow = ((_) async => before = mirror.rounds)
+      ..delete('Noted/Trips');
+    disk
+      ..isFull = true
+      ..onDelete = (path) => !path.endsWith('journal.json')
+          ? null
+          : () {
+              during ??= mirror.rounds;
+              File(copy.files.last.path!).deleteSync();
+              reading ??= mirror.read(copy);
+            };
+    await mirror.refresh(number);
+    expect(during, greaterThan(before!), reason: 'a read that began before asks again');
+    expect(await reading, isNull);
+    expect([mirror.copy, mirror.gone], [isNull, isNotNull]);
   });
 
   test('a file that a running round has just replaced isn\'t taken for damage', () async {

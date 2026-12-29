@@ -280,6 +280,78 @@ void main() {
       await nb.inboxDismiss(binderPath, hashOf(text));
       expect(sha(inboxFile()), before);
     });
+
+    final stale = <String, void Function()>{
+      'invalid UTF-8': () => inboxFile().writeAsBytesSync([0xff, 0xfe, 0xff, 0x0a]),
+      'removed': () => inboxFile().deleteSync(),
+      'a folder': () {
+        inboxFile().deleteSync();
+        Directory(inboxFile().path).createSync();
+      },
+    };
+    for (final when in ['before the click', 'after the job checked it']) {
+      for (final change in stale.entries) {
+        test('a stale offer is refused and nothing is recorded: ${change.key}, $when (discovery 2, R-6)', () async {
+          inboxFile().writeAsStringSync(entry('2026-12-15T09:00:00Z', 'x', 'plain'));
+          expect((await refresh()).canAdopt, isTrue);
+          final before = binderFile().readAsBytesSync();
+          if (when == 'before the click') {
+            change.value();
+          } else {
+            nb.inboxSeamForTest = (s) {
+              if (s == 'adopt-checked') change.value();
+            };
+          }
+          await expectLater(
+            nb.inboxAdopt(binderPath),
+            throwsA(isA<NotebookException>().having((e) => e.message, 'message', contains('Inbox.md has changed'))),
+          );
+          expect(binderFile().readAsBytesSync(), before);
+          expect(nb.inboxData(binderPath)!.canAdopt, isFalse, reason: 'the page shows the file as it is now');
+        });
+      }
+    }
+
+    test('an offered file that is downloading, or locked, is refused with that notice (discovery 2, R-6)', () async {
+      inboxFile().writeAsStringSync(entry('2026-12-15T09:00:00Z', 'x', 'plain'));
+      expect((await refresh()).canAdopt, isTrue);
+      final before = binderFile().readAsBytesSync();
+      Matcher says(String text) => throwsA(isA<NotebookException>().having((e) => e.message, 'message', text));
+      final path = inboxFile().path;
+      nb.askDownload = (p) async => null;
+      debugMarkDataless(path);
+      addTearDown(() => debugUnmarkDataless(path));
+      await expectLater(nb.inboxAdopt(binderPath), says('Inbox.md is still downloading'));
+      debugUnmarkDataless(path);
+      // A read that fails, as of a locked file.
+      storedReadObserver = (p) {
+        if (!p.endsWith('Inbox.md') || Directory(path).existsSync()) return;
+        inboxFile().deleteSync();
+        Directory(path).createSync();
+      };
+      await expectLater(nb.inboxAdopt(binderPath), says("Inbox.md can't be read now."));
+      expect(binderFile().readAsBytesSync(), before);
+    });
+
+    test('an entry added after the offer changes nothing about it: the file is adopted', () async {
+      inboxFile().writeAsStringSync(entry('2026-12-15T09:00:00Z', 'x', 'plain'));
+      await refresh();
+      outsideAppend(entry('2026-12-16T09:00:00Z', 'y', 'later'));
+      await nb.inboxAdopt(binderPath);
+      expect(state().adopted, isTrue);
+      expect(nb.inboxData(binderPath)!.items, hasLength(2));
+    });
+
+    test('a file that got its header after the offer is the inbox already: nothing is recorded, nothing refused', () async {
+      inboxFile().writeAsStringSync(entry('2026-12-15T09:00:00Z', 'x', 'plain'));
+      await refresh();
+      inboxFile().deleteSync();
+      outsideAppend(entry('2026-12-15T09:00:00Z', 'x', 'plain'));
+      final before = binderFile().readAsBytesSync();
+      await nb.inboxAdopt(binderPath);
+      expect(binderFile().readAsBytesSync(), before);
+      expect(nb.inboxData(binderPath)!.items, hasLength(1));
+    });
   });
 
   group('the binder file\'s inboxState refuses a write it can\'t make', () {
@@ -531,6 +603,27 @@ void main() {
         nb.inboxSeamForTest = null;
       }
       // The promised second step: filing again to the same page completes it.
+      expect(await nb.inboxFileToPage(binderPath, h, pageId), isNull);
+      expect(state().record(h)!.filedN, 1);
+      expect(boxesOf(h), 1);
+    });
+
+    test('File whose box was published, the save then failing and the page unreadable: says to file to the same page again, and that completes it', () async {
+      final path = pageFile(pageId).path;
+      nb.askDownload = (_) async => null;
+      nb.asideDeleteHookForTest = (p) async {
+        if (!p.contains(pageId)) return;
+        nb.asideDeleteHookForTest = null;
+        debugMarkDataless(path);
+        throw StateError('the save failed');
+      };
+      addTearDown(() => debugUnmarkDataless(path));
+      expect(await nb.inboxFileToPage(binderPath, h, pageId), inboxFiledUnsureText);
+      expect(nb.asideDeleteHookForTest, isNull, reason: 'the hook ran');
+      expect(state().record(h), isNull);
+      debugUnmarkDataless(path);
+      nb.askDownload = null;
+      expect(boxesOf(h), 1, reason: 'the box landed');
       expect(await nb.inboxFileToPage(binderPath, h, pageId), isNull);
       expect(state().record(h)!.filedN, 1);
       expect(boxesOf(h), 1);
@@ -2237,6 +2330,54 @@ void main() {
       expect(state().record(h)!.filedN, 1);
     });
 
+    for (final mode in ['still downloading', 'an unreadable copy']) {
+      test('a new identical occurrence is filed onto another page while the first target is $mode (run diff 2, R-3)', () async {
+        final other = await nb.createPage(binderPath: binderPath);
+        await nb.flush();
+        outsideAppend(text);
+        if (mode == 'still downloading') {
+          debugMarkDataless(pagePath);
+        } else {
+          File(pagePath).deleteSync();
+          File(copyPath()).writeAsStringSync('this is not a page');
+        }
+        final n = await startFresh([]);
+        final i = (await n.refreshInbox(binderPath)).items.single;
+        expect((i.count, i.covered, i.boxGone), (2, 1, false));
+        await n.inboxFileToPage(binderPath, h, other);
+        expect(boxesOf(h, page: other), 1);
+        expect(state().record(h)!.filedN, 2);
+        expect(state().record(h)!.filed.map((t) => t.page), [pageId, other]);
+        expect((await n.refreshInbox(binderPath)).items, isEmpty);
+        // Nothing is open now: it can't be filed once more.
+        await expectLater(n.inboxFileToPage(binderPath, h, other), throwsA(isA<NotebookException>()));
+        expect(state().record(h)!.filedN, 2);
+      });
+    }
+
+    test('a target that turns up again during File holds back only its own occurrence: a new one is filed (run diff 2, R-3)', () async {
+      final other = await nb.createPage(binderPath: binderPath);
+      await nb.flush();
+      outsideAppend(text);
+      final bytes = File(pagePath).readAsBytesSync();
+      File(pagePath).deleteSync();
+      final n = await startFresh([]);
+      File(pagePath).writeAsBytesSync(bytes);
+      var renamed = false;
+      NotebookSteward.stewardPageReadHookForTest = (phase) {
+        if (phase == 'reading' && !renamed) {
+          renamed = true;
+          File(pagePath).renameSync(copyPath());
+        }
+        return null;
+      };
+      addTearDown(() => NotebookSteward.stewardPageReadHookForTest = null);
+      await n.inboxFileToPage(binderPath, h, other);
+      expect(renamed, isTrue);
+      expect(boxesOf(h, page: other), 1);
+      expect(state().record(h)!.filedN, 2);
+    });
+
     test('D-4 (R-4): two entries filed onto a page whose copy is evicted while it is read: the download is asked once', () async {
       final t = entry('2026-12-15T11:00:00Z', 'B', 'second');
       outsideAppend(t);
@@ -2309,6 +2450,136 @@ void main() {
       n = await startFresh([]);
       i = (await n.refreshInbox(binderPath)).items.single;
       expect((i.boxGone, i.openCount), (true, 1));
+    });
+  });
+
+  group('a registered target whose file sync renamed to a copy (run diff 2, R-2)', () {
+    late String text, h, other;
+    String copyPath() => '$binderPath$sep$pageId-HOST (1).canvas';
+
+    setUp(() async {
+      text = entry('2026-12-15T09:00:00Z', 'A', 'to file');
+      outsideAppend(text);
+      h = hashOf(text);
+      await refresh();
+      await nb.inboxFileToPage(binderPath, h, pageId);
+      other = await nb.createPage(binderPath: binderPath);
+      await nb.open(other);
+      await nb.flush();
+      nb.askDownload = (p) async => null;
+    });
+    tearDown(() => debugUnmarkDataless(copyPath()));
+
+    for (final mode in ['readable', 'not downloaded', 'not a page']) {
+      test('$mode: the entry stays filed and File onto another page is refused', () async {
+        pageFile(pageId).renameSync(copyPath());
+        if (mode == 'not downloaded') debugMarkDataless(copyPath());
+        if (mode == 'not a page') File(copyPath()).writeAsStringSync('this is not a page');
+        final d = await refresh();
+        expect(d.items, isEmpty);
+        expect(d.filedTotal, 1);
+        expect(d.inconclusive, isTrue, reason: 'held, asked again');
+        expect(d.problems.contains('A filed page is still downloading'), mode == 'not downloaded');
+        await expectLater(nb.inboxFileToPage(binderPath, h, other), throwsA(isA<NotebookException>()));
+        expect(boxesOf(h, page: other), 0);
+        expect(state().record(h)!.filedN, 1);
+      });
+    }
+
+    test('renamed while File reads it: found before the filing, which is refused', () async {
+      var renamed = false;
+      NotebookSteward.stewardPageReadHookForTest = (phase) {
+        if (phase == 'reading' && !renamed) {
+          renamed = true;
+          pageFile(pageId).renameSync(copyPath());
+        }
+        return null;
+      };
+      addTearDown(() => NotebookSteward.stewardPageReadHookForTest = null);
+      await expectLater(
+        nb.inboxFileToPage(binderPath, h, other),
+        throwsA(isA<NotebookException>().having((e) => e.message, 'message', contains("can't be checked now"))),
+      );
+      expect(renamed, isTrue);
+      expect(boxesOf(h, page: other), 0);
+      expect(state().record(h)!.filedN, 1);
+    });
+
+    test('a copy that arrives after the page file went is seen by an automatic refresh', () async {
+      final bytes = pageFile(pageId).readAsBytesSync();
+      pageFile(pageId).deleteSync();
+      expect((await refresh()).items.single.boxGone, isTrue, reason: 'no file and no copy: open');
+      await nb.refreshInbox(binderPath, onlyIfChanged: true);
+      File(copyPath()).writeAsBytesSync(bytes);
+      expect((await nb.refreshInbox(binderPath, onlyIfChanged: true)).items, isEmpty);
+    });
+
+    String withoutBox() => writePage(readPage(pageFile(pageId).readAsStringSync()).removeNode(inboxFileBoxId(h, pageId)));
+
+    for (final main in ['a version without the box', 'an empty file']) {
+      for (final copy in ['with the box', 'not downloaded', 'not a page']) {
+        test('$main in its place and a copy $copy: the entry stays filed and File onto another page is refused', () async {
+          final put = main == 'an empty file' ? '' : withoutBox();
+          pageFile(pageId).renameSync(copyPath());
+          pageFile(pageId).writeAsStringSync(put);
+          if (copy == 'not downloaded') debugMarkDataless(copyPath());
+          if (copy == 'not a page') File(copyPath()).writeAsStringSync('this is not a page');
+          final d = await refresh();
+          expect(d.items, isEmpty);
+          expect(d.filedTotal, 1);
+          expect(d.inconclusive, isTrue, reason: 'held, asked again');
+          expect(d.problems.contains('A filed page is still downloading'), copy == 'not downloaded');
+          await expectLater(nb.inboxFileToPage(binderPath, h, other), throwsA(isA<NotebookException>()));
+          expect(boxesOf(h, page: other), 0);
+          expect(state().record(h)!.filedN, 1);
+        });
+      }
+
+      test('$main and a copy without the box, or no copy: the entry is open', () async {
+        final without = withoutBox();
+        pageFile(pageId).writeAsStringSync(main == 'an empty file' ? '' : without);
+        expect((await refresh()).items.single.boxGone, isTrue);
+        File(copyPath()).writeAsStringSync(without);
+        expect((await refresh()).items.single.boxGone, isTrue);
+        await nb.inboxFileToPage(binderPath, h, other);
+        expect(boxesOf(h, page: other), 1);
+      });
+    }
+
+    test('a copy with the box that arrives beside a page without it is seen by an automatic refresh', () async {
+      final bytes = pageFile(pageId).readAsBytesSync();
+      pageFile(pageId).writeAsStringSync(withoutBox());
+      expect((await refresh()).items.single.boxGone, isTrue);
+      await nb.refreshInbox(binderPath, onlyIfChanged: true);
+      File(copyPath()).writeAsBytesSync(bytes);
+      expect((await nb.refreshInbox(binderPath, onlyIfChanged: true)).items, isEmpty);
+    });
+
+    test('a copy is not read while the page holds the box', () async {
+      pageFile(pageId).copySync(copyPath());
+      final seen = <String>[];
+      storedReadObserver = seen.add;
+      final d = await refresh();
+      expect(d.items, isEmpty);
+      expect(d.inconclusive, isFalse);
+      expect(seen.where((p) => p.contains('HOST')), isEmpty);
+    });
+
+    test('a new identical occurrence is still filed onto another page', () async {
+      outsideAppend(text);
+      pageFile(pageId).renameSync(copyPath());
+      final i = (await refresh()).items.single;
+      expect((i.count, i.covered, i.boxGone), (2, 1, false));
+      await nb.inboxFileToPage(binderPath, h, other);
+      expect(boxesOf(h, page: other), 1);
+      expect(state().record(h)!.filedN, 2);
+    });
+
+    test('control: the page file gone with no copy: the entry is open and filed onto another page', () async {
+      pageFile(pageId).deleteSync();
+      expect((await refresh()).items.single.boxGone, isTrue);
+      await nb.inboxFileToPage(binderPath, h, other);
+      expect(boxesOf(h, page: other), 1);
     });
   });
 

@@ -3,6 +3,7 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 import 'dart:async';
+import 'dart:convert';
 import 'dart:math' show Random;
 
 import 'package:flutter/foundation.dart' show debugPrint;
@@ -333,9 +334,12 @@ class AiWriterCodePlan {
 bool _notAbandoned() => false;
 
 /// Thrown by a code lookup that finds its code on a box the app is issuing a
-/// Writer code for: the request answers `busy` (revision 3.2).
+/// Writer code for: the request answers `busy` (revision 3.2), with [message]
+/// when there is more to say.
 class AiLookupBusy implements Exception {
-  const AiLookupBusy();
+  const AiLookupBusy([this.message]);
+
+  final String? message;
 }
 
 /// What the host found for a request_writer_code: the first refusal (naming
@@ -417,8 +421,10 @@ abstract interface class AiLinkHost {
   /// (0239): the record, on its own page, whose settings list it (B5), with
   /// the tombstones of that box and its conflict versions. Null if no such
   /// record is found (a copy grants nothing). Looks at the open page as it is
-  /// now, else at saved pages.
-  Future<DocCodeHit?> aiFindCode(String codeId);
+  /// now, else at saved pages. With [persisted], the saved pages only, the open
+  /// one read from its file, never the screen (a write that names a revision is
+  /// judged on the saved file, so its Ask is read there too).
+  Future<DocCodeHit?> aiFindCode(String codeId, {bool persisted = false});
 
   /// Why the box's record refuses [code], an older build's code for a box, as
   /// it is now (the record governs; a legacy row can only be more
@@ -432,10 +438,13 @@ abstract interface class AiLinkHost {
   /// not listed `no_box`, and a box being issued a code for `busy`.
   Future<AiLinkCode?> aiLegacyCodeRefusal(AiCode code);
 
-  /// Whether the settings of [code]'s box on [pageId], the one page (the open
-  /// page if it is), list [code] bound and ask before each write. False if
-  /// they don't, or the page can't be read. Never looks at another page.
-  Future<bool> aiLegacyCodeAsks(AiCode code, String pageId);
+  /// Whether a write of [code], an older build's code, to box [boxId] asks
+  /// first: the machine's store says so, or the box's settings list [code] bound
+  /// and ask. The box is looked for as [aiWriteBox] looks for it, on the page
+  /// that holds it now. True when that page can't be read; false when no page
+  /// holds the box. With [persisted], the open page is read from its file,
+  /// never the screen.
+  Future<bool> aiLegacyCodeAsks(AiCode code, String boxId, {bool persisted = false});
 
   /// The binder steward box whose codes list the Organize code [codeId],
   /// bound to that box and binder (B5), with its page and binder title; null
@@ -576,6 +585,12 @@ class _BoxTicket {
 
   // Whether this write's per-write question is open now.
   bool asking = false;
+}
+
+// The place a conditional write reserved on arrival, until the write uses or
+// gives it back.
+class _Reserved {
+  _BoxTicket? ticket;
 }
 
 // A write of a code that isn't approved yet, in the order it arrived. Its
@@ -720,9 +735,27 @@ class AiLinkAuthority {
   /// they aren't at the revision it names: every check right before a change
   /// asks `open` first (discovery R-3).
   Future<AiLinkResponse> handle(AiLinkRequest request, {bool Function()? clientOpen}) async {
-    final client = clientOpen ?? () => true;
-    if (request.grants == null) return _handle(request, client);
-    final r = await _handle(request, () => client() && _grantsStand(request));
+    // A write that names `expect_revision` has its code verified on the saved
+    // pages, which is slow: its place in line for its box is reserved on arrival,
+    // before that read, so a later write with the same code does not pass it. A
+    // reservation not used (the code is refused, or isn't approved yet) is given
+    // back; the places behind it still wait for the ones ahead.
+    final reserved = _Reserved();
+    if (request is AiLinkWriteBox && request.expectRevision != null) {
+      final id = parseAiToken(request.code)?.id;
+      if (id != null) reserved.ticket = _take(request.box, id);
+    }
+    try {
+      return await _handleOnGrants(request, clientOpen ?? () => true, reserved);
+    } finally {
+      final t = reserved.ticket;
+      if (t != null && request is AiLinkWriteBox) _release(request.box, t);
+    }
+  }
+
+  Future<AiLinkResponse> _handleOnGrants(AiLinkRequest request, bool Function() client, _Reserved reserved) async {
+    if (request.grants == null) return _handle(request, client, reserved);
+    final r = await _handle(request, () => client() && _grantsStand(request), reserved);
     if (r is AiLinkError && r.code == AiLinkCode.busy && r.message == AiLinkCode.busy.defaultMessage && !_grantsStand(request)) {
       return AiLinkResponse.error(AiLinkCode.busy, localGrantsChangedText);
     }
@@ -735,13 +768,16 @@ class AiLinkAuthority {
   bool _grantsStand(AiLinkRequest request) =>
       !grantsFolderRefused(request) && grantsStandAt(service.aliases?.dir, request.grants);
 
-  Future<AiLinkResponse> _handle(AiLinkRequest request, bool Function() open) async {
+  Future<AiLinkResponse> _handle(AiLinkRequest request, bool Function() open, _Reserved reserved) async {
     if (request is AiLinkMalformed) {
       return AiLinkResponse.error(AiLinkCode.badRequest, request.message);
     }
     final deadline = DateTime.now().add(timings.deadline);
     if (request is AiLinkSteward) return _steward(request, deadline, open);
-    final first = await _verify(request.code);
+    // A write that names `expect_revision` is judged on the saved pages (0264):
+    // its code is looked up there, under their saved ancestry.
+    final persisted = request is AiLinkWriteBox && request.expectRevision != null;
+    final first = await _verify(request.code, persisted: persisted);
     // An Organize code reads as a binder Reader (0239): the pages its steward
     // reaches.
     if (first.error == AiLinkCode.badCode && request is AiLinkAccess) {
@@ -751,7 +787,7 @@ class AiLinkAuthority {
     if (first.error != null) {
       final known = first.known;
       if (known != null) _log(request, known, first.error!.wire);
-      return AiLinkResponse.error(first.error!);
+      return AiLinkResponse.error(first.error!, first.why);
     }
     var code = first.code!;
     var hit = first.hit;
@@ -769,9 +805,14 @@ class AiLinkAuthority {
     _BoxTicket? ticket;
     _Waiting? waiting;
     if (request is AiLinkWriteBox) {
+      final early = reserved.ticket;
+      reserved.ticket = null;
       if (code.isApproved) {
-        ticket = _take(request.box, code.id);
+        ticket = early ?? _take(request.box, code.id);
       } else {
+        // Not approved: it takes its places when it is allowed (the reservation
+        // would hold the writes behind it while the question is open).
+        if (early != null) _release(request.box, early);
         waiting = _Waiting(request.box);
         (_approvalOrder[code.id] ??= []).add(waiting);
       }
@@ -780,11 +821,11 @@ class AiLinkAuthority {
       if (!code.isApproved) {
         final refusal = await _approveCode(_appName(request), code, deadline, waiting: waiting);
         // Revoked or expired while the question was open: refuse.
-        final again = await _verify(request.code);
+        final again = await _verify(request.code, persisted: persisted);
         if (again.error != null) {
           final known = again.known ?? code;
           _log(request, known, again.error!.wire);
-          return AiLinkResponse.error(again.error!);
+          return AiLinkResponse.error(again.error!, again.why);
         }
         code = again.code!;
         hit = again.hit;
@@ -806,11 +847,11 @@ class AiLinkAuthority {
         // Approved here, but the box's settings were loosened on another
         // computer since: asked again before anything is done (B8).
         final refusal = await _approveCode(_appName(request), code, deadline, waiting: waiting, settingsChanged: true);
-        final again = await _verify(request.code);
+        final again = await _verify(request.code, persisted: persisted);
         if (again.error != null) {
           final known = again.known ?? code;
           _log(request, known, again.error!.wire);
-          return AiLinkResponse.error(again.error!);
+          return AiLinkResponse.error(again.error!, again.why);
         }
         code = again.code!;
         hit = again.hit;
@@ -866,7 +907,7 @@ class AiLinkAuthority {
   // Checks the code as it is now: an older build's code against the store,
   // else a code that lives in an AI box's settings (0239), found by the host
   // and composed with this machine's local row. [hit] is set for the latter.
-  Future<({AiCode? code, AiCode? known, AiLinkCode? error, DocCodeHit? hit})> _verify(String text) async {
+  Future<({AiCode? code, AiCode? known, AiLinkCode? error, DocCodeHit? hit, String? why})> _verify(String text, {bool persisted = false}) async {
     final legacy = _verifyLegacy(text);
     final moved = legacy.code != null && isMovedToDocument(legacy.code!);
     // An older build's code, unless its box has moved it into its settings. One
@@ -874,31 +915,31 @@ class AiLinkAuthority {
     // the migration's commit and the mark) is held to the record where the page
     // is read ([Notebook._aiGate]).
     if (!moved && legacy.error != AiLinkCode.badCode) {
-      return (code: legacy.code, known: legacy.known, error: legacy.error, hit: null);
+      return (code: legacy.code, known: legacy.known, error: legacy.error, hit: null, why: null);
     }
     final id = parseAiToken(text)?.id;
     final DocCodeHit? hit;
     try {
-      hit = id == null ? null : await host.aiFindCode(id);
-    } on AiLookupBusy {
+      hit = id == null ? null : await host.aiFindCode(id, persisted: persisted);
+    } on AiLookupBusy catch (e) {
       // The box is being issued a Writer code: nothing is accepted until the app has taken it in.
-      return (code: null, known: null, error: AiLinkCode.busy, hit: null);
+      return (code: null, known: null, error: AiLinkCode.busy, hit: null, why: e.message);
     }
-    if (hit == null) return (code: null, known: null, error: AiLinkCode.badCode, hit: null);
+    if (hit == null) return (code: null, known: null, error: AiLinkCode.badCode, hit: null, why: null);
     final AiLocalRow? row;
     try {
       final doc = service.store.read();
       // Revoked here before it was migrated: stays refused.
-      if (doc.code(id!)?.isRevoked == true) return (code: null, known: null, error: AiLinkCode.badCode, hit: null);
+      if (doc.code(id!)?.isRevoked == true) return (code: null, known: null, error: AiLinkCode.badCode, hit: null, why: null);
       row = doc.localRow(id);
     } on Object {
-      return (code: null, known: null, error: AiLinkCode.busy, hit: null);
+      return (code: null, known: null, error: AiLinkCode.busy, hit: null, why: null);
     }
     final code = hit.toAiCode(row);
     final v = verifyAiCode(text, [code], DateTime.now());
-    if (v.ok) return (code: code, known: null, error: null, hit: hit);
-    if (v.failure == AiCodeFailure.expired) return (code: null, known: code, error: AiLinkCode.expired, hit: null);
-    return (code: null, known: null, error: AiLinkCode.badCode, hit: null);
+    if (v.ok) return (code: code, known: null, error: null, hit: hit, why: null);
+    if (v.failure == AiCodeFailure.expired) return (code: null, known: code, error: AiLinkCode.expired, hit: null, why: null);
+    return (code: null, known: null, error: AiLinkCode.badCode, hit: null, why: null);
   }
 
   // Whether the box's Writer settings now are looser than those [code] was
@@ -995,7 +1036,8 @@ class AiLinkAuthority {
         h,
         recheck: recheck,
         request: req,
-        confirmAutoCommit: (name, level, {replaceIn}) => _askAutoCommit(_appName(req), code, name, level, deadline, replaceIn: replaceIn),
+        confirmAutoCommit: (name, level, {replaceIn}) =>
+            _askAutoCommit(_appName(req), code, name, level, deadline, key: _boxKey(req.args['page_id'], req.args['box_id']), replaceIn: replaceIn),
       ),
     );
   }
@@ -1108,6 +1150,7 @@ class AiLinkAuthority {
           target: stewardCode.target,
           autoCommitName: _cleanField(p.boxName).isEmpty ? 'empty' : _cleanField(p.boxName, ellipsis: true),
           autoCommitLevel: StewardLevel.organize,
+          missedKey: _boxKey(p.ask.page, p.ask.box),
           cut: cut.future,
           cutoffAt: deadline.subtract(cutoffMargin),
           shown: shown,
@@ -1156,6 +1199,9 @@ class AiLinkAuthority {
         target: stewardCode.target,
         stewardBinder: hit.binderTitle,
         writerCodes: rows,
+        missedKey: jsonEncode([
+          for (final p in mine) jsonEncode([p.ask.page, p.ask.box, p.ask.permission.name, p.ask.closedWrites]),
+        ]..sort()),
         cut: cut.future,
         cutoffAt: deadline.subtract(cutoffMargin),
         shown: shown,
@@ -1429,7 +1475,7 @@ class AiLinkAuthority {
   // a displayed question nobody answered; [AiConfirmAnswer.unshown]: no room or time
   // to ask (busy, not a refusal). With [replaceIn], the box's id, it asks about
   // the right to replace the user's text there.
-  Future<AiConfirmAnswer> _askAutoCommit(String app, AiCode code, String name, StewardLevel level, DateTime deadline, {bool closedApp = false, String? replaceIn}) async {
+  Future<AiConfirmAnswer> _askAutoCommit(String app, AiCode code, String name, StewardLevel level, DateTime deadline, {required String key, bool closedApp = false, String? replaceIn}) async {
     if (!_canWait(code.id)) return AiConfirmAnswer.unshown;
     _enter(code.id);
     try {
@@ -1445,6 +1491,7 @@ class AiLinkAuthority {
         autoCommitName: name,
         autoCommitLevel: level,
         replaceIn: replaceIn,
+        missedKey: key,
       );
       return switch (answer) {
         _Answer.allowed => AiConfirmAnswer.allowed,
@@ -1514,7 +1561,7 @@ class AiLinkAuthority {
         }
       }
       for (final b in await host.aiUnconfirmedAutoCommits(hit)) {
-        if (await _askAutoCommit(app, code, b.name, b.level, DateTime.now().add(timings.deadline), closedApp: true) == AiConfirmAnswer.allowed) {
+        if (await _askAutoCommit(app, code, b.name, b.level, DateTime.now().add(timings.deadline), key: _boxKey(b.page, b.box), closedApp: true) == AiConfirmAnswer.allowed) {
           try {
             service.store.confirmStewardLevelFor(binder: hit.binderId, steward: hit.boundId, page: b.page, box: b.box, level: b.level);
           } on Object {
@@ -1581,17 +1628,18 @@ class AiLinkAuthority {
   AiWriterPermission _permission(AiCode code, String box, DocCodeHit? hit) =>
       hit != null ? hit.access.writerPermission : service.store.writerPermission(box);
 
-  // Whether every write to [box] asks first, as it is now (0108).
-  Future<bool> _askBefore(AiCode code, String box) async {
+  // Whether every write to [box] asks first, as it is now (0108). [persisted]:
+  // the settings are read from the saved files, never the screen (a write that
+  // names a revision is judged on the saved file).
+  Future<bool> _askBefore(AiCode code, String box, {bool persisted = false}) async {
     if (!isDocumentCode(code)) {
       if (service.store.askBeforeWrite(box)) return true;
       // An unmarked migrated code (a crash before the mark): the box's
       // settings list it, so they may ask too; either one asking asks.
-      final page = code.target.page;
-      return page != null && await host.aiLegacyCodeAsks(code, page);
+      return host.aiLegacyCodeAsks(code, box, persisted: persisted);
     }
     try {
-      final hit = await host.aiFindCode(code.id);
+      final hit = await host.aiFindCode(code.id, persisted: persisted);
       return hit?.access.askBeforeWrite ?? true;
     } on AiLookupBusy {
       return true; // the write is refused busy; the safe side meanwhile
@@ -1927,6 +1975,9 @@ class AiLinkAuthority {
     StewardLevel autoCommitLevel = StewardLevel.write,
     String? replaceIn,
     List<AiWriterCodeRow>? writerCodes,
+    // Exactly what is asked about, where the missed line can read the same for
+    // another box or permission.
+    String? missedKey,
     Future<void>? cut,
     DateTime? cutoffAt,
     _AskInfo? shown,
@@ -1975,6 +2026,7 @@ class AiLinkAuthority {
             replaceIn: replaceIn,
             writerCodes: writerCodes,
           ),
+          key: missedKey,
         );
       }
       attention.ended(missed: missed);
@@ -2108,7 +2160,8 @@ class AiLinkAuthority {
     // One question per code: an earlier write of this code is being asked. Read
     // here only to turn a write away at once; whether to ask is read again after
     // the wait.
-    if (await _askBefore(code, req.box) && _askingAhead(ticket)) {
+    final persisted = req.expectRevision != null;
+    if (await _askBefore(code, req.box, persisted: persisted) && _askingAhead(ticket)) {
       return AiLinkResponse.error(AiLinkCode.busy);
     }
     // Wait for the writes ahead, up to the deadline.
@@ -2126,7 +2179,7 @@ class AiLinkAuthority {
     // Nobody is waiting for the answer: nothing else happens.
     if (!open()) return AiLinkResponse.error(AiLinkCode.busy);
     // The setting as it is now, after the wait (0108).
-    final ask = await _askBefore(code, req.box);
+    final ask = await _askBefore(code, req.box, persisted: persisted);
     return host.aiWriteBox(
       req,
       code,
@@ -2162,6 +2215,9 @@ class AiLinkAuthority {
             },
     );
   }
+
+  // A box, as part of a missed question's key.
+  String _boxKey(Object? page, Object? box) => jsonEncode([page, box]);
 
   // The mode as the missed-approval line words it (never content).
   String _modeWords(AiLinkMode mode) => switch (mode) {
@@ -2243,7 +2299,8 @@ class AiLinkAuthority {
   }
 
   // What a question asked, as one line for the missed-approval record: the kind
-  // of thing and the box name, never what would have been written (invariant 3).
+  // of thing, the box names and the permissions asked, never what would have been
+  // written (invariant 3).
   String _askedText({
     required bool perWrite,
     int? writeLength,
@@ -2256,7 +2313,15 @@ class AiLinkAuthority {
   }) {
     final String text;
     if (writerCodes != null) {
-      text = 'Writer codes for ${writerCodes.length == 1 ? 'one box' : '${writerCodes.length} boxes'}';
+      // Sorted, so the same boxes asked in another order read the same; each name
+      // is already cleaned and cut, so the line as a whole isn't. The permission
+      // comes first and a name holds no double quote, so a box's text can't pass
+      // for one.
+      final boxes = [
+        for (final r in writerCodes)
+          '(${r.permissionText}${r.closedWrites ? ', also while Noted is closed' : ''}) ${r.box == 'empty' ? 'an empty box' : '"${r.box.replaceAll('"', "'")}"'}',
+      ]..sort();
+      return 'Writer codes for ${writerCodes.length == 1 ? 'one box' : '${writerCodes.length} boxes'}: ${boxes.join(', ')}';
     } else if (replaceIn != null) {
       // The box by its id: its first line is the text the right is about.
       text = 'may replace text you wrote in box $replaceIn';
@@ -2276,10 +2341,15 @@ class AiLinkAuthority {
 
   static const Duration _mergeMissedWithin = Duration(minutes: 10);
 
+  // The exact question behind a record of this run, by the record's id, where the
+  // line alone doesn't tell (Writer codes, level confirms). Not saved: after a restart it is
+  // unknown, and such a record is merged with nothing.
+  final Map<String, String> _missedKeys = {};
+
   // Records a displayed question nobody answered: one `approval_missed` entry
   // in the device-local activity log. A repeat of the same code and question
   // within ten minutes raises the count of the last one instead. Never throws.
-  void _recordMissed({required String codeId, required AiCodeTarget target, required String app, required String label, required String asked}) {
+  void _recordMissed({required String codeId, required AiCodeTarget target, required String app, required String label, required String asked, String? key}) {
     try {
       final now = DateTime.now().toUtc();
       final prior = service.log.entries().where((e) {
@@ -2288,6 +2358,7 @@ class AiLinkAuthority {
             e.extra['asked'] == asked &&
             e.extra['dismissed'] != true &&
             e.extra['id'] is String &&
+            (key == null || _missedKeys[e.extra['id']] == key) &&
             now.difference(e.time) < _mergeMissedWithin;
       }).lastOrNull;
       if (prior != null) {
@@ -2308,6 +2379,7 @@ class AiLinkAuthority {
       } else {
         final r = Random.secure();
         final id = [for (var i = 0; i < 8; i++) r.nextInt(256).toRadixString(16).padLeft(2, '0')].join();
+        if (key != null) _missedKeys[id] = key;
         service.log.append(
           AiActivityEntry(
             time: now,

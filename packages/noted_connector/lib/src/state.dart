@@ -7,7 +7,7 @@ import 'dart:typed_data';
 
 import 'package:noted_mcp/noted_mcp.dart' show Binding, Fallback, InboxProgress, InboxReceipt, Permission;
 
-import 'storage.dart' show OneDriveAccount, OneDriveChoice;
+import 'storage.dart' show OneDriveAccount, OneDriveChoice, folderNameOf;
 
 /// What is allowed in a binder, and the one folder it is allowed in:
 /// `<binder id>/<the folder's key>`.
@@ -256,26 +256,36 @@ final class ConnectorState {
         // The same account goes on with what was chosen. What was allowed in
         // another one's binders is not allowed in this one's.
         return had?.account == account
-            ? s._with(oneDrive: OneDriveChoice(account, folders: had!.folders), revision: seq, touched: (seq, null))
+            ? s._with(oneDrive: had!.copyWith(isSignedIn: true), revision: seq, touched: (seq, null))
             : (had == null ? s : s._withoutBinders)._with(oneDrive: OneDriveChoice(account), revision: seq, touched: (seq, null));
       case 'signed_out':
         final had = s.oneDrive ?? (throw const FormatException('No account.'));
         return s._with(
-          oneDrive: OneDriveChoice(had.account, isSignedIn: false, folders: had.folders),
+          oneDrive: had.copyWith(isSignedIn: false),
           revision: seq,
           touched: (seq, null),
         );
       case 'folder':
         final had = s.oneDrive ?? (throw const FormatException('No account.'));
+        final item = d['item']! as String;
+        final next = had.copyWith(folders: {...had.folders, item: d['name']! as String});
+        // Only another name for one that is chosen.
+        if (had.folders.containsKey(item)) return s._with(oneDrive: next);
         return s._with(
-          oneDrive: OneDriveChoice(had.account, isSignedIn: had.isSignedIn, folders: {...had.folders, d['item']! as String: d['name']! as String}),
+          oneDrive: next,
           revision: seq,
           touched: (seq, null),
         );
       case 'folder_removed':
         final had = s.oneDrive ?? (throw const FormatException('No account.'));
+        final item = d['item']! as String;
+        // Its key, which versions before this one didn't write.
+        final removed = switch ((d['folder'] as String?, had.folders[item])) {
+          (final key?, final name?) => {...had.removed, key: name},
+          _ => had.removed,
+        };
         return s._with(
-          oneDrive: OneDriveChoice(had.account, isSignedIn: had.isSignedIn, folders: {...had.folders}..remove(d['item']! as String)),
+          oneDrive: had.copyWith(folders: {...had.folders}..remove(item), removed: removed),
           revision: seq,
           touched: (seq, null),
         );
@@ -406,12 +416,20 @@ final class ConnectorState {
     (int, String?)? touched,
   }) {
     final all = connections ?? this.connections;
+    var choice = oneDrive ?? this.oneDrive;
+    if (choice != null && choice.removed.isNotEmpty) {
+      final allowed = {
+        for (final grants in [defaults ?? this.defaults, for (final c in all.values) c.grants])
+          for (final g in grants.values) folderNameOf(g.folderId),
+      };
+      choice = choice.copyWith(removed: {...choice.removed}..removeWhere((key, _) => !allowed.contains(key)));
+    }
     return ConnectorState._(
       ownerHash: ownerHash ?? this.ownerHash,
       salt: salt,
       registrationKey: registrationKey,
       storage: storage ?? this.storage,
-      oneDrive: oneDrive ?? this.oneDrive,
+      oneDrive: choice,
       revision: revision ?? this.revision,
       names: names ?? this.names,
       defaults: defaults ?? this.defaults,
@@ -436,6 +454,7 @@ final class ConnectorState {
         'personal': o.account.isPersonal,
         'signedIn': o.isSignedIn,
         'folders': o.folders,
+        if (o.removed.isNotEmpty) 'removedFolders': o.removed,
       },
     'revision': revision,
     if (names.isNotEmpty) 'names': names,
@@ -514,6 +533,7 @@ OneDriveChoice _choice(Map<String, Object?> d) => OneDriveChoice(
   _account(d),
   isSignedIn: d['signedIn']! as bool,
   folders: {for (final f in (d['folders']! as Map<String, Object?>).entries) f.key: f.value! as String},
+  removed: {for (final f in (d['removedFolders'] as Map<String, Object?>? ?? const {}).entries) f.key: f.value! as String},
 );
 
 Permission _permission(Object? name) =>

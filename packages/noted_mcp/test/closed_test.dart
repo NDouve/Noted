@@ -107,6 +107,38 @@ class _HeldFile implements File {
   dynamic noSuchMethod(Invocation invocation) => throw UnimplementedError('${invocation.memberName}');
 }
 
+/// The page file as the writer sees it: the system refuses its move aside.
+class DeniedFile extends _HeldFile {
+  DeniedFile(File f, this.code) : super(f, () {});
+
+  final int code;
+  static int renames = 0;
+
+  @override
+  File get absolute => _f.absolute;
+
+  @override
+  Future<String> resolveSymbolicLinks() => _f.resolveSymbolicLinks();
+
+  @override
+  String resolveSymbolicLinksSync() => _f.resolveSymbolicLinksSync();
+
+  @override
+  Directory get parent => _f.parent;
+
+  @override
+  FileStat statSync() => _f.statSync();
+
+  @override
+  Uint8List readAsBytesSync() => _f.readAsBytesSync();
+
+  @override
+  Future<File> rename(String newPath) async {
+    renames++;
+    throw FileSystemException('denied', path, OSError('', code));
+  }
+}
+
 void main() {
   late Directory root;
   late Directory data;
@@ -1277,8 +1309,32 @@ void main() {
         expect(names(), ['p.canvas']);
       });
 
+      for (final (code, certain) in [(5, true), (64, false)]) {
+        test('the move aside fails with the error $code: refused at once, the commit ${certain ? 'taken back' : 'left standing'}', () async {
+          var tries = 0, takenBack = 0;
+          final r = await IOOverrides.runZoned(
+            () => w.replacePage(
+              f.path,
+              expected: utf8.encode('old'),
+              text: utf8.encode('new'),
+              mayCommit: () => ++tries > 0,
+              abandonCommit: () => takenBack++,
+            ),
+            createFile: (p) {
+              final real = Zone.root.run(() => File(p));
+              return p == f.path ? DeniedFile(real, code) : real;
+            },
+          );
+          expect(r, PageReplace.refused);
+          expect(tries, 1);
+          expect(takenBack, certain ? 1 : 0);
+          expect(f.readAsStringSync(), 'old');
+          expect(names(), ['p.canvas']);
+        });
+      }
+
       test('a violation on every try: five tries, then refused, the page untouched', () async {
-        var tries = 0;
+        var tries = 0, takenBack = 0;
         final r = await w.replacePage(
           f.path,
           expected: utf8.encode('old'),
@@ -1287,11 +1343,13 @@ void main() {
             tries++;
             throw busy();
           },
+          abandonCommit: () => takenBack++,
         );
         expect(r, PageReplace.refused);
         expect(tries, 5);
         expect(f.readAsStringSync(), 'old');
         expect(names(), ['p.canvas']);
+        expect(takenBack, 5, reason: 'nothing was written: the last yes is taken back too');
       });
 
       test('a hold that ended during the wait: busy, the page untouched', () async {

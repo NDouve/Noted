@@ -8,7 +8,7 @@ import 'dart:io';
 import 'dart:typed_data';
 
 import 'coordination.dart';
-import 'dataless.dart' show debugDatalessAbi, hasStub, isDataless, lstatBytes, lstatKnown, sfDataless;
+import 'dataless.dart' show debugDatalessAbi, hasStub, isDataless, lstatBytes, lstatKnown, sfDataless, statFields, statLayoutFor;
 import 'drop_verified.dart' show noStampsHere;
 
 /// Moves the finished file [tmp] to [target] only if nothing is at [target]
@@ -297,7 +297,7 @@ Object? publicationStamp(String path) {
       final plain = FileSystemEntity.typeSync(path, followLinks: false) == FileSystemEntityType.file;
       return plain && !isDataless(path) ? noStampsHere : null;
     }
-    if (Platform.isWindows) return _stampWindows(path);
+    if (Platform.isWindows) return readWindowsMetadata(path, publicationStampOfWindows, withError: true);
     return _stampPosix(path);
   } on Object {
     return null;
@@ -318,6 +318,19 @@ int? debugFileIdError;
 /// lock, a lost network) may pass, so it is doubt.
 bool fileIdUnsupported(int error) => error == 1 || error == 50 || error == 87 || error == 124;
 
+/// The publication identity of what [m] says; see [publicationStamp]. Not
+/// exported by the package's libraries.
+Object? publicationStampOfWindows(WindowsMetadata m) {
+  // A folder, offline or recall-on-access data: not a publication that can be
+  // confirmed. Nor is a link.
+  if (m.isDirectory || m.notDownloaded || m.isLink) return null;
+  // Last, once the file is known to be plain and downloaded.
+  final idError = debugFileIdError ?? m.queryFileId();
+  if (idError != null) return fileIdUnsupported(idError) ? noStampsHere : null;
+  final id = [for (var i = 0; i < 16; i++) m.fileIdByte(i)].join(',');
+  return (m.volume, id, m.size, m.writeTicks);
+}
+
 /// The identity of the folder at [path], as text: its volume and its own id
 /// there on Windows, its inode elsewhere ([posixFolderIdentity]). Null when it
 /// can't be had: no folder, a link, an unknown ABI, or a file system without file
@@ -327,13 +340,17 @@ bool fileIdUnsupported(int error) => error == 1 || error == 50 || error == 87 ||
 String? folderIdentity(String path) {
   try {
     if (debugFileIdError != null) return null;
-    if (Platform.isWindows) return _stampWindows(path, folder: true) as String?;
-    final abi = Abi.current();
-    final stat = lstatKnown(abi) ? lstatBytes(path) : null;
-    return stat == null ? null : posixFolderIdentity(stat, abi);
+    if (Platform.isWindows) return readWindowsMetadata(path, _folderIdentityOfWindows);
+    final stat = lstatBytes(path);
+    return stat == null ? null : posixFolderIdentity(stat, Abi.current());
   } on Object {
     return null;
   }
+}
+
+String? _folderIdentityOfWindows(WindowsMetadata m) {
+  if (!m.isDirectory || m.isLink || m.queryFileId() != null) return null;
+  return [for (final at in const [64, 72, 80]) _hex(m.buffer.getInt64(at, Endian.little))].join('-');
 }
 
 /// Whether the folder at [path] is now the one that has [identity], a link on
@@ -352,64 +369,120 @@ bool isFolderOfIdentity(String path, String identity) {
 /// a directory, null for anything else. The device number is left out, since it
 /// can change when the computer restarts or the volume is mounted again.
 String? posixFolderIdentity(Uint8List stat, Abi abi) {
-  final d = ByteData.sublistView(stat);
-  return _posixMode(d, abi) & 0xF000 == 0x4000 ? _hex(d.getInt64(8, Endian.little)) : null;
+  final layout = statLayoutFor(abi);
+  if (layout == null) return null;
+  final s = statFields(layout, stat);
+  return s.mode & 0xF000 == 0x4000 ? _hex(s.ino) : null;
 }
-
-bool _appleAbi(Abi abi) =>
-    abi == Abi.macosX64 || abi == Abi.macosArm64 || abi == Abi.iosArm64 || abi == Abi.iosX64;
-
-// The mode is at 4 (16 bits) on Apple's systems, at 24 on x86-64 Linux and
-// Android, and at 16 on their other ABIs.
-int _posixMode(ByteData d, Abi abi) => _appleAbi(abi)
-    ? d.getUint16(4, Endian.little)
-    : d.getUint32(abi == Abi.linuxX64 || abi == Abi.androidX64 ? 24 : 16, Endian.little);
 
 String _hex(int value) => BigInt.from(value).toUnsigned(64).toRadixString(16).padLeft(16, '0');
 
-// With [folder] the path must be a folder, and the answer is [folderIdentity]'s.
-Object? _stampWindows(String path, {bool folder = false}) {
-  final k32 = DynamicLibrary.open('kernel32.dll');
-  final createFile = k32.lookupFunction<_CreateFileC, _CreateFileD>('CreateFileW');
-  // Leaf calls, so GetLastError is the file id query's own.
-  final getInfo = k32.lookupFunction<_GetInfoC, _GetInfoD>('GetFileInformationByHandleEx', isLeaf: true);
-  final lastError = k32.lookupFunction<_LastErrorC, _LastErrorD>('GetLastError', isLeaf: true);
-  final close = k32.lookupFunction<_CloseC, _CloseD>('CloseHandle');
-  final alloc = k32.lookupFunction<_AllocC, _AllocD>('LocalAlloc');
-  final free = k32.lookupFunction<_FreeC, _FreeD>('LocalFree');
-  final name = _wide(alloc, windowsPath(path));
-  // FILE_BASIC_INFO (40), FILE_STANDARD_INFO (24), FILE_ID_INFO (24) and
-  // FILE_ATTRIBUTE_TAG_INFO (8).
-  final buf = alloc(0x40 /* LPTR: zeroed */, 96).cast<Uint8>();
+Object? _stampPosix(String path) {
+  final layout = statLayoutFor(Abi.current());
+  final bytes = lstatBytes(path);
+  if (layout == null || bytes == null) return null;
+  final s = statFields(layout, bytes);
+  if (s.mode & 0xF000 != 0x8000) return null;
+  if (s.flags & sfDataless != 0) return null;
+  if (debugFileIdError case final e?) return fileIdUnsupported(e) ? noStampsHere : null;
+  return (s.dev, s.ino, s.size, s.mtimeSec, s.mtimeNsec);
+}
+
+// --- Windows handle metadata -------------------------------------------------
+
+/// What one attributes-only handle says about a path. The one reader of it:
+/// [publicationStamp] and `fileStamp` each decide what to ask and what an
+/// unanswered question means. Read by [readWindowsMetadata], and valid only
+/// inside its callback.
+///
+/// [buffer] holds FILE_BASIC_INFO (40 bytes), FILE_STANDARD_INFO (24),
+/// FILE_ID_INFO (24) and FILE_ATTRIBUTE_TAG_INFO (8). [query] fills the
+/// information class at an offset of it and gives null, or the Windows error.
+/// Not exported by the package's libraries.
+final class WindowsMetadata {
+  const WindowsMetadata(this.buffer, this.query);
+
+  final ByteData buffer;
+  final int? Function(int infoClass, int at, int length) query;
+
+  /// The bytes [buffer] must have.
+  static const int bufferSize = 96;
+
+  int get _attributes => buffer.getUint32(32, Endian.little);
+  bool get isDirectory => _attributes & 0x10 != 0;
+
+  /// A reparse point of any kind (a Cloud Files file is one too).
+  bool get isReparse => _attributes & 0x400 != 0;
+
+  /// Offline, or recalled on open or on data access.
+  bool get notDownloaded => _attributes & (0x1000 | 0x40000 | 0x400000) != 0;
+
+  /// Whether this is a symbolic link or a mount point: the only two reparse
+  /// tags that are links. A failed tag read counts as a link.
+  bool get isLink {
+    if (!isReparse) return false;
+    if (query(9, 88, 8) != null) return true;
+    final tag = buffer.getUint32(92, Endian.little);
+    return tag == 0xA000000C || tag == 0xA0000003;
+  }
+
+  /// The last write, in 100 ns ticks since 1601.
+  int get writeTicks => buffer.getInt64(16, Endian.little);
+  int get size => buffer.getInt64(48, Endian.little);
+
+  /// Asks for the file id: null, after which [volume] and [fileIdByte] hold
+  /// it, or the Windows error.
+  int? queryFileId() => query(18, 64, 24);
+  int get volume => buffer.getInt64(64, Endian.little);
+
+  /// Byte [i] (0 to 15) of the 128-bit file id.
+  int fileIdByte(int i) => buffer.getUint8(72 + i);
+}
+
+// The metadata calls, looked up once. The file information query has two
+// bindings: [publicationStamp]'s is a leaf call, so GetLastError is the failed
+// query's own; `fileStamp`'s is not, so a slow volume holds no other isolate at
+// a safepoint.
+final DynamicLibrary _k32 = DynamicLibrary.open('kernel32.dll');
+final _CreateFileD _createFile = _k32.lookupFunction<_CreateFileC, _CreateFileD>('CreateFileW');
+final _GetInfoD _getInfo = _k32.lookupFunction<_GetInfoC, _GetInfoD>('GetFileInformationByHandleEx');
+final _GetInfoD _getInfoLeaf = _k32.lookupFunction<_GetInfoC, _GetInfoD>('GetFileInformationByHandleEx', isLeaf: true);
+final _LastErrorD _lastError = _k32.lookupFunction<_LastErrorC, _LastErrorD>('GetLastError', isLeaf: true);
+final _CloseD _close = _k32.lookupFunction<_CloseC, _CloseD>('CloseHandle');
+final _AllocD _alloc = _k32.lookupFunction<_AllocC, _AllocD>('LocalAlloc');
+final _FreeD _freeLocal = _k32.lookupFunction<_FreeC, _FreeD>('LocalFree');
+
+/// Opens [path] for its attributes only (a link is opened, not followed) and
+/// gives what [read] makes of it; null when it can't be opened or its basic and
+/// standard information can't be read. Throws when the calls can't be made. Not
+/// exported by the package's libraries.
+///
+/// With [withError] the queries are leaf calls and a failed one gives its
+/// Windows error; without it they are ordinary calls and it gives 0.
+T? readWindowsMetadata<T>(String path, T? Function(WindowsMetadata m) read, {bool withError = false}) {
+  // Everything a failed query needs is looked up before the file is opened: a
+  // lookup sets the thread's last error to 0, so one between the failed query
+  // and GetLastError would lose the query's error.
+  final getInfo = withError ? _getInfoLeaf : _getInfo;
+  final lastError = withError ? _lastError : null;
+  final close = _close;
+  final free = _freeLocal;
+  final name = _wide(_alloc, windowsPath(path));
+  final buf = _alloc(0x40 /* LPTR: zeroed */, WindowsMetadata.bufferSize).cast<Uint8>();
   try {
     if (buf.address == 0) return null;
     // FILE_READ_ATTRIBUTES, share all, OPEN_EXISTING,
     // FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS.
-    final h = createFile(name, 0x80, 0x7, nullptr, 3, 0x00200000 | 0x02000000, 0);
-    if (h == -1) return null;
+    final h = _createFile(name, 0x80, 0x7, nullptr, 3, 0x00200000 | 0x02000000, 0);
+    if (h == -1) return null; // INVALID_HANDLE_VALUE
     try {
-      if (getInfo(h, 0, buf.cast(), 40) == 0 ||
-          getInfo(h, 1, (buf + 40).cast(), 24) == 0) {
-        return null;
+      int? query(int infoClass, int at, int length) {
+        if (getInfo(h, infoClass, (buf + at).cast(), length) != 0) return null;
+        return lastError == null ? 0 : lastError();
       }
-      final d = ByteData.sublistView(buf.asTypedList(96));
-      final attrs = d.getUint32(32, Endian.little);
-      // A folder, offline or recall-on-access data: not a publication that
-      // can be confirmed.
-      if (folder ? attrs & 0x10 == 0 : attrs & (0x10 | 0x1000 | 0x40000 | 0x400000) != 0) return null;
-      // A reparse point is a link unless its tag says otherwise (a Cloud Files
-      // file is one too); a failed tag read counts as a link.
-      if (attrs & 0x400 != 0) {
-        if (getInfo(h, 9, (buf + 88).cast(), 8) == 0) return null;
-        final tag = d.getUint32(92, Endian.little);
-        if (tag == 0xA000000C || tag == 0xA0000003) return null;
-      }
-      // Last, once the file is known to be plain and downloaded.
-      final idError = debugFileIdError ?? (getInfo(h, 18, (buf + 64).cast(), 24) == 0 ? lastError() : null);
-      if (idError != null) return !folder && fileIdUnsupported(idError) ? noStampsHere : null;
-      if (folder) return [for (final at in const [64, 72, 80]) _hex(d.getInt64(at, Endian.little))].join('-');
-      final id = [for (var i = 0; i < 16; i++) d.getUint8(72 + i)].join(',');
-      return (d.getInt64(64, Endian.little), id, d.getInt64(48, Endian.little), d.getInt64(16, Endian.little));
+      // FILE_BASIC_INFO (0) and FILE_STANDARD_INFO (1).
+      if (query(0, 0, 40) != null || query(1, 40, 24) != null) return null;
+      return read(WindowsMetadata(ByteData.sublistView(buf.asTypedList(WindowsMetadata.bufferSize)), query));
     } finally {
       close(h);
     }
@@ -417,25 +490,6 @@ Object? _stampWindows(String path, {bool folder = false}) {
     free(name.cast());
     if (buf.address != 0) free(buf.cast());
   }
-}
-
-Object? _stampPosix(String path) {
-  final abi = Abi.current();
-  final bytes = lstatBytes(path);
-  if (bytes == null) return null;
-  final d = ByteData.sublistView(bytes);
-  if (_posixMode(d, abi) & 0xF000 != 0x8000) return null;
-  if (_appleAbi(abi)) {
-    // dev (32 bits) at 0, mode (16 bits) at 4, ino at 8, mtime at 48, size at
-    // 96, flags at 116.
-    if (d.getUint32(116, Endian.little) & sfDataless != 0) return null;
-    if (debugFileIdError case final e?) return fileIdUnsupported(e) ? noStampsHere : null;
-    return (d.getInt32(0, Endian.little), d.getUint64(8, Endian.little), d.getInt64(96, Endian.little), d.getInt64(48, Endian.little), d.getInt64(56, Endian.little));
-  }
-  // Linux and Android: dev at 0, ino at 8, mode at 24 (x86-64) or 16, size at
-  // 48, mtime at 88.
-  if (debugFileIdError case final e?) return fileIdUnsupported(e) ? noStampsHere : null;
-  return (d.getInt64(0, Endian.little), d.getUint64(8, Endian.little), d.getInt64(48, Endian.little), d.getInt64(88, Endian.little), d.getInt64(96, Endian.little));
 }
 
 // --- POSIX -----------------------------------------------------------------

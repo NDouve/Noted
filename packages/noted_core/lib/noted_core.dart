@@ -94,8 +94,14 @@ export 'src/storage/dataless.dart'
         debugResetDataless,
         debugUnmarkDataless,
         lstatBytes,
+        lstatInto,
         lstatKnown,
-        sfDataless;
+        lstatSymbolFor,
+        sfDataless,
+        StatFields,
+        statFields,
+        StatLayout,
+        statLayoutFor;
 export 'src/storage/exclusive_move.dart'
     hide
         debugMoveStrategy,
@@ -119,7 +125,10 @@ export 'src/storage/exclusive_publish.dart'
         nonLinkPublisher,
         posixFolderIdentity,
         publicationStamp,
+        publicationStampOfWindows,
         publishExclusiveUncoordinated,
+        readWindowsMetadata,
+        WindowsMetadata,
         windowsPath;
 export 'src/storage/file_stamp.dart' show FileStamp, fileStamp, noFileStampsForTest, stampDoubtForTest;
 export 'src/storage/folder_locks.dart';

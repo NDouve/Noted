@@ -9,6 +9,7 @@ import 'package:flutter/services.dart';
 import 'package:noted_core/noted_core.dart';
 
 import 'notebook.dart';
+import 'page_reason.dart';
 
 // Opening an existing page or binder from the file system (a double-click on
 // a `.canvas` file or on `noted-binder.json`). The path comes from the
@@ -76,7 +77,7 @@ Future<void> openExistingFile(Notebook nb, String raw) async {
     try {
       pageId = readPage(decodePageBytes(await File(path).readAsBytes())).id;
     } on PageFormatException catch (e) {
-      throw NotebookException("Noted can't read that page: ${e.message}");
+      throw NotebookException("Noted can't read that page: ${plainPageReason(e.message)}");
     } on FileSystemException catch (e) {
       throw NotebookException("Noted can't read that page: ${e.message}");
     } on FormatException {

@@ -169,7 +169,8 @@ final class ClosedAccess {
 
   /// A test seam, null in production: called at each step of a closed
   /// `rollover_box` (`copied`, `verified`, `beforeClear`, `live-writer` with the
-  /// writer of a try of the live publish, so a test can set its seams).
+  /// writer of a try of the live publish, so a test can set its seams). A write
+  /// to a box calls it once with step `write-writer` and the writer it will use.
   Future<void> Function(String step, ClosedWriter writer)? rolloverSeam;
 
   /// A test seam, null in production: given to the writer of each `write_box`
@@ -671,9 +672,10 @@ final class ClosedAccess {
   /// is changed. [ClosedWriteResult.runningNow] says Noted turned out to be
   /// running: the caller sends the write over the link instead.
   ///
-  /// [expectRevision] (task 7): a replace is refused as `stale` unless the box
-  /// in the exact bytes it would replace has that content revision
-  /// ([boxContentRevision]); an append ignores it.
+  /// [expectRevision] (task 7, 0264): a write, an append too, is refused as
+  /// `stale` unless the box in the exact bytes it would replace has that
+  /// content revision ([boxContentRevision]). An entry that landed answers
+  /// "written" before `stale` does.
   ///
   /// [entryId] (run 2026-12-13-02): an append that landed under this id before,
   /// here or in the app, is answered as written and not written again. Each try
@@ -797,6 +799,7 @@ final class ClosedAccess {
     _pruneSources(library, page, chain);
 
     final writer = ClosedWriter(dataDir: dataDir, folders: library.folders)..beforeAsideDelete = beforeAsideDelete;
+    await rolloverSeam?.call('write-writer', writer);
     // A row about this entry, as extra keys on a line of the access log.
     Future<bool> logEntry(AiEntryRow row) => writer.appendLog(
       jsonEncode({
@@ -834,6 +837,12 @@ final class ClosedAccess {
     // even while a read or a temp write is still blocked, unless the page has
     // been changed (committed).
     var expired = false;
+    // Whether the commit was given and not taken back: the page may have been
+    // replaced, so a try of an entry that fails with `busy` or `refused` now
+    // stays `started` (0264). Set when [mayCommit] says yes; cleared only by
+    // [uncommit], which the writer calls only when the page is known to be as it
+    // was: the move aside failed, or the publish was refused by the system and
+    // the page put back.
     var committed = false;
     var timerDue = false; // the limit passed while committed
     final timer = Timer(holdLimit, () {
@@ -919,12 +928,15 @@ final class ClosedAccess {
         page.disallowed,
         [for (final o in others) (o.$1.metas.skip(1).toList(), o.$2)],
         doc ? (NotedPage p) => _docDenied(p, code.id, boxId, mode, again.view!) : (NotedPage p) => _legacyDenied(p, code.id, boxId, chain.metas.skip(1).toList(), page.location.binder, page.disallowed),
-        mode == AiLinkMode.append ? null : expectRevision,
+        expectRevision,
       );
       // The page moved under another parent since the library load: look again.
       if (next == null) return attempt == 0 ? null : _Refusal(AiLinkCode.busy, page);
       if (next is AiLinkCode) return _Refusal(next, page);
-      if (next is _Deny) return _Refusal(next.code, page, next.message, next.result);
+      // `stale` waits for the entry check: an entry that landed answers
+      // "Already written" whatever the box holds now (0264, rule 3).
+      if (next is _Deny && next.code != AiLinkCode.stale) return _Refusal(next.code, page, next.message, next.result);
+      final stale = next is _Deny ? next : null;
       if (expired) return _Refusal(AiLinkCode.busy, page);
       // ---- The entry (`entry_id`) -----------------------------------------
       // The logs are read after the bytes: a writer that landed in between has
@@ -975,6 +987,7 @@ final class ClosedAccess {
           case AiEntryStanding.none:
             break;
         }
+        if (stale != null) return _Refusal(stale.code, page, stale.message, stale.result);
         final started = AiEntryRow(
           time: _clock().toUtc(),
           code: code.id,
@@ -991,6 +1004,7 @@ final class ClosedAccess {
         row = started;
         if (expired) return stop(_Refusal(AiLinkCode.busy, page));
       }
+      if (stale != null) return _Refusal(stale.code, page, stale.message, stale.result);
       // The saved codes are read once more after the page read and the
       // splice, the last wait before the replace: a store that changed under
       // the hold (a synced copy) is honoured. Noted itself can't change it
@@ -1021,20 +1035,26 @@ final class ClosedAccess {
           final revision = _revisionIn(next, boxId);
           if (row case final r?) await logEntry(r.to(AiEntryState.landed, _clock().toUtc(), after: revision));
           return _Written(wrote is BoxRecord && rolloverDue(wrote), revision);
+        // `changed`: the page differed from what was read, and any changed
+        // file was put back, so nothing was published: the try is void, also
+        // after the commit. Before the commit (or after it was taken back) the
+        // page was not touched either. For `busy` and `refused` past the commit
+        // the page may or may not hold the write: the answer says so, and a try
+        // of an entry stays `started`, and the box settles it later.
         case PageReplace.changed:
           return stop(attempt == 0 ? null : _Refusal(AiLinkCode.busy, page));
-        // After either of these the page may or may not hold the write: a try
-        // of an entry stays `started`, and the box settles it later.
         case PageReplace.busy:
+          if (committed) return _Refusal(AiLinkCode.busy, page, aiPublicationUnsureText);
           // Asked before anything moved: nothing was published.
           if (grantsGone) return stop(_Refusal(AiLinkCode.busy, page, localGrantsChangedText));
-          return _Refusal(passedExpiry ? AiLinkCode.expired : AiLinkCode.busy, page);
+          return stop(_Refusal(passedExpiry ? AiLinkCode.expired : AiLinkCode.busy, page));
         // Published but not confirmed (discovery R-7): it may have landed. No
         // landed row, no retry; a `started` row stays for the box to settle.
         case PageReplace.unconfirmed:
           return _Refusal(AiLinkCode.busy, page, aiPublicationUnsureText);
         case PageReplace.refused:
-          return _Refusal(AiLinkCode.saveFailed, page);
+          if (committed) return _Refusal(AiLinkCode.busy, page, aiPublicationUnsureText);
+          return stop(_Refusal(AiLinkCode.saveFailed, page));
       }
     }
 
