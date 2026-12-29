@@ -343,7 +343,7 @@ void main() {
     expect(seen, isEmpty);
     // A place frees up when one goes.
     a.socket.destroy();
-    await Future<void>.delayed(const Duration(milliseconds: 300));
+    await realIoPause(300);
     final again = await exchange(s, request().encode());
     expect(AiLinkResponse.decode(again[1])!.ok, isTrue);
   });
@@ -613,10 +613,11 @@ class _Conn {
 
   Future<void> get closed => _closed.future;
 
+  // Ends at once when the server closed the connection: no line comes after that.
   Future<void> waitForLines(int n) async {
     final end = DateTime.now().add(const Duration(seconds: 5) * realIoScale);
     while (out.length < n) {
-      if (DateTime.now().isAfter(end)) throw TimeoutException('no line $n');
+      if (_closed.isCompleted || DateTime.now().isAfter(end)) throw TimeoutException('no line $n');
       await Future<void>.delayed(const Duration(milliseconds: 5));
     }
   }
