@@ -7,6 +7,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:noted/main.dart';
 import 'package:noted/src/ai/ai_access_service.dart';
@@ -1011,6 +1012,91 @@ void main() {
       await readThenChoose(710, rows.last, 'zinnia by the user');
       expect(place().pixels, 400);
       expect(tester.takeException(), isNull);
+    });
+
+    for (final (name, size, scale) in [
+      ('side by side', const Size(800, 600), 1.0),
+      ('a low window', const Size(800, 300), 1.0),
+      ('200% text', const Size(1000, 500), 2.0),
+    ]) {
+      testWidgets('the dialog by keyboard, $name: Tab reaches the replaced text, which the keys scroll', (tester) async {
+        await versions(tester, size: size, textScale: scale);
+        await until(tester, () => shows('line 59'));
+        final text = find.byKey(const ValueKey('version-text'));
+        bool onText() => Focus.maybeOf(tester.element(text))?.hasPrimaryFocus ?? false;
+        ScrollableState view() => tester.state<ScrollableState>(find.ancestor(of: text, matching: find.byType(Scrollable)).first);
+        double at() => view().position.pixels;
+        Rect window() => tester.getRect(find.byWidget(view().widget));
+        Future<void> press(LogicalKeyboardKey key) async {
+          await tester.sendKeyEvent(key);
+          await tester.pumpAndSettle();
+        }
+
+        Border? mark() =>
+            (tester.widget<DecoratedBox>(find.byKey(const ValueKey('version-text-mark'))).decoration as BoxDecoration).border as Border?;
+
+        expect(Focus.of(tester.element(find.text('Replaced by Mine').first)).hasPrimaryFocus, isTrue, reason: 'starts on the list');
+        for (var i = 0; i < 4 && !onText(); i++) {
+          await press(LogicalKeyboardKey.tab);
+        }
+        expect(onText(), isTrue, reason: 'Tab reaches the replaced text');
+        final primary = Theme.of(tester.element(text)).colorScheme.primary;
+        expect(mark()!.top.color, primary);
+        expect(mark()!.top.width, 2);
+        // It begins at its start, not at its end.
+        expect(tester.getRect(text).top, greaterThanOrEqualTo(window().top));
+        expect(tester.getRect(text).top, lessThan(window().bottom));
+
+        final start = at();
+        await press(LogicalKeyboardKey.arrowDown);
+        final line = at() - start;
+        expect(line, greaterThan(0));
+        await press(LogicalKeyboardKey.arrowUp);
+        expect(at(), start);
+        await press(LogicalKeyboardKey.pageDown);
+        final page = at() - start;
+        expect(page, greaterThan(line));
+        await press(LogicalKeyboardKey.pageUp);
+        expect(at(), start);
+        await press(LogicalKeyboardKey.end);
+        expect(at(), view().position.maxScrollExtent);
+        await press(LogicalKeyboardKey.home);
+        expect(tester.getRect(text).top, greaterThanOrEqualTo(window().top - 1));
+        expect(tester.getRect(text).top, lessThan(window().bottom));
+        expect(onText(), isTrue);
+
+        await tester.sendKeyDownEvent(LogicalKeyboardKey.shiftLeft);
+        await press(LogicalKeyboardKey.tab);
+        await tester.sendKeyUpEvent(LogicalKeyboardKey.shiftLeft);
+        expect(onText(), isFalse);
+        expect(mark(), isNull);
+        await press(LogicalKeyboardKey.tab);
+        expect(onText(), isTrue);
+        await press(LogicalKeyboardKey.escape);
+        expect(find.byType(AlertDialog), findsNothing);
+        expect(tester.takeException(), isNull);
+      });
+    }
+
+    testWidgets('the dialog words its introduction for both kinds of row', (tester) async {
+      await versions(tester);
+      await until(tester, () => shows('line 59'));
+      expect(find.text('Earlier text of this box, kept on this device for 30 days.'), findsOneWidget);
+    });
+
+    testWidgets('the dialog: "Replaced text" is a heading to a screen reader', (tester) async {
+      await versions(tester);
+      await until(tester, () => shows('line 59'));
+      expect(tester.getSemantics(find.text('Replaced text')), isSemantics(isHeader: true));
+    });
+
+    testWidgets('the dialog: what went wrong is announced', (tester) async {
+      await versions(tester);
+      await until(tester, () => shows('line 59'));
+      await tester.runAsync(() async => nb.open(await nb.createPage(binderPath: nb.binderOfPage(p1)!)));
+      tester.widget<FilledButton>(find.byKey(const ValueKey('versions-restore'))).onPressed!();
+      await until(tester, () => shows('The box is no longer on this page.'));
+      expect(tester.getSemantics(find.byKey(const ValueKey('versions-note'))), isSemantics(isLiveRegion: true));
     });
 
     testWidgets('the toolbar button asks which, where there is more than one choice', (tester) async {

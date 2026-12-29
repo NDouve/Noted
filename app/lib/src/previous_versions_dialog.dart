@@ -2,7 +2,11 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
+import 'dart:math';
+
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart' show RenderAbstractViewport;
+import 'package:flutter/services.dart';
 import 'package:noted_box_steward/noted_box_steward.dart' show StewardReplaceChoice;
 import 'package:noted_canvas/noted_canvas.dart';
 import 'package:noted_core/noted_core.dart' show noteToMarkdown;
@@ -72,6 +76,10 @@ class _PreviousVersionsDialogState extends State<PreviousVersionsDialog> {
   final ScrollController _low = ScrollController();
   final Map<String, double> _read = {};
 
+  // The replaced text takes focus by Tab, and the keys scroll it.
+  final FocusNode _textFocus = FocusNode(debugLabel: 'replaced text');
+  final ScrollController _wide = ScrollController();
+
   @override
   void initState() {
     super.initState();
@@ -88,6 +96,8 @@ class _PreviousVersionsDialogState extends State<PreviousVersionsDialog> {
   void dispose() {
     widget.page.removeListener(_boxChanged);
     _low.dispose();
+    _wide.dispose();
+    _textFocus.dispose();
     super.dispose();
   }
 
@@ -142,6 +152,69 @@ class _PreviousVersionsDialogState extends State<PreviousVersionsDialog> {
     }
   }
 
+  // In the low layout, where the text starts in the one scroll view.
+  double _textStart() {
+    final box = _textFocus.context!.findRenderObject()!;
+    return min(RenderAbstractViewport.of(box).getOffsetToReveal(box, 0).offset, _low.position.maxScrollExtent);
+  }
+
+  // Tab would otherwise show the end of a text taller than the low layout.
+  void _focusOn(FocusNode node, {ScrollPositionAlignmentPolicy? alignmentPolicy, double? alignment, Duration? duration, Curve? curve}) {
+    if (node == _textFocus && _low.hasClients) {
+      node.requestFocus();
+      _low.jumpTo(max(_low.offset, _textStart()));
+      return;
+    }
+    FocusTraversalPolicy.defaultTraversalRequestFocusCallback(node, alignmentPolicy: alignmentPolicy, alignment: alignment, duration: duration, curve: curve);
+  }
+
+  KeyEventResult _scrollKey(KeyEvent event, ScrollController scroll) {
+    final keys = HardwareKeyboard.instance;
+    // With the focus on the selectable text inside, the keys move its caret.
+    if (event is KeyUpEvent || !_textFocus.hasPrimaryFocus || !scroll.hasClients) return KeyEventResult.ignored;
+    if (keys.isShiftPressed || keys.isControlPressed || keys.isAltPressed || keys.isMetaPressed) return KeyEventResult.ignored;
+    final at = scroll.position;
+    final page = at.viewportDimension * 0.8;
+    final key = event.logicalKey;
+    final double to;
+    if (key == LogicalKeyboardKey.arrowDown) {
+      to = at.pixels + 40;
+    } else if (key == LogicalKeyboardKey.arrowUp) {
+      to = at.pixels - 40;
+    } else if (key == LogicalKeyboardKey.pageDown) {
+      to = at.pixels + page;
+    } else if (key == LogicalKeyboardKey.pageUp) {
+      to = at.pixels - page;
+    } else if (key == LogicalKeyboardKey.home) {
+      to = scroll == _low ? _textStart() : 0;
+    } else if (key == LogicalKeyboardKey.end) {
+      to = at.maxScrollExtent;
+    } else {
+      return KeyEventResult.ignored;
+    }
+    scroll.jumpTo(to.clamp(0, at.maxScrollExtent));
+    return KeyEventResult.handled;
+  }
+
+  // [child], with a mark while it has the focus; the keys scroll [scroll].
+  Widget _keyScrolled(ScrollController scroll, Widget child) {
+    final m = NotedMetrics.of(context);
+    return Focus(
+      focusNode: _textFocus,
+      onKeyEvent: (_, event) => _scrollKey(event, scroll),
+      onFocusChange: (_) => setState(() {}),
+      child: DecoratedBox(
+        key: const ValueKey('version-text-mark'),
+        position: DecorationPosition.foreground,
+        decoration: BoxDecoration(
+          borderRadius: m.borderSm,
+          border: _textFocus.hasFocus ? Border.all(color: Theme.of(context).colorScheme.primary, width: 2) : null,
+        ),
+        child: Padding(padding: EdgeInsets.all(m.space1), child: child),
+      ),
+    );
+  }
+
   String _when(DateTime at) {
     final l = MaterialLocalizations.of(context);
     final t = at.toLocal();
@@ -173,20 +246,24 @@ class _PreviousVersionsDialogState extends State<PreviousVersionsDialog> {
                 }),
         ),
     ];
-    final intro = Text('Text a steward replaced, kept on this device for 30 days.', style: type.small.copyWith(color: scheme.onSurfaceVariant));
+    final intro = Text('Earlier text of this box, kept on this device for 30 days.', style: type.small.copyWith(color: scheme.onSurfaceVariant));
     final shown = text == null ? null : SelectableText(text.isEmpty ? '(empty)' : text, key: const ValueKey('version-text'), style: type.body);
     final last = note == null
         ? null
         : Padding(
             padding: EdgeInsets.only(top: m.space2),
-            child: Text(
-              note,
-              key: const ValueKey('versions-note'),
-              style: type.small.copyWith(color: _error == null ? scheme.onSurfaceVariant : scheme.error),
+            child: Semantics(
+              container: true,
+              liveRegion: true,
+              child: Text(
+                note,
+                key: const ValueKey('versions-note'),
+                style: type.small.copyWith(color: _error == null ? scheme.onSurfaceVariant : scheme.error),
+              ),
             ),
           );
     final scale = MediaQuery.textScalerOf(context).scale(10) / 10;
-    return AlertDialog(
+    final dialog = AlertDialog(
       title: const Text('Previous versions'),
       content: SizedBox(
         width: 520,
@@ -199,7 +276,7 @@ class _PreviousVersionsDialogState extends State<PreviousVersionsDialog> {
               if (_entries.isEmpty) {
                 return SingleChildScrollView(child: column([Text('No earlier text is kept for this box.', style: type.body), ?last]));
               }
-              final heading = Text('Replaced text', style: type.bodyStrong);
+              final heading = Semantics(header: true, child: Text('Replaced text', style: type.bodyStrong));
               // Too low for two panes: one scroll view holds everything.
               if (room.maxHeight < 280 * scale) {
                 return SingleChildScrollView(
@@ -210,7 +287,7 @@ class _PreviousVersionsDialogState extends State<PreviousVersionsDialog> {
                     Column(key: const ValueKey('versions-list'), children: rows),
                     const Divider(),
                     heading,
-                    ?shown,
+                    if (shown != null) _keyScrolled(_low, shown),
                     ?last,
                   ]),
                 );
@@ -234,7 +311,7 @@ class _PreviousVersionsDialogState extends State<PreviousVersionsDialog> {
                     child: ConstrainedBox(
                       constraints: BoxConstraints(maxHeight: 240 * scale),
                       // Each version keeps its own place.
-                      child: SingleChildScrollView(key: PageStorageKey('version-text-$_chosen'), child: shown),
+                      child: _keyScrolled(_wide, SingleChildScrollView(key: PageStorageKey('version-text-$_chosen'), controller: _wide, child: shown)),
                     ),
                   ),
                 ?last,
@@ -248,6 +325,10 @@ class _PreviousVersionsDialogState extends State<PreviousVersionsDialog> {
         if (_entries.isNotEmpty && refusal == null)
           FilledButton(key: const ValueKey('versions-restore'), onPressed: text == null || _busy ? null : _restore, child: const Text('Restore')),
       ],
+    );
+    return FocusTraversalGroup(
+      policy: ReadingOrderTraversalPolicy(requestFocusCallback: _focusOn),
+      child: dialog,
     );
   }
 }

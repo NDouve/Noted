@@ -270,7 +270,7 @@ common version: off. Settling a conflicted box keeps off what any of its
 versions switched off. A copy of
 a box (keep both, a template) loses its codes, owner, levels, `autoCommit` and `replaceOthers`
 and keeps its tombstones; *Save a copy elsewhere* loses only `replaceOthers`, and
-keeps that too in a sealed box, an encrypted one, one of another data version, and in data, settings or recorded versions it can't read. Approval, the activity log, last use and the steward
+keeps that too in the content of a sealed box, an encrypted one and one of another data version (their readable recorded versions still lose it), and in data, settings or recorded versions it can't read. Approval, the activity log, last use and the steward
 levels confirmed on this machine (`stewardApprovals[].levelsConfirmed`:
 `{page, box, level}`) and, per steward, `stewardLevelsConfirmed` (`{binder, steward, page, box, level}`, which takes the place of those rows) and `stewardReplaceConfirmed` (`{binder, steward, page, box}`: `replaceOthers` confirmed here) stay local to each machine in `ai-access.json`. Two merged records whose owners name the same steward or code give each key of the group the same level (the lowest).
 
