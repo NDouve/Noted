@@ -221,6 +221,10 @@ class IoTrace {
   /// Whether the test itself makes this call, and not Noted.
   static bool get calledByTest => _caller() == 'test code';
 
+  /// Whether noted_core makes this call where it tries again while another process has
+  /// the file open.
+  static bool get calledByRetry => _caller().startsWith(RegExp(r'\S+ (drop_verified|replace_if_unchanged)\.dart'));
+
   static final RegExp _frame = RegExp(r'^#\d+\s+(\S+)\s+\((package:[^)]*)\)');
 
   /// The first frames in the application's or the packages' code.

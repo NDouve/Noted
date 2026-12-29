@@ -6,9 +6,12 @@
 // off unless asked for, and refusing what Windows refuses.
 
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:noted_core/noted_core.dart';
+import 'package:noted_core/src/storage/drop_verified.dart' show debugDeleteSharingAsWindows;
 
 import 'support/io_probe.dart';
 import 'support/io_trace.dart';
@@ -64,6 +67,20 @@ void main() {
     expect(refusal(() => File(page.path).writeAsStringSync('over')), isNull);
     await read;
     expect(refusal(() => File(page.path).deleteSync()), isNull);
+  });
+
+  test('NOTED_IO_SHARE: another process has the file of the n-th step that Noted tries again', () async {
+    for (final (asked, refused) in [('1', 3), ('2:1', 1), ('3', 0)]) {
+      page.writeAsStringSync('old');
+      use({'NOTED_IO_SHARE': asked});
+      final probe = (ioRules! as IoProbe)..sharingAsWindows();
+      addTearDown(() => debugSharingAsWindows = debugDeleteSharingAsWindows = null);
+      final next = File('${dir.path}/pages/next.tmp')..writeAsStringSync('new');
+      final r = await replaceIfUnchanged(next, page.path, utf8.encode('old'));
+      expect((r.replaced, page.readAsStringSync()), (true, 'new'), reason: asked);
+      expect(probe.refusals, refused, reason: asked);
+      expect(refusal(() => File(page.path).renameSync(page.path)), isNull, reason: 'the test itself is not refused');
+    }
   });
 
   test('userDelete waits for the read', () async {

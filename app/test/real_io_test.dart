@@ -6,14 +6,19 @@
 // there, or is held, for a moment is waited for, and any other error is not.
 
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:noted_core/noted_core.dart';
+import 'package:noted_core/src/storage/drop_verified.dart' show debugDeleteSharingAsWindows;
 
 import 'support/held_reads.dart';
 import 'support/icloud_world.dart' show waitFor;
+import 'support/io_probe.dart';
+import 'support/io_trace.dart';
 import 'support/real_io.dart';
+import 'support/test_clock.dart';
 import 'support/trouble_world.dart' show until;
 
 FileSystemException _error(int code) =>
@@ -90,6 +95,48 @@ void main() {
         reason: '$code',
       );
     }
+  });
+
+  group('on a TestClock', () {
+    late Directory dir;
+    late File page;
+    setUp(() {
+      dir = Directory.systemTemp.createTempSync('noted_waits');
+      page = File('${dir.path}/p.canvas')..writeAsStringSync('old');
+      final (rules, files) = (ioRules, IOOverrides.current);
+      IOOverrides.global = ProbeIoOverrides();
+      addTearDown(() {
+        ioRules = rules;
+        IOOverrides.global = files;
+        debugSharingAsWindows = debugDeleteSharingAsWindows = null;
+        dir.deleteSync(recursive: true);
+      });
+    });
+
+    // Each in its own file of noted_core, and each with a pause of 200 ms or more.
+    for (final (step, what) in [('1', 'moved aside'), ('2', 'deleted once it is replaced')]) {
+      test('a file that another process has open is tried again when it is $what, though nobody moves the clock', () => TestClock().run(() async {
+        final probe = ioProbeOf({'NOTED_IO_SHARE': step})!..sharingAsWindows();
+        ioRules = probe;
+        var over = false;
+        final next = File('${dir.path}/next.tmp')..writeAsStringSync('new');
+        unawaited(replaceIfUnchanged(next, page.path, utf8.encode('old')).whenComplete(() => over = true));
+        await realIoUntil(() => over, 'the replace');
+        expect((page.readAsStringSync(), dir.listSync().length, probe.refusals), ('new', 1, 3));
+      }));
+    }
+
+    test('a wait that runs out of time names what is outstanding, and the timers of the clock', () => TestClock().run(() async {
+      final timer = Timer(const Duration(milliseconds: 500), () => fail('the clock stands still'));
+      String? told;
+      try {
+        await realIoUntil(() => false, 'the save', limit: short, outstanding: () => 'one save at the stop');
+      } on TestFailure catch (e) {
+        told = e.message;
+      }
+      timer.cancel();
+      expect(told, allOf(startsWith('timed out waiting for the save (one save at the stop; the clock has 500 ms from '), contains('real_io_test.dart')));
+    }));
   });
 
   test(

@@ -85,6 +85,23 @@ void main() {
     other.dispose();
   });
 
+  // As long as noted_core waits when a file is refused three times.
+  testWidgets('settleSaves lets a pause before another try end, however short the autosave delay is', (t) async {
+    late final Notebook other;
+    await t.runAsync(() async {
+      final pages = await Directory('${root.path}/paused').create();
+      other = Notebook(PageStore(pages), buildModules(), saveDelay: Duration.zero);
+      await other.load();
+    });
+    await settleSaves(t, other);
+    unawaited(other.runOnChainForTest(() => Future<void>.delayed(const Duration(milliseconds: 700))));
+
+    await settleSaves(t, other);
+
+    expect(other.inFlightForTest, isNull);
+    other.dispose();
+  });
+
   testWidgets('letWorkEnd waits for other work beside such a change, and names it when it does not end', (t) async {
     final hold = Completer<void>();
     unawaited(nb.runOnChainForTest(() => hold.future));

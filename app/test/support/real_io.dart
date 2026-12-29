@@ -7,6 +7,7 @@ import 'dart:io';
 import 'package:flutter_test/flutter_test.dart' show WidgetTester, fail;
 
 import 'io_trace.dart' show openFilesStay;
+import 'test_clock.dart';
 
 /// How much longer to let real file IO run in widget tests on a CI runner
 /// (GitHub Actions sets `CI=true`), whose disk is much slower than a
@@ -62,17 +63,22 @@ class Polled {
 
 /// Real time until [done], polled every 10 ms: waits on the condition itself
 /// rather than a delay that is long enough on one machine. Fails after
-/// [limit] (scaled by [realIoScale]) saying what it waited for. [done] may read a
+/// [limit] (scaled by [realIoScale]) saying what it waited for, what is [outstanding]
+/// and which timers a [TestClock], which stands still here, has. [done] may read a
 /// file that is being replaced ([Polled]).
 Future<void> realIoUntil(
   bool Function() done,
   String what, {
   Duration limit = const Duration(seconds: 10),
+  String Function()? outstanding,
 }) async {
   final end = DateTime.now().add(limit * realIoScale);
   final asked = Polled(done);
   while (!asked.holds()) {
-    if (DateTime.now().isAfter(end)) fail('timed out waiting for $what${asked.lastError}');
+    if (DateTime.now().isAfter(end)) {
+      final left = [?outstanding?.call(), if (TestClock.current case final clock?) 'the clock has ${clock.outstanding}'];
+      fail('timed out waiting for $what${asked.lastError}${left.isEmpty ? '' : ' (${left.join('; ')})'}');
+    }
     await Future<void>.delayed(const Duration(milliseconds: 10));
   }
 }

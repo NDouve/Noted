@@ -1492,10 +1492,12 @@ void main() {
       await nb.refreshRecoveryIndexForTest();
       w.storeFor(w.pages).failWith = accessDenied();
       await nb.flush();
-      expect(nb.trouble.kind, TroubleKind.recoveryFailing);
+      // The session's own edits are kept beside it.
+      expect((nb.trouble.kind, nb.trouble.kept), (TroubleKind.failing, true));
+      expect(w.recFiles(), hasLength(2));
       expect(
-        w.recFiles().single.readAsStringSync(),
-        planted,
+        [for (final f in w.recFiles()) f.readAsStringSync()],
+        contains(planted),
         reason: 'byte-identical',
       );
     });
@@ -1520,8 +1522,9 @@ void main() {
       final planted = w.recFiles().single.readAsStringSync();
       nb.current!.createBoxAt(const Bounds(90, 90, 0, 0)); // a newer snapshot
       await nb.flush();
-      expect(w.recFiles().single.readAsStringSync(), planted);
-      expect(nb.trouble.kind, TroubleKind.recoveryFailing);
+      expect(w.recFiles(), hasLength(2));
+      expect([for (final f in w.recFiles()) f.readAsStringSync()], contains(planted));
+      expect((nb.trouble.kind, nb.trouble.kept), (TroubleKind.failing, true));
     });
   });
 

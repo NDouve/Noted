@@ -7,6 +7,7 @@ import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:noted/src/notebook.dart';
+import 'package:noted/src/recovery_store.dart';
 import 'package:noted/src/save_trouble.dart';
 import 'package:noted_box_attachments/noted_box_attachments.dart';
 import 'package:noted_core/noted_core.dart';
@@ -110,7 +111,7 @@ void main() {
       if (point == 'write') writes++;
     };
     store.stopAt(nb, at);
-    debugAfterMoveAside = (_) => store.pause(Stop.publish);
+    debugAfterMoveAside = store.pauseAside;
     nb.syncHook = (point, path) => point == 'check-start' && samePath(path, w.pageFile(id).path) ? store.pause(Stop.read) : Future.value();
     return nb;
   }
@@ -689,6 +690,21 @@ void main() {
     await clock.forward(const Duration(minutes: 2), ioOf(last));
     await realIoUntil(() => w.recFiles().isEmpty && last.inFlightForTest == null, 'the entries to go');
     expect(w.pageFile(id).readAsStringSync(), isNot(contains('word 0.')));
+  }));
+
+  // Its replace is the same as the page's: on a slow disk it still marks the entries of
+  // the save before when the next one stops.
+  test('recovery marks an entry while a save stands still with the old file aside', () => clock.run(() async {
+    final nb = await begin(Stop.publish);
+    nb.current!.insertBox(word(0));
+    await clock.forward(const Duration(seconds: 6), ioOf(nb));
+    expect(store.waiting, 1, reason: 'set-up');
+    final rec = nb.recoveryStoreForTest!;
+    LandedMarkOutcome? marked;
+    unawaited(rec.writeLandedMark(rec.indexEntries.single, const RecoveryLanded.settle(out: 'page')).then((o) => marked = o));
+    await realIoUntil(() => marked != null, 'the mark');
+    expect(marked, LandedMarkOutcome.published);
+    expect((store.waiting, rec.hasAbandonedJob), (1, false));
   }));
 
   test('thirty pages whose saves do not return at once: the edits of each are kept, and land', () => clock.run(() async {

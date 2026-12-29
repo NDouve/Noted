@@ -48,6 +48,13 @@ class StopStore extends FailStore {
     if (s == Stop.queue) nb.runOnChainForTest(() => pause(Stop.queue)).ignore();
   }
 
+  /// For [debugAfterMoveAside]: a save stops here with the page's old file aside. Only a
+  /// page's: recovery marks its entries by the same replace, and a mark that stopped
+  /// here would hold recovery up until [returns].
+  Future<void> pauseAside(String target) async {
+    if (target.endsWith('.canvas')) await pause(Stop.publish);
+  }
+
   bool _failed = false;
 
   @override

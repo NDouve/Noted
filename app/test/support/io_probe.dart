@@ -31,6 +31,14 @@ import 'io_trace.dart';
 /// `whenFree`, `userMove` or `userDelete`, which wait. Noted's own steps are refused
 /// only by a file that is open.
 ///
+/// `NOTED_IO_SHARE=<n>`: in each test, another process has the file of the n-th step
+/// open at which Noted tries again (a delete or a move aside in noted_core): that file is
+/// refused with errno 32 three times, `<n>:<times>` for another number. The third try
+/// waits 200 ms or more, which a test clock takes for the app's own time: a test that
+/// hangs then waits for file work and doesn't let that pause end. Run it for 1, 2, 3, ...
+/// Only that file is refused, so io_trace's test of a file that is being read fails, and
+/// so do a few that count what is there right after a step (binder_writes, recovery).
+///
 /// A few tests do too much work for the time they are given and fail for that alone:
 /// from 30 ms on newer_entry_lost, hung_* and reload_equivalence, on a disk slower by
 /// 50 ms also sidebar_tree with 400 rows and one of copied_binder. At 200 ms Noted's own
@@ -41,15 +49,28 @@ import 'io_trace.dart';
 IoProbe? ioProbeOf(Map<String, String> environment) {
   final hold = int.tryParse(environment['NOTED_IO_HOLD'] ?? '');
   final slow = int.tryParse(environment['NOTED_IO_SLOW'] ?? '');
-  if (hold == null && slow == null) return null;
+  final share = [for (final s in (environment['NOTED_IO_SHARE'] ?? '').split(':')) ?int.tryParse(s)];
+  if (hold == null && slow == null && share.isEmpty) return null;
   return IoProbe(
+    share: share.isEmpty ? null : (step: share.first, times: share.length > 1 ? share[1] : 3),
     hold: hold == null ? null : Duration(milliseconds: hold),
     slow: Duration(milliseconds: slow ?? 0),
   );
 }
 
 class IoProbe implements IoRules {
-  IoProbe({this.hold, this.slow = Duration.zero});
+  IoProbe({this.hold, this.slow = Duration.zero, this.share});
+
+  /// The step of each test at which another process has the file open, and how many
+  /// tries it refuses; null: none.
+  final ({int step, int times})? share;
+
+  // The steps so far, the file that is held and the refusals that are left.
+  int _steps = 0, _left = 0;
+  String? _shared;
+
+  /// How many tries [share] has refused in this test.
+  int refusals = 0;
 
   /// How much longer a read has its file open; null: nothing is refused.
   final Duration? hold;
@@ -67,10 +88,12 @@ class IoProbe implements IoRules {
   final Map<String, Duration> _read = {};
 
   @override
-  bool get refuses => hold != null;
+  bool get refuses => hold != null || share != null;
 
   /// For the start of each test: noted_core takes errno 32 for what it is on Windows.
   void sharingAsWindows() {
+    _steps = _left = refusals = 0;
+    _shared = null;
     if (refuses) debugSharingAsWindows = debugDeleteSharingAsWindows = true;
   }
 
@@ -92,7 +115,20 @@ class IoProbe implements IoRules {
 
   @override
   void Function() begin(String op, String path, {String? to}) {
-    if (refuses) {
+    // A file that is aside already (`.cas-`) is renamed without another try.
+    if (share case final share? when (op.startsWith('delete') || op.startsWith('rename') && !path.contains('.cas-')) && IoTrace.calledByRetry) {
+      final p = _norm(path);
+      if (++_steps == share.step) {
+        _shared = p;
+        _left = share.times;
+      }
+      if (p == _shared && _left > 0) {
+        _left--;
+        refusals++;
+        throw _refused(op, path, 32);
+      }
+    }
+    if (hold != null) {
       final folder = op.contains('Dir');
       if ((op.startsWith('delete') || op.startsWith('rename')) && _isOpen(path)) {
         throw _refused(op, path, folder && op.startsWith('rename') ? 5 : 32);
@@ -102,7 +138,7 @@ class IoProbe implements IoRules {
     if (!(op.startsWith('read') || op.startsWith('write') || op.startsWith('open') || op.startsWith('copy'))) return () {};
     final p = _norm(path);
     _open.add(p);
-    final noted = refuses && op.startsWith('read') && !IoTrace.calledByTest;
+    final noted = hold != null && op.startsWith('read') && !IoTrace.calledByTest;
     return () {
       _open.remove(p);
       if (noted) _read[p] = _clock.elapsed;
