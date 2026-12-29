@@ -356,7 +356,12 @@ bool _holdsEntry(BoxRecord d, String entry) {
   if (RawObject.parse(entry).entries.any((e) => !known.contains(e.$1))) return false;
   final c = BoxConflict.tryRead(raw)!;
   if (c.deleted) return d.conflicts.any((k) => k.deleted && k.node == null);
-  return d.conflicts.any((k) => k.node == c.node) || _nodeIsVersion(c.node!, d);
+  if (d.conflicts.any((k) => k.node == c.node)) return true;
+  if (!_nodeIsVersion(c.node!, d)) return false;
+  // [d] is the version itself: it must hold what that version recorded too.
+  final inside = _versionIn(c)!.noted['conflicts'];
+  if (inside == null || inside.text == d.noted['conflicts']?.text) return true;
+  return _recordTexts(inside)?.every((e) => _holdsEntry(d, e)) ?? false;
 }
 
 /// Returns [b] without the entries of its `conflicts` written as one of
@@ -759,30 +764,53 @@ bool sameBoxVersion(BoxRecord a, BoxRecord b) =>
 bool _derivedFrom(BoxRecord x, BoxRecord m) =>
     x.rev != null && directlyDescends(x, m) && !m.isSealed;
 
+/// The box [c] records; null when it records none that reads here.
+BoxRecord? _versionIn(BoxConflict c) {
+  final node = c.node;
+  if (node == null || !node.isObject) return null;
+  try {
+    return BoxRecord.tryRead(RawObject.parse(node.text), node);
+  } on FormatException {
+    return null;
+  }
+}
+
 /// Whether the recorded [node] is [m]'s version (by the revision guards, not
 /// by raw text).
 bool _nodeIsVersion(RawJson node, BoxRecord m) {
-  if (!node.isObject) return false;
-  try {
-    final b = BoxRecord.tryRead(RawObject.parse(node.text), node);
-    return b != null && sameBoxVersion(b, m);
-  } on FormatException {
-    return false;
-  }
+  final b = _versionIn(BoxConflict.other(node: node, at: 0));
+  return b != null && sameBoxVersion(b, m);
 }
 
 /// [m]'s own recorded `conflicts` that [x] lacks, to be combined into [x]
 /// without nesting: a version recorded by `node` that [x] doesn't hold and
-/// isn't [x]'s own, and a `deleted` flag when [x] has none.
+/// isn't [x]'s own, and a `deleted` flag when [x] has none. In place of a
+/// version that is [x]'s own are those it records itself (0320), or the whole
+/// entry while one of them can't be read here.
 List<BoxConflict> _missingRecords(BoxRecord x, BoxRecord m) {
   final have = x.conflicts;
   final out = <BoxConflict>[];
+  void add(BoxConflict c) {
+    if (have.any((k) => k.node == c.node) || out.any((k) => k.node == c.node)) return;
+    if (!_nodeIsVersion(c.node!, x)) {
+      out.add(c);
+      return;
+    }
+    final shown = _versionIn(c)!;
+    if (holdsConflictRecords(x, shown)) return;
+    if (!conflictsAllReadable(shown)) {
+      out.add(c);
+      return;
+    }
+    for (final k in shown.conflicts) {
+      if (k.node != null) add(k);
+    }
+  }
+
   for (final c in m.conflicts) {
-    if (c.deleted) {
-      if (!have.any((k) => k.deleted) && !out.any((k) => k.deleted)) out.add(c);
-    } else if (!have.any((k) => k.node == c.node) &&
-        !_nodeIsVersion(c.node!, x) &&
-        !out.any((k) => k.node == c.node)) {
+    if (!c.deleted) {
+      add(c);
+    } else if (!have.any((k) => k.deleted) && !out.any((k) => k.deleted)) {
       out.add(c);
     }
   }
