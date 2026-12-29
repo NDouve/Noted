@@ -1526,7 +1526,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   // would wait for this very write.
   Future<bool> _ancestorsChanged(String loc, _AiSnap s) async {
     await syncHook?.call('ancestor-gate', loc);
-    final fresh = await _savedChain(loc, s.chain.first, (read) => read());
+    final fresh = await _savedChain(loc, s.chain.first, (st, id) => st.readText(id));
     return fresh.no != null || _gateSig(fresh.chain, null) != _gateSig(s.chain, null);
   }
 
@@ -13116,11 +13116,11 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   }
 
   // The header [page] of a page under [loc] and its parents' saved headers
-  // (nearest first), each read from its file through [via]. A parent the
+  // (nearest first), each read from its file by [read]. A parent the
   // location doesn't hold, or a loop, ends the chain there; `busy` when a parent
   // exists but can't be read. A parent that was read and isn't a page this app
   // understands stays so: the answer says it.
-  Future<({List<PageMeta> chain, AiLinkResponse? no})> _savedChain(String loc, PageMeta page, Future<String> Function(Future<String> Function()) via) async {
+  Future<({List<PageMeta> chain, AiLinkResponse? no})> _savedChain(String loc, PageMeta page, Future<String> Function(PageStore st, String id) read) async {
     final chain = <PageMeta>[page];
     ({List<PageMeta> chain, AiLinkResponse? no}) busy([String? why]) => (chain: chain, no: AiLinkResponse.error(AiLinkCode.busy, why));
     final seen = <String>{page.id};
@@ -13141,7 +13141,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
         final st = _storeOf(parentLoc);
         final String parentText;
         try {
-          parentText = await via(() => st.readText(at));
+          parentText = await read(st, at);
         } on Object catch (e) {
           // A parent the location doesn't hold ends the chain there (0027: the
           // page shows at the top level); one that exists but can't be read is busy.
@@ -13170,7 +13170,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   // content revision of box [boxId] when the type check allows it; `busy` when
   // one of them can't be read.
   Future<({_AiSnap? snap, AiLinkResponse? no})> _takeSnap(String loc, NotedPage page, String boxId) async {
-    final (:chain, :no) = await _savedChain(loc, page.meta, _stewardPageRead);
+    final (:chain, :no) = await _savedChain(loc, page.meta, (st, id) => _stewardPageRead(() => st.readText(id)));
     if (no != null) return (snap: null, no: no);
     Binder? binder;
     final section = _binders[loc];
