@@ -1431,6 +1431,14 @@ extension NotebookInbox on Notebook {
     }
   }
 
+  // Whether the file at [path] is one [_inboxReadNow] offers for adoption.
+  bool _inboxHeaderless(String path) {
+    if (hasStub(path) || FileSystemEntity.typeSync(path, followLinks: false) != FileSystemEntityType.file) return false;
+    if (FileStat.statSync(path).size > inboxFileMaxBytes) return false;
+    final r = _readSync(path);
+    return r is StoredBytes && InboxFile.parse(r.bytes).problem == InboxFileProblem.notIdentified;
+  }
+
   /// "Use Inbox.md as the inbox": the user adopts a headerless file. One state
   /// write, and only while the file can still be adopted: the offer may be older
   /// than the file. A file that is the inbox by now needs no record.
@@ -1438,35 +1446,27 @@ extension NotebookInbox on Notebook {
     id,
   ) async {
     await _inboxRequireWritable(binderPath);
-    (FileSystemEntityType, int, DateTime) stat() {
-      final s = File(_inboxPath(binderPath)).statSync();
-      return (s.type, s.size, s.modified);
-    }
-
-    final read = stat();
-    final data = await _inboxReadNow(binderPath);
-    if (!data.canAdopt) {
+    // What [data], just read, says of a file that isn't offered.
+    Future<void> notOffered(InboxPageData data) async {
       await _inboxRefreshJob(binderPath, id);
       if (data.writable) return;
       // Not downloaded or locked: that is said, not that it changed.
-      throw NotebookException(
-        data.busy ?? (data.inconclusive ? data.notice : null) ?? inboxAdoptStaleText,
-      );
+      throw NotebookException(data.busy ?? (data.inconclusive ? data.notice : null) ?? inboxAdoptStaleText);
     }
+    final data = await _inboxReadNow(binderPath);
+    if (!data.canAdopt) return notOffered(data);
     await _inboxSeam('adopt-checked');
-    // Asked again at the write, which may have waited for the folder.
+    // Read and judged again at the write, which may have waited for the folder.
     var changed = false;
     try {
       await _inboxStateWrite(
         binderPath,
-        (st) =>
-            st.copyWith(identifiedAt: _inboxNowIso(), identifiedBy: 'adopted'),
-        stillAllowed: () => !(changed = stat() != read),
+        (st) => st.copyWith(identifiedAt: _inboxNowIso(), identifiedBy: 'adopted'),
+        stillAllowed: () => !(changed = !_inboxHeaderless(_inboxPath(binderPath))),
       );
     } on NotebookException {
       if (!changed) rethrow;
-      await _inboxRefreshJob(binderPath, id);
-      throw const NotebookException(inboxAdoptStaleText);
+      return notOffered(await _inboxReadNow(binderPath));
     }
     await _inboxRefreshJob(binderPath, id);
   });

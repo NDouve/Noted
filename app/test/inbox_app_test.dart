@@ -333,6 +333,65 @@ void main() {
       expect(binderFile().readAsBytesSync(), before);
     });
 
+    // Codex 2026-12-29 R-4: the size and the time of a file say nothing of what
+    // it holds.
+    final sameStat = <String, List<int> Function(int length)>{
+      'invalid UTF-8': (n) => [for (var i = 0; i < n; i++) i == 0 ? 0xff : 0x61],
+      'a header, so it is the inbox already': (n) => [...inboxNewFileBytes(), for (var i = inboxNewFileBytes().length; i < n; i++) 0x0a],
+    };
+    for (final change in sameStat.entries) {
+      test('a file replaced after the job checked it by one of the same size and time is not adopted: ${change.key}', () async {
+        inboxFile().writeAsStringSync(entry('2026-12-15T09:00:00Z', 'x', 'plain ' * 100));
+        expect((await refresh()).canAdopt, isTrue);
+        final before = binderFile().readAsBytesSync();
+        nb.inboxSeamForTest = (s) {
+          if (s != 'adopt-checked') return;
+          final was = inboxFile().statSync();
+          inboxFile().writeAsBytesSync(change.value(was.size));
+          inboxFile().setLastModifiedSync(was.modified);
+          final now = inboxFile().statSync();
+          expect((now.size, now.modified), (was.size, was.modified));
+        };
+        final adopt = nb.inboxAdopt(binderPath);
+        if (change.key.startsWith('invalid')) {
+          await expectLater(adopt, throwsA(isA<NotebookException>().having((e) => e.message, 'message', contains('Inbox.md has changed'))));
+        } else {
+          await adopt;
+        }
+        expect(binderFile().readAsBytesSync(), before);
+        expect(state().adopted, isFalse);
+        expect(nb.inboxData(binderPath)!.canAdopt, isFalse, reason: 'the page shows the file as it is now');
+      });
+    }
+
+    test('a file no longer downloaded after the job checked it is not adopted, and that is said', () async {
+      inboxFile().writeAsStringSync(entry('2026-12-15T09:00:00Z', 'x', 'plain'));
+      expect((await refresh()).canAdopt, isTrue);
+      final before = binderFile().readAsBytesSync();
+      nb.askDownload = (p) async => null;
+      final path = inboxFile().path;
+      addTearDown(() => debugUnmarkDataless(path));
+      nb.inboxSeamForTest = (s) {
+        if (s == 'adopt-checked') debugMarkDataless(path);
+      };
+      await expectLater(
+        nb.inboxAdopt(binderPath),
+        throwsA(isA<NotebookException>().having((e) => e.message, 'message', 'Inbox.md is still downloading')),
+      );
+      expect(binderFile().readAsBytesSync(), before);
+    });
+
+    test('an entry added after the job checked the file changes nothing about the offer: the file is adopted', () async {
+      inboxFile().writeAsStringSync(entry('2026-12-15T09:00:00Z', 'x', 'plain'));
+      await refresh();
+      nb.inboxSeamForTest = (s) {
+        if (s == 'adopt-checked') outsideAppend(entry('2026-12-16T09:00:00Z', 'y', 'later'));
+      };
+      await nb.inboxAdopt(binderPath);
+      expect(state().adopted, isTrue);
+      expect(nb.inboxData(binderPath)!.items, hasLength(2));
+    });
+
     test('an entry added after the offer changes nothing about it: the file is adopted', () async {
       inboxFile().writeAsStringSync(entry('2026-12-15T09:00:00Z', 'x', 'plain'));
       await refresh();
