@@ -87,7 +87,8 @@ void main() {
   }
 
   // The page with 'word 99.' and a note, and [a] in recovery only; Noted has ended.
-  Future<String> killedWith(List<Edit> a) async {
+  // [slow]: on a slow disk the first save was kept as well, and that entry goes first.
+  Future<String> killedWith(List<Edit> a, {bool slow = false}) async {
     final nb = await start();
     id = nb.currentId!;
     nb.current!.insertBox(box('word 99.', 9900));
@@ -95,6 +96,7 @@ void main() {
     await over(nb.flush());
     other = await over(nb.createPage());
     await over(nb.open(id));
+    if (slow) await settle(nb, Duration.zero);
     store.failWith = accessDenied();
     for (final e in a) {
       e(nb.current!);
@@ -352,34 +354,61 @@ void main() {
     test(
       'the list hangs, ${saves ? 'and a save is tried again' : 'asked for by something else'}: no other list waits behind it',
       () => clock.run(() async {
-        await killedWith([add('word 0.')]);
+        await killedWith([add('word 0.')], slow: true);
         final nb = await begin(First.fails);
-        final gate = Completer<void>();
         nb.recoveryStoreForTest!.hook = (p) async {
-          if (p == 'list') await gate.future;
+          if (p == 'list') throw accessDenied();
         };
-        final failed = <Duration>[], print = debugPrint;
+        if (saves) {
+          // Kept before a list hangs: the retry of a save comes only after that.
+          store.failWith = accessDenied();
+          add('word 5.', 700)(nb.current!);
+          await forward(nb, const Duration(milliseconds: 500));
+          await realIoUntil(() => nb.backoffScheduledForTest, 'the save to fail');
+        }
+        String running() => nb.inFlightForTest ?? '';
+        await realIoUntil(() => !running().contains('recoverPending'), 'the last list to end');
+        // Neither retry is the list that hangs. Both come within the 10 s that recovery
+        // gives it: that of the save after 2 s, that of the list after 4 at most, as
+        // [begin] ends within 2 s of the first failure.
+        expect(
+          (nb.recoveryListScheduledForTest, nb.backoffScheduledForTest),
+          (true, saves),
+          reason: 'set-up',
+        );
+        final gate = Completer<void>();
+        addTearDown(() {
+          if (!gate.isCompleted) gate.complete();
+        });
+        var begun = 0, failed = 0;
+        nb.recoveryStoreForTest!.hook = (p) async {
+          if (p != 'list') return;
+          begun++;
+          await gate.future;
+        };
+        final print = debugPrint;
         debugPrint = (m, {wrapWidth}) {
-          if (m!.startsWith('Listing recovery failed')) failed.add(clock.now);
+          if (m!.startsWith('Listing recovery failed')) failed++;
           print(m, wrapWidth: wrapWidth);
         };
         addTearDown(() => debugPrint = print);
-        if (saves) {
-          store.failWith = accessDenied();
-          add('word 5.', 700)(nb.current!);
-        } else {
-          unawaited(nb.recoverNowForTest());
+        unawaited(nb.recoverNowForTest());
+        await realIoUntil(() => begun == 1, 'the list to hang');
+        var retried = false;
+        for (var i = 0; i < 400; i++) {
+          await forward(nb, const Duration(milliseconds: 100));
+          // The save of a retry comes before its list, and takes real time.
+          await realIoUntil(() => !running().contains('save of page'), 'the save to end');
+          // The passes that list recovery now, those that wait for their turn too.
+          final now = running();
+          expect(now, isNot(contains('recoverPending x')));
+          expect(begun, 1);
+          retried |= now.contains('recoverPending') && now.contains('trying what waits again');
         }
-        await forward(nb, const Duration(seconds: 40));
-        gate.complete();
-        expect(failed, isNotEmpty, reason: 'set-up');
-        for (var i = 1; i < failed.length; i++) {
-          expect(
-            failed[i] - failed[i - 1],
-            greaterThan(const Duration(seconds: 1)),
-            reason: '$failed',
-          );
-        }
+        expect(retried, saves, reason: 'set-up');
+        // Each retry waits 2, 4, 8, 16 and then 30 s: at most four of those waits end
+        // within 40 s, wherever they begin. And the list that hung.
+        expect(failed, inInclusiveRange(2, saves ? 9 : 5));
       }),
     );
   }
