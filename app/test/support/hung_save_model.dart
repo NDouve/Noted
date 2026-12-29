@@ -283,7 +283,7 @@ Future<({List<String> bad, Set<String> missing, bool cutOff, String told})> play
     store.returns.completeError(const FileSystemException('killed'));
     await settle(nb, const Duration(seconds: 6));
     await putDiskBack(files, [w.root], nb: nb);
-    app = await over(start(id));
+    app = await over(start(id, true)); // nothing hangs any more
   } else {
     store.at = null;
     debugAfterMoveAside = null;
@@ -298,7 +298,7 @@ Future<({List<String> bad, Set<String> missing, bool cutOff, String told})> play
     }
   }
   w.crash(app);
-  final next = await over(start(id));
+  final next = await over(start(id, true));
   await settle(next, const Duration(seconds: 80));
 
   final bad = <String>[];
