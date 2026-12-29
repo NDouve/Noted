@@ -19,6 +19,7 @@ Noted is an open-source, OneNote-style notebook built with Flutter (Dart) from o
   - creating a new top-level directory or package
 - Make small, focused commits with clear messages. Don't change the git author identity that's already configured.
 - Before every commit, run `flutter analyze` and `flutter test` and fix what they report.
+- Non-test Dart files stay at or under 1,500 lines, and no new field of `Notebook` gets a second writing method. `app/test/core_size_source_test.dart` enforces both; its lists only shrink.
 - Never commit personal information: no real names other than the maintainer's handle, no email addresses, device serials, employer details or account identifiers.
 - Build tooling and run history live in a separate private repository.
 
