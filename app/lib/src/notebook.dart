@@ -1203,6 +1203,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     this.store,
     this.modules, {
     this.saveDelay = const Duration(milliseconds: 500),
+    this.longestSaveWait = const Duration(seconds: 3),
     this.bindersFile,
     this.pickFolder,
     this.storeFactory = PageStore.new,
@@ -1776,8 +1777,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     final pending = _pendingSave != null;
     final b = _base;
     if (!pending && b != null && (identical(b, c.page) || writePage(b) == writePage(c.page))) return;
-    _saveTimer?.cancel();
-    _saveTimer = null;
+    _stopAutosave();
     _pendingSave = null;
     await _saveFailed(loc, _storeOrFolder(loc), c.page, session.seq, session);
   }
@@ -3140,7 +3140,13 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   /// The store of standalone pages.
   final PageStore store;
   final ModuleRegistry modules;
+
+  /// How long the open page must stay unchanged before it is saved.
   final Duration saveDelay;
+
+  /// How long a change waits for its save when the page doesn't stay unchanged for
+  /// [saveDelay], as while someone types on. Never shorter than [saveDelay].
+  final Duration longestSaveWait;
 
   /// Where the list of binder folders is kept; null keeps it in memory only.
   final File? bindersFile;
@@ -3366,6 +3372,11 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   NotedPage? _pendingSave;
   int _pendingSeq = 0;
   Timer? _saveTimer;
+  // From the first change that no save has taken. Unlike [_saveTimer], it isn't put
+  // off by the changes after that one.
+  Timer? _longestSaveTimer;
+  // [_longestSaveTimer] ended while a save of the page ran: the next follows it.
+  bool _saveDue = false;
   final List<String> _unfinished = []; // queued writes not yet done, for unsavedDescription
   DeletedPages? _lastDeleted;
 
@@ -5657,8 +5668,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     if (toFolder) {
       // The embedded copies go only from a saved page: what waits is saved first.
       if (_pendingSave?.id == id || (_trouble.isTrouble && _trouble.pageId == id)) {
-        _saveTimer?.cancel();
-        _saveTimer = null;
+        _stopAutosave();
         _pendingSave = null;
         await _enqueueSave(c.page, session.seq);
       } else if (!_chain.isIdle) {
@@ -6883,8 +6893,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
           _leftAsItIs(session, page);
           _goingWith[session.pageId] = session;
           if (_pendingSave != null) {
-            _saveTimer?.cancel();
-            _saveTimer = null;
+            _stopAutosave();
             _pendingSave = null;
             unawaited(_enqueueSave(page, session.seq));
           }
@@ -19322,11 +19331,39 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   @visibleForTesting
   static final Set<Notebook> liveForTest = {};
 
+  // What waited for the autosave goes another way, or is dropped: the next change
+  // begins both waits again.
+  void _stopAutosave() {
+    _saveTimer?.cancel();
+    _saveTimer = null;
+    _longestSaveTimer?.cancel();
+    _longestSaveTimer = null;
+    _saveDue = false;
+  }
+
+  // The change that has waited longest is saved while more are made. Behind a save
+  // that has not returned none is queued: one follows it with all that came
+  // meanwhile, and until then recovery keeps it, once that save is late.
+  void _saveWhileTyping() {
+    final s = _session;
+    if (s == null || s.saves == 0) {
+      unawaited(flush());
+      return;
+    }
+    _saveDue = true;
+    if (s.slowSaves > 0) _keepWhileSaving(s);
+    _startLongestWait();
+  }
+
+  void _startLongestWait() {
+    final wait = longestSaveWait < saveDelay ? saveDelay : longestSaveWait;
+    _longestSaveTimer = _spawnOutside(() => Timer(wait, _saveWhileTyping));
+  }
+
   /// Writes any unsaved change now.
   Future<void> flush() async {
     _assertNoZipJob('flush()');
-    _saveTimer?.cancel();
-    _saveTimer = null;
+    _stopAutosave();
     final p = _pendingSave;
     _pendingSave = null;
     if (p != null) unawaited(_enqueueSave(p, _pendingSeq));
@@ -19361,6 +19398,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     _saveTimer?.cancel();
     // Made outside any job that changed the page: the job doesn't wait for it.
     _saveTimer = _spawnOutside(() => Timer(saveDelay, () => unawaited(flush())));
+    if (_longestSaveTimer == null) _startLongestWait();
   }
 
   // Whether [to] has a box of a type whose files were moved in [s] that [from]
@@ -19408,7 +19446,9 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       session.saves++;
       _savingSessions.add(session);
       unawaited(save.whenComplete(() {
-        if (--session.saves == 0) _savingSessions.remove(session);
+        if (--session.saves > 0) return;
+        _savingSessions.remove(session);
+        if (_saveDue && !_disposed && identical(session, _session)) _spawnOutside(() => unawaited(flush()));
       }));
     }
     return save;
@@ -19589,8 +19629,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
             // again by the autosave.
             if (identical(_pendingSave, toSave)) {
               _pendingSave = null;
-              _saveTimer?.cancel();
-              _saveTimer = null;
+              _stopAutosave();
             }
           } else {
             // The page closed while the file was looked at: this save is now of a
@@ -25016,8 +25055,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     if (changed) _applyOutside(c, merged.meta, () => c.applyExternal(merged)); // not an undo step
     // The save of the merged page (or of the page as it is when nothing
     // changed), which reports how it ended.
-    _saveTimer?.cancel();
-    _saveTimer = null;
+    _stopAutosave();
     final pending = _pendingSave;
     final NotedPage toSave;
     final int seq;
@@ -25537,8 +25575,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   Future<SaveResult> saveOpenPageForTest() {
     final c = _current;
     if (c == null) return Future.value(const SaveResult(SaveEnd.skipped));
-    _saveTimer?.cancel();
-    _saveTimer = null;
+    _stopAutosave();
     _pendingSave = null;
     return _enqueueSave(c.page, _session?.seq ?? 0);
   }
@@ -30000,8 +30037,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     c.commitOpenEditors();
     final editing = c.editingId;
     if (editing != null) c.setEditing(editing, false);
-    _saveTimer?.cancel();
-    _saveTimer = null;
+    _stopAutosave();
     final hadPending = _pendingSave != null;
     _pendingSave = null;
     final page = c.page;
@@ -31071,8 +31107,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     c.commitOpenEditors();
     final oldFloor = s.floor;
     s.floor = s.seq + 1;
-    _saveTimer?.cancel();
-    _saveTimer = null;
+    _stopAutosave();
     _pendingSave = null;
     _busy[id] = _busyDiscarding;
     _syncReadOnly(); // typing while Discard waits would be dropped: the page is read-only
@@ -31747,7 +31782,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     _waitingForFolder.value = false;
     _waitingForFolder.dispose();
     _aiMerge?.dispose();
-    _saveTimer?.cancel();
+    _stopAutosave();
     for (final m in _consumedCopies.values) {
       m.timer?.cancel();
       m.timer = null;
