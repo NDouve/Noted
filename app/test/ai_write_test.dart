@@ -6894,6 +6894,54 @@ void main() {
       });
     }
 
+    // Codex 2026-12-29 R-3: the saved parent, or the parent's own parent, is not
+    // in the folder when the snapshot is taken; it arrives by sync while the
+    // write waits for the folder lock, before the index knows it.
+    for (final open in [false, true]) {
+      for (final above in ['parent', 'grandparent']) {
+        for (final restricts in [true, false]) {
+          test('${open ? 'open' : 'closed'} page: a missing $above that ${restricts ? 'disallows' : 'allows'} the box type arrives before the last check: busy, the try is void, nothing written', () async {
+            final nb = make(recovery: Directory('${root.path}/rec'));
+            await nb.load();
+            final parent = nb.currentId!;
+            final child = await nb.createPage(parentId: parent);
+            nb.current!.insertBox(box('ba', text: 'old'));
+            await nb.flush();
+            final code = await issue('ba');
+            if (!open) await nb.open(parent);
+            const missing = '00000000000000aa';
+            syncMeta(above == 'parent' ? child : parent, (m) => m.withParent(missing));
+            final file = File('${pages.path}/$child.canvas');
+            final read = savedRevision(child);
+            final bytes = file.readAsBytesSync();
+            var fired = false;
+            nb.syncHook = (point, _) async {
+              if (point != 'ancestor-gate' || fired) return;
+              fired = true;
+              var meta = PageMeta.create(id: missing, title: 'Above', order: 0);
+              if (restricts) meta = meta.withBoxType('test.ai', false);
+              File('${pages.path}/$missing.canvas').writeAsStringSync(writePage(NotedPage.create(meta)));
+            };
+            final r = await append(nb, code, id: 'e1', expect: read);
+            nb.syncHook = null;
+            expect(fired, isTrue);
+            expect(r, isA<AiLinkError>());
+            expect((r as AiLinkError).wireCode, 'busy', reason: r.message);
+            expect(states(), ['started', 'void']);
+            expect(file.readAsBytesSync(), bytes);
+            // Sent again, it is judged under the page that is there now.
+            final again = await append(nb, code, id: 'e1', expect: read);
+            if (restricts) {
+              expect((again as AiLinkError).code, AiLinkCode.notWritable, reason: again.message);
+              expect(file.readAsBytesSync(), bytes);
+            } else {
+              expectWritten(again);
+            }
+          });
+        }
+      }
+    }
+
     // Test 5b: the binder's file disallows the box type; the in-memory binder
     // does not know yet.
     test('closed page in a binder: the binder file disallows the box type: not writable, nothing decoded, file untouched', () async {

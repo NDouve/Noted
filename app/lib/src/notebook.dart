@@ -1518,26 +1518,16 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     return got != null && got != _gateSig(const [], s.binder);
   }
 
-  // Whether any saved ancestor of snapshot [s]'s page now has other gating
-  // settings (box types, AI access, its own parent) than the snapshot took: each
-  // ancestor's header is read again from its file, in its own place. Unreadable
-  // counts as changed. Called inside the folder lock, right before the publish
-  // (0264); not through [_stewardPageRead], which would wait for this very write.
+  // Whether the saved ancestors of snapshot [s]'s page, or their gating settings
+  // (box types, AI access, its own parent), are others than the snapshot took: the
+  // chain is walked again from the files, so a parent that was missing then and is
+  // there now counts too. Unreadable counts as changed. Called inside the folder
+  // lock, right before the publish (0264); not through [_stewardPageRead], which
+  // would wait for this very write.
   Future<bool> _ancestorsChanged(String loc, _AiSnap s) async {
     await syncHook?.call('ancestor-gate', loc);
-    final fresh = <PageMeta>[];
-    for (final old in s.chain.skip(1)) {
-      final at = old.id;
-      final parentLoc = _loc[at] ?? loc;
-      try {
-        final p = readPage(await _storeOf(parentLoc).readText(at));
-        if (p.id != at) return true;
-        fresh.add(p.meta);
-      } on Object {
-        return true;
-      }
-    }
-    return _gateSig(fresh, null) != _gateSig(s.chain.skip(1), null);
+    final fresh = await _savedChain(loc, s.chain.first, (read) => read());
+    return fresh.no != null || _gateSig(fresh.chain, null) != _gateSig(s.chain, null);
   }
 
   // An empty gated turn at binder folder [loc], for work that writes outside
@@ -13125,17 +13115,16 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     return _takeSnap(loc, page, boxId);
   }
 
-  // The snapshot of [page], as just read from its file under [loc]: its parents' saved
-  // headers (nearest first), the binder file read in the same step, and the
-  // content revision of box [boxId] when the type check allows it. A parent the
+  // The header [page] of a page under [loc] and its parents' saved headers
+  // (nearest first), each read from its file through [via]. A parent the
   // location doesn't hold, or a loop, ends the chain there; `busy` when a parent
-  // exists but can't be read, or the binder file can't be read. A parent that was
-  // read and isn't a page this app understands stays so: the answer says it.
-  Future<({_AiSnap? snap, AiLinkResponse? no})> _takeSnap(String loc, NotedPage page, String boxId) async {
-    ({_AiSnap? snap, AiLinkResponse? no}) busy([String? why]) => (snap: null, no: AiLinkResponse.error(AiLinkCode.busy, why));
-    final chain = <PageMeta>[page.meta];
+  // exists but can't be read. A parent that was read and isn't a page this app
+  // understands stays so: the answer says it.
+  Future<({List<PageMeta> chain, AiLinkResponse? no})> _savedChain(String loc, PageMeta page, Future<String> Function(Future<String> Function()) via) async {
+    final chain = <PageMeta>[page];
+    ({List<PageMeta> chain, AiLinkResponse? no}) busy([String? why]) => (chain: chain, no: AiLinkResponse.error(AiLinkCode.busy, why));
     final seen = <String>{page.id};
-    var parent = page.meta.parentId;
+    var parent = page.parentId;
     try {
       while (parent != null) {
         // A loop ends at the first repeat, as the page tree and the server end it.
@@ -13152,7 +13141,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
         final st = _storeOf(parentLoc);
         final String parentText;
         try {
-          parentText = await _stewardPageRead(() => st.readText(at));
+          parentText = await via(() => st.readText(at));
         } on Object catch (e) {
           // A parent the location doesn't hold ends the chain there (0027: the
           // page shows at the top level); one that exists but can't be read is busy.
@@ -13173,6 +13162,16 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     } on Object {
       return busy();
     }
+    return (chain: chain, no: null);
+  }
+
+  // The snapshot of [page], as just read from its file under [loc]: its saved
+  // chain ([_savedChain]), the binder file read in the same step, and the
+  // content revision of box [boxId] when the type check allows it; `busy` when
+  // one of them can't be read.
+  Future<({_AiSnap? snap, AiLinkResponse? no})> _takeSnap(String loc, NotedPage page, String boxId) async {
+    final (:chain, :no) = await _savedChain(loc, page.meta, _stewardPageRead);
+    if (no != null) return (snap: null, no: no);
     Binder? binder;
     final section = _binders[loc];
     if (section != null) {
@@ -13190,7 +13189,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
             parsed = null;
           }
         }
-        if (parsed == null || parsed.id != want) return busy();
+        if (parsed == null || parsed.id != want) return (snap: null, no: AiLinkResponse.error(AiLinkCode.busy));
         binder = parsed;
       }
     }
