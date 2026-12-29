@@ -769,7 +769,7 @@ void main() {
       File(path).writeAsStringSync(newer);
       nb.setKnownTextForTest(path, newer);
       gate.complete();
-      final end = DateTime.now().add(const Duration(seconds: 10));
+      final end = DateTime.now().add(const Duration(seconds: 10) * realIoScale);
       while ((await nb.pendingRecovery()).entries.isNotEmpty && DateTime.now().isBefore(end)) {
         await Future<void>.delayed(const Duration(milliseconds: 50));
       }

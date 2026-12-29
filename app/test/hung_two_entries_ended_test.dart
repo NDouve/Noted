@@ -8,4 +8,5 @@ import 'support/hung_save_model.dart';
 void main() {
   useHungModel();
   endedTests(['killed', 'returns', 'fails', 'left, returns', 'left, fails']);
+  thirdEntryTest();
 }

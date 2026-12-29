@@ -20,7 +20,7 @@ import 'package:noted/src/notebook.dart';
 import 'package:noted_core/noted_core.dart';
 import 'support/notebook_folder.dart';
 import 'support/page_reads.dart';
-import 'support/real_io.dart' show Polled;
+import 'support/real_io.dart' show Polled, realIoScale;
 import 'support/user_move.dart';
 
 class _Refuser implements StorageCoordinator {
@@ -160,7 +160,7 @@ void main() {
   File live(String id, int n, [Directory? dir]) => File('${(dir ?? pages).path}/${assetsFolderName(id)}/${hashName(n)}');
 
   Future<void> until(bool Function() ok, {int ms = 5000, String what = 'the condition'}) async {
-    final end = DateTime.now().add(Duration(milliseconds: ms));
+    final end = DateTime.now().add(Duration(milliseconds: ms) * realIoScale);
     final asked = Polled(ok);
     while (!asked.holds()) {
       if (DateTime.now().isAfter(end)) fail('timed out waiting for $what${asked.lastError}');
@@ -462,7 +462,7 @@ void main() {
         expect(left, 2, reason: 'one file went before the restore, none after it');
         hook = null;
         await nb.checkFile('${pages.path}/$a.canvas');
-        await until(() => live(a, 1).existsSync() || live(a, 2).existsSync() || live(a, 3).existsSync(), what: 'the restore');
+        await until(() => [1, 2, 3].where((i) => live(a, i).existsSync()).length == left, what: 'the restore of both');
         await reloadAgrees(nb, listed: {keep, a});
       });
 

@@ -25,6 +25,7 @@ import 'support/spy_ai_module.dart';
 import 'support/spy_modules.dart';
 import 'support/page_save.dart';
 import 'support/notebook_folder.dart';
+import 'support/real_io.dart';
 
 void main() {
   late Directory root;
@@ -140,7 +141,7 @@ void main() {
       c.editBox(boxId, DrawingData(strokes: [s0, s1]));
       final mine = boxOf(c.page);
       await disallow();
-      final until = DateTime.now().add(const Duration(seconds: 10));
+      final until = DateTime.now().add(const Duration(seconds: 10) * realIoScale);
       while (nb.boxTypeAvailabilityFor(id, spyDrawing).allowed && DateTime.now().isBefore(until)) {
         await Future<void>.delayed(const Duration(milliseconds: 20));
       }
@@ -479,7 +480,7 @@ void main() {
 }
 
 Future<void> _until(bool Function() done, String what) async {
-  final end = DateTime.now().add(const Duration(seconds: 10));
+  final end = DateTime.now().add(const Duration(seconds: 10) * realIoScale);
   while (!done()) {
     if (DateTime.now().isAfter(end)) fail('timed out: $what');
     await Future<void>.delayed(const Duration(milliseconds: 20));

@@ -19,6 +19,8 @@ import 'package:noted_core/src/storage/dataless.dart' show debugDatalessAbi, deb
 
 import 'support/page_reads.dart';
 import 'support/same_path.dart';
+import 'support/io_trace.dart' show IoRules, TracingIoOverrides, ioRules;
+import 'support/real_io.dart';
 import 'support/trouble_world.dart';
 import 'support/user_move.dart';
 
@@ -1422,7 +1424,7 @@ void main() {
         gate.complete();
         // The write keeps failing, so retries go on: press until one is not running.
         Future<void> discardBetweenRetries() async {
-          final end = DateTime.now().add(const Duration(seconds: 10));
+          final end = DateTime.now().add(const Duration(seconds: 10) * realIoScale);
           for (;;) {
             asked.clear();
             try {
@@ -1526,6 +1528,180 @@ void main() {
       expect([for (final f in w.recFiles()) f.readAsStringSync()], contains(planted));
       expect((nb.trouble.kind, nb.trouble.kept), (TroubleKind.failing, true));
     });
+  });
+
+  group('an own entry that is found late', () {
+    // Recovery can't read it for a while: X is kept, the listing can't read that entry, X is deleted and that is kept
+    // beside it; then the older entry can be read again.
+    Future<(Notebook, String, String)> older() async {
+      final nb = w.make();
+      final id = await w.editedPage(nb);
+      await nb.flush();
+      nb.current!.createBoxAt(const Bounds(200, 200, 0, 0));
+      final x = nb.current!.page.nodes.last.id;
+      w.storeFor(w.pages).failWith = accessDenied();
+      await nb.flush();
+      final entry = w.recFiles().single, text = entry.readAsStringSync();
+      expect(text, contains(x), reason: 'set-up');
+      entry.writeAsStringSync('being scanned');
+      await nb.refreshRecoveryIndexForTest();
+      nb.current!.delete(x);
+      await nb.flush();
+      expect(nb.trouble.kept, isTrue);
+      expect(w.recFiles(), hasLength(2), reason: 'set-up: written beside it');
+      entry.writeAsStringSync(text);
+      await nb.refreshRecoveryIndexForTest();
+      return (nb, id, x);
+    }
+
+    test('the next keep takes its place', () async {
+      final (nb, _, x) = await older();
+      nb.current!.createBoxAt(const Bounds(300, 300, 0, 0));
+      await nb.flush();
+      expect(nb.trouble.kept, isTrue);
+      expect(w.recFiles(), hasLength(1));
+      expect(w.recFiles().single.readAsStringSync(), isNot(contains(x)));
+    });
+
+    for (final how in ['saved', 'left']) {
+      test('the page is $how: what was deleted since does not come back', () async {
+        final (nb, id, x) = await older();
+        if (how == 'saved') {
+          w.storeFor(w.pages).failWith = null;
+          await nb.retrySave();
+          expect(nb.trouble.kind, TroubleKind.saved);
+        }
+        final other = await nb.createPage();
+        w.storeFor(w.pages).failWith = null;
+        await nb.recoverNowForTest();
+        expect(readPage(w.pageFile(id).readAsStringSync()).node(x), isNull);
+        expect(w.recFiles(), isEmpty);
+        w.crash(nb);
+        final next = w.make();
+        await next.load();
+        await next.open(id);
+        expect(next.currentId, isNot(other));
+        expect(next.current!.page.node(x), isNull);
+      });
+    }
+
+    for (final at in ['before the write is in place', 'before the rename', 'after the rename']) {
+      test('a keep that is given up $at, and ends late: the next one takes the place of both', () async {
+        final nb = w.make();
+        final id = await w.editedPage(nb);
+        await nb.flush();
+        nb.current!.createBoxAt(const Bounds(200, 200, 0, 0));
+        final x = nb.current!.page.nodes.last.id;
+        w.storeFor(w.pages).failWith = accessDenied();
+        await nb.flush();
+        expect(w.recFiles(), hasLength(1), reason: 'set-up');
+        final rec = nb.recoveryStoreForTest!..transactionLimit = const Duration(milliseconds: 100);
+        final gate = Completer<void>();
+        addTearDown(() {
+          if (!gate.isCompleted) gate.complete();
+        });
+        final before = (rules: ioRules, io: IOOverrides.current);
+        void restore() {
+          ioRules = before.rules;
+          IOOverrides.global = before.io;
+        }
+
+        addTearDown(restore);
+        if (at == 'before the write is in place') {
+          rec.hook = (p) async {
+            if (p == 'tmp-written') await gate.future;
+          };
+        } else {
+          ioRules = _LateRename(gate.future, done: at == 'after the rename');
+          IOOverrides.global = TracingIoOverrides();
+        }
+        nb.current!.delete(x);
+        await nb.flush();
+        expect(nb.trouble.kind, TroubleKind.recoveryFailing, reason: 'set-up');
+        gate.complete();
+        await until(() => !rec.hasAbandonedJob, what: 'the late keep to end');
+        rec.hook = null;
+        restore();
+        rec.transactionLimit = const Duration(seconds: 10);
+        await nb.refreshRecoveryIndexForTest();
+        nb.current!.createBoxAt(const Bounds(300, 300, 0, 0));
+        await nb.flush();
+        expect(nb.trouble.kept, isTrue);
+        expect(w.recFiles(), hasLength(1));
+        await nb.createPage();
+        w.storeFor(w.pages).failWith = null;
+        await nb.recoverNowForTest();
+        expect(readPage(w.pageFile(id).readAsStringSync()).node(x), isNull);
+        expect(w.recFiles(), isEmpty);
+      });
+    }
+
+    test('it could not be deleted either, and the next listing misses it: it stays landed', () async {
+      final nb = w.make();
+      final id = await w.editedPage(nb);
+      await nb.flush();
+      nb.current!.createBoxAt(const Bounds(200, 200, 0, 0));
+      final x = nb.current!.page.nodes.last.id;
+      w.storeFor(w.pages).failWith = accessDenied();
+      await nb.flush();
+      final entry = w.recFiles().single, text = entry.readAsStringSync();
+      final rec = nb.recoveryStoreForTest!;
+      // It can't be read while the newer one is written, nor deleted or marked after.
+      entry.writeAsStringSync('being scanned');
+      nb.current!.delete(x);
+      await nb.flush();
+      expect(w.recFiles(), hasLength(2), reason: 'set-up: written beside it');
+      expect(rec.landedEntries.map((e) => e.pageText), [contains(x)], reason: 'set-up');
+      await nb.refreshRecoveryIndexForTest();
+      entry.writeAsStringSync(text);
+      await nb.refreshRecoveryIndexForTest();
+      expect(rec.landedEntries.map((e) => e.pageText), [contains(x)]);
+      await nb.createPage();
+      w.storeFor(w.pages).failWith = null;
+      await nb.recoverNowForTest();
+      expect(readPage(w.pageFile(id).readAsStringSync()).node(x), isNull);
+    });
+  });
+
+  test('entries that landed, of an edit and its undo: a replay ends, and nothing comes back', () async {
+    final nb = w.make();
+    final id = await w.editedPage(nb);
+    await nb.flush();
+    await nb.createPage();
+    w.crash(nb);
+    final before = readPage(w.pageFile(id).readAsStringSync());
+    BoxRecord box(String id) => BoxRecord.create(
+      id: id,
+      typeId: 'x.unregistered',
+      dataVersion: 1,
+      bounds: const Bounds(300, 300, 10, 10),
+      data: const RawJson.trusted('{"k":1}'),
+      snapshotText: 's',
+      rev: 'r',
+    );
+    final edited = before.insertNode(box('00000000000000b1'));
+    // The first entry's page, the edit over it, and the undo over that: the first text again.
+    final empty = before.removeNode(before.nodes.single.id);
+    final at = DateTime.now().toUtc();
+    for (final (i, (base, page)) in [(empty, before), (before, edited), (edited, before)].indexed) {
+      await RecoveryStore(w.rec).write(
+        folder: w.pages.path,
+        page: page,
+        baseText: writePage(base),
+        time: at.add(Duration(seconds: i)),
+        freshSlot: true,
+        landed: RecoveryLanded.settle(out: writePage(page)),
+      );
+    }
+    // Since then another device has added a box.
+    final now = before.insertNode(box('00000000000000b2'));
+    w.pageFile(id).writeAsStringSync(writePage(now));
+    final next = w.make();
+    await next.load();
+    await next.recoverNowForTest();
+    await next.recoverNowForTest();
+    expect(w.recFiles(), isEmpty);
+    expect({for (final n in readPage(w.pageFile(id).readAsStringSync()).nodes) n.id}, {for (final n in now.nodes) n.id});
   });
 
   group('closed writers merge into the entries of a page', () {
@@ -1769,4 +1945,32 @@ class _LostLock extends RecoveryLock {
 
   @override
   bool ensure() => !lost && super.ensure();
+}
+
+/// The rename of a recovery file waits for [until], before it is done or after.
+class _LateRename implements IoRules {
+  _LateRename(this.until, {required this.done});
+  final Future<void> until;
+  final bool done;
+
+  @override
+  bool get refuses => false;
+
+  @override
+  void Function() begin(String op, String path, {String? to}) => () {};
+
+  @override
+  Future<T> run<T>(String op, String path, Future<T> Function() step, {String? to}) async {
+    final late = op == 'rename' && path.endsWith('.tmp');
+    if (late && !done) await until;
+    final r = await step();
+    if (late && done) await until;
+    return r;
+  }
+
+  @override
+  Stream<List<int>> stream(String path, Stream<List<int>> bytes) => bytes;
+
+  @override
+  RandomAccessFile handle(RandomAccessFile f) => f;
 }

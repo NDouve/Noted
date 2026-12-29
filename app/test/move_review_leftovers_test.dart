@@ -18,6 +18,7 @@ import 'package:noted/src/notebook.dart';
 import 'package:noted_core/noted_core.dart';
 import 'support/notebook_folder.dart';
 import 'support/page_reads.dart';
+import 'support/real_io.dart';
 
 // A store whose new files and deletes of the pages named can be made to fail.
 class _FailStore extends PageStore {
@@ -356,7 +357,7 @@ void main() {
       File('${extra.path}/$stem.canvas').deleteSync();
       await nb.checkFile('${extra.path}/$stem.canvas');
       await nb.checkFile('${pages.path}/${nb.currentId}.canvas');
-      final end = DateTime.now().add(const Duration(seconds: 5));
+      final end = DateTime.now().add(const Duration(seconds: 5) * realIoScale);
       while (File('${aside.path}/$hashName').existsSync() && DateTime.now().isBefore(end)) {
         await Future<void>.delayed(const Duration(milliseconds: 50));
       }

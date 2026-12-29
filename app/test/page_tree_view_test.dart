@@ -595,7 +595,7 @@ void main() {
 
     failing.failNew.clear();
     await tester.runAsync(() => tester.tap(find.text('Undo')));
-    await until(tester, () => File('${dir.path}/$b.canvas').existsSync());
+    await until(tester, () => File('${dir.path}/$b.canvas').existsSync() && rootIds().contains(b));
     expect(rootIds(), contains(b));
     await finish(tester);
   });
@@ -692,7 +692,7 @@ void main() {
     failing.failNew.clear();
     await tester.pump(const Duration(milliseconds: 600));
     await tester.runAsync(() => tester.tap(find.text('Undo')));
-    await until(tester, () => File('${dir.path}/$b.canvas').existsSync(), what: 'the held pages to come back');
+    await until(tester, () => File('${dir.path}/$b.canvas').existsSync() && rootIds().contains(b), what: 'the held pages to come back');
     expect(rootIds(), contains(b));
     await finish(tester);
   });

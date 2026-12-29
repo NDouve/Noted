@@ -23,6 +23,7 @@ import 'package:noted_core/noted_core.dart';
 import 'support/page_save.dart';
 import 'support/scripted_coordinator.dart';
 import 'support/notebook_folder.dart';
+import 'support/real_io.dart';
 import 'support/user_move.dart';
 
 Map<String, Object?> doc(String text) => {
@@ -1257,7 +1258,7 @@ void main() {
     );
 
     Future<void> until(bool Function() done, {String? what}) async {
-      final end = DateTime.now().add(const Duration(seconds: 10));
+      final end = DateTime.now().add(const Duration(seconds: 10) * realIoScale);
       while (!done()) {
         if (DateTime.now().isAfter(end)) fail('timed out waiting for ${what ?? 'a condition'}');
         await Future<void>.delayed(const Duration(milliseconds: 10));

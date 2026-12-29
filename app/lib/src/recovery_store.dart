@@ -2129,6 +2129,7 @@ class RecoveryStore {
   Future<void> indexReadOnly() => _serial((tx) async {
     final entries = <RecoveryEntry>[];
     final damagedAi = <DamagedAiWrite>[];
+    var complete = true;
     if (await directory.exists()) {
       await for (final f in directory.list()) {
         if (f is! File || !f.path.endsWith('.entry')) continue;
@@ -2137,12 +2138,13 @@ class RecoveryStore {
           if (l.entry != null) entries.add(l.entry!);
           if (l.damagedAi != null) damagedAi.add(l.damagedAi!);
         } on Object {
+          complete = false;
           // Reported by a real listing; not offered here.
         }
       }
     }
     _setDamagedAi(damagedAi);
-    _setIndex(entries);
+    _setIndex(entries, complete: complete);
   });
 
   /// Reads [entry]'s file again: true only if it holds exactly this generation.
@@ -2210,7 +2212,7 @@ class RecoveryStore {
     final damagedAi = <DamagedAiWrite>[];
     if (!await directory.exists()) {
       _setDamagedAi(const []);
-      _setIndex(const []);
+      _setIndex(const [], complete: true);
       return const RecoveryListing([], []);
     }
 
@@ -2252,7 +2254,7 @@ class RecoveryStore {
       if (_landedOld.contains(e.gen)) _landed.add(e.gen);
     }
     _setDamagedAi(damagedAi);
-    _setIndex(entries);
+    _setIndex(entries, complete: problems.isEmpty && damaged.isEmpty);
     return RecoveryListing(entries, problems, damaged);
   }
 
@@ -2462,13 +2464,15 @@ class RecoveryStore {
     }
   }
 
-  void _setIndex(List<RecoveryEntry> entries) {
+  // [complete]: every entry file could be read. One that couldn't may still hold a
+  // landed generation, so nothing is forgotten then.
+  void _setIndex(List<RecoveryEntry> entries, {required bool complete}) {
     _index
       ..clear()
       ..addAll(entries);
     _indexed = true;
     final gens = {for (final e in entries) e.gen};
-    _landed.removeWhere((g) => !gens.contains(g));
+    if (complete) _landed.removeWhere((g) => !gens.contains(g));
     // A done mark is a landed generation (found again after a restart).
     for (final e in entries) {
       if (e.isDone) markLanded(e.gen);

@@ -5823,7 +5823,7 @@ extension _XSteps on _Run {
   Future<void> _xQuiet() => Future<void>.delayed(const Duration(milliseconds: 200));
 
   Future<void> _xUntil(bool Function() ok, String what, {int ms = 6000}) async {
-    final end = DateTime.now().add(Duration(milliseconds: ms));
+    final end = DateTime.now().add(Duration(milliseconds: ms) * realIoScale);
     final asked = Polled(ok);
     while (!asked.holds()) {
       if (DateTime.now().isAfter(end)) fail('timed out waiting for $what${asked.lastError}');

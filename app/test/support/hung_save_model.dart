@@ -90,6 +90,11 @@ Future<Notebook> start([String? id, bool healthy = false]) async {
   return nb;
 }
 
+// A hook of recovery that never hangs: [forward] waits for recovery all the same.
+Future<void> refuseDeletes(String point) async {
+  if (point == 'delete') throw accessDenied();
+}
+
 // Lets [d] pass. The file work ends between two timers, up to where a save or
 // recovery stops: that is seen, not timed, so a slow machine changes nothing.
 Future<void> forward(Notebook nb, Duration d) => clock.forward(d, () async {
@@ -97,7 +102,7 @@ Future<void> forward(Notebook nb, Duration d) => clock.forward(d, () async {
   if (rec == null) return;
   for (var i = 0; i < 100; i++) {
     await realIoPause(4);
-    if (rec.hook != null || rec.hasAbandonedJob) {
+    if (rec.hook != null && rec.hook != refuseDeletes || rec.hasAbandonedJob) {
       if (i >= 4) return;
       continue;
     }
@@ -344,20 +349,45 @@ Map<String, List<int>> diskNow(Directory root, {List<int> Function(File f)? read
   }
 }
 
+// The entries of page [id], the oldest first: the words of each and of its base, and its
+// mark.
+List<String> kept(Notebook nb, String id) {
+  final rec = nb.recoveryStoreForTest!;
+  return [
+    for (final e in rec.entriesOfPage(id)..sort((a, b) => a.time.compareTo(b.time)))
+      '${live(e.page)} over ${e.baseText == null ? 'none' : live(readPage(e.baseText!))}'
+          '${e.landed != null ? ', marked' : ''}${rec.isLanded(e.gen) ? ', landed' : ''}${e.consumed != null ? ', a merged copy' : ''}',
+  ];
+}
+
 // Two entries are kept: the page that a save may have put in place, and over it what
 // was done since. While they are let go, some of their deletes, their marks or both are
 // refused ([refusals]), and Noted can end between any two steps. Each state of the
 // disk on the way is started from: what is wrong then. [onRestart] hears each of those.
-Future<({List<String> bad, int states})> killedAnywhere(Stop stop, List<String> since, String then, String refused, (int, int) refusals, {void Function(Notebook nb)? onRestart}) async {
+// [third]: an entry of the save before is still there, which could not be deleted.
+Future<({List<String> bad, int states})> killedAnywhere(Stop stop, List<String> since, String then, String refused, (int, int) refusals, {void Function(Notebook nb)? onRestart, bool third = false}) async {
   var nb = await start();
   final id = nb.currentId!, page = w.pageFile(id);
   nb.current!.insertBox(box('word 99.', 9900));
+  if (third) {
+    store.stopAt(nb, Stop.write);
+    await forward(nb, const Duration(seconds: 6));
+    nb.recoveryStoreForTest!.hook = refuseDeletes;
+    store.at = null;
+    store.returns.complete();
+    store.returns = Completer();
+  }
   await over(nb.flush());
   final other = await over(nb.createPage());
   final to = Directory('${w.root.path}/binder');
   if (then.startsWith('move')) await over(nb.addBinder((to..createSync()).path));
   await over(nb.open(id));
+  // On a slow machine the save of 'word 99.' takes over 3 s of [clock] and was kept as
+  // well. That entry goes in the background, and stays when the page changes first.
+  await settle(nb, Duration.zero);
   final saved = live(nb.current!.page);
+  final before = [if (third) '$saved over {}, marked'];
+  expect(kept(nb, id), before, reason: 'set-up: what is kept before the save that stops');
   store.stopAt(nb, stop);
   debugAfterMoveAside = store.pauseAside;
   nb.syncHook = (point, path) => point == 'check-start' && samePath(path, page.path) ? store.pause(Stop.read) : Future.value();
@@ -376,7 +406,11 @@ Future<({List<String> bad, int states})> killedAnywhere(Stop stop, List<String> 
     await forward(nb, const Duration(seconds: 2));
   }
   final wants = [live(nb.current!.page)];
-  expect(nb.recoveryStoreForTest!.entriesOfPage(id), hasLength(2), reason: 'set-up');
+  // What that save may have put in place, and over it what was done since.
+  final two = [...before, '$older over $saved', '${wants.last} over $older'];
+  expect(kept(nb, id), two, reason: 'set-up');
+
+  if (third) nb.recoveryStoreForTest!.hook = null;
 
   Map<String, List<int>> disk() => diskNow(w.root);
   String keyOf(Map<String, List<int>> d) => ([for (final e in d.entries) '${e.key} ${contentHash(e.value)}']..sort()).join('\n');
@@ -506,7 +540,7 @@ Future<({List<String> bad, int states})> killedAnywhere(Stop stop, List<String> 
     store.returns.future.ignore();
     store.returns.completeError(const FileSystemException('the drive is gone'));
     await forward(nb, const Duration(seconds: 1));
-    expect(nb.recoveryStoreForTest!.entriesOfPage(id), hasLength(2), reason: 'set-up');
+    expect(kept(nb, id), two, reason: 'set-up');
     watch(nb);
     await discard(nb.discardChanges);
   } else {
@@ -610,6 +644,25 @@ void endedTests(List<String> thens) {
       }), timeout: const Timeout(Duration(minutes: 9)));
     }
   }
+}
+
+/// As [endedTests], with an entry of an earlier save that could not be deleted: after an
+/// undo its page is the same as that of the newest.
+void thirdEntryTest() {
+  test('two entries and one of the save before, then returns, delete refused, and an end at any step', () => clock.run(() async {
+    final wrong = <String>[];
+    for (final stop in [Stop.publish, Stop.check]) {
+      final r = await killedAnywhere(stop, ['undo'], 'returns', 'delete', (0, 6), third: true);
+      expect(r.states, greaterThan(5), reason: 'set-up');
+      wrong.addAll([for (final b in r.bad) '${stop.name}: $b']);
+      await clock.run(w.dispose);
+      w = TroubleWorld();
+      await w.init();
+      store = StopStore(w.pages);
+      w.stores[w.pages.path] = store;
+    }
+    expect(wrong, isEmpty);
+  }), timeout: const Timeout(Duration(minutes: 9)));
 }
 
 /// The disk is slow at a restart, and answers: that is not a folder that hangs, so
