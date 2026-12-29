@@ -20179,6 +20179,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   // can't be put back stays with them. The edits come first, though: when the
   // copies fail, take too long or leave no room, the entry is written beside.
   //
+  // [beside]: an entry that isn't listed in the index is left alone as well.
   // [canvasHeld]: entries that are passed over as well, but whose edits are in
   // [page]. [onGen] hears each generation before it is written; [older] deletes the
   // other entries, before any look. [atRisk]: boxes whose embedded files may be
@@ -20192,6 +20193,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     List<RecoveryEntry> entries, {
     required Set<String> replaceable,
     required Set<String> passOver,
+    required bool beside,
     Set<String> canvasHeld = const {},
     void Function(String gen)? onGen,
     List<NotedPage> atRisk = const [],
@@ -20203,7 +20205,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       final gen = rec.generationFor(folder, time, baseText, writePage(page));
       onGen?.call(gen);
       replaceable.add(gen);
-      return tx.write(folder: folder, page: page, baseText: baseText, time: time, replaceable: replaceable, passOver: {...passOver, ...canvasHeld, for (final x in copies.keys) x.gen});
+      return tx.write(folder: folder, page: page, baseText: baseText, time: time, replaceable: replaceable, beside: beside, passOver: {...passOver, ...canvasHeld, for (final x in copies.keys) x.gen});
     }
 
     final by = (folder: folder, pageId: page.id, page: writePage(page), base: baseText);
@@ -20759,17 +20761,15 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   ) async {
     if (seq < session.floor) return KeepOutcome.discarded;
     if (seq <= session.newestWritten) return KeepOutcome.dropped;
-    // An AI-origin entry (held or pending) is never this window's to refuse
-    // over: it is neither replaced nor deleted here, and the user's own keep
-    // goes on beside it.
-    final foreign = entries.where((e) => e.ai == null && !session.own.containsKey(e.gen) && _waitingEntry(rec, e));
-    if (foreign.isNotEmpty) {
-      // Only reachable after the lock was taken late: never replaced.
-      return const KeepOutcome(
-        KeepKind.refused,
-        why: 'the recovery folder holds changes for this page that this window did not write',
-      );
-    }
+    // Edits that wait and that this window did not write: recovery could not be
+    // listed when the page was opened, the lock was taken late, or a file was put
+    // there from outside. They are neither replaced, deleted nor marked here, and
+    // the session's own are kept beside them: a replay takes the older first. An
+    // entry that isn't in the index is passed over by the store in the same way.
+    final foreign = {
+      for (final e in entries)
+        if (!session.own.containsKey(e.gen) && _waitingEntry(rec, e)) e.gen,
+    };
     // A consumed copy's entry, and a superseded one (its guarded delete is only
     // kept), is never replaced: its slot is passed over. So is a settle entry
     // and a twin marked done (kept for its old-form aliases): the mark lives in
@@ -20785,6 +20785,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     }
     final consumed = {
       ?first,
+      ...foreign,
       for (final e in entries)
         if (_consumedCopies.containsKey(e.gen) || e.consumed != null || _superseded.containsKey(e.gen) || _landedText.containsKey(e.gen) || _unadoptable.contains(e.gen) || e.isDone || e.ai != null) e.gen,
     };
@@ -20837,6 +20838,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       entries,
       replaceable: replaceable,
       passOver: consumed,
+      beside: true,
       // Recorded before writing: a tmp file that gets promoted is recognised.
       onGen: (g) => session.own[g] = seq,
       atRisk: session.atRisk,
@@ -20973,6 +20975,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       entries,
       replaceable: {for (final e in entries) if (!consumed.contains(e.gen)) e.gen},
       passOver: consumed,
+      beside: !rec.indexed, // what is there couldn't be read, so nothing is merged
       canvasHeld: heldByCanvas,
       older: older,
     );

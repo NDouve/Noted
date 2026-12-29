@@ -1472,7 +1472,8 @@ class RecoveryStore {
   /// is not replaced: a [RecoveryRefused] is thrown and the slot is left as it
   /// is, even if the index doesn't list it (a file put there from outside).
   /// A slot holding one of the generations in [passOver] is passed over, as
-  /// with [freshSlot]: the write goes to another slot and leaves it alone.
+  /// with [freshSlot]: the write goes to another slot and leaves it alone. With
+  /// [beside] so is a slot that would be refused.
   Future<RecoveryEntry> write({
     required String folder,
     required NotedPage page,
@@ -1480,6 +1481,7 @@ class RecoveryStore {
     required DateTime time,
     Set<String>? replaceable,
     bool freshSlot = false,
+    bool beside = false,
     Set<String> passOver = const {},
     RecoveryLanded? landed,
     RecoveryAiOrigin? ai,
@@ -1492,6 +1494,7 @@ class RecoveryStore {
       time: time,
       replaceable: replaceable,
       freshSlot: freshSlot,
+      beside: beside,
       passOver: passOver,
       landed: landed,
       ai: ai,
@@ -1507,6 +1510,7 @@ class RecoveryStore {
     required DateTime time,
     Set<String>? replaceable,
     bool freshSlot = false,
+    bool beside = false,
     Set<String> passOver = const {},
     RecoveryLanded? landed,
     RecoveryAiOrigin? ai,
@@ -1561,6 +1565,10 @@ class RecoveryStore {
         selectedGen = gen;
         replacedGen = selectedGen;
         if (replaceable != null && !replaceable.contains(selectedGen)) {
+          if (beside) {
+            selectedGen = replacedGen = null;
+            continue;
+          }
           throw const RecoveryRefused('the recovery folder holds an entry for this page that Noted did not write');
         }
         // One that holds what this write doesn't stays: the write goes beside it,
@@ -3137,6 +3145,7 @@ class RecoveryTx {
     required DateTime time,
     Set<String>? replaceable,
     bool freshSlot = false,
+    bool beside = false,
     Set<String> passOver = const {},
     RecoveryLanded? landed,
     RecoveryAiOrigin? ai,
@@ -3149,6 +3158,7 @@ class RecoveryTx {
     time: time,
     replaceable: replaceable,
     freshSlot: freshSlot,
+    beside: beside,
     passOver: passOver,
     landed: landed,
     ai: ai,
