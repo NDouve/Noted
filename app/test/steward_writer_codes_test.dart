@@ -557,6 +557,65 @@ void main() {
       await realIoUntil(() => missed().length + (missed().first.extra['count'] as int? ?? 1) > 2, 'the second record');
       expect(missed(), hasLength(2));
     });
+    // Codex 2026-12-29 R-5: which box a line was about isn't saved, so a restart
+    // costs a second notice, and nothing else.
+    test('the same question missed before and after a restart: two notices, each dismissed alone, nothing granted', () async {
+      const timings = AiLinkTimings(approval: Duration(milliseconds: 100));
+      await boot(timings: timings);
+      final code = await connected();
+      final box = await makeAi(code);
+      final request = one(p1, box);
+      await nb.flush();
+      final before = File('$binderPath/$p1.canvas').readAsStringSync();
+      final codes = [for (final c in service.store.codes()) c.id];
+      Future<void> miss(int notices) async {
+        decide = (_) => Completer<bool>().future;
+        asked.clear();
+        expect((await ask(code, request) as AiLinkError).code, AiLinkCode.timeout);
+        expect(asked, hasLength(1), reason: 'the user is asked');
+        await realIoUntil(() => service.missedApprovals.length == notices, 'the missed approval record');
+      }
+
+      Future<void> nothingGranted() async {
+        await nb.flush();
+        expect(File('$binderPath/$p1.canvas').readAsStringSync(), before);
+        expect([for (final c in service.store.codes()) c.id], codes);
+      }
+
+      await miss(1);
+      nb.dispose();
+      service.dispose();
+      service = AiAccessService(dataFolder: data, aliasFolder: aliasFolderOf(data));
+      nb = Notebook(
+        PageStore(Directory('${data.path}/pages')),
+        buildModules(aiAccess: service),
+        saveDelay: Duration.zero,
+        bindersFile: File('${data.path}/binders.json'),
+        aiAccess: service,
+        aiTimings: timings,
+        recoveryDirectory: Directory('${root.path}/recovery'),
+      );
+      nb.aiApprover = (r) {
+        asked.add(r);
+        return decide(r);
+      };
+      await nb.load();
+      await nb.open(p1);
+      await miss(2);
+      await nothingGranted();
+
+      final [first, second] = [for (final e in service.missedApprovals) e.extra['id']! as String];
+      expect(service.missedApprovals.map((e) => (e.extra['asked'], e.extra['count'])).toSet(), hasLength(1));
+      expect(service.dismissMissed(first), isTrue);
+      expect(service.missedApprovals.map((e) => e.extra['id']), [second]);
+      expect(service.dismissMissed(second), isTrue);
+      expect(service.missedApprovals, isEmpty);
+      await nothingGranted();
+      // A dismissed notice is no answer: the question is asked again.
+      await miss(1);
+      await nothingGranted();
+    });
+
     test('a box\'s first line can\'t pass for a permission in a missed notice', () async {
       await boot(timings: const AiLinkTimings(approval: Duration(milliseconds: 100)));
       final code = await connected();
