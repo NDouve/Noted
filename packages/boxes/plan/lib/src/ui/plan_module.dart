@@ -13,10 +13,10 @@ import 'package:noted_canvas/noted_canvas.dart';
 import 'package:noted_core/noted_core.dart';
 
 import '../../plan_model.dart';
-import 'active_plan.dart';
 import 'plan_box_view.dart';
 import 'plan_details_state.dart';
 import 'plan_image_loader.dart';
+import 'plan_in_focus.dart';
 import 'plan_picture.dart';
 import 'plan_scene.dart';
 import 'plan_tools.dart';

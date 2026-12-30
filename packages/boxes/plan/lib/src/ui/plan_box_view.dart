@@ -74,7 +74,7 @@ class PlanBoxViewState extends State<PlanBoxView> {
   // The field that has got the keyboard, and the one that is about to: until
   // then the keys come here.
   PlanTextEntry? _entry, _coming;
-  late final PlanKeyQueue _early = PlanKeyQueue(_pressInTurn);
+  late PlanKeyQueue _early = PlanKeyQueue(_pressInTurn);
   bool _isPressing = false;
 
   late final PlanViewController _view = PlanViewController(
@@ -311,7 +311,9 @@ class PlanBoxViewState extends State<PlanBoxView> {
   void _endPlan([PlanModule? module]) {
     final plan = _plan, active = (module ?? widget.module).active;
     if (plan == null) return;
-    _early.clear();
+    // An open name is written with the keys that wait, below.
+    _early.stop();
+    _early = PlanKeyQueue(_pressInTurn);
     _plan = null;
     _still = plan.scene;
     plan.removeListener(_planChanged);
@@ -345,7 +347,7 @@ class PlanBoxViewState extends State<PlanBoxView> {
     // ended it.
     if (!identical(text, _entry) && !_isPressing) _early.clear();
     if (text != null && !identical(text, _entry)) {
-      _coming = text;
+      _coming = text..waiting = _early;
       _afterFrame(() {
         if (identical(text, _overlayText)) _field.requestFocus();
         // It has the keyboard then.

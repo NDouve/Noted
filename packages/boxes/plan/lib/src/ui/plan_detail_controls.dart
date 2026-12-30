@@ -217,6 +217,9 @@ class _PlanDetailFieldState extends State<PlanDetailField> {
   // There from the first typed character until that is written or dropped.
   PlanTextEntry? _entry;
 
+  // The keys pressed before it had the keyboard, and after them while one waits.
+  late final PlanKeyQueue _early = PlanKeyQueue(_press);
+
   ActivePlan get _plan => widget.plan;
   String get _value => _plan.textOf(widget.target);
 
@@ -235,6 +238,8 @@ class _PlanDetailFieldState extends State<PlanDetailField> {
 
   @override
   void dispose() {
+    FocusManager.instance.removeEarlyKeyEventHandler(_keyFirst);
+    _early.stop();
     _focus
       ..removeListener(_onFocus)
       ..dispose();
@@ -260,40 +265,64 @@ class _PlanDetailFieldState extends State<PlanDetailField> {
       if (!mounted) return;
       _focus.requestFocus();
       // It has the keyboard then, and its text selected.
-      if (keys.isNotEmpty) scheduleMicrotask(() => _pressEarly(keys));
+      if (keys.isEmpty) return;
+      scheduleMicrotask(() {
+        if (!mounted) return;
+        FocusManager.instance
+          ..removeEarlyKeyEventHandler(_keyFirst)
+          ..addEarlyKeyEventHandler(_keyFirst);
+        _early.addAll(keys);
+      });
     });
   }
 
-  // Does what the keys do that were pressed before the field had the keyboard.
-  Future<void> _pressEarly(List<PlanFieldKey> keys) async {
-    for (final key in keys) {
-      if (!mounted) return;
-      if (key.isEnter) {
-        if (key.isRepeat) continue;
-        _onDone();
-        if (NotedMetrics.of(context).touch && _entry?.problem == null) return;
-      } else if (key.key == LogicalKeyboardKey.escape) {
-        if (!key.isRepeat && !_escape()) return;
-      } else if (key.key == LogicalKeyboardKey.tab) {
-        // Losing the keyboard writes it.
-        key.isShift ? _focus.previousFocus() : _focus.nextFocus();
-        return;
-      } else {
-        final before = _text.text, open = identical(_plan.text, _entry) ? _entry : null;
-        // Whether what is typed in the field is still open, or none was and none
-        // is but this field's.
-        bool isOpen() =>
-            mounted &&
-            _focus.hasFocus &&
-            (open == null ? _plan.text == null || identical(_plan.text, _entry) : identical(_plan.text, open));
-        if (key.edit(_text, start: _entry?.start ?? _value, isOpen: isOpen) case final pasted?) {
-          await pasted;
-          // The keys that wait end with it.
-          if (!isOpen()) return;
-        }
+  // A key after one that waits, now that the field has the keyboard.
+  KeyEventResult _keyFirst(KeyEvent event) {
+    if (!_early.isWaiting || !_focus.hasFocus || event is KeyUpEvent) return KeyEventResult.ignored;
+    if (_entry != null && !identical(_plan.text, _entry)) {
+      // They ended with what was typed.
+      _early.clear();
+      return KeyEventResult.ignored;
+    }
+    final key = PlanFieldKey(event);
+    if (!key.isForField) return KeyEventResult.ignored;
+    _early.add(key);
+    return KeyEventResult.handled;
+  }
+
+  // Does what a key does in the field, in its turn.
+  Future<void>? _press(PlanFieldKey key) {
+    if (!mounted) {
+      _early.clear();
+    } else if (key.isEnter) {
+      if (key.isRepeat) return null;
+      _onDone();
+      if (NotedMetrics.of(context).touch && _entry?.problem == null) _early.clear();
+    } else if (key.key == LogicalKeyboardKey.escape) {
+      if (!key.isRepeat && !_escape()) _early.clear();
+    } else if (key.key == LogicalKeyboardKey.tab) {
+      // Losing the keyboard writes it.
+      key.isShift ? _focus.previousFocus() : _focus.nextFocus();
+      _early.clear();
+    } else {
+      final before = _text.text, open = identical(_plan.text, _entry) ? _entry : null;
+      // Whether what is typed in the field is still open, or none was and none
+      // is but this field's.
+      bool isOpen() =>
+          mounted &&
+          (open != null
+              ? identical(_plan.text, open)
+              : _focus.hasFocus && (_plan.text == null || identical(_plan.text, _entry)));
+      void changed() {
         if (_text.text != before) _onChanged(_text.text);
       }
+
+      final wait = key.edit(_text, start: _entry?.start ?? _value, isOpen: isOpen);
+      // The keys that wait end with it.
+      if (wait != null) return wait.then((_) => isOpen() ? changed() : _early.clear());
+      changed();
     }
+    return null;
   }
 
   // Takes back what is typed; false when nothing was, and the field is left.
@@ -343,7 +372,7 @@ class _PlanDetailFieldState extends State<PlanDetailField> {
   }
 
   void _onChanged(String text) {
-    _entry = _plan.typeInPanel(widget.target, _text, onRecall: _recall);
+    _entry = _plan.typeInPanel(widget.target, _text, onRecall: _recall)?..waiting = _early;
     if (_entry == null) _follow();
     // The unit goes when one is typed.
     if (widget.unit != null) setState(() {});
@@ -388,7 +417,7 @@ class _PlanDetailFieldState extends State<PlanDetailField> {
                 key: planFieldKey(widget.name),
                 controller: _text,
                 focusNode: _focus,
-                inputFormatters: const [PlanOneLine()],
+                inputFormatters: [PlanTypedInTurn(() => _entry), const PlanOneLine()],
                 textInputAction: TextInputAction.done,
                 style: style,
                 decoration: planFieldDecoration(context, isProblem: problem != null).copyWith(
@@ -407,7 +436,7 @@ class _PlanDetailFieldState extends State<PlanDetailField> {
                 // A press on the plan ends it when it is no pinch.
                 onTapOutside: (_) {},
                 onChanged: _onChanged,
-                onEditingComplete: _onDone,
+                onEditingComplete: () => _early.submit(_onDone),
               ),
             ),
           ),

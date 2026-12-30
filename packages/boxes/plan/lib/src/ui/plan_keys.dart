@@ -89,6 +89,16 @@ KeyEventResult planKeyBeside(
 final class PlanFieldKey {
   PlanFieldKey(KeyEvent event) : this._(event, HardwareKeyboard.instance);
 
+  /// The Enter of an input method.
+  PlanFieldKey.enter()
+    : this(
+        const KeyDownEvent(
+          physicalKey: PhysicalKeyboardKey.enter,
+          logicalKey: LogicalKeyboardKey.enter,
+          timeStamp: Duration.zero,
+        ),
+      );
+
   PlanFieldKey._(this._event, HardwareKeyboard keys)
     : key = _event.logicalKey,
       isRepeat = _event is KeyRepeatEvent,
@@ -106,6 +116,8 @@ final class PlanFieldKey {
   final String? _typed;
 
   bool get isEnter => key == LogicalKeyboardKey.enter || key == LogicalKeyboardKey.numpadEnter;
+
+  bool get _isCut => _isCommand && key == LogicalKeyboardKey.keyX && _typed == null && !isShift;
 
   /// Whether the field uses it. Another one is the app's, and none of the
   /// drawing's.
@@ -167,20 +179,26 @@ final class PlanFieldKey {
   /// Types it in [field], which began with the text [start], moves the caret
   /// there, or does the field's command. What ends the field is for the caller.
   /// A paste or a cut is done with the future, unless the field isn't [isOpen]
-  /// by then; the keys after it wait for that. A cut takes the text only once
-  /// the clipboard has it.
+  /// by then. A cut takes the text only once the clipboard has it, and only if
+  /// the text is still the same.
+  ///
+  /// In a [PlanKeyQueue] the keys after it wait for that, and so does an input
+  /// method's Enter, also once the field has the keyboard. What an input method
+  /// types meanwhile isn't held back: behind a cut it goes in after the keys that
+  /// wait ([PlanTypedInTurn]), behind a paste before them. A field that is
+  /// written meanwhile is written with what waits behind a cut
+  /// ([PlanKeyQueue.textIn]), and without what waits behind a paste.
   Future<void>? edit(TextEditingController field, {required String start, required bool Function() isOpen}) {
     if (_isCommand && key == LogicalKeyboardKey.keyV && !isShift) {
       return _pasted().then((pasted) {
         if (pasted.isNotEmpty && isOpen()) _replace(field, _selectionOf(field), pasted);
       });
     }
-    final isCut = key == LogicalKeyboardKey.keyX;
-    if (_isCommand && _typed == null && !isShift && (isCut || key == LogicalKeyboardKey.keyC)) {
+    if (_isCut || (_isCommand && _typed == null && !isShift && key == LogicalKeyboardKey.keyC)) {
       final text = field.text, selection = _selectionOf(field);
       if (selection.isCollapsed) return null;
-      final copied = _copied(selection.textInside(text));
-      if (!isCut) return null;
+      final copied = _copied(selection.textInside(text), isCut: _isCut);
+      if (!_isCut) return null;
       return copied.then((hasIt) {
         if (hasIt && isOpen() && field.text == text) _replace(field, selection, '');
       });
@@ -190,10 +208,13 @@ final class PlanFieldKey {
   }
 
   // Whether the clipboard took [text]: not while another program holds it.
-  static Future<bool> _copied(String text) async {
+  // Flutter's macOS handler says a write is done that wasn't, so a cut reads it
+  // back there.
+  static Future<bool> _copied(String text, {required bool isCut}) async {
     try {
       await Clipboard.setData(ClipboardData(text: text));
-      return true;
+      if (!isCut || defaultTargetPlatform != TargetPlatform.macOS) return true;
+      return (await Clipboard.getData(Clipboard.kTextPlain))?.text == text;
     } on Exception {
       return false;
     }
@@ -263,12 +284,57 @@ final class PlanKeyQueue {
   final Future<void>? Function(PlanFieldKey key) _run;
   final List<PlanFieldKey> _keys = [];
   Future<void>? _wait;
+  bool _waitsForCut = false, _isStopped = false;
 
   bool get isWaiting => _wait != null;
 
-  void add(PlanFieldKey key) {
-    _keys.add(key);
+  void add(PlanFieldKey key) => addAll([key]);
+
+  void addAll(List<PlanFieldKey> keys) {
+    _keys.addAll(keys);
     _next();
+  }
+
+  /// Does [done], what an input method's Enter does, or that key in its turn.
+  void submit(VoidCallback done) => isWaiting ? add(PlanFieldKey.enter()) : done();
+
+  /// Does no more keys. [textIn] still has those that wait.
+  void stop() => _isStopped = true;
+
+  /// The text of [entry], the field the keys are for, as the keys behind a cut
+  /// leave it, up to one that ends the field; null when no cut is waited for.
+  /// The cut itself isn't done in a name, which would lose it if the clipboard
+  /// refuses. A number that was cut isn't submitted.
+  String? textIn(PlanTextEntry entry) => _after(entry.controller.value, entry)?.text;
+
+  TextEditingValue? _after(TextEditingValue value, PlanTextEntry entry) {
+    if (!isWaiting || !_waitsForCut) return null;
+    final field = TextEditingController.fromValue(value);
+    void cut() {
+      if (entry.isNumber) PlanFieldKey._replace(field, PlanFieldKey._selectionOf(field), '');
+    }
+
+    cut();
+    for (final key in _keys) {
+      if (key._isCut) {
+        cut();
+      } else if (key.key == LogicalKeyboardKey.escape) {
+        if (key.isRepeat) continue;
+        field.value = TextEditingValue(
+          text: entry.start,
+          selection: TextSelection(baseOffset: 0, extentOffset: entry.start.length),
+        );
+        // In the panel it takes the text back, and the field stays.
+        if (!entry.isInPanel) break;
+      } else if (key.isEnter || key.key == LogicalKeyboardKey.tab) {
+        if (!key.isRepeat) break;
+      } else {
+        key._edit(field, entry.start);
+      }
+    }
+    final after = field.value;
+    field.dispose();
+    return after;
   }
 
   /// Drops the keys that wait.
@@ -279,13 +345,44 @@ final class PlanKeyQueue {
 
   void _next() {
     while (_wait == null && _keys.isNotEmpty) {
-      final wait = _wait = _run(_keys.removeAt(0));
+      final key = _keys.removeAt(0), wait = _wait = _run(key);
+      _waitsForCut = key._isCut;
       wait?.then((_) {
-        if (!identical(wait, _wait)) return;
+        if (!identical(wait, _wait) || _isStopped) return;
         _wait = null;
         _next();
       });
     }
+  }
+}
+
+/// Puts what an input method types in a field after the keys that wait behind a
+/// cut there: they were pressed first.
+final class PlanTypedInTurn extends TextInputFormatter {
+  const PlanTypedInTurn(this._entry);
+
+  final PlanTextEntry? Function() _entry;
+
+  @override
+  TextEditingValue formatEditUpdate(TextEditingValue oldValue, TextEditingValue newValue) {
+    final entry = _entry(), queue = entry?.waiting, at = oldValue.selection;
+    if (entry == null || queue == null || queue._keys.isEmpty || !at.isValid || newValue.text == oldValue.text) {
+      return newValue;
+    }
+    final before = queue._after(oldValue, entry);
+    if (before == null) return newValue;
+    final end = newValue.text.length - (oldValue.text.length - at.end);
+    final typed = end > at.start ? newValue.text.substring(at.start, end) : '';
+    final field = TextEditingController.fromValue(before), selection = PlanFieldKey._selectionOf(field);
+    // It took a character away.
+    final erased = typed.isEmpty && selection.isCollapsed
+        ? field.text.substring(0, selection.start).characters.lastOrNull?.length ?? 0
+        : 0;
+    PlanFieldKey._replace(field, TextRange(start: selection.start - erased, end: selection.end), typed);
+    final after = field.value;
+    field.dispose();
+    queue._keys.clear();
+    return after;
   }
 }
 

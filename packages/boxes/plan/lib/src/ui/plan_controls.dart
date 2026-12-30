@@ -13,6 +13,7 @@ import '../model/json_value.dart' show cutText;
 import '../model/plan_snapshot.dart' show controlCharacters;
 import 'active_plan.dart';
 import 'plan_frame.dart';
+import 'plan_keys.dart';
 
 /// The key of the field for a name, a label or a length.
 const Key planTextKey = ValueKey('plan-text');
@@ -72,7 +73,7 @@ class PlanTextField extends StatelessWidget {
             focusNode: focus,
             // What was typed before it had the keyboard stays unselected.
             selectAllOnFocus: false,
-            inputFormatters: const [PlanOneLine()],
+            inputFormatters: [PlanTypedInTurn(() => entry), const PlanOneLine()],
             textInputAction: TextInputAction.done,
             style: NotedTypography.of(context).body,
             decoration: planFieldDecoration(context).copyWith(
@@ -82,7 +83,7 @@ class PlanTextField extends StatelessWidget {
             ),
             // A press on the plan ends it when it is no pinch.
             onTapOutside: (_) {},
-            onEditingComplete: plan.commitText,
+            onEditingComplete: () => entry.waiting == null ? plan.commitText() : entry.waiting!.submit(plan.commitText),
           ),
         ),
       ),

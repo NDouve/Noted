@@ -154,6 +154,12 @@ final class PlanTextEntry {
 
   final TextEditingController controller;
 
+  /// The keys that may still wait to be done in the field.
+  PlanKeyQueue? waiting;
+
+  /// What is typed in it, with what waits behind a cut.
+  String get text => waiting?.textIn(this) ?? controller.text;
+
   bool get isNumber => switch (target) {
     NewRoomName() || RoomName() || SymbolLabel() => false,
     WallLength() || ItemNumber() || SelectionNumber() || ImageNumber() || ScaleLength() => true,
@@ -407,7 +413,7 @@ final class ActivePlan extends ChangeNotifier {
     String? unused;
     if (entry != null && !_isAsItWas(entry.target, data)) {
       if (_isTyped(entry) && entry.isNumber) {
-        unused = entry.controller.text;
+        unused = entry.text;
         _endText();
       } else if (_isTyped(entry)) {
         if (_isHeld) return;
@@ -1782,18 +1788,18 @@ final class ActivePlan extends ChangeNotifier {
     if (entry == null) return;
     if (entry.isNumber) {
       // The user learns of one that another device's change took away.
-      if (_isTyped(entry) && _isUnwritable) _kept = entry.controller.text;
+      if (_isTyped(entry) && _isUnwritable) _kept = entry.text;
       return dropText();
     }
     final state = _check();
     if (commitText() || !identical(_text, entry)) return;
-    final why = entry.problem, isTakenAway = _isTakenAway;
+    final why = entry.problem, isTakenAway = _isTakenAway, typed = entry.text;
     _endText();
     if (state != LiveState.blocked && isInFocus) {
       // It was said, but at the field. The panel closed, and the plan stays.
       if (why != null) refuse(why);
     } else {
-      _keepTyped(entry.controller.text, isTakenAway: isTakenAway);
+      _keepTyped(typed, isTakenAway: isTakenAway);
     }
     _sync();
   }
@@ -1892,7 +1898,7 @@ final class ActivePlan extends ChangeNotifier {
 
   // Whether something is typed that would be written.
   static bool _isTyped(PlanTextEntry entry) {
-    final typed = entry.controller.text;
+    final typed = entry.text;
     return typed != entry.start && (typed.trim().isNotEmpty || entry.target is SymbolLabel);
   }
 
@@ -1997,7 +2003,7 @@ final class ActivePlan extends ChangeNotifier {
     final entry = _text;
     if (entry == null) return true;
     if (_writing) return false;
-    final typed = entry.controller.text;
+    final typed = entry.text;
     if (!_isTyped(entry)) {
       dropText();
       return true;
@@ -2155,33 +2161,4 @@ final class _NoFile {
   final String name;
 
   Map<String, Object?> get json => {'name': name, 'size': 0, 'hash': '0' * 64, 'file': '0' * 70};
-}
-
-/// The plan that is edited, if any. It tells its listeners when that, or what
-/// the plan's tools show, may have changed.
-final class PlanInFocus extends ChangeNotifier {
-  ActivePlan? _plan;
-
-  ActivePlan? get plan => _plan;
-
-  // What was typed in a box and couldn't be written, until its plan is edited
-  // again.
-  final Map<String, String> _kept = {};
-
-  void enter(ActivePlan plan) {
-    if (identical(plan, _plan)) return;
-    _plan?.removeListener(notifyListeners);
-    _plan = plan..addListener(notifyListeners);
-    if (_kept.remove(plan.boxId) case final typed?) plan.refuse('This wasn\'t saved: $typed');
-    notifyListeners();
-  }
-
-  /// [plan] isn't edited any more; nothing if another one is.
-  void leave(ActivePlan plan) {
-    if (plan.takeKept() case final typed?) _kept[plan.boxId] = typed;
-    if (!identical(plan, _plan)) return;
-    plan.removeListener(notifyListeners);
-    _plan = null;
-    notifyListeners();
-  }
 }
