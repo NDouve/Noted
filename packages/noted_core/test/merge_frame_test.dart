@@ -224,7 +224,7 @@ void main() {
       final codec = _Framed((_) => (data: 'fit', bounds: _fit));
       final r = _merge(base, mine, theirs, codec);
       expect(codec.calls, isEmpty);
-      expect(_of(r).toRaw(), _of(_merge(base, mine, theirs, const _Plain())).toRaw());
+      expect(_of(r).toRaw(), _of(_merge(base, mine, theirs, _Framed((_) => null))).toRaw());
     }
 
     test('one side is the base', () {
@@ -273,6 +273,26 @@ void main() {
     expect(r.conflictedIds, {'n'});
     expect(_of(r).withoutConflicts().toRaw(), mine.node('n')!.toRaw());
     expect(_of(r).conflicts.single.node, outside.node('n')!.toRaw());
+  });
+
+  test('a box that conflicts still takes a move made on the other side, unless its data may depend on it (0051)', () {
+    final outside = _page(_box('t', 'r0', bounds: _b2));
+    final edited = _page(_box('m', 'r1', baseRev: 'r0'));
+    final own = edited.node('n')! as BoxRecord;
+    NotedPage mergeWith(CodecRegistry codecs) => mergePage(base, edited, outside, codecs, theirsTime: 7).page;
+    BoxRecord result(NotedPage page) => page.node('n')! as BoxRecord;
+
+    final plain = result(mergeWith(CodecRegistry()..register(const _Plain())));
+    expect(plain.bounds, _b2);
+    expect((plain.data!.text, plain.snapshotText, plain.rev), (own.data!.text, own.snapshotText, own.rev));
+    expect(plain.conflicts.single.node, outside.node('n')!.toRaw());
+
+    // The frame belongs to the data, or nothing here can tell.
+    for (final codecs in [CodecRegistry()..register(_Framed((_) => null)), CodecRegistry()]) {
+      final kept = result(mergeWith(codecs));
+      expect(kept.withoutConflicts().toRaw(), own.toRaw());
+      expect(kept.conflicts.single.node, outside.node('n')!.toRaw());
+    }
   });
 
   test('a side with no revision and a text of its own is not merged (2026-12-30 discovery-7 R-2)', () {

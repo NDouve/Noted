@@ -205,8 +205,9 @@ abstract class BoxCodec<D> {
   MergeResult<D> merge(D base, D mine, D theirs) => Conflicted<D>();
 
   /// Whether this type fits its data and bounds to each other in a merge
-  /// ([mergeFrame]). The host asks it before decoding a box for that. Default
-  /// false.
+  /// ([mergeFrame]). The host asks it before decoding a box for that, and keeps
+  /// each version of a box in conflict with its own frame when it is true.
+  /// Default false.
   bool get fitsFrame => false;
 
   /// Fits a merged box's data and bounds to each other, for a type whose data

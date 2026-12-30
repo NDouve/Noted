@@ -260,10 +260,12 @@ bool _unchanged(CanvasNode a, CanvasNode b) => _same(a, b) || onlyReflowMoved(a,
   }
 
   // Geometry and the layout it comes with, and fixed height: last write wins
-  // (the layout rules are in [mergeBoxGeometry]). In a conflict nothing is
-  // combined: the version kept stays as it is with its own frame, which its data
-  // can depend on, and the other is recorded with its own.
-  if (!isConflict) r = mergeBoxGeometry(b, m, t, r);
+  // (the layout rules are in [mergeBoxGeometry]). In a conflict of a type whose
+  // data depends on its frame ([BoxCodec.fitsFrame]), or that has no codec here
+  // to tell, nothing is combined: the version kept stays as it is with its own
+  // frame, and the other is recorded with its own.
+  final keepsFrame = isConflict && (codecs.codecFor(r.typeId)?.fitsFrame ?? true);
+  if (!keepsFrame) r = mergeBoxGeometry(b, m, t, r);
   if (!sealed && b != null && !changedFromBase(m, b) && !changedFromBase(t, b)) {
     // No content changed: the revision goes with the layout that won, since a
     // layout change is what minted it.
@@ -291,8 +293,8 @@ bool _unchanged(CanvasNode a, CanvasNode b) => _same(a, b) || onlyReflowMoved(a,
       r = r.withLayoutChange(r.rawLayout, newRev: newId());
     }
   }
-  if (!isConflict) {
-    if (!sealed && b != null) r = _mergeFrame(b, m, t, r, versions, managed: managed);
+  if (!keepsFrame) {
+    if (!isConflict && !sealed && b != null) r = _mergeFrame(b, m, t, r, versions, managed: managed);
     r = r.withFixedHeight(b != null && m.fixedHeight == b.fixedHeight ? t.fixedHeight : m.fixedHeight);
 
     // The label: three-way like fixed height; a sealed result keeps its own.
