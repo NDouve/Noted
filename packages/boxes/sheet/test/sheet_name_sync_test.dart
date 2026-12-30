@@ -1,0 +1,656 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+// A sheet's name that is typed and not entered yet, and a change from sync: it
+// is never dropped, and never replaces a name from another device unseen.
+
+import 'dart:ui' show PointerDeviceKind;
+
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart' show LogicalKeyboardKey;
+import 'package:flutter_test/flutter_test.dart';
+import 'package:noted_box_sheet/noted_box_sheet.dart';
+import 'package:noted_box_sheet/src/ui/sheet_tabs.dart';
+import 'package:noted_core/noted_core.dart';
+
+import 'model_test_support.dart';
+import 'sheet_ui_support.dart';
+
+typedef Change = SheetOutcome Function(SheetCommands c);
+
+/// `Main` with a 1, and `Other` with a formula that reads it.
+final SheetData start = boxOf([
+  sheetJson([
+    ['1'],
+  ], name: 'Main'),
+  sheetJson([
+    [
+      {'f': '=Main!A1'},
+    ],
+  ], name: 'Other'),
+]);
+
+SheetData edited(SheetData data, Change change) => changed(change(SheetCommands(data))).data;
+
+SheetOutcome toBudget(SheetCommands c) => c.renameSheet(0, 'Budget');
+SheetOutcome toCosts(SheetCommands c) => c.renameSheet(0, 'Costs');
+SheetOutcome deleteMain(SheetCommands c) => c.deleteSheet(0);
+SheetOutcome addCosts(SheetCommands c) => c.addSheet(name: 'Costs');
+
+final Finder field = find.byKey(sheetNameFieldKey);
+SheetData dataOf(BoxRecord box) => const SheetCodec().decode(box.data!.decode(), 1);
+SheetData otherVersion(BoxRecord box, [int i = 0]) =>
+    dataOf(readNode(box.conflicts[i].node!, fallbackId: 'x') as BoxRecord);
+List<String> names(SheetData data) => [for (final sheet in data.sheets) sheet.name];
+
+/// Opens the field on `Main` and types [text], if given, without entering it.
+Future<SheetWorld> naming(WidgetTester t, {String? text = 'Costs', SheetData? data}) async {
+  final w = SheetWorld(t, data ?? start);
+  await w.pump();
+  await w.click('A1');
+  await w.run(SheetTool.renameSheet.id);
+  if (text != null) await t.enterText(field, text);
+  return w;
+}
+
+extension on SheetWorld {
+  TextField get nameField => t.widget<TextField>(field);
+  String get typed => nameField.controller!.text;
+
+  /// The page of another device that made [change] to [base].
+  NotedPage theirs(NotedPage base, Change change) {
+    final box = base.node(id)! as BoxRecord;
+    return base.replaceNode(
+      commitBox(box, const SheetCodec(), edited(dataOf(box), change), device: 'other', at: 1900000000000),
+    );
+  }
+
+  /// Takes [theirs] in as the notebook does: merged with the page first.
+  void sync(NotedPage base, NotedPage theirs) =>
+      c.applyExternal(mergePage(base, c.page, theirs, c.modules.codecs, theirsTime: 1).page);
+
+  void outsideChange(Change change) => sync(c.page, theirs(c.page, change));
+
+  /// Gives the page the box as [version] of the data, whatever is in it.
+  void replacedBy(int version, Object? data) => c.applyExternal(
+    c.page.replaceNode(
+      record.withContent(
+        device: 'other',
+        at: 1900000000000,
+        data: RawJson.encode(data),
+        dataVersion: version,
+        snapshotText: 'theirs',
+        newRev: newId(),
+      ),
+    ),
+    save: false,
+  );
+
+  Future<void> settle() async {
+    await t.pump();
+    await t.pump();
+  }
+
+  Future<void> enter() async {
+    await t.testTextInput.receiveAction(TextInputAction.done);
+    await settle();
+  }
+
+  Future<void> leave() async {
+    await t.tap(find.byKey(outsideKey));
+    await settle();
+  }
+
+  /// The boxes beside the sheet, each with the text in its first cell.
+  List<String> get beside => [
+    for (final n in c.page.nodes)
+      if (n is BoxRecord && n.id != id) editTextOf(dataOf(n).sheets.single.cellAt(0, 0)),
+  ];
+
+  void expectOurs({int conflicts = 1}) {
+    expect((saved.sheets.first.name, cell('Other!A1')), ('Costs', '=Costs!A1'));
+    expect(record.conflicts, hasLength(conflicts));
+    expect(beside, isEmpty);
+  }
+}
+
+void main() {
+  group('a typed name and its sheet', () {
+    for (final (what, change, theirNames) in [
+      ('deleted', deleteMain, ['Other']),
+      ('renamed', toBudget, ['Budget', 'Other']),
+    ]) {
+      testWidgets('$what: one conflict keeps both versions, before the next build', (t) async {
+        final w = await naming(t);
+        w.outsideChange(change);
+        w.expectOurs();
+        expect(names(otherVersion(w.record)), theirNames);
+        expect(w.c.hasOpenEditorCommits, isFalse);
+        final page = w.c.page;
+        await w.settle();
+        expect(field, findsNothing);
+        await w.leave();
+        expect(w.c.page, same(page), reason: 'nothing is written later');
+      });
+
+      testWidgets('$what before the field has the keyboard', (t) async {
+        final w = SheetWorld(t, start);
+        await w.pump();
+        await w.click('A1');
+        w.commands[SheetTool.renameSheet.id]!.run();
+        for (final k in 'Costs'.split('')) {
+          await t.sendKeyEvent(LogicalKeyboardKey.keyA, character: k);
+        }
+        w.outsideChange(change);
+        w.expectOurs();
+        await w.settle();
+        expect(field, findsNothing);
+      });
+
+      testWidgets('$what in Focus view, which stays', (t) async {
+        final w = await naming(t);
+        w.c.enterFocusView(w.id);
+        await w.settle();
+        expect(w.typed, 'Costs');
+        w.outsideChange(change);
+        w.expectOurs();
+        await w.settle();
+        expect((field.evaluate().isEmpty, w.c.focusViewId), (true, w.id));
+      });
+
+      testWidgets('$what: Undo brings Main back and leaves the conflict', (t) async {
+        final w = await naming(t);
+        w.outsideChange(change);
+        await w.settle();
+        w.c.undo();
+        await w.settle();
+        expect((w.saved.sheets.first.name, w.cell('Other!A1')), ('Main', '=Main!A1'));
+        expect(names(otherVersion(w.record)), theirNames);
+        expect(w.c.canUndo, isFalse);
+      });
+
+      testWidgets('$what: the same page twice makes one conflict', (t) async {
+        for (final advanced in [false, true]) {
+          final w = await naming(t);
+          final base = w.c.page, theirs = w.theirs(base, change);
+          w.sync(base, theirs);
+          w.sync(advanced ? theirs : base, theirs);
+          w.expectOurs();
+          await w.settle();
+          w.sync(advanced ? theirs : base, theirs);
+          w.expectOurs();
+          await t.pumpWidget(const SizedBox());
+        }
+      });
+
+      testWidgets('$what: a second, other change is kept too', (t) async {
+        final w = await naming(t);
+        final base = w.c.page, theirs = w.theirs(base, change);
+        w.sync(base, theirs);
+        final next = w.theirs(theirs, (c) => c.commitText(const CellAddress(0, 4, 0), 'later'));
+        w.sync(theirs, next);
+        expect(w.saved.sheets.first.name, 'Costs');
+        expect([
+          for (var i = 0; i < w.record.conflicts.length; i++)
+            dataOf(readNode(w.record.conflicts[i].node!, fallbackId: 'x') as BoxRecord),
+        ], contains(dataOf(next.node(w.id)! as BoxRecord)));
+        await w.settle();
+      });
+    }
+
+    testWidgets('a version recorded before stays recorded', (t) async {
+      final w = SheetWorld(t, start);
+      await w.pump();
+      final base = w.c.page;
+      final first = w.theirs(base, (c) => c.commitText(const CellAddress(0, 4, 0), 'theirs'));
+      w.c.editBox(w.id, edited(w.saved, (c) => c.commitText(const CellAddress(0, 5, 0), 'mine')));
+      w.sync(base, first);
+      expect(w.record.conflicts, hasLength(1));
+      await w.settle();
+      await w.click('A1');
+      await w.run(SheetTool.renameSheet.id);
+      await t.enterText(field, 'Costs');
+      w.outsideChange(toBudget);
+      w.expectOurs(conflicts: 2);
+      await w.settle();
+    });
+
+    testWidgets('renamed to the typed name: theirs is taken, and nothing is written', (t) async {
+      final w = await naming(t);
+      final base = w.c.page, theirs = w.theirs(base, toCosts);
+      w.sync(base, theirs);
+      expect(w.record.data, (theirs.node(w.id)! as BoxRecord).data);
+      expect([w.record.conflicts, w.c.canUndo, w.c.hasOpenEditorCommits], [isEmpty, false, false]);
+      await w.settle();
+      expect(field, findsNothing);
+      expect(w.beside, isEmpty);
+    });
+  });
+
+  group('resolving it:', () {
+    for (final (what, change, theirCell) in [('deleted', deleteMain, '=#REF!'), ('renamed', toBudget, '=Budget!A1')]) {
+      Future<SheetWorld> conflicted(WidgetTester t) async {
+        final w = await naming(t);
+        w.outsideChange(change);
+        await w.settle();
+        return w;
+      }
+
+      testWidgets('$what: keep mine', (t) async {
+        final w = await conflicted(t);
+        w.c.resolveKeepMine(w.id);
+        await w.settle();
+        w.expectOurs(conflicts: 0);
+      });
+
+      testWidgets('$what: keep theirs', (t) async {
+        final w = await conflicted(t);
+        w.c.resolveKeepTheirs(w.id);
+        await w.settle();
+        expect([w.saved.sheets.last.name, w.cell('Other!A1'), w.record.conflicts], ['Other', theirCell, isEmpty]);
+        w.c.undo();
+        w.expectOurs();
+        await w.settle();
+      });
+
+      testWidgets('$what: keep both', (t) async {
+        final w = await conflicted(t);
+        w.c.resolveKeepBoth(w.id);
+        await w.settle();
+        final cells = {
+          for (final n in w.c.page.nodes.cast<BoxRecord>()) editTextOf(dataOf(n).sheets.last.cellAt(0, 0)),
+        };
+        expect(cells, {'=Costs!A1', theirCell});
+      });
+    }
+  });
+
+  group('a field nobody typed in', () {
+    testWidgets('takes the new name; a name typed then replaces it, with no conflict', (t) async {
+      final w = await naming(t, text: null);
+      w.outsideChange(toBudget);
+      final text = w.nameField.controller!;
+      expect((text.text, text.selection), ('Budget', const TextSelection(baseOffset: 0, extentOffset: 6)));
+      await w.settle();
+      expect((w.typed, w.nameField.focusNode!.hasPrimaryFocus), ('Budget', true));
+      await t.enterText(field, 'Costs');
+      await w.enter();
+      w.expectOurs(conflicts: 0);
+      expect(field, findsNothing);
+    });
+
+    testWidgets('a name typed before the next build replaces the name it took', (t) async {
+      final w = await naming(t, text: null);
+      w.outsideChange(toBudget);
+      await t.enterText(field, 'Main');
+      await w.enter();
+      expect([w.saved.sheets.first.name, w.record.conflicts], ['Main', isEmpty]);
+    });
+
+    testWidgets('a rename after the name typed next to it still makes a conflict', (t) async {
+      final w = await naming(t, text: null);
+      w.outsideChange(toBudget);
+      await w.settle();
+      await t.enterText(field, 'Costs');
+      w.outsideChange((c) => c.renameSheet(0, 'Plan'));
+      w.expectOurs();
+      expect(names(otherVersion(w.record)), ['Plan', 'Other']);
+      await w.settle();
+    });
+
+    testWidgets('closes with its sheet, and writes nothing', (t) async {
+      final w = await naming(t, text: null);
+      w.outsideChange(deleteMain);
+      expect(w.c.hasOpenEditorCommits, isFalse);
+      await w.settle();
+      expect(field, findsNothing);
+      expect([names(w.saved), w.record.conflicts, w.c.canUndo], [['Other'], isEmpty, false]);
+      expect(w.beside, isEmpty);
+    });
+
+    testWidgets('a rename command right after sync names the sheet it has now', (t) async {
+      final w = SheetWorld(t, start);
+      await w.pump();
+      await w.click('A1');
+      w.outsideChange(toBudget);
+      w.commands[SheetTool.renameSheet.id]!.run();
+      await w.settle();
+      expect(w.typed, 'Budget');
+      await w.enter();
+      expect((w.saved.sheets.first.name, w.c.canUndo), ('Budget', false));
+    });
+  });
+
+  group('a change that leaves the name alone keeps the field, its text, selection and keyboard:', () {
+    Future<void> stays(WidgetTester t, void Function(SheetWorld w) change, void Function(SheetWorld w) check) async {
+      final w = await naming(t);
+      final before = w.nameField, text = before.controller!;
+      text.selection = const TextSelection(baseOffset: 1, extentOffset: 3);
+      change(w);
+      await w.settle();
+      expect(w.nameField.controller, same(text));
+      expect(w.nameField.focusNode, same(before.focusNode));
+      expect((text.text, text.selection), ('Costs', const TextSelection(baseOffset: 1, extentOffset: 3)));
+      expect(before.focusNode!.hasPrimaryFocus, isTrue);
+      expect(w.record.conflicts, isEmpty);
+      expect(w.c.canUndo, isFalse);
+      check(w);
+      await w.enter();
+      expect([names(w.saved), w.record.conflicts], [contains('Costs'), isEmpty]);
+      check(w);
+    }
+
+    testWidgets('the sheet is moved', (t) async {
+      await stays(
+        t,
+        (w) => w.outsideChange((c) => c.moveSheet(0, 1)),
+        (w) => expect(w.saved.sheets.first.name, 'Other'),
+      );
+    });
+
+    testWidgets('another sheet is renamed', (t) async {
+      await stays(
+        t,
+        (w) => w.outsideChange((c) => c.renameSheet(1, 'Next')),
+        (w) => expect(w.saved.sheets.last.name, 'Next'),
+      );
+    });
+
+    testWidgets('a cell is changed', (t) async {
+      await stays(
+        t,
+        (w) => w.outsideChange((c) => c.commitText(const CellAddress(0, 2, 0), 'theirs')),
+        (w) => expect(editTextOf(w.saved.sheets.first.cellAt(2, 0)), 'theirs'),
+      );
+    });
+
+    testWidgets('the box is moved', (t) async {
+      await stays(
+        t,
+        (w) => w.c.applyExternal(w.c.page.replaceNode(w.record.withBounds(const Bounds(60, 40, 640, 360)))),
+        (w) => expect(w.record.bounds.x, 60),
+      );
+    });
+
+    testWidgets('Focus view is entered and left', (t) async {
+      final w = await naming(t);
+      final text = w.nameField.controller;
+      w.c.enterFocusView(w.id);
+      await w.settle();
+      expect([w.typed, w.nameField.controller], ['Costs', same(text)]);
+      w.c.leaveFocusView();
+      await w.settle();
+      expect((w.typed, w.saved.sheets.first.name), ('Costs', 'Main'));
+      expect(w.nameField.controller, same(text));
+      await w.enter();
+      expect(w.saved.sheets.first.name, 'Costs');
+    });
+  });
+
+  group('a name that is refused', () {
+    testWidgets('on Enter, for a sheet that sync brought, stays open with the reason', (t) async {
+      final w = await naming(t);
+      w.outsideChange(addCosts);
+      await w.settle();
+      expect(w.typed, 'Costs');
+      await w.enter();
+      expect((w.typed, hasNotice, w.saved.sheets.first.name), ('Costs', true, 'Main'));
+      expect(w.nameField.focusNode!.hasPrimaryFocus, isTrue);
+      await t.enterText(field, 'Costs 2');
+      await w.enter();
+      expect((field.evaluate().isEmpty, hasNotice, w.saved.sheets.first.name), (true, false, 'Costs 2'));
+    });
+
+    testWidgets('on Enter before the field has the keyboard stays open too', (t) async {
+      final w = SheetWorld(t, start);
+      await w.pump();
+      await w.click('A1');
+      w.commands[SheetTool.renameSheet.id]!.run();
+      for (final k in 'Other'.split('')) {
+        await t.sendKeyEvent(LogicalKeyboardKey.keyA, character: k);
+      }
+      await t.sendKeyEvent(LogicalKeyboardKey.enter);
+      await w.settle();
+      expect((w.typed, hasNotice, w.saved.sheets.first.name), ('Other', true, 'Main'));
+    });
+
+    testWidgets('closes with the reason when the keyboard leaves, and adds no box', (t) async {
+      final w = await naming(t, text: 'Other');
+      await w.enter();
+      expect(w.typed, 'Other');
+      await w.leave();
+      expect([field.evaluate(), hasNotice, w.beside], [isEmpty, true, isEmpty]);
+      expect((w.saved.sheets.first.name, w.c.canUndo), ('Main', false));
+    });
+
+    for (final (what, end) in <(String, void Function(SheetWorld w))>[
+      ('a page switch', (w) => w.c.commitOpenEditors()),
+      ('a page that turns read-only', (w) => w.c.readOnly = true),
+      ('Undo', (w) => w.c.undo()),
+    ]) {
+      testWidgets('adds no box on $what', (t) async {
+        final w = await naming(t, text: 'Other');
+        end(w);
+        await w.settle();
+        expect([w.beside, w.saved.sheets.first.name, w.c.canRedo], [isEmpty, 'Main', false]);
+        expect(field, findsNothing);
+      });
+    }
+
+    for (final (what, change) in [('deleted', deleteMain), ('renamed', toBudget)]) {
+      testWidgets('its sheet $what by sync: the text goes to a box below, as typed', (t) async {
+        final w = await naming(t, text: '=[1/2]');
+        w.outsideChange(change);
+        expect(w.beside, ["'=[1/2]"], reason: 'text, not a formula');
+        expect([w.record.conflicts, w.saved], [isEmpty, edited(start, change)]);
+        final added = w.c.page.nodes.last as BoxRecord;
+        expect(added.bounds.y, greaterThan(w.record.bounds.bottom));
+        await w.settle();
+        expect(field, findsNothing);
+        expect(w.beside, ["'=[1/2]"], reason: 'once');
+      });
+    }
+
+    testWidgets('a taken name, its sheet deleted by sync, goes to a box too', (t) async {
+      final w = await naming(t, text: 'Other');
+      w.outsideChange(deleteMain);
+      await w.settle();
+      expect([w.beside, names(w.saved)], [
+        ['Other'],
+        ['Other'],
+      ]);
+    });
+
+    testWidgets('an empty one leaves no box', (t) async {
+      final w = await naming(t, text: '');
+      w.outsideChange(deleteMain);
+      await w.settle();
+      expect([w.beside, names(w.saved)], [
+        isEmpty,
+        ['Other'],
+      ]);
+      expect(field, findsNothing);
+    });
+
+    testWidgets('one over a cell\'s limit goes to boxes in order, no character cut', (t) async {
+      final long = '${'x' * 32766}\u{1F600}${'y' * 40000}';
+      final w = await naming(t, text: long);
+      w.outsideChange(deleteMain);
+      expect(w.beside, hasLength(3));
+      expect(w.beside.join(), long);
+      expect(w.beside.map((s) => s.length), everyElement(lessThanOrEqualTo(32767)));
+      expect(w.beside[1], startsWith('\u{1F600}'));
+      final boxes = w.c.page.nodes.cast<BoxRecord>().toList();
+      for (var i = 1; i < boxes.length; i++) {
+        expect(boxes[i].bounds.y, greaterThanOrEqualTo(boxes[i - 1].bounds.bottom));
+      }
+      w.c.undo();
+      expect(w.beside, isEmpty, reason: 'one step');
+      await w.settle();
+    });
+  });
+
+  group('its box', () {
+    testWidgets('deleted by sync is kept with the name, and flagged', (t) async {
+      final w = await naming(t);
+      w.c.applyExternal(w.c.page.removeNode(w.id));
+      w.expectOurs();
+      expect(w.record.conflicts.single.deleted, isTrue);
+      await w.settle();
+      expect(field, findsNothing);
+    });
+
+    testWidgets('deleted by sync, and a name that is refused: the text is kept in a box', (t) async {
+      final w = await naming(t, text: 'Other');
+      w.c.applyExternal(w.c.page.removeNode(w.id));
+      expect(w.c.page.node(w.id), isNull);
+      expect(w.beside, ['Other']);
+      await w.settle();
+    });
+
+    testWidgets('of a type sync disallows is written first, and not read after', (t) async {
+      final w = await naming(t);
+      final theirs = w.theirs(w.c.page, toBudget);
+      final off = theirs.withMeta(theirs.meta.withBoxType(SheetCodec.id, false));
+      final read = w.codec.decodes;
+      w.c.applyExternal(off);
+      w.c.disallowedTypes = {SheetCodec.id};
+      await w.settle();
+      w.expectOurs();
+      expect(w.codec.decodes, read);
+    });
+
+    for (final (what, version, data) in [
+      ('a newer version', 99, {'v': 99, 'cells': 'x'}),
+      ('unreadable', 1, {'v': 1, 'sheets': 'x'}),
+    ]) {
+      testWidgets('replaced by $what: it stays as it came, the text goes below, once', (t) async {
+        final w = await naming(t);
+        w.replacedBy(version, data);
+        expect((w.record.data, w.record.dataVersion), (RawJson.encode(data), version));
+        expect(w.beside, ['Costs']);
+        await w.settle();
+        expect(w.beside, ['Costs']);
+      });
+    }
+
+    testWidgets('replaced by one marked encrypted: the same, and theirs is not read', (t) async {
+      final w = await naming(t);
+      final marked = readNode(
+        RawJson.trusted(w.record.toRaw().text.replaceFirst('"noted":{', '"noted":{"encrypted":true,')),
+        fallbackId: w.id,
+      );
+      // The data is the same, so the page has to say that it was replaced.
+      final other = (marked as BoxRecord).withContent(
+        device: 'other',
+        at: 1900000000000,
+        data: RawJson.encode({'sealed': 'x'}),
+        dataVersion: 1,
+        snapshotText: '',
+        newRev: newId(),
+      );
+      final read = w.codec.decodes;
+      w.c.applyExternal(w.c.page.replaceNode(other));
+      expect((w.record.data, w.codec.decodes), (other.data, read));
+      expect(w.beside, ['Costs']);
+      await w.settle();
+      expect(w.beside, ['Costs']);
+    });
+
+    testWidgets('replaced by a box of another type: the same', (t) async {
+      final w = await naming(t);
+      final other = BoxRecord.create(
+        id: w.id,
+        typeId: 'x.other',
+        dataVersion: 1,
+        bounds: w.record.bounds,
+        data: RawJson.encode({'a': 1}),
+        snapshotText: 'x',
+        rev: newId(),
+      );
+      w.c.applyExternal(w.c.page.replaceNode(other));
+      expect(w.record.typeId, 'x.other');
+      expect(w.beside, ['Costs']);
+      await w.settle();
+      expect(w.beside, ['Costs']);
+    });
+  });
+
+  for (final (what, leave) in <(String, Future<void> Function(SheetWorld w))>[
+    ('Enter', (w) => w.enter()),
+    ('Tab', (w) => w.key(LogicalKeyboardKey.tab)),
+    ('leaving the box', (w) => w.leave()),
+    ('another tab', (w) async {
+      await w.t.tap(find.byKey(const ValueKey('sheet-tab-1')), kind: PointerDeviceKind.mouse);
+      await w.t.pumpAndSettle();
+    }),
+    ('a press on a cell', (w) => w.click('C3')),
+  ]) {
+    testWidgets('$what after a change from sync writes it once, on theirs', (t) async {
+      final w = await naming(t);
+      w.outsideChange((c) => c.commitText(const CellAddress(0, 4, 0), 'theirs'));
+      await w.settle();
+      await leave(w);
+      await w.settle();
+      w.expectOurs(conflicts: 0);
+      expect(field, findsNothing);
+      w.c.undo();
+      expect((w.saved.sheets.first.name, w.cell('Main!A5'), w.c.canUndo), ('Main', 'theirs', false));
+      await w.settle();
+    });
+  }
+
+  testWidgets('Undo while it is open writes it and takes that back', (t) async {
+    final w = await naming(t);
+    w.c.undo();
+    await w.settle();
+    expect([w.saved.sheets.first.name, field.evaluate(), w.beside], ['Main', isEmpty, isEmpty]);
+    w.c.redo();
+    expect(w.saved.sheets.first.name, 'Costs');
+    await w.settle();
+  });
+
+  testWidgets('Escape after a change from sync leaves theirs', (t) async {
+    final w = await naming(t);
+    w.outsideChange((c) => c.renameSheet(1, 'Next'));
+    await w.settle();
+    await w.key(LogicalKeyboardKey.escape);
+    expect([names(w.saved), w.c.canUndo, field.evaluate()], [
+      ['Main', 'Next'],
+      false,
+      isEmpty,
+    ]);
+  });
+
+  testWidgets('a change to another box, or its deletion, leaves the field open', (t) async {
+    final w = await naming(t);
+    final other = commitBox(createBox(w.codec, const Bounds(700, 20, 640, 360)), w.codec, start);
+    w.c.applyExternal(w.c.page.insertNode(other));
+    await w.settle();
+    final theirs = commitBox(other, w.codec, edited(start, deleteMain), device: 'other', at: 1900000000000);
+    for (final page in [w.c.page.replaceNode(theirs), w.c.page.removeNode(other.id)]) {
+      w.c.applyExternal(page);
+      await w.settle();
+      expect((w.typed, w.saved.sheets.first.name, w.c.canUndo), ('Costs', 'Main', false));
+    }
+    await w.enter();
+    w.expectOurs(conflicts: 0);
+  });
+
+  for (final edit in [false, true]) {
+    testWidgets('a cell that is typed when its sheet is renamed goes in once${edit ? ', edited' : ''}', (t) async {
+      final w = SheetWorld(t, start);
+      await w.pump();
+      await w.click('A1');
+      await w.type('5');
+      w.outsideChange(toBudget);
+      await w.settle();
+      expect((w.draftText, w.saved.sheets.first.name), ('5', 'Budget'));
+      if (edit) await t.enterText(find.byKey(sheetCellEditorKey), '6');
+      await w.key(LogicalKeyboardKey.enter);
+      expect((w.cell('A1'), w.saved.sheets.first.name), (edit ? '6' : '5', 'Budget'));
+      expect(w.record.conflicts, isEmpty);
+    });
+  }
+}
