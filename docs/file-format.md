@@ -639,8 +639,10 @@ if either side has it.
   node, in a box's `noted` object, and in the binder file, unknown fields
   keep their position and original text. Inside the `data` of a box the app
   can run, the box module decides: the image and file modules keep unknown
-  keys of `data` but re-encode them and write them after the known keys, and
-  drop unknown keys inside an attachment reference (section 5). A node, a
+  keys of `data` and of an attachment reference, re-encoded and written after
+  the known keys (section 5). An image, file or drawing box whose `data` holds
+  a number too large to write back (`1e999`), in any field, is shown as an
+  unsupported box: read-only, its `data` kept byte for byte. A node, a
   header or a binder file that the app changes is rewritten compactly (no
   spaces between the keys and values it writes; values kept verbatim keep
   their own layout).
