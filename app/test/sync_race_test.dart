@@ -2603,7 +2603,7 @@ void main() {
       expect(diskBox(box.id).conflicts, isEmpty);
     });
 
-    test('(d5) the same put-back, the app closed before the re-check:the next start keeps the entry until the file records it', () async {
+    test('(d5) the same put-back, the app closed before the re-check: the next start keeps the entry until the file records it', () async {
       await start();
       await withCopy();
       await nb.checkFile(copy);
