@@ -16,7 +16,8 @@ import 'package:noted/src/ai/approval_attention.dart';
 import 'package:noted/src/home.dart' show Home;
 import 'package:noted/src/notebook.dart';
 import 'package:noted/src/recovery_lock.dart' show RecoveryLock;
-import 'package:noted/src/recovery_store.dart' show RecoveryAiOrigin, RecoveryStore;
+import 'package:noted/src/recovery_store.dart'
+    show LandedMarkOutcome, RecoveryAiOrigin, RecoveryEntry, RecoveryLanded, RecoveryStore;
 import 'package:noted/src/save_trouble.dart' show KeepKind, TroubleKind, UserQuestion;
 import 'package:noted_box_ai/noted_box_ai.dart';
 import 'package:noted_box_note/noted_box_note.dart' show NoteModule;
@@ -4583,6 +4584,224 @@ void main() {
         expect(t.entry.existsSync(), isFalse);
         expect(t.other.readAsBytesSync(), t.bytes);
       });
+
+      // 2026-12-30 verification R-8: an AI write and an ordinary entry of the same
+      // edits, base and time have one generation. [ordinary]: the keys added to
+      // the ordinary one. The AI entry is in the first slot with [aiFirst].
+      ({File ai, File ordinary}) twins(Map<String, Object?> ordinary, {required bool aiFirst}) {
+        final first = entryFiles().single;
+        final second = first.copySync(first.path.replaceFirst('.entry', '_dup2.entry'));
+        final o = aiFirst ? second : first;
+        final json = (jsonDecode(o.readAsStringSync()) as Map<String, dynamic>)..remove('ai');
+        o.writeAsStringSync(jsonEncode({...json, ...ordinary}));
+        return (ai: aiFirst ? first : second, ordinary: o);
+      }
+
+      // Lists the folder and marks the ordinary twin done, as a delete that
+      // failed leaves it: in the index and on disk.
+      Future<void> markOrdinaryDone(Notebook nb) async {
+        await nb.refreshRecoveryIndexForTest();
+        final rec = nb.recoveryStoreForTest!;
+        RecoveryEntry ordinary() => rec.indexEntries.singleWhere((e) => e.ai == null);
+        expect(await rec.writeLandedMark(ordinary(), const RecoveryLanded.done()), LandedMarkOutcome.published);
+        rec.markLanded(ordinary().gen);
+        expect(ordinary().isDone, isTrue);
+      }
+
+      for (final aiFirst in [false, true]) {
+        final slot = aiFirst ? 'after' : 'before';
+
+        test('a done entry $slot a withdrawn write of the same generation, after a restart: the deleted page stays gone', () async {
+          final t = await kept();
+          await service.revoke(t.codeId);
+          final e = twins({'landed': {'done': true}}, aiFirst: aiFirst);
+          final bytes = e.ai.readAsBytesSync();
+          pages.createSync(recursive: true); // the folder is back, the page file is not
+
+          final again = await restart(t.nb);
+          await again.recoverNowForTest();
+          await again.recoverNowForTest();
+
+          expect(t.file.existsSync(), isFalse, reason: 'a done entry is never replayed');
+          expect(e.ordinary.existsSync(), isFalse, reason: 'it is only deleted');
+          expect(e.ai.readAsBytesSync(), bytes);
+          expect(again.heldAiWrites, hasLength(1));
+        });
+
+        for (final (what, keys, text) in <(String, Map<String, Object?> Function(String), String?)>[
+          ('a waiting entry', (_) => const {}, 'new'),
+          ('a settled entry', (page) => {'landed': {'out': page}}, 'old'),
+          ('a superseded entry', (page) => {'landed': {'out': page, 'superseded': true}}, 'old'),
+          (
+            'a merged copy',
+            (_) => {
+              'consumed': {
+                'copyTime': 1,
+                'own': {'deleted': <String>[], 'resolved': <String, Object?>{}, 'dismissed': <String>[]},
+              },
+            },
+            null,
+          ),
+        ]) {
+          test('$what $slot a withdrawn write of the same generation lands or goes alone', () async {
+            final t = await kept();
+            await service.revoke(t.codeId);
+            final e = twins(keys(utf8.decode(t.bytes)), aiFirst: aiFirst);
+            final bytes = e.ai.readAsBytesSync();
+            pages.createSync(recursive: true);
+            t.file.writeAsBytesSync(t.bytes);
+
+            final again = await restart(t.nb);
+            for (var i = 0; i < 3; i++) {
+              await again.recoverNowForTest();
+              await again.recheckConsumedCopiesForTest();
+            }
+
+            if (text != null) {
+              expect(textIn(t.file.readAsBytesSync()), text);
+              expect(e.ordinary.existsSync(), isFalse);
+            }
+            expect(e.ai.readAsBytesSync(), bytes, reason: 'neither marked nor deleted');
+            expect(again.heldAiWrites, hasLength(1));
+          });
+        }
+
+        test('an entry whose mark can\'t be read, $slot an AI write of the same generation: only that entry waits', () async {
+          final t = await kept();
+          final e = twins({'landed': {'out': utf8.decode(t.bytes), 'theirs': 'no page'}}, aiFirst: aiFirst);
+          final bytes = e.ordinary.readAsBytesSync();
+          pages.createSync(recursive: true);
+          t.file.writeAsBytesSync(t.bytes);
+
+          final again = await restart(t.nb);
+          await until(() => !e.ai.existsSync(), what: 'the AI write to land', within: const Duration(seconds: 30) * realIoScale);
+
+          expect(textIn(t.file.readAsBytesSync()), 'new');
+          expect(e.ordinary.readAsBytesSync(), bytes);
+          expect(again.heldAiWrites, isEmpty);
+        });
+
+        test('a keep of a closed page deletes the done entry $slot a withdrawn write of the same generation, not the write', () async {
+          final t = await kept();
+          await service.revoke(t.codeId);
+          final e = twins(const {}, aiFirst: aiFirst);
+          final bytes = e.ai.readAsBytesSync();
+          final base = readPage(utf8.decode(t.bytes));
+          await markOrdinaryDone(t.nb);
+
+          final k = await t.nb.keepClosedForTest(base, base, pages.path);
+
+          expect(k.kind, KeepKind.kept);
+          expect(e.ai.readAsBytesSync(), bytes);
+          expect(entryFiles(), hasLength(2), reason: 'the write and the kept page');
+          expect(entryFiles().where((f) => f.readAsStringSync().contains('"done":true')), isEmpty);
+        });
+
+        test('a keep of the open page deletes the done entry $slot a withdrawn write of the same generation, not the write', () async {
+          final t = await kept();
+          await service.revoke(t.codeId);
+          await folderBack(t.nb, t.file, t.bytes);
+          expect(await opensEditable(t.nb, t.a), isTrue);
+          // The done entry is one this window kept itself.
+          final write = entryFiles().single;
+          final ai = (jsonDecode(write.readAsStringSync()) as Map<String, dynamic>)['ai'];
+          write.deleteSync();
+          t.store.failWrites = const FileSystemException('denied');
+          t.nb.current!.insertBox(box('by', text: 'mine'));
+          await t.nb.flush();
+          final own = entryFiles().single;
+          own.writeAsStringSync(jsonEncode({...jsonDecode(own.readAsStringSync()) as Map<String, dynamic>, 'ai': ai}));
+          final e = twins(const {}, aiFirst: aiFirst);
+          final bytes = e.ai.readAsBytesSync();
+          await markOrdinaryDone(t.nb);
+          t.nb.current!.insertBox(box('bz', text: 'mine'));
+          await t.nb.flush();
+
+          expect(e.ai.readAsBytesSync(), bytes);
+          expect(entryFiles(), hasLength(2), reason: 'the write and the kept edit');
+          expect(entryFiles().where((f) => f.readAsStringSync().contains('"done":true')), isEmpty);
+          t.store.failWrites = null;
+        });
+      }
+
+      test('discarding the changes of the open page deletes the entry this window kept, not a withdrawn write of the same generation', () async {
+        final t = await kept();
+        await service.revoke(t.codeId);
+        await folderBack(t.nb, t.file, t.bytes);
+        expect(await opensEditable(t.nb, t.a), isTrue);
+        final write = entryFiles().single;
+        final ai = (jsonDecode(write.readAsStringSync()) as Map<String, dynamic>)['ai'];
+        write.deleteSync();
+        t.store.failWrites = const FileSystemException('denied');
+        t.nb.current!.insertBox(box('by', text: 'mine'));
+        await t.nb.flush();
+        final own = entryFiles().single;
+        final twin = own.copySync(own.path.replaceFirst('.entry', '_dup2.entry'));
+        twin.writeAsStringSync(jsonEncode({...jsonDecode(twin.readAsStringSync()) as Map<String, dynamic>, 'ai': ai}));
+        final bytes = twin.readAsBytesSync();
+        await t.nb.refreshRecoveryIndexForTest();
+        await t.nb.discardChanges();
+        t.store.failWrites = null;
+
+        expect(own.existsSync(), isFalse);
+        expect(twin.readAsBytesSync(), bytes);
+      });
+
+      test('moving a page with two withdrawn writes of one generation: neither is lost, each under its own authority', () async {
+        final t = await kept();
+        await service.revoke(t.codeId);
+        final first = entryFiles().single;
+        final other = first.copySync(first.path.replaceFirst('.entry', '_dup2.entry'));
+        otherAuthority(other, true);
+        List<String> held() => [for (final f in entryFiles()) jsonEncode((jsonDecode(f.readAsStringSync()) as Map)['ai'])]..sort();
+        final before = held();
+        expect(before.toSet(), hasLength(2));
+        await folderBack(t.nb, t.file, t.bytes);
+        await t.nb.recoverNowForTest();
+        final binder = await t.nb.addBinder((Directory('${root.path}/Other')..createSync()).path);
+        await t.nb.moveToLocation(t.a, binderPath: binder.path);
+        await t.nb.recoverNowForTest();
+        await t.nb.recoverNowForTest();
+
+        expect(File('${root.path}/Other/${t.a}.canvas').existsSync(), isTrue, reason: 'the page moved');
+        expect(held(), before);
+        expect(t.nb.heldAiWrites, hasLength(2));
+      });
+
+      // Two AI writes of one generation under two authorities, both withdrawn.
+      for (final second in [false, true]) {
+        for (final add in [true, false]) {
+          test('${add ? 'Add to the page' : 'Delete'} on the ${second ? 'second' : 'first'} of two withdrawn writes of one generation takes that one alone', () async {
+            final t = await kept();
+            await service.revoke(t.codeId);
+            final first = entryFiles().single;
+            final other = first.copySync(first.path.replaceFirst('.entry', '_dup2.entry'));
+            otherAuthority(other, true);
+            await folderBack(t.nb, t.file, t.bytes);
+            await t.nb.recoverNowForTest();
+            expect(t.nb.heldAiWrites, hasLength(2));
+            expect({for (final h in t.nb.heldAiWrites) h.gen}, hasLength(2), reason: 'each has a name of its own');
+            final chosen = second ? other : first, left = second ? first : other;
+            final bytes = left.readAsBytesSync();
+            final at = [for (final e in t.nb.recoveryStoreForTest!.indexEntries) e.file.path].indexOf(chosen.path);
+            final gen = t.nb.heldAiWrites[at].gen;
+
+            if (add) {
+              await t.nb.addHeldAiWrite(gen);
+              await until(() => !chosen.existsSync(), what: 'the added write to land', within: const Duration(seconds: 30) * realIoScale);
+              await t.nb.recoverNowForTest();
+              expect(textIn(t.file.readAsBytesSync()), 'new');
+            } else {
+              t.nb.questioner = (q, title) async => true;
+              expect(await t.nb.deleteHeldAiWrite(gen), isTrue);
+              expect(chosen.existsSync(), isFalse);
+            }
+
+            expect(left.readAsBytesSync(), bytes);
+            expect(t.nb.heldAiWrites, hasLength(1));
+          });
+        }
+      }
 
       for (final relisted in [false, true]) {
         test('deleting a page whose withdrawn write holds another authority since it was agreed to${relisted ? ', and was listed again' : ''}: it is kept', () async {

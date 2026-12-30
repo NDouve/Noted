@@ -139,6 +139,10 @@ class RecoveryEntry {
   /// Names this generation: a hash of its time, base and page text. Two
   /// entries with the same [gen] hold the same edits.
   late final String gen = RecoveryStore._generationOf(storedFolder, time, baseText, pageText);
+
+  /// Names this entry: its [gen] with the authority it is kept under (0235).
+  late final String key = keyOf(gen, ai);
+  static String keyOf(String gen, RecoveryAiOrigin? ai) => ai == null ? gen : '$gen ${jsonEncode(ai.toJson())}';
 }
 
 /// The `landed` key of an entry file (an optional key of format 2): a fact about
@@ -909,6 +913,7 @@ class RecoveryStore {
   // stored in its file.
   static String _generationOf(String storedFolder, DateTime time, String? base, String pageText) =>
       contentHash(utf8.encode(jsonEncode([storedFolder, time.toUtc().toIso8601String(), base, pageText])));
+  static String _keyOfEnv(_Env e) => RecoveryEntry.keyOf(_generationOf(e.folder, e.time, e.base, e.text), e.ai);
 
   /// The generation hash of an entry for [resolvedFolder] (a path of this
   /// container) with these parts: the hash of the entry [write] would make.
@@ -942,8 +947,8 @@ class RecoveryStore {
   final Set<(String, RecoveryAiOrigin?)> _landed = {};
 
   // Old-form files whose re-keyed twin exists but which could not be deleted:
-  // the twin's generation -> the generations of all of them (one generation
-  // can have several old aliases). When the twin lands, so did each alias's
+  // the twin's [RecoveryEntry.key] -> the generations of all of them (one twin
+  // can have several old aliases, all of its authority). When the twin lands, so did each alias's
   // generation (build note 3): none is re-keyed again, and their entries are
   // offered as landed. Listings only add to it; nothing prunes it. After a
   // restart it is found again only while the new-form twin entry is still on
@@ -952,7 +957,7 @@ class RecoveryStore {
   final Map<String, Set<String>> _twinOf = {};
   final Set<(String, RecoveryAiOrigin?)> _landedOld = {};
 
-  // The files of each recorded alias (its generation -> the paths of its
+  // The files of each recorded alias (its [RecoveryEntry.key] -> the paths of its
   // old-form files; two can share one generation), so retiring the twin can
   // look at each one (the `landed` mark, step D).
   final Map<String, Set<String>> _aliasFile = {};
@@ -992,13 +997,13 @@ class RecoveryStore {
   /// Whether generation [gen] of authority [ai] landed in its page but is still on disk.
   bool isLanded(String gen, [RecoveryAiOrigin? ai]) => _landed.contains((gen, ai));
 
-  /// Whether the entry of generation [gen] still brings its edits back: it is in
-  /// the index and did not land, and its file, read again now, holds exactly what
+  /// Whether the entry [key] ([RecoveryEntry.key]) still brings its edits back: it is
+  /// in the index and did not land, and its file, read again now, holds exactly what
   /// the index has, marks included. Synchronous, for the guard of a delete that
   /// this entry justifies ([guardRetire]).
-  bool holdsNow(String gen) {
-    final e = _index.where((x) => x.gen == gen).firstOrNull;
-    return e != null && !isLanded(gen, e.ai) && !e.isDone && _stillHolds(e.file.path, _envOf(e));
+  bool holdsNow(String key) {
+    final e = _index.where((x) => x.key == key).firstOrNull;
+    return e != null && !isLanded(e.gen, e.ai) && !e.isDone && _stillHolds(e.file.path, _envOf(e));
   }
 
   /// Marks [gen] of authority [ai] as landed: open and replay delete it and merge nothing.
@@ -1021,7 +1026,7 @@ class RecoveryStore {
   // A retired generation with an old-form twin that could not be deleted: the
   // twin is retired with it, so no later listing offers it again.
   void _retireTwin(String gen, RecoveryAiOrigin? ai) {
-    for (final old in _twinOf[gen] ?? const <String>{}) {
+    for (final old in _twinOf[RecoveryEntry.keyOf(gen, ai)] ?? const <String>{}) {
       _landedOld.add((old, ai));
     }
   }
@@ -1086,11 +1091,11 @@ class RecoveryStore {
     return File(_path(k == 1 ? n : '${n}_dup$k', 'entry'));
   }
 
-  // [selectedGen]: the generation the slot held when the writer chose it (null:
+  // [selectedKey]: the entry ([RecoveryEntry.key]) the slot held when the writer chose it (null:
   // it was free). Just before the rename the slot is looked at again, and a
   // writer whose transaction was abandoned stops: it must not publish over a
   // slot that changed since (build: R-1 v5 pre-merge, timed-out transactions).
-  Future<void> _atomic(File f, String text, {bool checkSlot = false, String? selectedGen, RecoveryTx? tx}) async {
+  Future<void> _atomic(File f, String text, {bool checkSlot = false, String? selectedKey, RecoveryTx? tx}) async {
     final tmp = File('${f.path}.${DateTime.now().microsecondsSinceEpoch}-${_tmpCounter++}.tmp');
     try {
       await tmp.writeAsString(text, flush: true);
@@ -1102,8 +1107,8 @@ class RecoveryStore {
     await hook?.call('tmp-written');
     if (checkSlot) {
       final now = await _peek(f);
-      final nowGen = now == null ? (await f.exists() ? '?' : null) : _generationOf(now.folder, now.time, now.base, now.text);
-      if ((tx?.abandoned ?? false) || nowGen != selectedGen) {
+      final nowKey = now == null ? (await f.exists() ? '?' : null) : _keyOfEnv(now);
+      if ((tx?.abandoned ?? false) || nowKey != selectedKey) {
         await _tryDelete(tmp);
         if (tx?.abandoned ?? false) throw const RecoveryTimeout();
         throw const RecoveryRefused('the entry changed while it was being written');
@@ -1314,11 +1319,10 @@ class RecoveryStore {
 
   /// Writes (or replaces) the entry of [page], belonging in [folder].
   ///
-  /// With [replaceable] (generation hashes), a slot that holds anything else
-  /// is not replaced: a [RecoveryRefused] is thrown and the slot is left as it
-  /// is, even if the index doesn't list it (a file put there from outside).
-  /// A slot holding one of the generations in [passOver] is passed over, as
-  /// with [freshSlot]: the write goes to another slot and leaves it alone.
+  /// With [replaceable] ([RecoveryEntry.key]s), a slot that holds anything else is not
+  /// replaced: a [RecoveryRefused] is thrown and the slot is left as it is, even if the
+  /// index doesn't list it (a file put there from outside). A slot holding an entry of
+  /// [passOver] is left alone, as with [freshSlot]: the write goes to another slot.
   Future<RecoveryEntry> write({
     required String folder,
     required NotedPage page,
@@ -1376,7 +1380,7 @@ class RecoveryStore {
     final key = _locKey(folder);
     final stored = storedPath(folder, windows: windows);
     File? target;
-    String? selectedGen;
+    String? selectedKey;
     (String, RecoveryAiOrigin?)? replaced;
     for (var k = 1; target == null; k++) {
       final f = _slot(folder, page.id, k);
@@ -1387,13 +1391,13 @@ class RecoveryStore {
       if (freshSlot) continue;
       final e = await _peek(f);
       if (e != null && e.key == key && e.id == page.id) {
-        final gen = _generationOf(e.folder, e.time, e.base, e.text);
+        final held = _keyOfEnv(e);
         // An AI write kept for recovery is never replaced by a write that is not one.
         // Nor is a merged copy's entry by a write without its mark.
-        if (passOver.contains(gen) || (e.ai != null && ai == null) || (e.consumed != null && consumed == null)) continue;
-        selectedGen = gen;
-        replaced = (gen, e.ai);
-        if (replaceable != null && !replaceable.contains(selectedGen)) {
+        if (passOver.contains(held) || (e.ai != null && ai == null) || (e.consumed != null && consumed == null)) continue;
+        selectedKey = held;
+        replaced = (_generationOf(e.folder, e.time, e.base, e.text), e.ai);
+        if (replaceable != null && !replaceable.contains(selectedKey)) {
           throw const RecoveryRefused('the recovery folder holds an entry for this page that Noted did not write');
         }
         target = f;
@@ -1404,7 +1408,7 @@ class RecoveryStore {
       target,
       _encode(stored, page.id, time.toUtc().toIso8601String(), baseText, text, landed, ai, consumed),
       checkSlot: true,
-      selectedGen: selectedGen,
+      selectedKey: selectedKey,
       tx: tx,
     );
     final written = RecoveryEntry._(
@@ -1937,7 +1941,7 @@ class RecoveryStore {
 
   Future<bool> _verifyNow(RecoveryEntry entry, RecoveryConsumed? consumed) async {
     final e = await _peek(entry.file);
-    return e != null && _generationOf(e.folder, e.time, e.base, e.text) == entry.gen && (consumed == null || e.consumed == consumed);
+    return e != null && _keyOfEnv(e) == entry.key && (consumed == null || e.consumed == consumed);
   }
 
   RecoveryEntry _entryOf(_Env env, NotedPage page, String stem) => RecoveryEntry._(
@@ -2103,8 +2107,8 @@ class RecoveryStore {
           if (!r.deleted && r.outcome != DeleteOutcome.absent) continue; // changed: keep listing it
         } on FileSystemException {
           // Can't be deleted now: listed once all the same, and landed with its twin.
-          (_twinOf[keep.gen] ??= {}).add(other.gen);
-          (_aliasFile[other.gen] ??= {}).add(other.file.path);
+          (_twinOf[keep.key] ??= {}).add(other.gen);
+          (_aliasFile[other.key] ??= {}).add(other.file.path);
         }
         entries.remove(other);
       }
@@ -2260,8 +2264,8 @@ class RecoveryStore {
       if (r.outcome == DeleteOutcome.changed || r.outcome == DeleteOutcome.changedKept) return;
     } on FileSystemException {
       // The twin exists: this generation is one, and lands once.
-      (_twinOf[newGen] ??= {}).add(oldGen);
-      (_aliasFile[oldGen] ??= {}).add(old.path);
+      (_twinOf[RecoveryEntry.keyOf(newGen, env.ai)] ??= {}).add(oldGen);
+      (_aliasFile[RecoveryEntry.keyOf(oldGen, env.ai)] ??= {}).add(old.path);
     }
   }
 
@@ -2622,24 +2626,24 @@ class RecoveryStore {
       if (await _retireAlias(ag, entry.ai)) remaining.remove(ag);
     }
     for (final g in aliases.difference(remaining)) {
-      _aliasFile.remove(g); // _retireAlias removed the paths it finished with
+      _aliasFile.remove(RecoveryEntry.keyOf(g, entry.ai)); // _retireAlias removed the paths it finished with
     }
     if (remaining.isNotEmpty) {
-      _twinOf[entry.gen] = remaining;
+      _twinOf[entry.key] = remaining;
       _retireTwin(entry.gen, entry.ai);
       return;
     }
     if (_aliasMayBeUnknown(entry.pageId)) {
       // The known aliases are gone, but an old-form file of this page could not
       // be read: it may be one more alias, so the twin (its mark) stays.
-      _twinOf.remove(entry.gen); // the next delete takes the plain path, which checks again
+      _twinOf.remove(entry.key); // the next delete takes the plain path, which checks again
       note(RetireOutcome.kept);
       if (!guarded) {
         throw FileSystemException('the old-form copies of this entry are not all known yet, so it is kept', entry.file.path);
       }
       return;
     }
-    _twinOf.remove(entry.gen);
+    _twinOf.remove(entry.key);
     // A legacy .canvas holds the text: the done twin stays until it is gone.
     if (keepTwin) return;
     if (tx?.abandoned ?? false) return;
@@ -2656,7 +2660,7 @@ class RecoveryStore {
   // authority than [ai], the twin's (0235). A path that is finished is dropped
   // from the record; the rest stay.
   Future<bool> _retireAlias(String gen, RecoveryAiOrigin? ai) async {
-    final paths = _aliasFile[gen];
+    final paths = _aliasFile[RecoveryEntry.keyOf(gen, ai)];
     if (paths == null || paths.isEmpty) return false;
     for (final p in paths.toList()) {
       if (await _retireAliasPath(gen, ai, p)) paths.remove(p);
@@ -2694,26 +2698,26 @@ class RecoveryStore {
   Future<void> delete(RecoveryEntry entry, {bool guarded = false}) =>
       _serial((tx) => _deleteNow(entry, tx, guarded));
 
-  // Page checks for deletes the page justifies, by generation. A caller sets
-  // one with [guardRetire] just before its delete and reads the outcome with
+  // Page checks for deletes the page justifies, by [RecoveryEntry.key]. A caller
+  // sets one with [guardRetire] just before its delete and reads the outcome with
   // [takeRetire] just after, which also removes the guard. _deleteNow only
-  // reads the guard, so an unguarded delete of the same generation can't
-  // consume another caller's; a second guard on a generation composes with the
+  // reads the guard, so an unguarded delete of the same entry can't
+  // consume another caller's; a second guard on an entry composes with the
   // first (every guard must pass).
   final Map<String, List<bool Function()>> _retireGuards = {};
   final Map<String, RetireOutcome> _retireOutcomes = {};
 
   /// Requires [stillHeld] (synchronous, nothing awaited) to be true at the
-  /// unlink of generation [gen]'s file, in the next delete of it.
-  void guardRetire(String gen, bool Function() stillHeld) {
-    _retireOutcomes.remove(gen); // an old outcome is not this delete's
-    (_retireGuards[gen] ??= []).add(stillHeld);
+  /// unlink of the file of entry [key], in the next delete of it.
+  void guardRetire(String key, bool Function() stillHeld) {
+    _retireOutcomes.remove(key); // an old outcome is not this delete's
+    (_retireGuards[key] ??= []).add(stillHeld);
   }
 
-  /// What the last delete of [gen] did, if one ran; ends the guards of [gen].
-  RetireOutcome? takeRetire(String gen) {
-    _retireGuards.remove(gen);
-    return _retireOutcomes.remove(gen);
+  /// What the last delete of [key] did, if one ran; ends the guards of [key].
+  RetireOutcome? takeRetire(String key) {
+    _retireGuards.remove(key);
+    return _retireOutcomes.remove(key);
   }
 
   // Whether a legacy `*.canvas` file in the folder, or one a failed or interrupted
@@ -2774,7 +2778,7 @@ class RecoveryStore {
     // An outcome is kept only for a generation that a caller guarded (and will
     // take); an unguarded delete leaves none behind.
     void note(RetireOutcome o) {
-      if (_retireGuards.containsKey(entry.gen)) _retireOutcomes[entry.gen] = o;
+      if (_retireGuards.containsKey(entry.key)) _retireOutcomes[entry.key] = o;
     }
 
     // Only the generation that was listed: a newer one written since stays.
@@ -2802,7 +2806,7 @@ class RecoveryStore {
       if (tx?.abandoned ?? false) throw const RecoveryTimeout();
       // The page check, then the unlink, with nothing awaited between.
       bool guardsHold() {
-        final guards = _retireGuards[entry.gen];
+        final guards = _retireGuards[entry.key];
         if (guards == null) return true;
         var held = true;
         for (final g in [...guards]) {
@@ -2822,7 +2826,7 @@ class RecoveryStore {
       final canvasHolds = await _legacyCanvasHolds(e.text);
       // The scan was awaited: a transaction that timed out meanwhile changes nothing.
       if (tx?.abandoned ?? false) throw const RecoveryTimeout();
-      final aliases = _twinOf[entry.gen];
+      final aliases = _twinOf[entry.key];
       if (aliases != null && aliases.isNotEmpty) {
         await _retireWithAliases(entry, tx, aliases, guardsHold, note, guarded, keepTwin: canvasHolds);
         return;

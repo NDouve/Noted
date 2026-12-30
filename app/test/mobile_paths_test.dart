@@ -1322,6 +1322,29 @@ void _recoveryTests() {
     expect((await s.list()).entries.single.ai, isNotNull);
   });
 
+  // 2026-12-30 verification R-8: twins of one generation under two authorities.
+  test('two twins of one generation, one an AI write: each is deleted with its own alias', () async {
+    await writeOld(oldFolder('pages'), _page('p1', 'one'), t1);
+    final ordinary = entryFiles().single;
+    final write = ordinary.copySync(ordinary.path.replaceFirst('.entry', '_dup2.entry'));
+    final ai = {'code': 'c', 'hash': 'h', 'box': 'b', 'mode': 'replace'};
+    write.writeAsStringSync(jsonEncode({...jsonDecode(write.readAsStringSync()) as Map<String, dynamic>, 'ai': ai}));
+    final s = store();
+    s.deleteForTest = (path, expected) async => throw FileSystemException('held', path);
+    final twins = (await s.list()).entries;
+    expect({for (final e in twins) e.gen}, hasLength(1));
+    expect(twins, hasLength(2));
+    s.deleteForTest = null;
+
+    await s.delete(twins.singleWhere((e) => e.ai == null));
+    expect(ordinary.existsSync(), isFalse);
+    expect(write.existsSync(), isTrue);
+    expect(s.isLanded(twins.first.gen, twins.singleWhere((e) => e.ai != null).ai), isFalse);
+
+    await s.delete(twins.singleWhere((e) => e.ai != null));
+    expect(entryFiles(), isEmpty, reason: 'no alias is left to land again');
+  });
+
   test('an old-form entry that landed before the re-key and could not be deleted is not re-keyed into a generation that replays again', () async {
     await writeOld(oldFolder('pages'), _page('p1', 'one'), t1);
     final s = store();
