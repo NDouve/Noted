@@ -567,4 +567,224 @@ void main() {
       expect(out.isError, isFalse, reason: out.text);
     });
   });
+
+  // Verification 2026-12-30, R-8: a version recorded in the box's conflicts, at
+  // any depth, that is marked encrypted may revoke a code, and is never decoded.
+  // So the box's settings grant nothing.
+  group('a recorded version marked encrypted', () {
+    const reader = '3100000000000002';
+    const badCode = 'The code or alias is not valid';
+    final notWritable = linkErrorOutput(AiLinkError(AiLinkCode.notWritable)).text;
+
+    Map<String, Object?> legacy(String role, {String? page = Ids.aiOpen}) => {
+      'id': _id,
+      'target': {'kind': 'box', 'id': 'aiA', 'page': ?page},
+      'role': role,
+      'label': 'Old chat',
+      'hash': aiKeyHash('abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQ'),
+      'created': '2026-01-01T00:00:00.000Z',
+      'approved': '2026-01-02T00:00:00.000Z',
+    };
+
+    void storeLegacy(String role, {String? page = Ids.aiOpen}) => File('${data.path}/ai-access.json').writeAsStringSync(
+      jsonEncode({
+        'format': 1,
+        'codes': [legacy(role, page: page)],
+        'boxes': {
+          'aiA': {'closedWrites': true, 'writerPermission': 'full'},
+        },
+      }),
+    );
+
+    BoxRecord aiA() => readPage(File(path()).readAsStringSync()).node('aiA')! as BoxRecord;
+
+    // [b] with the header [key], or as it is.
+    BoxRecord marked(BoxRecord b, String? key) {
+      if (key == null) return b;
+      final fields = b.fields.set('noted', b.noted.set(key, RawJson.encode(true)).toRaw());
+      return BoxRecord.tryRead(fields, fields.toRaw())!;
+    }
+
+    // Records in aiA a version of it with [key], inside [depth] - 1 others.
+    void record(String? key, {int depth = 1}) {
+      final page = readPage(File(path()).readAsStringSync());
+      final box = page.node('aiA')! as BoxRecord;
+      BoxRecord version(String rev) =>
+          box.withContent(data: RawJson.encode({...dataOf(box), 'side': 'theirs'}), dataVersion: 1, snapshotText: box.snapshotText, newRev: rev);
+      var v = marked(version('r-1'), key);
+      for (var i = 2; i <= depth; i++) {
+        v = version('r-$i').withConflicts([BoxConflict.other(node: v.toRaw(), at: 1)]);
+      }
+      File(path()).writeAsStringSync(writePage(page.replaceNode(box.withConflicts([BoxConflict.other(node: v.toRaw(), at: 1)]))));
+    }
+
+    Future<ToolOutput> read(String id) => toolbox().readBox('aiA', code: token(id));
+
+    // The Writer appends with Noted closed; a sync brings the box as it was,
+    // with [key] in its header and [revoked] in its settings; the merge records
+    // it as a conflict.
+    Future<void> syncOver({required String? key, List<String> revoked = const []}) async {
+      final codes = [_code(_id), _code(reader, role: 'reader')];
+      setSettings(settingsWith(codes: codes));
+      writeRows([approvedRow(), {...approvedRow(), 'id': reader}]);
+      final base = readPage(File(path()).readAsStringSync());
+      expect((await write()).isError, isFalse);
+      expect((await read(reader)).isError, isFalse, reason: 'live before the sync');
+      final mine = readPage(File(path()).readAsStringSync());
+      final was = base.node('aiA')! as BoxRecord;
+      final theirs = base.replaceNode(
+        marked(
+          was.withContent(
+            data: RawJson.encode({...dataOf(was), 'settings': settingsWith(codes: codes, revoked: revoked), 'side': 'theirs'}),
+            dataVersion: 1,
+            snapshotText: was.snapshotText,
+            newRev: 'r-theirs',
+          ),
+          key,
+        ),
+      );
+      final merged = mergePage(base, mine, theirs, CodecRegistry()..register(const _AiSettingsCodec()), theirsTime: 5).page;
+      File(path()).writeAsStringSync(writePage(merged));
+      expect(aiA().conflicts, hasLength(1));
+      if (key != null) {
+        expect(jsonEncode(dataOf(aiA())['settings']), isNot(contains('revoked')), reason: 'only the recorded version revokes');
+      }
+    }
+
+    for (final key in ['encrypted', 'cipher']) {
+      for (final (role, id) in [('Reader', reader), ('Writer', _id)]) {
+        test('a merge leaves the revocation of a $role only in it ("$key"): the code neither reads nor writes', () async {
+          await syncOver(key: key, revoked: [id]);
+          final before = File(path()).readAsStringSync();
+          final out = await read(id);
+          expect(out.isError, isTrue, reason: out.text);
+          expect(out.text, startsWith(badCode));
+          final wrote = await toolbox().writeBox(boxId: 'aiA', code: token(id), mode: 'append', content: 'x');
+          expect(wrote.isError, isTrue);
+          expect(wrote.text, startsWith(badCode));
+          expect(File(path()).readAsStringSync(), before);
+        });
+      }
+
+      test('at any depth ("$key"): no code in the settings reads or writes', () async {
+        for (final depth in [1, 2, 5]) {
+          setSettings(settingsWith());
+          writeRows([approvedRow()]);
+          record(key, depth: depth);
+          final before = File(path()).readAsStringSync();
+          expect((await read(_id)).text, startsWith(badCode), reason: 'depth $depth');
+          expect((await write()).text, startsWith(badCode), reason: 'depth $depth');
+          expect(File(path()).readAsStringSync(), before);
+        }
+      });
+
+      test('an older build\'s code neither reads nor writes, whether it names the page or not ("$key")', () async {
+        for (final depth in [1, 2]) {
+          // In the box's settings too (a crash before the move mark), or not.
+          for (final codes in [null, <Map<String, Object?>>[]]) {
+            setSettings(settingsWith(codes: codes, permission: 'full'));
+            record(key, depth: depth);
+            for (final page in [Ids.aiOpen, null]) {
+              final before = File(path()).readAsStringSync();
+              for (final role in ['reader', 'writer']) {
+                storeLegacy(role, page: page);
+                expect((await read(_id)).text, notWritable, reason: '$role, naming $page, depth $depth');
+              }
+              expect((await write()).isError, isTrue);
+              expect(File(path()).readAsStringSync(), before);
+            }
+          }
+        }
+      });
+    }
+
+    test('the control: without the mark the same merge leaves the codes reading', () async {
+      await syncOver(key: null);
+      for (final id in [reader, _id]) {
+        final out = await read(id);
+        expect(out.isError, isFalse, reason: out.text);
+        expect(out.text, contains('From the doc code'));
+      }
+    });
+
+    test('the control: without the mark a revocation the same merge brings refuses', () async {
+      await syncOver(key: null, revoked: [reader]);
+      expect((await read(reader)).text, startsWith(badCode));
+    });
+
+    test('the control: without the mark, at any depth, a code in the settings and an older build\'s one read', () async {
+      for (final depth in [1, 2, 5]) {
+        setSettings(settingsWith());
+        writeRows([approvedRow()]);
+        record(null, depth: depth);
+        expect((await read(_id)).isError, isFalse, reason: 'depth $depth');
+        for (final page in [Ids.aiOpen, null]) {
+          storeLegacy('reader', page: page);
+          expect((await read(_id)).isError, isFalse, reason: 'naming $page, depth $depth');
+        }
+      }
+    });
+
+    for (final older in [false, true]) {
+      final kind = older ? 'an older build\'s code' : 'a code in the settings';
+
+      void open(String? key) {
+        setSettings(settingsWith(permission: 'full'));
+        older ? storeLegacy('writer') : writeRows([approvedRow(grantedUnder: const AiGrantedUnder(writerPermission: AiWriterPermission.full, closedWrites: true, askBeforeWrite: false))]);
+        record(key);
+      }
+
+      test('the saved name of $kind fits no call, and nothing marked is decoded', () async {
+        final decoded = <String>[];
+        final access = ClosedAccess(
+          data,
+          quiet: true,
+          decode: (r) {
+            decoded.add(r.text);
+            return r.decode();
+          },
+        );
+        for (final key in [null, 'encrypted', 'cipher']) {
+          open(key);
+          decoded.clear();
+          final fits = await access.probe(token(_id), 'write_box', await NotedLibrary.load(data));
+          expect(fits, key == null ? isNotNull : isNull, reason: '$key');
+          await access.grant(token(_id), AiLinkAction.readBox, target: 'aiA');
+          expect(decoded.where((d) => d.contains('"side":"theirs"')), key == null ? isNotEmpty : isEmpty, reason: '$key');
+        }
+      });
+
+      test('$kind lists, searches, reads and describes nothing', () async {
+        for (final key in ['encrypted', 'cipher']) {
+          open(key);
+          final t = toolbox();
+          for (final out in [
+            await t.listPages(code: token(_id)),
+            await t.search('okapi', code: token(_id)),
+            await t.readPage(Ids.aiOpen, code: token(_id)),
+            await t.describeCode(token(_id)),
+          ]) {
+            expect(out.isError, isTrue, reason: out.text);
+            expect(out.text, isNot(contains('okapi')));
+          }
+        }
+      });
+    }
+
+    test('a page code, which the box\'s settings don\'t decide, reads the page as before', () async {
+      setSettings(settingsWith());
+      record('encrypted');
+      File('${data.path}/ai-access.json').writeAsStringSync(
+        jsonEncode({
+          'format': 1,
+          'codes': [
+            {...legacy('reader'), 'target': {'kind': 'page', 'id': Ids.aiOpen}},
+          ],
+        }),
+      );
+      final out = await toolbox().readPage(Ids.aiOpen, code: token(_id));
+      expect(out.isError, isFalse, reason: out.text);
+      expect(out.text, contains('okapi from A'));
+    });
+  });
 }

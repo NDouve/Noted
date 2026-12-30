@@ -958,6 +958,11 @@ class AiAccessService extends ChangeNotifier implements AiBoxAccess {
     "This code's page isn't open, so Noted couldn't revoke it from here. Open its page and revoke the code there.",
   );
 
+  // A code that lives in its box's settings, which can't be read here.
+  static const AiAccessException _settingsUnread = AiAccessException(
+    "Noted can't read this box's connections now, so nothing was changed. Open its page and try again.",
+  );
+
   /// Issues a code for [boxId]: the code, with the key's hash only, goes into
   /// the box's settings (0239) through an outside-undo commit, and the code is
   /// returned only once that is saved. A new Writer retires the box's other
@@ -1039,7 +1044,9 @@ class AiAccessService extends ChangeNotifier implements AiBoxAccess {
 
   /// Revokes the code [codeId]. A code in a box's settings: the tombstone is
   /// committed and saved first, then this machine's row is dropped (a crash in
-  /// between leaves a revoked code with a stale row, which is refused).
+  /// between leaves a revoked code with a stale row, which is refused). A code
+  /// that moved into its box is refused while the box's settings can't be read:
+  /// revoked here alone, it would stay live there without its alias.
   @override
   Future<void> revoke(String codeId) async {
     final host = boxSettingsHost;
@@ -1063,6 +1070,11 @@ class AiAccessService extends ChangeNotifier implements AiBoxAccess {
       return;
     }
     try {
+      final row = store.read().code(codeId);
+      if (row != null && !row.isRevoked && isMovedToDocument(row)) {
+        final open = host?.aiOpenBoxSettings(row.target.id);
+        if (open == null || (open.settings != null && !isKnownBoxSettings(open.settings))) throw _settingsUnread;
+      }
       store.revoke(codeId);
       // Only a code the local store now holds as revoked loses its aliases: a code
       // that lives in a page that isn't open is still live, and the alias is

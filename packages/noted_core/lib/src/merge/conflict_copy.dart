@@ -10,6 +10,7 @@ import '../format/conflict_names.dart';
 import '../format/page_format.dart' show writePage;
 import '../json/raw_json.dart';
 import '../model/bounds.dart';
+import '../model/box_types.dart';
 import '../model/ids.dart';
 import '../model/managed_layout.dart';
 import '../model/page.dart';
@@ -515,13 +516,14 @@ bool _sameModuloId(CanvasNode n, ForeignNode c) =>
     (c.raw.isObject && n.toRaw().isObject && c.copyWithId(n.id)?.toRaw() == n.toRaw());
 
 /// Whether [x] and [y] hold the same content: type, data version, the raw text
-/// of `data` and the snapshot text. A merge helper shared with [mergePage], not
-/// part of the Box API.
+/// of `data`, the snapshot text and the encryption mark. A merge helper shared
+/// with [mergePage], not part of the Box API.
 bool sameBoxContent(BoxRecord x, BoxRecord y) =>
     x.typeId == y.typeId &&
     x.dataVersion == y.dataVersion &&
     x.data == y.data &&
-    x.snapshotText == y.snapshotText;
+    x.snapshotText == y.snapshotText &&
+    sameEncryptionMark(x, y);
 
 /// Checks, on the page read back from disk, that the merge of [copy] into
 /// [original] lost nothing: every node of both sides is there, each matched to
