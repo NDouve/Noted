@@ -49,6 +49,11 @@ abstract class AppFlowyKeyboardService {
   /// Used in mobile
   void enableKeyBoard(Selection selection);
 
+  /// Noted patch: applies the typed text the debounce still holds back (mobile
+  /// only) before it returns, for an editor about to close. Character shortcuts
+  /// and interceptors don't run on it.
+  void applyWaitingInput();
+
   /// Register interceptor
   void registerInterceptor(AppFlowyKeyboardServiceInterceptor interceptor);
 

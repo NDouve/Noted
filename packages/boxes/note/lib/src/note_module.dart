@@ -249,6 +249,7 @@ class _NoteEditorState extends State<_NoteEditor>
     final lock = widget.options.lockSignal;
     if (lock != null) _forgetLock = registerLinkLockSignal(lock);
     lock?.addListener(_lockFired);
+    widget.options.flushSignal?.addListener(_flushInput);
     // A view drawn only to be rasterised for an export is not a box the user
     // works in (Box API 0.18).
     if (!widget.box.offscreen) (_live[widget.box.boxId] ??= []).add(this);
@@ -526,6 +527,9 @@ class _NoteEditorState extends State<_NoteEditor>
     _applyTheme(_scheme!, renderer: false);
   }
 
+  // The commit is the transaction's own ([_onTransaction]).
+  void _flushInput() => _editor?.service.keyboardService?.applyWaitingInput();
+
   // The box locked (an encrypted box): the history keeps the text of every
   // step, so it goes now, without waiting for the frame that removes the
   // editor. Every edit was sealed when it was made, so nothing is lost.
@@ -705,6 +709,10 @@ class _NoteEditorState extends State<_NoteEditor>
       if (lock != null) _forgetLock = registerLinkLockSignal(lock);
       lock?.addListener(_lockFired);
     }
+    if (oldWidget.options.flushSignal != widget.options.flushSignal) {
+      oldWidget.options.flushSignal?.removeListener(_flushInput);
+      widget.options.flushSignal?.addListener(_flushInput);
+    }
 
     if (oldWidget.box.find != widget.box.find) {
       oldWidget.box.find.removeListener(_findChanged);
@@ -748,6 +756,7 @@ class _NoteEditorState extends State<_NoteEditor>
     _forgetLock?.call();
     cancelReadLinkClick(this);
     widget.options.lockSignal?.removeListener(_lockFired);
+    widget.options.flushSignal?.removeListener(_flushInput);
     NoteCommandFocus.release(this);
     final live = _live[widget.box.boxId];
     if (live != null && (live..remove(this)).isEmpty) _live.remove(widget.box.boxId);

@@ -4,6 +4,7 @@ import 'package:appflowy_editor/appflowy_editor.dart';
 import 'package:appflowy_editor/src/editor/editor_component/service/ime/text_diff.dart';
 import 'package:appflowy_editor/src/editor/editor_component/service/ime/text_input_service.dart';
 import 'package:appflowy_editor/src/editor/util/platform_extension.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 
 // string from flutter callback
@@ -43,7 +44,20 @@ class NonDeltaTextInputService extends TextInputService with TextInputClient {
   // Noted patch: what the connection is given in place of this service.
   _ReleasableTextInputClient? _connectionClient;
 
-  final String debounceKey = 'updateEditingValue';
+  // Noted patch: a key of its own. The timers are shared by every service, and
+  // another editor's input cancelled this one's.
+  final String debounceKey = 'updateEditingValue#${_services++}';
+  static int _services = 0;
+
+  // Noted patch: a platform override (tests) counts too.
+  static bool get _isMobile =>
+      PlatformExtension.isMobile ||
+      debugDefaultTargetPlatformOverride == TargetPlatform.android ||
+      debugDefaultTargetPlatformOverride == TargetPlatform.iOS;
+
+  // Noted patch: the input waiting for the debounce. It is a field, not in the
+  // timer's closure, so that it can be taken or dropped.
+  ({TextEditingValue value, List<TextEditingDelta> deltas})? _waiting;
 
   // when using gesture to move cursor on mobile, the floating cursor will be visible
   bool _isFloatingCursorVisible = false;
@@ -107,7 +121,7 @@ class NonDeltaTextInputService extends TextInputService with TextInputClient {
       );
     }
 
-    Debounce.cancel(debounceKey);
+    dropWaitingInput();
 
     _textInputConnection!
       ..setEditingState(formattedValue)
@@ -146,24 +160,54 @@ class NonDeltaTextInputService extends TextInputService with TextInputClient {
       return;
     }
 
-    final deltas = getTextEditingDeltas(currentTextEditingValue, value);
+    _waiting = (
+      value: value,
+      deltas: getTextEditingDeltas(currentTextEditingValue, value),
+    );
     // On mobile, the IME will send a lot of updateEditingValue events, so we
     // need to debounce it to combine them together.
     Debounce.debounce(
       debounceKey,
-      PlatformExtension.isMobile
+      _isMobile
           ? const Duration(milliseconds: 10)
           : Duration.zero,
-      () async {
-        final oldValue = _currentTextEditingValue?.copyWith();
-        currentTextEditingValue = value;
-        final willApply = await apply(deltas);
-        if (!willApply) {
-          currentTextEditingValue = oldValue;
-          _textInputConnection?.setEditingState(oldValue!);
-        }
-      },
+      _applyWaitingInput,
     );
+  }
+
+  Future<void> _applyWaitingInput() async {
+    final waiting = _waiting;
+    _waiting = null;
+    if (waiting == null) {
+      return;
+    }
+    final oldValue = _currentTextEditingValue?.copyWith();
+    currentTextEditingValue = waiting.value;
+    final willApply = await apply(waiting.deltas);
+    if (!willApply) {
+      currentTextEditingValue = oldValue;
+      _textInputConnection?.setEditingState(oldValue!);
+    }
+  }
+
+  @override
+  List<TextEditingDelta> takeWaitingInput() {
+    final waiting = _waiting;
+    dropWaitingInput();
+    if (waiting == null) {
+      return const [];
+    }
+    currentTextEditingValue = waiting.value;
+    final deltas = [for (final delta in waiting.deltas) delta.format()];
+    deltas.forEach(_updateComposing);
+
+    return deltas;
+  }
+
+  @override
+  void dropWaitingInput() {
+    Debounce.cancel(debounceKey);
+    _waiting = null;
   }
 
   @override

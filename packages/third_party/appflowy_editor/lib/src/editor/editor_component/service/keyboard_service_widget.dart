@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:appflowy_editor/appflowy_editor.dart';
 import 'package:appflowy_editor/src/editor/editor_component/service/ime/delta_input_on_floating_cursor_update.dart';
 import 'package:appflowy_editor/src/editor/util/platform_extension.dart';
@@ -74,6 +76,9 @@ class KeyboardServiceWidgetState extends State<KeyboardServiceWidget>
         .registerGestureInterceptor(interceptor);
 
     textInputService = buildTextInputService();
+    // Noted patch: input still waiting doesn't outlive the editor state. The
+    // listener goes with the editor state, not with this widget.
+    editorState.onDispose.addListener(textInputService.dropWaitingInput);
 
     focusNode = widget.focusNode ?? FocusNode(debugLabel: 'keyboard service');
     focusNode.addListener(_onFocusChanged);
@@ -130,6 +135,83 @@ class KeyboardServiceWidgetState extends State<KeyboardServiceWidget>
   void enableKeyBoard(Selection selection) {
     _attachTextInputService(selection);
   }
+
+  // Noted patch: as onInsert, onReplace and onDelete, without the waits.
+  // EditorState.apply and deleteSelection change the document before they
+  // return their future.
+  @override
+  void applyWaitingInput() {
+    for (final delta in textInputService.takeWaitingInput()) {
+      if (delta is TextEditingDeltaDeletion) {
+        unawaited(onDelete(delta, editorState));
+      } else if (delta is TextEditingDeltaInsertion) {
+        _insertNow(delta.textInserted, delta.selection);
+      } else if (delta is TextEditingDeltaReplacement) {
+        _replaceNow(delta);
+      }
+    }
+  }
+
+  void _replaceNow(TextEditingDeltaReplacement replacement) {
+    final selection = editorState.selection;
+    if (selection == null) {
+      return;
+    }
+    if (!selection.isSingle) {
+      _insertNow(replacement.replacementText, replacement.selection);
+
+      return;
+    }
+    final node = editorState.getNodeAtPath(selection.start.path);
+    if (node?.delta == null) {
+      return;
+    }
+    var text = replacement.replacementText;
+    if (PlatformExtension.isIOS && text.endsWith('\n')) {
+      text = text.substring(0, text.length - 1);
+    }
+    final range = replacement.replacedRange;
+    unawaited(
+      editorState.apply(
+        editorState.transaction
+          ..replaceText(node!, range.start, range.end - range.start, text)
+          ..afterSelection = _selectionIn(node, replacement.selection),
+      ),
+    );
+  }
+
+  void _insertNow(String text, TextSelection after) {
+    final before = editorState.selection;
+    if (before != null && !before.isCollapsed) {
+      unawaited(editorState.deleteSelection(before));
+    }
+    final selection = editorState.selection?.normalized;
+    if (selection == null || !selection.isCollapsed) {
+      return;
+    }
+    final node = editorState.getNodeAtPath(selection.start.path);
+    if (node?.delta == null) {
+      return;
+    }
+    unawaited(
+      editorState.apply(
+        editorState.transaction
+          ..insertText(
+            node!,
+            selection.startIndex,
+            text,
+            toggledAttributes: editorState.toggledStyle,
+            sliceAttributes: editorState.sliceUpcomingAttributes,
+          )
+          ..afterSelection = _selectionIn(node, after),
+      ),
+    );
+  }
+
+  Selection _selectionIn(Node node, TextSelection selection) => Selection(
+        start: Position(path: node.path, offset: selection.baseOffset),
+        end: Position(path: node.path, offset: selection.extentOffset),
+      );
 
   @override
   Widget build(BuildContext context) {

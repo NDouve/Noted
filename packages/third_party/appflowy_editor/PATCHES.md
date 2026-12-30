@@ -134,3 +134,20 @@ Upstream main (checked 2026-12-08, `cabdd281`) still builds its own
   put the image bytes (as a `MemoryImage` key) in the shared `ImageCache` and
   fetch a URL on their own. An encrypted box must show an existing image
   without either (invariant 3, decisions 0009 and 0267).
+
+## 10. Typed text that waits for the debounce can be applied or dropped
+
+- Files: `lib/src/editor/editor_component/service/ime/non_delta_input_service.dart`,
+  `lib/src/editor/editor_component/service/ime/text_input_service.dart`,
+  `lib/src/editor/editor_component/service/keyboard_service.dart`,
+  `lib/src/editor/editor_component/service/keyboard_service_widget.dart`.
+- What: on iOS and Android `updateEditingValue` applies typed text from a 10 ms
+  timer. That text is a field of the service, no longer captured by the timer's
+  closure. `AppFlowyKeyboardService.applyWaitingInput` applies it before it
+  returns (character shortcuts and interceptors don't run on it), and
+  `EditorState.dispose` drops it. Each service has its own debounce key; the
+  static one let one editor cancel another's text. A test's platform override
+  turns the debounce on.
+- Why: an encrypted box that closes within those 10 ms must seal the text while
+  it still has its key, and nothing may hold it afterwards (invariant 3,
+  decisions 0295 and 0322).
