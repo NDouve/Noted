@@ -256,11 +256,15 @@ void main() {
     }
 
     nb.syncHook = (point, _) async => look(point);
-    store.onAttempt = () => look('write');
     debugAfterMoveAside = (_) async => look('aside');
     addTearDown(() => debugAfterMoveAside = null);
     final empty = page.readAsStringSync(), before = store.attempts;
     var keys = 0;
+    int? begun; // the keys typed when the first of these saves began
+    store.onAttempt = () {
+      begun ??= keys;
+      look('write');
+    };
     Future<void> key() async {
       t.testTextInput.enterText('$_first ${'x' * keys++}');
       await _pass(t, 2);
@@ -285,6 +289,7 @@ void main() {
     expect(store.attempts, before, reason: 'none before 3 s');
     // Saves are refused from the second on.
     await typeUntil(() => page.readAsStringSync() != empty, 'the save after 3 s ends');
+    expect(begun, lessThan(40), reason: 'typing puts a save off for 3 s (15 keys), however slow the drive is after that');
     expect(store.attempts - before, lessThanOrEqualTo(keys ~/ 15), reason: 'one each 3 s at most');
     store.failWith = accessDenied();
     final landed = store.attempts;

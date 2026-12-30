@@ -1206,7 +1206,8 @@ void main() {
       await again.createPage();
       again.recoveryStoreForTest!.hook = null;
       await recoverUntil(again, () => w.recFiles().isEmpty, 'the entry to be settled and retired');
-      expect(w.recFiles(), isEmpty, reason: 'settled and retired');
+      final settled = readPage(textOf(w.pageFile(id))).node(x) as BoxRecord?;
+      expect(settled?.conflicts, hasLength(1), reason: 'X is in the page, recorded once against the page that sync put back');
       expect(again.landedTextCount, 0);
     });
 
