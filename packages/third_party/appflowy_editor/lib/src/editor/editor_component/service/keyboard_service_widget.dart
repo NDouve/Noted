@@ -92,8 +92,7 @@ class KeyboardServiceWidgetState extends State<KeyboardServiceWidget>
     // another one, where the timer would type the input at the new caret, and
     // nothing may be applied while the tree is taken down.
     editorState.onDispose.removeListener(textInputService.dropWaitingInput);
-    textInputService.dropWaitingInput();
-    textInputService.close();
+    dropInput();
     editorState.selectionNotifier.removeListener(_onSelectionChanged);
     editorState.service.selectionService.unregisterGestureInterceptor(
       'keyboard',
@@ -139,6 +138,13 @@ class KeyboardServiceWidgetState extends State<KeyboardServiceWidget>
   @override
   void enableKeyBoard(Selection selection) {
     _attachTextInputService(selection);
+  }
+
+  // Noted patch.
+  @override
+  void dropInput() {
+    textInputService.dropWaitingInput();
+    textInputService.close();
   }
 
   // Noted patch: as onInsert, onReplace and onDelete, without the waits.

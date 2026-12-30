@@ -54,6 +54,11 @@ abstract class AppFlowyKeyboardService {
   /// and interceptors don't run on it.
   void applyWaitingInput();
 
+  /// Noted patch: lets go of the typed text at once, for an editor that ended
+  /// but is still in the tree. What waits is forgotten, not applied, and the
+  /// platform's keyboard reaches this editor no more.
+  void dropInput();
+
   /// Register interceptor
   void registerInterceptor(AppFlowyKeyboardServiceInterceptor interceptor);
 

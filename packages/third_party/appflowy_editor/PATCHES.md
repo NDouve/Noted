@@ -149,7 +149,9 @@ Upstream main (checked 2026-12-08, `cabdd281`) still builds its own
   deletes no selection, and over a selection of several blocks what stands at the
   platform's selection replaces them. An update back to the text the editor has
   drops what waits; so do `EditorState.dispose` and the keyboard widget's
-  `dispose`, which also takes its listener off the editor state. Each service has
+  `dispose`, which also takes its listener off the editor state.
+  `AppFlowyKeyboardService.dropInput` drops it and closes the connection to the
+  keyboard while the editor is still in the tree. Each service has
   its own debounce key; the static one let one editor cancel another's text. A
   test's platform override turns the debounce on.
 - Why: an encrypted box that closes within those 10 ms must seal the text while

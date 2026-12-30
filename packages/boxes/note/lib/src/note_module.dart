@@ -543,6 +543,9 @@ class _NoteEditorState extends State<_NoteEditor>
     editor.revokeCuts();
     // A click on a link that still waits for its menu holds the editor.
     cancelLinkClick(editor);
+    // Input still held back would be typed into the editor, and its history,
+    // before that frame. What could be sealed was applied by the flush signal.
+    editor.service.keyboardService?.dropInput();
     editor.undoManager.undoStack.clear();
     editor.undoManager.redoStack.clear();
   }

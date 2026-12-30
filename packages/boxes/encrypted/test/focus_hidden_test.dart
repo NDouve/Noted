@@ -10,6 +10,7 @@ import 'dart:async';
 import 'dart:convert';
 
 import 'package:appflowy_editor/appflowy_editor.dart';
+import 'package:appflowy_editor/src/editor/editor_component/service/ime/non_delta_input_service.dart';
 import 'package:cryptography/cryptography.dart' show SecretKeyData;
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
@@ -1017,6 +1018,136 @@ void main() {
       });
     });
 
+    // Every way an editor generation ends. Before the frame that takes the
+    // editor away, nothing it held back is left to apply (R-8).
+    group('nothing waits once the generation ended:', () {
+      void theirs() => replace(a.withBody(sealBodyFor(aKey, a, 'theirs')));
+
+      Future<void> ends(
+        WidgetTester t,
+        FutureOr<void> Function() end, {
+        void Function()? first,
+        bool frame = true,
+      }) async {
+        await as(TargetPlatform.android, () async {
+          await pump(t);
+          final editor = await edit(t, 'a');
+          await editor.insertTextAtCurrentSelection('?');
+          await t.pump();
+          expect(editor.undoManager.undoStack.isNonEmpty, isTrue);
+          final service = t.state<KeyboardServiceWidgetState>(find.byType(KeyboardServiceWidget)).textInputService
+              as NonDeltaTextInputService;
+          final signal = t
+              .widgetList<NoteEditorView>(find.byType(NoteEditorView))
+              .firstWhere((v) => v.box.boxId == 'a')
+              .options
+              .lockSignal!;
+
+          final timers = <Timer>[];
+          runZoned(
+            () => service.updateEditingValue(
+              const TextEditingValue(text: ' alpha words', selection: TextSelection.collapsed(offset: length + 1)),
+            ),
+            zoneSpecification: ZoneSpecification(
+              createTimer: (self, parent, zone, d, f) {
+                final timer = parent.createTimer(zone, d, f);
+                timers.add(timer);
+                return timer;
+              },
+            ),
+          );
+          expect(timers.single.isActive, isTrue, reason: 'the deletion waits');
+
+          // Runs right after the editor's own listener, in the same call.
+          var ended = 0;
+          final left = <String>[];
+          void check() {
+            ended++;
+            if (timers.single.isActive) left.add('the timer');
+            if (service.currentTextEditingValue != null) left.add('the text');
+            if (service.takeWaitingInput().isNotEmpty) left.add('the input');
+            if (!editor.isDisposed &&
+                (editor.undoManager.undoStack.isNonEmpty || editor.undoManager.redoStack.isNonEmpty)) {
+              left.add('the history');
+            }
+          }
+
+          signal.addListener(check);
+          first?.call();
+          await end();
+          if (frame) await t.pump();
+          expect(ended, 1);
+          expect(left, isEmpty);
+          await t.pumpAndSettle();
+          expect(t.takeException(), isNull);
+        });
+      }
+
+      final closes = <String, void Function(WidgetTester t)>{
+        'another box is shown': (_) => c.enterFocusView('b'),
+        'Lock all': (_) => access.lockAllNow(),
+        'the box\'s own Lock': (t) => t.widget<IconButton>(k('enc-lock').first).onPressed!(),
+      };
+      closes.forEach((how, close) {
+        testWidgets('$how, the seal refused', (t) async {
+          await ends(t, () => close(t), first: theirs, frame: false);
+        });
+
+        // The same with the timer let run, as the platform would.
+        testWidgets('$how, the seal refused, and the wait passes with no frame', (t) async {
+          await as(TargetPlatform.android, () async {
+            await pump(t);
+            final editor = await edit(t, 'a');
+            send(t, 'alpha word', length - 1);
+            theirs();
+            close(t);
+            await t.binding.delayed(const Duration(milliseconds: 30));
+            expect(editor.isDisposed, isFalse, reason: 'no frame has run');
+            expect(editor.getNodeAtPath([0])!.delta!.toPlainText(), 'alpha words');
+            expect(editor.undoManager.undoStack.isEmpty, isTrue);
+            expect(t.testTextInput.hasAnyClients, isFalse, reason: 'the keyboard reaches it no more');
+            await t.pumpAndSettle();
+          });
+        });
+      });
+
+      testWidgets('its body is replaced', (t) async => ends(t, theirs));
+
+      testWidgets('its body is replaced by a damaged one', (t) async {
+        await ends(t, () {
+          final good = sealBodyFor(aKey, a, 'theirs');
+          final bytes = unb64(good.cipherText);
+          bytes[bytes.length - 1] ^= 1;
+          replace(a.withBody(SealedField.read({...good.json, 'c': b64(bytes)})));
+        });
+        expect(k('enc-damaged'), findsOneWidget);
+      });
+
+      testWidgets('another box comes under its id', (t) async {
+        await ends(t, () async {
+          final (other, _) = await sealedData(passphrase: _pass, kdf: a.kdf, inner: noteInner('other'));
+          replace(other);
+        });
+      });
+
+      testWidgets('hidden by the build', (t) async {
+        await ends(t, () async {
+          c = CanvasController(c.page, modules, onChanged: saved.add);
+          expect(c.enterFocusView('b'), isTrue);
+          await show(t, c);
+        });
+        expect(state('a'), _closed);
+      });
+
+      testWidgets('its type is disallowed', (t) async => ends(t, () => c.disallowedTypes = {encryptedBoxTypeId}));
+
+      testWidgets('it is deleted by a sync', (t) async {
+        await ends(t, () => c.applyExternal(c.page.removeNode('a'), save: false));
+      });
+
+      testWidgets('the page goes', (t) async => ends(t, () => t.pumpWidget(const SizedBox())));
+    });
+
     final dropped = <String, Future<void> Function(WidgetTester t)>{
       'the page goes': (t) => t.pumpWidget(const SizedBox()),
       'a synced body replaces the note': (t) async =>
@@ -1032,10 +1163,18 @@ void main() {
           await pump(t);
           await edit(t, 'a');
           send(t, 'alpha words!', length + 1);
+          // Taken before the end: a commit while it runs changes them. A synced
+          // record is what stays, from when it comes.
+          final before = record('a');
+          saved.clear();
           await end(t);
-          final text = raw('a');
+          if (how == 'the page goes') expect(record('a'), same(before));
+          final (text, rev) = (raw('a'), record('a').rev);
           await t.pump();
           await frames(t);
+          expect(raw('a'), text);
+          expect(record('a').rev, rev);
+          if (how == 'the page goes') expect(saved, isEmpty);
           nothingCommitted('a', text);
           expect(shown('alpha words!'), findsNothing);
           expect(t.takeException(), isNull);
