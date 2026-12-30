@@ -619,6 +619,7 @@ void main() {
     testWidgets('Focus view on another box in a hidden window takes $over away', (t) async {
       final c = await open(t, beside: true);
       await opener(t);
+      final weak = WeakReference<EditorState>(ed(t));
       t.binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
       addTearDown(() => t.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed));
       expect(c.enterFocusView('f'), isTrue);
@@ -628,6 +629,9 @@ void main() {
       expect(find.byType(AlertDialog, skipOffstage: false), findsNothing);
       expect(find.byType(UploadImageMenu, skipOffstage: false), findsNothing);
       expect(find.byType(AppFlowyEditor, skipOffstage: false), findsNothing);
+      await t.pump(const Duration(seconds: 2));
+      await t.runAsync(() => forceGC(fullGcCycles: 3).timeout(const Duration(seconds: 60)));
+      expect(weak.target, isNull, reason: 'something still holds the editor state');
     });
   });
 
