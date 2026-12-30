@@ -95,14 +95,25 @@ Future<void> refuseDeletes(String point) async {
   if (point == 'delete') throw accessDenied();
 }
 
+final _neverHang = Expando<bool>()..[refuseDeletes] = true;
+
+/// [hook] of recovery, which may refuse or count but always goes on. [forward] can't
+/// know that of a hook: it waits a moment only, and on a slow disk the test's clock
+/// then passes recovery's limit while a step is under way, as if the folder hung.
+Future<void> Function(String point) neverHangs(Future<void> Function(String point) hook) {
+  _neverHang[hook] = true;
+  return hook;
+}
+
 // Lets [d] pass. The file work ends between two timers, up to where a save or
 // recovery stops: that is seen, not timed, so a slow machine changes nothing.
 Future<void> forward(Notebook nb, Duration d) => clock.forward(d, () async {
   final rec = nb.recoveryStoreForTest;
   if (rec == null) return;
-  for (var i = 0; i < 100; i++) {
+  final inTime = inRealTime(const Duration(seconds: 8));
+  for (var i = 0; inTime(); i++) {
     await realIoPause(4);
-    if (rec.hook != null && rec.hook != refuseDeletes || rec.hasAbandonedJob) {
+    if (rec.hook != null && _neverHang[rec.hook!] != true || rec.hasAbandonedJob) {
       if (i >= 4) return;
       continue;
     }
@@ -114,13 +125,17 @@ Future<void> forward(Notebook nb, Duration d) => clock.forward(d, () async {
   }
 });
 
-// [work] is over; the clock goes on for it.
-Future<T> over<T>(Future<T> work) async {
+// [work] is over; the clock goes on for it, and waits for the recovery of [on] if given:
+// its limits are in the clock's time. [paced]: no faster than real time, for a start
+// that must not reach those limits because the disk is slow.
+Future<T> over<T>(Future<T> work, {Notebook? on, bool paced = false}) async {
   var done = false;
   unawaited(work.then<void>((_) => done = true, onError: (Object _) => done = true));
+  final inTime = inRealTime();
   for (var i = 0; !done; i++) {
-    if (i == 1000) fail('timed out waiting for the work to end');
-    await clock.forward(const Duration(milliseconds: 200), () => realIoPause(5));
+    if (paced ? !inTime() : i == 1000) fail('timed out waiting for the work to end');
+    final step = Duration(milliseconds: paced ? 10 * realIoScale : 200);
+    await (on == null ? clock.forward(step, () => realIoPause(5)) : forward(on, step));
     await realIoPause(5);
   }
   return work;

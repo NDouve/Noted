@@ -20404,6 +20404,8 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   // it may hold a file, and is judged again when the type can be read
   // ([_wakeForTypes]).
   //
+  // No kept copy goes while a save of its page relies on one ([_reliedOn]).
+  //
   // The page is the one in the entry's own folder, if that holds it ([_homeOf]).
   // Its folder is asked through [looks], so within their budget. Its file is
   // read without blocking; only one that answered is read again, synchronously, at
@@ -20413,6 +20415,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     final older = _pagesHeld(going.page, going.base);
     if (older.isEmpty) return () => true;
     final copy = going.page == going.base;
+    if (copy && _reliedOn.containsKey(id)) return () => false;
     final moves = _attachmentMoves[id] ?? const <AttachmentMove>[];
     if (stillEmbedded(older: older, remaining: const [], codecs: _mergeCodecs(id, older), moves: moves)) return () => true;
     final instead = by == null ? const <NotedPage>[] : _pagesHeld(by.page, by.base);
@@ -20614,6 +20617,17 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       debugPrint('Keeping a copy of the replaced page ${replaced.id} failed: $ex');
       return null;
     }
+  }
+
+  // How many saves of each page run now that rely on a kept copy of the version
+  // they replace. A save asks for that copy last, before it drops that version. The
+  // edits of a slow save are kept in an entry over the same version, which embeds
+  // the same files: without this it takes the copy's place.
+  final Map<String, int> _reliedOn = {};
+
+  void _relyNoMore(String id) {
+    final n = _reliedOn[id]! - 1;
+    n == 0 ? _reliedOn.remove(id) : _reliedOn[id] = n;
   }
 
   // [_keepAsCopy] for a caller outside any transaction, only while [stillHeld]
@@ -24702,6 +24716,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     final replaced = _pageOfText(page.id, expectedText);
     final risk = _attachmentRisk([...older, ?replaced], [page]);
     _AttachmentRepair? repair;
+    var relies = false; // on a kept copy, until the write has ended
     // Nothing is awaited, and no file looked at, for a page that drops nothing.
     if (!risk.isEmpty) {
       var failed = const <String>{};
@@ -24714,7 +24729,12 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       // entries, which go through a check of their own.
       final left = _attachmentRisk([?replaced], [page]);
       if (!left.isEmpty) {
-        final copy = left.heldBesides(failed) ? null : await _keepReplaced(loc, replaced!, (x) => _attachmentRisk([replaced], [page], copies: [x]).isEmpty);
+        final keep = !left.heldBesides(failed);
+        if (keep) {
+          _reliedOn.update(page.id, (n) => n + 1, ifAbsent: () => 1);
+          relies = true;
+        }
+        final copy = !keep ? null : await _keepReplaced(loc, replaced!, (x) => _attachmentRisk([replaced], [page], copies: [x]).isEmpty);
         stillRedundant = () =>
             (callers?.call() ?? true) && (copy != null && (_recovery?.holdsNow(copy) ?? false) || _attachmentsHeldNow(loc, page.id, left));
       }
@@ -24740,7 +24760,12 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     // reading is waited for before the lock is taken, so it is not held while
     // the write waits.
     final ticket = _pageWriteTicket();
-    await ticket.beforeLock();
+    try {
+      await ticket.beforeLock();
+    } on Object {
+      if (relies) _relyNoMore(page.id);
+      rethrow;
+    }
     final result = await _underFolderLock(st, () async {
       // The coordination this write rests on, taken in the step the job starts (t2c).
       final check = captureCoordinationCheck([st.directory.path]);
@@ -24804,7 +24829,10 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
         if (atPath == null && expectedText != null) _textMovedOn(page.id, loc, expectedText, text());
       }
       return r;
-    }).whenComplete(ticket.done);
+    }).whenComplete(() {
+      if (relies) _relyNoMore(page.id);
+      return ticket.done();
+    });
     final mayBeInstalled =
         result != null && (result.mayBeInstalled || result.keptPath != null && !result.replaced && result.outcome != ReplaceOutcome.publishedUnconfirmed);
     final unanswered = result?.mayBeInstalled ?? false;

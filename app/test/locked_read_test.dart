@@ -25,7 +25,7 @@ import 'support/notebook_folder.dart';
 import 'support/real_io.dart';
 import 'support/user_move.dart';
 
-const _limit = Duration(seconds: 5);
+final _limit = const Duration(seconds: 5) * realIoScale;
 
 void main() {
   late Directory root, dir;

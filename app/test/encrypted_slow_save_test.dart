@@ -95,13 +95,6 @@ Future<void> _pass(WidgetTester t, [int steps = 10]) async {
   }
 }
 
-// One round of a wait for file work while the test's clock stands still: with
-// [pumpIoRound] a long wait is a pause in the typing, and that saves as well.
-Future<void> _ioRound(WidgetTester t) async {
-  await t.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 10)));
-  await t.pump();
-}
-
 // The app with an empty encrypted box, unlocked and saved, whose editor has the keyboard.
 Future<({Directory dir, Notebook nb, FailStore store, EncryptedAccessService access})> _withBox(WidgetTester t, {Duration saveDelay = Duration.zero}) async {
   t.view.physicalSize = const Size(1280, 800);
@@ -263,40 +256,51 @@ void main() {
     }
 
     nb.syncHook = (point, _) async => look(point);
-    store.onAttempt = () => look('write');
     debugAfterMoveAside = (_) async => look('aside');
     addTearDown(() => debugAfterMoveAside = null);
     final empty = page.readAsStringSync(), before = store.attempts;
-    // For 9 s, a key each 200 ms; saves are refused from the fourth on.
-    for (var i = 0; i < 45; i++) {
-      if (i == 20) {
-        final written = Polled(() => page.readAsStringSync() != empty);
-        for (final going = inRealTime(); !written.holds();) {
-          expect(going(), isTrue, reason: 'the save after 3 s ends');
-          await _ioRound(t);
-        }
-        expect(store.attempts - before, 1, reason: 'one after 3 s');
-        store.failWith = accessDenied();
-      }
-      t.testTextInput.enterText('$_first ${'x' * i}');
+    var keys = 0;
+    int? begun; // the keys typed when the first of these saves began
+    store.onAttempt = () {
+      begun ??= keys;
+      look('write');
+    };
+    Future<void> key() async {
+      t.testTextInput.enterText('$_first ${'x' * keys++}');
       await _pass(t, 2);
       look('typing');
     }
-    // Before the clock goes on: the pause after the typing would save as well.
-    for (final going = inRealTime(); store.attempts - before < 2;) {
-      expect(going(), isTrue, reason: 'one was refused while typing');
-      await _ioRound(t);
+
+    // A key each 200 ms, so no pause that saves by itself, until [done]. Not with the
+    // test's clock standing still: a page file that is busy is tried again on it.
+    Future<void> typeUntil(bool Function() done, String what) async {
+      final asked = Polled(done);
+      for (final going = inRealTime(); !asked.holds();) {
+        expect(going(), isTrue, reason: '$what while typing');
+        await key();
+        // Real time goes on as fast: recovery's own limit is on the test's clock.
+        await t.runAsync(() => realIoPause(190));
+      }
     }
-    final kept = Polled(() => Directory('${dir.path}/recovery').listSync(recursive: true).any((f) => f.path.endsWith('.entry')));
-    for (final going = inRealTime(); !kept.holds();) {
-      expect(going(), isTrue, reason: 'the refused edits are kept');
-      await pumpIoRound(t);
+
+    while (keys < 14) {
+      await key();
     }
+    expect(store.attempts, before, reason: 'none before 3 s');
+    // Saves are refused from the second on.
+    await typeUntil(() => page.readAsStringSync() != empty, 'the save after 3 s ends');
+    expect(begun, lessThan(40), reason: 'typing puts a save off for 3 s (15 keys), however slow the drive is after that');
+    expect(store.attempts - before, lessThanOrEqualTo(keys ~/ 15), reason: 'one each 3 s at most');
+    store.failWith = accessDenied();
+    final landed = store.attempts;
+    await typeUntil(() => store.attempts > landed, 'the next one is refused');
+    await typeUntil(
+      () => Directory('${dir.path}/recovery').listSync(recursive: true).any((f) => f.path.endsWith('.entry')),
+      'the refused edits are kept',
+    );
     expect(find.textContaining(_first, findRichText: true), findsOneWidget, reason: 'the box is unlocked still, and shows all of it');
     store.failWith = null;
-    // Not in runAsync: a save that is under way may need the test's clock, which stands still there.
-    unawaited(nb.flush());
-    await settleSaves(t, nb);
+    await flushSaves(t, nb);
     look('at the end');
     nb.syncHook = null;
     store.onAttempt = null;

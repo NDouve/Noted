@@ -85,17 +85,19 @@ void main() {
     return nb;
   }
 
-  // The next start, with the page open. The clock goes on: an open can wait to try again.
+  // The next start, with the page open. The clock goes on, as an open can wait to try
+  // again, but no faster than real time: the list of what is kept has a limit in it.
   Future<Notebook> reopen() async {
     Notebook? next;
     unawaited(start().then((nb) async {
       await nb.open(id);
       next = nb;
     }));
-    for (var i = 0; next == null || next!.inFlightForTest != null; i++) {
-      if (i == 1000) fail('timed out waiting for the next start');
+    final inTime = inRealTime();
+    while (next == null || next!.inFlightForTest != null) {
+      if (!inTime()) fail('timed out waiting for the next start');
       await realIoPause(10);
-      await clock.forward(const Duration(milliseconds: 100), () => realIoPause(10));
+      await clock.forward(Duration(milliseconds: 10 * realIoScale), () async {});
     }
     return next!;
   }
@@ -129,10 +131,15 @@ void main() {
   // The file work has ended, up to where a save stops, or waits for the clock. That
   // is seen, not timed, so a slow machine changes nothing.
   Future<void> Function() ioOf(Notebook nb) => () async {
-    // A poll: a slow machine gets more of them, not longer ones.
-    for (var i = 0; i < 100 * realIoScale; i++) {
+    // A poll, for longer than a step that is only slow takes.
+    final inTime = inRealTime(const Duration(seconds: 8));
+    for (var i = 0; inTime(); i++) {
       await Future<void>.delayed(const Duration(milliseconds: 8));
-      await nb.recoveryStoreForTest!.transaction((tx) async {});
+      try {
+        await nb.recoveryStoreForTest!.transaction((tx) async {});
+      } on RecoveryTimeout {
+        continue; // a slow step that recovery no longer waits for: not ended yet
+      }
       final unsaved = nb.unsavedDescription; // its autosave waits for the clock
       final busy = nb.inFlightForTest;
       if (i >= 2 && (busy == null || busy == unsaved)) return;
@@ -328,8 +335,12 @@ void main() {
       final next = await killed(s.nb, () {
         w.pageFile(id).writeAsStringSync(file(s.before, s.published));
       });
-      await clock.forward(const Duration(minutes: 1), ioOf(next));
-      await realIoUntil(() => next.inFlightForTest == null && !next.recoveryStoreForTest!.indexEntries.any(next.isKeptEdit), 'the edits to land');
+      // A step that took too long is tried again when the clock has moved on.
+      final inTime = inRealTime();
+      do {
+        if (!inTime()) fail('timed out waiting for the edits to land');
+        await clock.forward(const Duration(minutes: 1), ioOf(next));
+      } while (next.inFlightForTest != null || next.recoveryStoreForTest!.indexEntries.any(next.isKeptEdit));
       expectAsTyped(w.pageFile(id).readAsStringSync(), other: other);
       expectAsTyped(writePage(next.current!.page), other: other);
     }));

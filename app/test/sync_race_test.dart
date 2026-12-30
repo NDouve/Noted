@@ -26,6 +26,7 @@ import 'support/notebook_folder.dart';
 import 'support/page_reads.dart';
 import 'support/real_io.dart';
 import 'support/same_path.dart';
+import 'support/test_clock.dart';
 import 'support/user_move.dart';
 
 Map<String, Object?> doc(String text) => {
@@ -611,9 +612,23 @@ void main() {
       expect(after.node(theirs.id), isNotNull, reason: 'the newer file box stays');
     });
 
+    // Leaves the page while its save is under way: the leave's limit passes only once
+    // the save has got there, however slow the disk is.
+    final clock = TestClock();
+    Future<void> leaveDuring(TestClock clock, bool Function() saving) async {
+      var left = false;
+      final leave = nb.createPage().whenComplete(() => left = true);
+      await realIoUntil(saving, 'the save to be under way');
+      expect(left, isFalse, reason: 'the leave waits for the save until its limit');
+      // Once: recovery's own limit is on this clock too, and must not pass while it writes.
+      await clock.forward(const Duration(milliseconds: 200), () => realIoPause(10));
+      await realIoUntil(() => left, 'the leave to return at its limit');
+      await leave;
+    }
+
     // The leave's own keep: the save is given leaveSaveLimit, a sync merge moves
     // the known text meanwhile, and the save times out.
-    test('a leave whose save times out keeps the base captured with the page', () async {
+    test('a leave whose save times out keeps the base captured with the page', () => clock.run(() async {
       await start(leaveLimit: const Duration(milliseconds: 200));
       final id = nb.currentId!;
       final path = pathOf(id);
@@ -629,9 +644,8 @@ void main() {
         await gate.future;
         throw const FileSystemException('busy');
       };
-      await nb.createPage();
+      await leaveDuring(clock, () => reached);
       gate.complete();
-      expect(reached, isTrue, reason: 'the save was under way when the leave timed out');
       final entry = (await nb.pendingRecovery()).entries.where((e) => e.pageId == id).single;
       expect(entry.page.node(mine.id), isNotNull);
       expect(entry.baseText, atSnapshot);
@@ -644,12 +658,12 @@ void main() {
       final after = onDisk(id);
       expect(after.node(mine.id), isNotNull, reason: 'the kept edit lands');
       expect(after.node(theirs.id), isNotNull, reason: 'the newer file box stays');
-    });
+    }));
 
     // The page's file is removed by sync (the known text is dropped) and comes
     // back with a box while the leave's save is stuck: the entry's base is the page as last read
     // (replayed as a conflict-copy merge, which deletes nothing).
-    test('a leave that timed out after the file went and came back keeps the returning file\'s box', () async {
+    test('a leave that timed out after the file went and came back keeps the returning file\'s box', () => clock.run(() async {
       await start(leaveLimit: const Duration(milliseconds: 200));
       final id = nb.currentId!;
       final path = pathOf(id);
@@ -668,9 +682,8 @@ void main() {
         await gate.future;
         throw const FileSystemException('busy');
       };
-      await nb.createPage();
+      await leaveDuring(clock, () => reached);
       gate.complete();
-      expect(reached, isTrue, reason: 'the save was under way when the leave timed out');
       final entry = (await nb.pendingRecovery()).entries.where((e) => e.pageId == id).single;
       expect(entry.page.node(mine.id), isNotNull);
       expect(entry.baseText, atSnapshot, reason: 'the page as last read, not the returning file');
@@ -681,7 +694,7 @@ void main() {
       final after = onDisk(id);
       expect(after.node(mine.id), isNotNull, reason: 'the kept edit lands');
       expect(after.node(theirs.id), isNotNull, reason: 'the returning file box stays');
-    });
+    }));
   });
 
   group('a save never puts the open page over a known file it has not merged', () {

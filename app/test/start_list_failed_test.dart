@@ -129,6 +129,17 @@ void main() {
     }
   }
 
+  // A minute, and what recovery holds for the page is in it, but for [stays]. On a slow
+  // disk the replay can still be under way then: what waits for it goes at the next try.
+  Future<void> untilLanded(Notebook nb, [List<String> stays = const []]) async {
+    await settle(nb, const Duration(minutes: 1));
+    await until(
+      nb,
+      () => w.recFiles().length <= stays.length && nb.trouble.kind == TroubleKind.saved,
+      'the kept edits to land',
+    );
+  }
+
   bool takesEdits(Notebook nb) =>
       nb.current?.page.id == id && !nb.current!.readOnly;
 
@@ -141,13 +152,15 @@ void main() {
   Future<Notebook> begin(First first) async {
     final gate = Completer<void>();
     lists = 0;
-    w.onMake = (n) => n.recoveryStoreForTest!.hook = (p) async {
+    Future<void> hook(String p) async {
       if (p != 'list' || ++lists > 1) return;
       if (first == First.fails) throw accessDenied();
       if (first == First.hangs) await gate.future;
-    };
+    }
+
+    w.onMake = (n) => n.recoveryStoreForTest!.hook = first == First.hangs ? hook : neverHangs(hook);
     final at = clock.now;
-    final nb = await over(start(id));
+    final nb = await over(start(id), paced: first != First.hangs);
     w.onMake = null;
     if (first == First.hangs) {
       expect(
@@ -161,6 +174,7 @@ void main() {
       () => !nb.recoveryStoreForTest!.hasAbandonedJob,
       'the list to end',
     );
+    neverHangs(hook); // from here on
     expect(
       nb.recoveryStoreForTest!.indexed,
       first == First.works,
@@ -173,11 +187,11 @@ void main() {
     return nb;
   }
 
-  Future<void> leaveAndReturn(Notebook nb) async {
-    for (final p in [other, id]) {
-      await over(nb.open(p));
-      await settle(nb, const Duration(minutes: 1));
-    }
+  Future<void> leaveAndReturn(Notebook nb, [List<String> stays = const []]) async {
+    await over(nb.open(other));
+    await settle(nb, const Duration(minutes: 1));
+    await over(nb.open(id));
+    await untilLanded(nb, stays);
   }
 
   void expectNothingKept(Notebook nb) {
@@ -239,7 +253,7 @@ void main() {
             if (!stays) {
               await kill(nb);
               final next = await over(start(id, true));
-              await settle(next, const Duration(minutes: 2));
+              await untilLanded(next);
               expect(words(inFile()), [
                 'note 0.',
                 'word 0.',
@@ -299,9 +313,10 @@ void main() {
               n.syncHook = (p, _) => at(p);
               n.recoveryStoreForTest!.hook = (p) => at('rec $p');
             };
-            final nb = await over(start(id));
+            // Not at a stop inside recovery: that has 10 s of the clock in all.
+            final nb = await over(start(id), paced: !step.startsWith('rec '));
             w.onMake = null;
-            expect(stopped, isTrue, reason: 'set-up');
+            await until(nb, () => stopped, 'the replay to stop there');
 
             void expectPreview() {
               expect(words(nb.current!.page), ['note 0.', 'word 0.', 'word 99.']);
@@ -342,7 +357,7 @@ void main() {
             expect(nb.readOnlyReason, isNull);
             final page = nb.current;
             add('word 5.', 700)(page!);
-            await settle(nb, const Duration(minutes: 2));
+            await untilLanded(nb);
             expect(nb.current, same(page), reason: 'not replaced under the user');
             expect(words(inFile()), [
               'note 0.',
@@ -363,11 +378,11 @@ void main() {
       await killedWith([add('word 0.')]);
       final nb = await begin(First.fails);
       var fails = true;
-      nb.recoveryStoreForTest!.hook = (p) async {
+      nb.recoveryStoreForTest!.hook = neverHangs((p) async {
         if (p != 'list') return;
         lists++;
         if (fails) throw accessDenied();
-      };
+      });
       lists = 0;
       await forward(nb, const Duration(minutes: 10));
       // After 2, 4, 8 and 16 s, and then each 30.
@@ -390,11 +405,11 @@ void main() {
     Future<Notebook> longFailing() async {
       final nb = await begin(First.fails);
       fails = true;
-      nb.recoveryStoreForTest!.hook = (p) async {
+      nb.recoveryStoreForTest!.hook = neverHangs((p) async {
         if (p != 'list') return;
         lists++;
         if (fails) throw accessDenied();
-      };
+      });
       await forward(nb, const Duration(seconds: 70));
       final tried = lists;
       for (var i = 0; lists == tried; i++) {
@@ -447,7 +462,7 @@ void main() {
         expect(nb.trouble.kind, TroubleKind.preview, reason: 'set-up');
         expect(nb.trouble.canDiscardKept, isFalse);
         store.failWith = null;
-        await settle(nb, const Duration(minutes: 1));
+        await untilLanded(nb);
         expect(words(inFile()), ['note 0.', 'word 0.', 'word 5.', 'word 99.']);
         expectNothingKept(nb);
       }),
@@ -462,7 +477,7 @@ void main() {
         for (var i = 0; i < 12; i++) {
           add('word 1$i.', 1000.0 + i)(nb.current!);
           await forward(nb, const Duration(seconds: 10));
-          expect(words(inFile()), contains('word 1$i.'), reason: 'set-up');
+          await realIoUntil(() => words(inFile()).contains('word 1$i.'), 'the save to land');
         }
         expect(lists - tried, inInclusiveRange(3, 4), reason: 'in two minutes');
       }),
@@ -475,9 +490,9 @@ void main() {
       () => clock.run(() async {
         await killedWith([add('word 0.')], slow: true);
         final nb = await begin(First.fails);
-        nb.recoveryStoreForTest!.hook = (p) async {
+        nb.recoveryStoreForTest!.hook = neverHangs((p) async {
           if (p == 'list') throw accessDenied();
-        };
+        });
         if (saves) {
           // Kept before a list hangs: the retry of a save comes only after that.
           store.failWith = accessDenied();
@@ -583,11 +598,11 @@ void main() {
         backoffFirst: const Duration(seconds: 2),
         backoffMax: const Duration(seconds: 30),
       );
-      nb.recoveryStoreForTest!.hook = (p) async {
+      nb.recoveryStoreForTest!.hook = neverHangs((p) async {
         if (p != 'list') return;
         if (lost) lock.elsewhere = true;
         throw accessDenied();
-      };
+      });
       await over(nb.load());
       nb.recoveryStoreForTest!.uptime = () => clock.now;
       await over(nb.open(id));
@@ -603,9 +618,9 @@ void main() {
         expect(rec.indexed, isFalse, reason: 'set-up');
         expect(nb.recoveryListScheduledForTest, isTrue, reason: 'set-up');
         var tried = 0;
-        rec.hook = (p) async {
+        rec.hook = neverHangs((p) async {
           if (p == 'list') tried++;
-        };
+        });
         lock.elsewhere = true;
         await forward(nb, const Duration(minutes: 2));
         expect((tried, rec.indexed), (0, false));
@@ -667,9 +682,9 @@ void main() {
     () => clock.run(() async {
       final a = await killedWith([add('word 0.')]);
       final nb = await begin(First.fails);
-      nb.recoveryStoreForTest!.hook = (p) async {
+      nb.recoveryStoreForTest!.hook = neverHangs((p) async {
         if (p == 'list') throw accessDenied();
-      };
+      });
       await over(nb.open(other));
       final base = inFile();
       final out = await over(
@@ -678,12 +693,13 @@ void main() {
           base,
           w.pages.path,
         ),
+        on: nb,
       );
       expect(out.kind, KeepKind.kept, reason: out.why);
       expect(nb.recoveryStoreForTest!.indexed, isFalse, reason: 'set-up');
       expect(entryTexts(), allOf(hasLength(2), contains(a)));
       nb.recoveryStoreForTest!.hook = null;
-      await settle(nb, const Duration(minutes: 2));
+      await untilLanded(nb);
       expect(words(inFile()), ['note 0.', 'word 0.', 'word 5.', 'word 99.']);
       expectNothingKept(nb);
     }),
@@ -708,11 +724,11 @@ void main() {
 
     see('the start');
     w.onMake = (n) {
-      n.recoveryStoreForTest!.hook = (p) async => see(p);
+      n.recoveryStoreForTest!.hook = neverHangs((p) async => see(p));
       n.syncHook = (p, _) async => see(p);
     };
     var nb = await over(start(id, true));
-    await settle(nb, const Duration(minutes: 1));
+    await untilLanded(nb, stays);
     w.onMake = null;
     see('the end');
     expectIt('the end');
@@ -721,7 +737,7 @@ void main() {
       await kill(nb);
       await putDiskBack(disk, [w.root], nb: nb);
       nb = await over(start(id, true));
-      await settle(nb, const Duration(minutes: 1));
+      await untilLanded(nb, stays);
       expectIt('killed at $at');
       expect(entryTexts(), stays, reason: at);
       expect(
@@ -769,6 +785,12 @@ void main() {
     for (final e in b) {
       e(nb.current!);
       await forward(nb, const Duration(seconds: 5));
+      final onScreen = writePage(nb.current!.page);
+      await until(
+        nb,
+        () => w.recFiles().any((f) => entry(f)['page'] == onScreen) && nb.trouble.kept == true,
+        'set-up: the entry of B to hold the edit',
+      );
     }
     expect(entryTexts(), hasLength(2), reason: 'set-up: one of each');
     expect(entryTexts(), contains(was), reason: 'as it was');
@@ -1052,7 +1074,7 @@ void main() {
         expect(asked, isEmpty);
         await kill(nb);
         final next = await over(start(id, true));
-        await settle(next, const Duration(minutes: 1));
+        await untilLanded(next);
         expect(words(inFile()), ['note 0.', 'word 0.', 'word 5.', 'word 99.']);
         expectNothingKept(next);
       }),
@@ -1103,7 +1125,7 @@ void main() {
         await settle(nb, const Duration(minutes: 1));
         for (final p in [other, id]) {
           await over(nb.open(p));
-          await settle(nb, const Duration(minutes: 1));
+          await untilLanded(nb);
         }
         expect(w.pageFile(id).existsSync(), isFalse);
         expect(
@@ -1118,7 +1140,7 @@ void main() {
       'an AI write that is kept as well stays as it is',
       () => clock.run(() async {
         await killedWith([add('word 0.')]);
-        await keepAiWrite();
+        final ai = await keepAiWrite();
         final before = entryTexts();
         final nb = await begin(First.fails);
         store.failWith = accessDenied();
@@ -1127,7 +1149,7 @@ void main() {
         expect(entryTexts(), allOf(hasLength(3), containsAll(before)));
         store.failWith = null;
         await settle(nb, const Duration(minutes: 1));
-        await leaveAndReturn(nb);
+        await leaveAndReturn(nb, [ai]);
         expect(words(inFile()), [
           'note 0.',
           'word 0.',

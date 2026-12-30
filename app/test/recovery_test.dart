@@ -26,6 +26,7 @@ import 'support/notebook_folder.dart';
 import 'support/marked_file.dart';
 import 'support/raw_fields.dart';
 import 'support/real_io.dart';
+import 'support/settle_saves.dart';
 import 'support/user_move.dart';
 
 /// A store whose saves lose the page's boxes: a recovery that goes through it
@@ -154,6 +155,25 @@ class _FlakyFile implements File {
   @override
   dynamic noSuchMethod(Invocation invocation) =>
       throw UnimplementedError('${invocation.memberName}');
+}
+
+// Its [load] ends with the replay of the kept edits, however slow the disk is.
+class _WholeStart extends Notebook {
+  _WholeStart(
+    super.store,
+    super.modules, {
+    super.storeFactory,
+    super.saveDelay,
+    super.bindersFile,
+    super.recoveryDirectory,
+    super.folderCheckInterval,
+  });
+
+  @override
+  Future<void> load() async {
+    await super.load();
+    await replayEnded(this);
+  }
 }
 
 // Another program puts [arriving] at a new page's place just before it is published.
@@ -377,7 +397,7 @@ void main() {
   });
 
   Notebook make({PageStore? store, PageStore Function(Directory)? storeFactory}) {
-    final nb = Notebook(
+    final nb = _WholeStart(
       store ?? PageStore(pages),
       buildModules(),
       storeFactory: storeFactory ?? PageStore.new,

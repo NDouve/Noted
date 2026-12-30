@@ -612,6 +612,8 @@ void main() {
       expect(w.nb.stewardClosedWritesUnsaved(box), isNull);
       expect(access().closedWritesSwitch, isTrue);
 
+      // A save that was late is tried again: that one must not meet what is next.
+      await settleNotebooks(notebooks: [w.nb]);
       fail();
       expect(await w.told(() => w.nb.setStewardClosedWrites(box, false)), lost ? settingsUnsureText : settingsNotYetText);
       expect(access().closedWritesSwitch, isFalse);

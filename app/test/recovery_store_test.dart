@@ -14,6 +14,7 @@ import 'package:noted_core/noted_core.dart';
 // ignore: implementation_imports
 import 'package:noted_core/src/storage/exclusive_publish.dart' show debugPublishAsAndroid, nonLinkPublisher;
 import 'package:noted_core/src/storage/dataless.dart' show debugMarkDataless, debugUnmarkDataless;
+import 'support/user_move.dart';
 import 'support/held_file.dart';
 import 'support/lost_publish.dart';
 import 'support/notebook_folder.dart';
@@ -966,7 +967,7 @@ void main() {
           if (p != 'legacy-compare' || acted) return;
           acted = true;
           if (gone) {
-            holder.deleteSync();
+            await userDelete(holder); // refused as busy: tried again, as Noted does
           } else {
             holder.writeAsStringSync(other.file.readAsStringSync());
           }

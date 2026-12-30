@@ -27,6 +27,7 @@ import 'package:noted_core/noted_core.dart';
 import 'support/binder_seams.dart';
 import 'support/real_io.dart';
 import 'support/notebook_folder.dart';
+import 'support/settle_saves.dart';
 import 'support/user_move.dart';
 
 void main() {
@@ -104,6 +105,15 @@ void main() {
     await noticeSub.cancel();
     nb.dispose();
     await deleteTestFolder(root);
+  }
+
+  // [stop] for a widget test: its work may need the test's clock.
+  Future<void> stopIn(WidgetTester t) async {
+    for (final g in seams.gates) {
+      if (!g.isCompleted) g.complete();
+    }
+    await flushSaves(t, nb);
+    await t.runAsync(stop);
   }
 
   Future<void> until(bool Function() done, String what) => realIoUntil(done, what);
@@ -616,8 +626,8 @@ void main() {
     Future<BinderCopyRow> goneWithTemp() async {
       await start();
       seams.beforeMoveAside = () {
+        binderFile().deleteSync(); // refused as busy: Noted tries again, and so does this
         seams.beforeMoveAside = null;
-        binderFile().deleteSync();
       };
       await nb.setBinderBoxType(section.path, 'image', false);
       await nb.checkBinderFile(binderFile().path);
@@ -734,7 +744,7 @@ void main() {
       final rows = {for (final r in nb.binderCopyRows(nb.binders.single)) r.path: r.forOtherBinder};
       expect(rows, {valid: false, foreignCopy: true});
       await t.pumpWidget(const SizedBox());
-      await t.runAsync(stop);
+      await stopIn(t);
     });
 
     test('R-1 (round 2): a copy replaced between the publish and its removal survives; the binder holds the verified bytes', () async {
@@ -1379,7 +1389,7 @@ void main() {
     Future<void> end(WidgetTester t) async {
       await t.pumpWidget(const SizedBox());
       await drain(t);
-      await t.runAsync(stop);
+      await stopIn(t);
     }
 
     testWidgets('after a change in doubt the cover shows what the file holds, and sends nothing again when it closes', (t) async {
@@ -1534,7 +1544,7 @@ void main() {
       await drain(t);
       expect(nb.coverPendingFor(section.path), isEmpty, reason: 'leaving the cover recorded nothing');
       seams.failMoves = 0;
-      await t.runAsync(stop);
+      await stopIn(t);
     });
   });
 
@@ -1579,7 +1589,7 @@ void main() {
         await t.pump(const Duration(milliseconds: 25));
         await t.runAsync(() => realIoPause(20));
       }
-      await t.runAsync(stop);
+      await stopIn(t);
     }
 
     // Waits on the test clock, which [run] advances (see group 22).
@@ -1744,8 +1754,8 @@ void main() {
     await start();
     // The update ends gone: the file is deleted while the first try is under way.
     seams.beforeMoveAside = () {
+      binderFile().deleteSync(); // refused as busy: Noted tries again, and so does this
       seams.beforeMoveAside = null;
-      binderFile().deleteSync();
     };
     expect(await nb.updateBinder(section.path, title: 'Draft'), isFalse);
     expect(binderFile().existsSync(), isFalse);

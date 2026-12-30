@@ -14,6 +14,7 @@ import 'package:noted/main.dart';
 import 'package:noted/src/notebook.dart';
 import 'package:noted_core/noted_core.dart';
 
+import 'support/settle_saves.dart';
 import 'support/notebook_folder.dart';
 import 'support/user_move.dart';
 
@@ -79,6 +80,7 @@ void main() {
     'a replay': () async {
       await nb.flush();
       await nb.recoverNowForTest();
+    await replayEnded(nb);
     },
   };
   for (final MapEntry(key: what, value: act) in writers.entries) {
@@ -107,6 +109,7 @@ void main() {
     expect(await isKept(box), isTrue);
     await nb.addBinder(work);
     await nb.recoverNowForTest();
+    await replayEnded(nb);
     expect(inFolder(work, box), isFalse, reason: 'the other binder got the box when it was added');
     expect(await isKept(box), isTrue);
   });
@@ -124,6 +127,7 @@ void main() {
     File('$work/$binderFileName').writeAsStringSync(Binder.create(title: 'Other', color: binderPalette[2]).write());
     await nb.addBinder(work);
     await nb.recoverNowForTest();
+    await replayEnded(nb);
     expect(File('$work/$page.canvas').readAsStringSync(), text);
     expect((await nb.recoveryStoreForTest!.list()).entries, hasLength(1));
   });
@@ -133,12 +137,14 @@ void main() {
     await nb.removeBinder(nb.binders.single.path);
     await nb.addBinder(work);
     await nb.recoverNowForTest();
+    await replayEnded(nb);
     expect(inFolder(work, box), isFalse);
     expect(await isKept(box), isTrue);
     await nb.addBinder(far);
     // Both binders have a page with that id: the user selects the one in [far].
     await nb.openOtherVersion(nb.binders.expand((b) => b.unreadable).singleWhere((u) => nb.otherVersion(u) != null));
     await nb.recoverNowForTest();
+    await replayEnded(nb);
     await nb.flush();
     expect(inFolder(far, box), isTrue);
     expect(inFolder(work, box), isFalse);
@@ -155,6 +161,7 @@ void main() {
       await nb.addBinder(far);
       if (thenOther) await nb.addBinder(work);
       await nb.recoverNowForTest();
+    await replayEnded(nb);
       await nb.flush();
       expect(inFolder(far, box), isTrue, reason: 'the edits are not in their own binder');
       expect(readPage(file.readAsStringSync()).meta.title, 'Theirs');
@@ -175,6 +182,7 @@ void main() {
     expect(before, hasLength(1), reason: 'set-up');
     await nb.addBinder(far);
     await nb.recoverNowForTest();
+    await replayEnded(nb);
     await nb.flush();
     expect(await entries(), before, reason: 'the entry was taken to another folder');
     expect(inFolder(far, box), isFalse);
@@ -183,6 +191,7 @@ void main() {
     await nb.removeBinder(nb.binders.single.path);
     await nb.addBinder(work);
     await nb.recoverNowForTest();
+    await replayEnded(nb);
     await nb.flush();
     expect(inFolder(work, box), isTrue);
     expect(inFolder(far, box), isFalse);
@@ -201,6 +210,7 @@ void main() {
     }
     await nb.addBinder(far);
     await nb.recoverNowForTest();
+    await replayEnded(nb);
     expect(inFolder(far, box), isFalse);
     expect(await isKept(box), isTrue);
     expect(nb.recoveryDamaged.single.reason, contains('To save them here, remove that binder from the sidebar and open this folder'));
@@ -208,6 +218,7 @@ void main() {
     await nb.removeBinder(nb.binders.single.path);
     await nb.addBinder(work);
     await nb.recoverNowForTest();
+    await replayEnded(nb);
     await nb.flush();
     expect(inFolder(work, box), isTrue);
     expect(inFolder(far, box), isFalse);
@@ -220,10 +231,11 @@ void main() {
     file.writeAsStringSync('{ not json');
     await nb.addBinder(far);
     await nb.recoverNowForTest();
+    await replayEnded(nb);
     expect(inFolder(far, box), isFalse, reason: 'the first folder may still hold the binder');
     expect(await isKept(box), isTrue);
     file.writeAsStringSync(other);
-    await nb.recoverNowForTest();
+    await recoverUntil(nb, () => inFolder(far, box), 'the box to be saved there');
     await nb.flush();
     expect(inFolder(far, box), isTrue);
   });
@@ -234,6 +246,7 @@ void main() {
     await nb.removeBinder(nb.binders.single.path);
     await nb.addBinder(work);
     await nb.recoverNowForTest();
+    await replayEnded(nb);
     final before = File('$work/$page.canvas').readAsStringSync();
     final row = nb.recoveryDamaged.single;
     expect(row.reason, contains('select this row to read them and save a copy elsewhere'));
@@ -259,6 +272,7 @@ void main() {
     };
     await nb.addBinder(work);
     await nb.recoverNowForTest();
+    await replayEnded(nb);
     nb.syncHook = null;
     await userMove(File('${root.path}/aside'), '$work/$page.canvas');
     await nb.checkFolders();
@@ -267,6 +281,7 @@ void main() {
     expect(inFolder(work, box), isFalse, reason: 'set-up');
     await nb.useThisBinder(nb.binders.single.path);
     await nb.recoverNowForTest();
+    await replayEnded(nb);
     expect(inFolder(work, box), isTrue);
   });
 
