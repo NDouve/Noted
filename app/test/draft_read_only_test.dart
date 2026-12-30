@@ -884,7 +884,10 @@ void main() {
       await t.runAsync(() async {
         await w.init();
         settings = AppSettings(File('${w.root.path}/settings.json'));
-        nb = w.make(appSettings: settings);
+        nb = w.make(
+          appSettings: settings,
+          saveDelay: how == 'discarded' ? Duration.zero : const Duration(hours: 1),
+        );
         await nb.load();
         page = nb.currentId!;
         final two = SheetCommands(codec.create()).addSheet(name: 'Taken') as SheetChanged;
