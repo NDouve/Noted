@@ -414,6 +414,11 @@ BoxRecord? _mergeContent(BoxRecord? b, BoxRecord m, BoxRecord t, CodecRegistry c
   final rt = codecs.resolve(t);
   if (rb is! LiveBox || rm is! LiveBox || rt is! LiveBox) return null;
   try {
+    // No revision and a snapshot its data doesn't give: written outside Noted.
+    // The merge would replace that text by the codec's, so nothing is merged.
+    for (final (x, data) in [(m, rm.data), (t, rt.data)]) {
+      if (x.rev == null && x.snapshotText != codec.snapshotText(data)) return null;
+    }
     final result = codec.merge(rb.data, rm.data, rt.data);
     if (result is Merged<Object?>) return commitBox(m, codec, result.data, device: m.device, at: m.editedAt);
   } on Object {

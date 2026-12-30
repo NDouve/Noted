@@ -37,4 +37,31 @@ void main() {
     expect(((c.modules.codecs.resolve(now) as LiveBox).data! as ImageData).alt, 'B');
     expect(now.isConflicted, isFalse);
   });
+
+  testWidgets('an incoming image with no revision and text of its own is recorded (2026-12-30 discovery-7 R-2)', (t) async {
+    BoxRecord image(String text, {String rev = 'r-1'}) => imageRecord(
+      AttachmentRef(name: 'red.png', size: redPng.length, hash: contentHash(redPng), bytes: redPng),
+      alt: text,
+      rev: rev,
+    );
+    final c = CanvasController(pageOf([image('A')]), attachmentModules());
+    await pumpPage(t, c, PageFolderFakeStore());
+    await t.tap(find.byKey(const ValueKey('image-alt-text')));
+    await t.pump();
+    final text = image('B', rev: 'r-9').toRaw().text;
+    expect(text, contains('[image: B]'));
+    final theirs =
+        readNode(
+              RawJson.trusted(text.replaceFirst('"rev":"r-9",', '').replaceFirst('[image: B]', 'written elsewhere')),
+              fallbackId: 'img',
+            )
+            as BoxRecord;
+    expect((theirs.rev, theirs.snapshotText), (null, 'written elsewhere'));
+    c.applyExternal(c.page.replaceNode(theirs), save: false);
+    t.testTextInput.enterText('B');
+    await t.pump();
+    final now = c.page.node('img')! as BoxRecord;
+    expect(now.snapshotText, '[image: B]');
+    expect(now.conflicts.map((x) => x.node), [theirs.toRaw()]);
+  });
 }

@@ -234,6 +234,26 @@ void main() {
     expect(_of(r).conflicts.single.node, outside.node('n')!.toRaw());
   });
 
+  test('a side with no revision and a text of its own is not merged (2026-12-30 discovery-7 R-2)', () {
+    BoxRecord bare(String snapshot) {
+      final box = theirs.node('n')! as BoxRecord;
+      return box
+          .withContent(data: box.data!, dataVersion: 1, snapshotText: snapshot, newRev: 'x')
+          .withLayoutRestored(null, rev: null, baseRev: null);
+    }
+
+    for (final own in [false, true]) {
+      final other = _page(bare(own ? 'own text' : 't'));
+      for (final (m, t) in [(mine, other), (other, mine)]) {
+        final r = _merge(base, m, t, const _Plain());
+        expect(r.conflictedIds, own ? {'n'} : isEmpty);
+        if (!own) continue;
+        expect(_of(r).withoutConflicts().toRaw(), m.node('n')!.toRaw());
+        expect(_of(r).conflicts.single.node, t.node('n')!.toRaw());
+      }
+    }
+  });
+
   group('managed layout:', () {
     final layout = BoxLayout(area: LayoutArea.side, order: 'm');
     final column = Bounds(layout.x, 80, layout.width, 50);
