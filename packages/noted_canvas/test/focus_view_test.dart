@@ -101,7 +101,7 @@ class _DrawModule extends BoxModule<String> {
   FocusLayout get focusLayout => FocusLayout.scale;
   @override
   Widget buildEditor(BuildContext context, BoxContext<String> box) =>
-      SizedBox.expand(child: Text(box.data));
+      SizedBox.expand(child: RepaintBoundary(child: Text(box.data)));
   @override
   Widget buildView(BuildContext context, BoxContext<String> box) =>
       Text(box.data);
@@ -682,7 +682,7 @@ void main() {
       c.select('a');
       await t.pump();
       Future<List<int>> drawn() async => (await t.runAsync(() async {
-        final image = await captureImage(boxOf('b').evaluate().single);
+        final image = await captureImage(boxOf('d').evaluate().single);
         final bytes = await image.toByteData();
         image.dispose();
         return bytes!.buffer.asUint8List();

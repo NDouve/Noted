@@ -304,6 +304,27 @@ void main() {
       });
     }
 
+    for (final platform in [TargetPlatform.android, TargetPlatform.iOS]) {
+      testWidgets('text still waiting is not held once the page is gone (${platform.name})', (t) async {
+        debugDefaultTargetPlatformOverride = platform;
+        try {
+          await typed(t);
+          final service = t.state<KeyboardServiceWidgetState>(find.byType(KeyboardServiceWidget)).textInputService;
+          final waiting = _typeInto(service as NonDeltaTextInputService, 'SECRETtyped more');
+          await t.runAsync(() => forceGC(fullGcCycles: 3).timeout(const Duration(seconds: 60)));
+          expect(waiting.target, isNotNull, reason: 'the control: it waits');
+          // No time passes, so the timer has not run.
+          await t.pumpWidget(const SizedBox());
+          await t.pump();
+          await t.runAsync(() => forceGC(fullGcCycles: 3).timeout(const Duration(seconds: 60)));
+          expect(waiting.target, isNull, reason: 'something still holds the waiting text');
+          await t.pump(const Duration(seconds: 2));
+        } finally {
+          debugDefaultTargetPlatformOverride = null;
+        }
+      });
+    }
+
     testWidgets('control: a pinned input service stays reachable, so the check can fail', (t) async {
       final (service, _) = await typed(t, pin: true);
       access.lockAllNow();
