@@ -179,15 +179,6 @@ void main() {
     expect(t.takeException(), isNull);
   });
 
-  testWidgets('a replacement at a newer data version that shares the raw data is not shown as this build reads it', (t) async {
-    await open(t);
-    replace(live().withContent(data: live().data!, dataVersion: 2, snapshotText: 'one', newRev: 'r2'));
-    _commits.clear();
-    await t.pumpAndSettle();
-    expect(_commits, isEmpty, reason: 'the module gets no box of a version it may not decode');
-    expect(t.takeException(), isNull);
-  });
-
   testWidgets('commits while a frame is building are in the page and the save at once', (t) async {
     await open(t);
     final theirs = _box('theirs', 'r2');

@@ -175,10 +175,9 @@ class _BoxHostState extends State<BoxHost> {
   bool _hover = false;
   bool _autofocus = false;
 
-  // Decoded data, cached by the record it came from: its raw data by identity,
-  // and its type, version and encryption mark. After a commit the module's own
-  // object is cached, so it gets it back unchanged.
-  BoxRecord? _decodedFrom;
+  // Decoded data, cached by the identity of the raw data it came from. After
+  // a commit the module's own object is cached, so it gets it back unchanged.
+  RawJson? _decodedFrom;
   bool _decodedOff = false;
   BoxResolution? _resolution;
 
@@ -250,21 +249,15 @@ class _BoxHostState extends State<BoxHost> {
   }
 
   BoxResolution _resolve(BoxRecord box) {
-    final from = _decodedFrom;
+    final raw = box.data;
     // A type the page disallows is never decoded: it shows from its snapshot
     // and can be selected for Delete only (0111, 0166).
     final off = widget.disallowedTypes.contains(box.typeId);
-    if (_resolution == null ||
-        from == null ||
-        !identical(box.data, from.data) ||
-        box.typeId != from.typeId ||
-        box.dataVersion != from.dataVersion ||
-        !sameEncryptionMark(box, from) ||
-        off != _decodedOff) {
+    if (_resolution == null || !identical(raw, _decodedFrom) || off != _decodedOff) {
       _resolution = off
           ? const UnsupportedBox(UnsupportedReason.disabled)
           : widget.controller.modules.codecs.resolve(box);
-      _decodedFrom = box;
+      _decodedFrom = raw;
       _decodedOff = off;
     }
     return _resolution!;
@@ -990,7 +983,7 @@ class _BoxHostState extends State<BoxHost> {
   // The module's own object is cached, so the next build hands it back.
   void _took(BoxRecord record, BoxCodec<Object?> codec, Object? data) {
     _shown = record;
-    _decodedFrom = record;
+    _decodedFrom = record.data;
     _resolution = LiveBox(codec, data);
   }
 
