@@ -203,6 +203,26 @@ void main() {
       await answer(t, w);
       expect((w.cell('A3'), w.cell('Other!C1'), w.state.notice), ('note', '=Main!A1*2', null));
     });
+
+    testWidgets('refuses each paste that waits when the cut sheet changed', (t) async {
+      final w = await begin(t, 'cut cells');
+      await w.key(LogicalKeyboardKey.keyV, ctrl: true);
+      await paste(w, 'C5');
+      w.outside(changed(SheetCommands(w.saved).insertRows(0, 0, 1)).data);
+      await t.pump();
+      final before = w.json;
+      await answer(t, w);
+      await t.pump();
+      expect((w.json == before, w.state.notice), (true, sheetChangedNotice));
+    });
+
+    testWidgets('moves once, and the next one that waits copies', (t) async {
+      final w = await begin(t, 'cut cells');
+      await paste(w, 'D2');
+      await answer(t, w);
+      await t.pump();
+      expect((w.cell('Other!C1'), w.cell('Other!D2'), w.state.notice), ('=Main!A1*2', '=C2*2', null));
+    });
   });
 
   group('while the clipboard is awaited, the next key press waits for its turn:', () {
@@ -309,6 +329,70 @@ void main() {
       final before = w.json;
       await answer(t, w);
       expect((w.json == before, w.state.notice), (true, sheetChangedNotice));
+    });
+
+    final both = boxOf([
+      sheetJson([
+        [10, f('=A1*2')],
+      ]),
+      sheetJson([
+        [1],
+      ], name: 'Other'),
+    ]);
+
+    for (final key in [LogicalKeyboardKey.keyX, LogicalKeyboardKey.keyC]) {
+      final isCut = key == LogicalKeyboardKey.keyX;
+      testWidgets('a paste elsewhere isn\'t done after a ${isCut ? 'cut' : 'copy'} that was refused', (t) async {
+        final w = await held(t, both);
+        w.clipboard = 'old';
+        // The first one is in the way of the second.
+        await select(w, 'A1');
+        await w.key(LogicalKeyboardKey.keyC, ctrl: true);
+        await select(w, 'B1');
+        await w.key(key, ctrl: true);
+        await w.key(LogicalKeyboardKey.pageDown, ctrl: true);
+        await paste(w, 'C1');
+        await w.key(LogicalKeyboardKey.keyV, ctrl: true);
+        w.outside(changed(SheetCommands(w.saved).insertRows(0, 0, 1)).data);
+        await t.pump();
+        final before = w.json;
+        await answer(t, w);
+        expect((w.json == before, w.state.notice), (true, sheetChangedNotice));
+      });
+    }
+
+    testWidgets('a paste elsewhere isn\'t a copy when the cut could only copy', (t) async {
+      final w = await held(t, both);
+      await cut(w, 'B1');
+      await w.key(LogicalKeyboardKey.pageDown, ctrl: true);
+      await paste(w, 'C1');
+      w.outside(changed(SheetCommands(w.saved).insertRows(0, 0, 1)).data);
+      await t.pump();
+      final before = w.json;
+      await answer(t, w);
+      expect((w.json == before, w.state.notice), (true, sheetChangedNotice));
+    });
+
+    testWidgets('a paste has the last of a cut and a copy', (t) async {
+      final w = await held(t, both);
+      await cut(w, 'B1');
+      await select(w, 'A1');
+      await w.key(LogicalKeyboardKey.keyC, ctrl: true);
+      await paste(w, 'A3');
+      await cut(w, 'A1');
+      await paste(w, 'A4');
+      await answer(t, w);
+      await answer(t, w..clipboardWait = null..clipboardReadWait = null);
+      expect((w.cell('A1'), w.cell('B1'), w.cell('A3'), w.cell('A4')), ('', '', '10', '10'));
+      expect(w.state.notice, isNull);
+    });
+
+    testWidgets('a paste after a cut of blank cells', (t) async {
+      final w = await held(t, both);
+      await cut(w, 'D5');
+      await paste(w, 'A1');
+      await answer(t, w);
+      expect((w.cell('A1'), w.state.notice), ('', null));
     });
   });
 
