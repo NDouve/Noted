@@ -131,4 +131,39 @@ void main() {
     expect(m2.conflicts.single.device, isNull);
     expect(m2.conflicts.single.raw.text.contains('device'), isFalse);
   });
+
+  group('a merge by the codec', () {
+    final codecs = CodecRegistry()..register(const _MergingCodec());
+    const codec = _MergingCodec();
+    final a = createBox(codec, const Bounds(0, 0, 100, 40), device: 'PC-1', at: 1);
+    final base = _page([a]);
+    final theirs = base.replaceNode(commitBox(a, codec, 'theirs', device: 'PC-2', at: 3));
+
+    BoxRecord merged(BoxRecord mine) => mergePage(base, base.replaceNode(mine), theirs, codecs, theirsTime: 99).page.node(a.id)! as BoxRecord;
+
+    test("has the local writer's stamp", () {
+      final r = merged(commitBox(a, codec, 'mine', device: 'PC-1', at: 2));
+      expect(r.data!.decode(), 'mine+theirs');
+      expect(r.isConflicted, isFalse);
+      expect((r.device, r.editedAt), ('PC-1', 2));
+    });
+
+    test('has no stamp when the local edit has none', () {
+      final r = merged(commitBox(a, codec, 'mine'));
+      expect(r.data!.decode(), 'mine+theirs');
+      expect((r.device, r.editedAt), (null, null));
+    });
+
+    test("isn't made when only the other side changed: its revision and stamp stay", () {
+      final r = merged(a);
+      expect(r.rev, (theirs.node(a.id)! as BoxRecord).rev);
+      expect((r.device, r.editedAt), ('PC-2', 3));
+    });
+  });
+}
+
+class _MergingCodec extends _Codec {
+  const _MergingCodec();
+  @override
+  MergeResult<String> merge(String base, String mine, String theirs) => Merged('$mine+$theirs');
 }
