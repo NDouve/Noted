@@ -108,7 +108,15 @@ void main() {
 
   List<String> cached() {
     final at = Directory('${bench.dataPath}/cache');
-    return !at.existsSync() ? [] : [for (final f in at.listSync(recursive: true).whereType<File>()) f.path];
+    for (var tries = 1;; tries++) {
+      try {
+        return !at.existsSync() ? [] : [for (final f in at.listSync(recursive: true).whereType<File>()) f.path];
+      } on PathNotFoundException {
+        // A folder deleted while it was being listed: list again, since what is left isn't known.
+        if (tries == 100) rethrow;
+        sleep(const Duration(milliseconds: 10));
+      }
+    }
   }
 
   void goOffline([int times = 1000]) => microsoft.graph.fail('/v1.0/', lose: true, times: times);
