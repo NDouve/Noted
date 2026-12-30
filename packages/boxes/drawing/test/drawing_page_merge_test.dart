@@ -223,6 +223,27 @@ void main() {
     check(const Rect.fromLTRB(260, 150, 500, 350), moved: const Offset(200, 50));
   });
 
+  test('moves on both sides, each along another axis: one move is taken whole (2026-12-30 discovery-7 R-3)', () {
+    a.move(const Offset(50, 0));
+    a.draw(const Offset(180, 250), const Offset(230, 250));
+    b.move(const Offset(0, 80));
+    b.draw(const Offset(120, 300), const Offset(64, 300));
+    expect((_anchor(a.page), _anchor(b.page)), (const Offset(150, 100), const Offset(100, 180)));
+    for (final (m, t, at) in [(a, b, const Offset(150, 100)), (b, a, const Offset(100, 180))]) {
+      final out = _merge(base, m.page, t.page);
+      expect(_anchor(out), at);
+      expect(_box(out).bounds.rect, Rect.fromLTRB(at.dx - 40, at.dy, at.dx + 200, at.dy + 200));
+      final ink = _ink(out);
+      expect(ink, hasLength(3));
+      for (final side in [m, t]) {
+        _ink(side.page).forEach((id, r) => expect(ink[id], r.shift(at - _anchor(side.page))));
+      }
+      for (final r in ink.values) {
+        expect(_contains(_box(out).bounds.rect, r), isTrue);
+      }
+    }
+  });
+
   test('growth against a crop: the crop stays, with the new stroke inside', () {
     a.draw(const Offset(120, 250), const Offset(64, 250));
     b.setBounds(const Rect.fromLTRB(100, 100, 260, 220));
@@ -473,6 +494,20 @@ void main() {
       }
     });
 
+    test('a drag along the top against growth up in another area: the dropped place holds on both axes (R-3)', () {
+      b.setBounds(Rect.fromLTWH(300, 0, column.width, 200));
+      expect(_box(b.page).rawLayout, isNull);
+      a.draw(const Offset(850, 20), const Offset(850, -36));
+      final moved = reflowManaged(a.page.replaceNode(placeManagedMove(a.page, _box(a.page), area: LayoutArea.main)!));
+      expect((_box(moved).bounds.x, _box(moved).bounds.y, _data(moved).originY), (0, 0, 40));
+      for (final (m, t) in [(b.page, moved), (moved, b.page)]) {
+        final out = _merge(base, m, t);
+        expect(_box(out).rawLayout, isNull);
+        expect(_anchor(out), const Offset(300, 0));
+        inBox(out);
+      }
+    });
+
     test('a drag out of the layout against growth up: it stays where it was dropped', () {
       a.draw(const Offset(850, 20), const Offset(850, -36));
       b.setBounds(Rect.fromLTWH(300, 400, column.width, 200));
@@ -542,7 +577,7 @@ void main() {
 
         // Otherwise the box is a moved or resized one: last write wins.
         if (inked(mine) || inked(theirs)) {
-          expect(at, Offset(m.dx == o.dx ? t.dx : m.dx, m.dy == o.dy ? t.dy : m.dy), reason: 'seed $seed');
+          expect(at, m == o ? t : m, reason: 'seed $seed');
         }
         final ink = _ink(out);
         for (final side in [mine, theirs]) {

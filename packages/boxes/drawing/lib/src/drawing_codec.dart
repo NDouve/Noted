@@ -357,10 +357,11 @@ final class DrawingCodec extends BoxCodec<DrawingData> {
       a.erased.length == b.erased.length &&
       a.erased.containsAll(b.erased);
 
-  /// Merges, per axis, the anchor (where content zero is on the page: position
-  /// plus origin) and the frame (the box's edges in content coordinates). A
-  /// move changes only the anchor; growing or cropping the box changes the
-  /// frame. Position and origin taken from different sides would shift the ink.
+  /// Merges the anchor (where content zero is on the page: position plus
+  /// origin), taken whole from one side, and per axis the frame (the box's edges
+  /// in content coordinates). A move changes only the anchor; growing or
+  /// cropping the box changes the frame. Position and origin taken from
+  /// different sides would shift the ink.
   ///
   /// Null when no side changed the origin or the strokes: plain moves and
   /// resizes are last write wins (0051).
@@ -384,18 +385,25 @@ final class DrawingCodec extends BoxCodec<DrawingData> {
     };
     final (mineX, mineY) = _shownInk(mine, mineBounds, added);
     final (theirsX, theirsY) = _shownInk(theirs, theirsBounds, added);
-    final x = _mergeAxis(
-      _Axis(baseBounds.x, baseBounds.width, base.originX),
-      _Axis(mineBounds.x, mineBounds.width, mine.originX, mineX),
-      _Axis(theirsBounds.x, theirsBounds.width, theirs.originX, theirsX),
-      positionFromLayout ? mergedBounds.x : null,
-    );
-    final y = _mergeAxis(
-      _Axis(baseBounds.y, baseBounds.height, base.originY),
-      _Axis(mineBounds.y, mineBounds.height, mine.originY, mineY),
-      _Axis(theirsBounds.y, theirsBounds.height, theirs.originY, theirsY),
-      positionFromLayout ? mergedBounds.y : null,
-    );
+    final bx = _Axis(baseBounds.x, baseBounds.width, base.originX);
+    final by = _Axis(baseBounds.y, baseBounds.height, base.originY);
+    final mx = _Axis(mineBounds.x, mineBounds.width, mine.originX, mineX);
+    final my = _Axis(mineBounds.y, mineBounds.height, mine.originY, mineY);
+    final tx = _Axis(theirsBounds.x, theirsBounds.width, theirs.originX, theirsX);
+    final ty = _Axis(theirsBounds.y, theirsBounds.height, theirs.originY, theirsY);
+
+    // One side's place is taken whole: the side the layout's rules placed the
+    // box by, else mine if it moved the ink on either axis, else theirs.
+    final bool mineMoved;
+    if (positionFromLayout && mx.position != tx.position) {
+      mineMoved = mergedBounds.x == mx.position;
+    } else if (positionFromLayout && my.position != ty.position) {
+      mineMoved = mergedBounds.y == my.position;
+    } else {
+      mineMoved = !_equal(mx.anchor, bx.anchor) || !_equal(my.anchor, by.anchor);
+    }
+    final x = _mergeAxis(bx, mx, tx, (mineMoved ? mx : tx).anchor);
+    final y = _mergeAxis(by, my, ty, (mineMoved ? my : ty).anchor);
     return (
       data: merged.copyWith(originX: x.origin, originY: y.origin),
       bounds: Bounds(x.position, y.position, x.size, y.size),
@@ -429,16 +437,8 @@ final class DrawingCodec extends BoxCodec<DrawingData> {
     return (x, y);
   }
 
-  /// One axis of [mergeFrame]. [placed] is the position the layout's rules
-  /// chose, or null.
-  static _Axis _mergeAxis(_Axis base, _Axis mine, _Axis theirs, double? placed) {
-    final _Axis moved;
-    if (placed != null && mine.position != theirs.position) {
-      moved = placed == mine.position ? mine : theirs;
-    } else {
-      moved = _equal(mine.anchor, base.anchor) ? theirs : mine;
-    }
-
+  /// One axis of [mergeFrame]: the frame, placed at [anchor].
+  static _Axis _mergeAxis(_Axis base, _Axis mine, _Axis theirs, double anchor) {
     // An edge is the side's that changed it; when both grew it, the outer one;
     // else mine.
     final double near;
@@ -467,9 +467,9 @@ final class DrawingCodec extends BoxCodec<DrawingData> {
 
     // Bounds are whole pixels: round outwards, and let the origin take up the
     // difference so the ink doesn't shift.
-    final start = _snap(moved.anchor + from).floorToDouble();
-    final end = _snap(moved.anchor + to).ceilToDouble();
-    return _Axis(start, end - start, moved.anchor - start);
+    final start = _snap(anchor + from).floorToDouble();
+    final end = _snap(anchor + to).ceilToDouble();
+    return _Axis(start, end - start, anchor - start);
   }
 
   static bool _equal(double a, double b) => (a - b).abs() < 1e-6;
