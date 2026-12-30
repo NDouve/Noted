@@ -1003,11 +1003,10 @@ void main() {
           codec,
           codec.decode(doc('made after the copy, before the merge'), 1),
           device: device,
-          at: DateTime.now().millisecondsSinceEpoch,
+          at: DateTime.now().subtract(const Duration(seconds: 1)).millisecondsSinceEpoch,
         );
         final preMerge = writePage(read(copyPath()).replaceNode(baseBox).insertNode(mine));
         File(copyPath()).setLastModifiedSync(DateTime.now().subtract(const Duration(minutes: 5)));
-        await Future<void>.delayed(const Duration(milliseconds: 5)); // the merge is later than that edit
         File(originalPath()).writeAsStringSync(preMerge);
         await nb.checkFile(copyPath()).timeout(within);
         expect(await entries(), contains(id));
