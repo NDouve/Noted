@@ -73,7 +73,10 @@ final class SheetWorld {
         if (clipboardFails) throw PlatformException(code: 'Clipboard error');
         clipboard = (call.arguments as Map)['text'] as String?;
       }
-      if (call.method == 'Clipboard.getData') return {'text': clipboard};
+      if (call.method == 'Clipboard.getData') {
+        await clipboardReadWait?.future;
+        return {'text': clipboard};
+      }
       return null;
     });
   }
@@ -91,6 +94,9 @@ final class SheetWorld {
   /// Whether a write to the clipboard fails, and what it waits for.
   bool clipboardFails = false;
   Completer<void>? clipboardWait;
+
+  /// What a read of the clipboard waits for.
+  Completer<void>? clipboardReadWait;
 
   Future<void> pump({
     Size window = const Size(1400, 900),

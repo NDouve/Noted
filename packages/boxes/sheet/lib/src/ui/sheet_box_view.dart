@@ -960,23 +960,8 @@ class SheetBoxViewState extends State<SheetBoxView> with SingleTickerProviderSta
   }
 
   // The active cell's format with [by] more decimals.
-  SheetNumberFormat? _decimals(int by) {
-    final format = _style?.format, kind = format?.kind;
-    if (kind == SheetFormatKind.date || kind == SheetFormatKind.datetime) return null;
-    var now = format?.decimals;
-    if (now == null) {
-      final shown = _shown.textAt(_sheet, _selection.row, _selection.column);
-      now = RegExp(r'\.(\d+)').firstMatch(shown)?[1]!.length ?? 0;
-    }
-    final next = math.min(now, SheetNumberFormat.maxDecimals) + by;
-    if (next < 0 || next > SheetNumberFormat.maxDecimals) return null;
-    return SheetNumberFormat(
-      kind ?? SheetFormatKind.number,
-      decimals: next,
-      grouping: format?.grouping ?? false,
-      currency: format?.currency,
-    );
-  }
+  SheetNumberFormat? _decimals(int by) =>
+      withMoreDecimals(_style?.format, by, () => _shown.textAt(_sheet, _selection.row, _selection.column));
 
   @override
   bool canRun(SheetTool tool) {
@@ -1123,26 +1108,36 @@ class SheetBoxViewState extends State<SheetBoxView> with SingleTickerProviderSta
     final id = _sheetId, before = _shownSheet, selection = _selection;
     final clip = await _copy();
     if (clip == null || !mounted || !_canEdit) return;
-    final sheet = _data.indexOf(id);
-    if (_draft != null || sheet < 0 || _data.sheets[sheet] != before) {
-      _update(() => _notice = sheetChangedNotice);
-      return;
-    }
+    final sheet = _unchanged(id, before);
+    if (sheet == null) return;
     final outcome = _write((commands) => commands.clear(selection.range(sheet)));
     if (outcome is SheetChanged) widget.module.clip = clip.cutFrom(outcome.data);
   }
 
-  Future<void> _paste() async {
-    final id = _sheetId, row = _selection.top, column = _selection.left;
-    final text = (await Clipboard.getData(Clipboard.kTextPlain))?.text;
-    if (!mounted || !_canEdit || _draft != null || text == null || text.isEmpty) return;
+  // Where the sheet [id] is after a wait for the clipboard, if it is still
+  // [before] and no draft is open. Else null, and the notice says so.
+  int? _unchanged(String id, Worksheet before) {
     final sheet = _data.indexOf(id);
-    if (sheet < 0) return;
+    if (_draft == null && sheet >= 0 && _data.sheets[sheet] == before) return sheet;
+    _update(() => _notice = sheetChangedNotice);
+    return null;
+  }
+
+  // Writes only on the sheet as it was when the paste was asked for.
+  Future<void> _paste() async {
+    final id = _sheetId, before = _shownSheet, row = _selection.top, column = _selection.left;
+    final moves = widget.module.clip?.movesIn(_data) ?? false;
+    final text = (await Clipboard.getData(Clipboard.kTextPlain))?.text;
+    if (!mounted || !_canEdit || text == null || text.isEmpty) return;
+    final sheet = _unchanged(id, before);
+    if (sheet == null) return;
     final at = CellAddress(sheet, row, column), clip = widget.module.clip;
     if (clip == null || !clip.matches(text)) {
       _write((commands) => commands.pasteText(text, at));
       return;
     }
+    // Cut cells whose own sheet changed meanwhile would be copied.
+    if (moves && !clip.movesIn(_data)) return _update(() => _notice = sheetChangedNotice);
     _write((commands) => commands.pasteClip(clip, at));
     // The cells are moved now, so another paste copies them, until undo takes
     // this one back.
