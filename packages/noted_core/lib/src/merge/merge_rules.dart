@@ -123,15 +123,46 @@ bool recordsVersion(BoxRecord box, BoxRecord wanted) =>
       return v != null && holdsBoxVersion(v, wanted);
     });
 
+/// Those of the records of [mine] that hold, at any depth, a sealed version that
+/// [theirs] neither shows nor records at any depth.
+List<BoxConflict> sealedRecordsMissing(BoxRecord mine, BoxRecord theirs) {
+  Iterable<BoxRecord> versions(BoxConflict k) => [?recordedBox(k), for (final i in k.inner) ...versions(i)];
+  final there = [theirs, for (final k in theirs.conflicts) ...versions(k)];
+  return [
+    for (final k in mine.conflicts)
+      if (versions(k).any((v) => isSealedVersion(v) && !there.any((h) => holdsBoxVersion(h, v)))) k,
+  ];
+}
+
+// The fields of a box node, and of its `noted`, that this build knows: those
+// that make the version, and those that say where the box is, how it is named,
+// that it landed and what it records.
+const _nodeVersion = {'id', 'type', 'text'};
+const _nodeOther = {'x', 'y', 'width', 'height', 'noted'};
+const _notedVersion = {'type', 'v', 'rev', 'baseRev', 'data', 'device', 'at', 'seal'};
+const _notedOther = {'fixedHeight', 'layout', 'label', 'landed', 'conflicts'};
+
+/// Whether the sealed version [v], recorded on a box, says nothing that [box]
+/// doesn't: it has only known fields and differs from [box] at most in its
+/// place and size, its label, its landed marker and what it records.
+bool saysNoMoreThan(BoxRecord box, BoxRecord v) {
+  if (!holdsBoxVersion(box, v)) return false;
+  bool same(RawObject a, RawObject b, Set<String> version, Set<String> other) =>
+      b.entries.every((e) => version.contains(e.$1) || other.contains(e.$1)) &&
+      version.every((k) => a[k]?.text == b[k]?.text);
+  return same(box.fields, v.fields, _nodeVersion, _nodeOther) && same(box.noted, v.noted, _notedVersion, _notedOther);
+}
+
 /// Whether [k] records only the sealed version that [box] is itself: nothing
-/// is lost with it. An entry with a field this build doesn't know, or with
-/// versions recorded inside it, is more than that.
+/// is lost with it. An entry with a field this build doesn't know, one that says
+/// more than [box] ([saysNoMoreThan]), or one with versions recorded inside it,
+/// is more than that.
 bool recordsOwnVersion(BoxRecord box, BoxConflict k) {
   final v = recordedBox(k);
   if (v == null || k.deleted || !isSealedVersion(v) || v.hasRecordedConflicts) return false;
   const known = {'node', 'at', 'device', 'deleted'};
   if (RawObject.parse(k.raw.text).entries.any((e) => !known.contains(e.$1))) return false;
-  return holdsBoxVersion(box, v);
+  return saysNoMoreThan(box, v);
 }
 
 /// The node to record for the sealed version [b], whose own records are combined
@@ -146,9 +177,10 @@ bool lacksRecord(BoxRecord box, BoxRecord other, RawJson node) =>
 
 /// [c] under a new id, where a node that isn't a box has its own. A seal that
 /// names the old id no longer certifies the box, and is never rewritten: the box
-/// then records the sealed version as it was (saved at [at]).
-BoxRecord underNewId(BoxRecord c, {required int at}) {
-  final moved = c.withId(newId());
+/// then records the sealed version as it was (saved at [at]). [id]: the new id,
+/// when it is known.
+BoxRecord underNewId(BoxRecord c, {required int at, String? id}) {
+  final moved = c.withId(id ?? newId());
   if (holdsBoxVersion(moved, c)) return moved;
   BoxConflict record(RawJson node) => BoxConflict.other(node: node, at: at, device: c.device);
   final out = withConflictRecords(moved, [record(c.withoutConflicts().toRaw())]);

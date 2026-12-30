@@ -525,7 +525,7 @@ void main() {
     });
 
     // Two devices, one file: each merges what it finds into what it has.
-    test('two devices that sealed one box reach one page, and a settled seal is not asked about again', () {
+    test('two devices that sealed one box reach one page, and a settled seal is asked about once more at most', () {
       for (final (theirSeal, content) in [(sealS2, 'one'), (sealS2.replaceFirst('"s1"', '"q1"'), 'q')]) {
         final sealedThere = _node('s', data: '"$content"', text: 'snap:$content',
             rev: content == 'one' ? 's1' : 'q1', seal: theirSeal, label: '"snapshot"');
@@ -548,13 +548,15 @@ void main() {
         expect(writePage(merge(file, onB, onA)), writePage(file));
         expect(_box(file, 's').conflicts, hasLength(1));
         expect('"seal"'.allMatches(writePage(file)), hasLength(2), reason: 'nothing nests');
-        // Settled on one device, either way: the other, which moved it, takes that.
-        for (final settled in [keepMine(file, 's', codec: const _Plain()), keepOther(file, 's', codec: const _Plain())]) {
+        // Settled on one device, either way: the other, which moved it, shows that.
+        // Where the version it showed was replaced, that one is recorded there.
+        for (final (keep, asked) in [(keepMine, false), (keepOther, true)]) {
+          final settled = keep(file, 's', codec: const _Plain());
           expect(_box(settled, 's').isConflicted, isFalse);
           final moved = file.replaceNode(_box(file, 's').withBounds(const Bounds(70, 0, 100, 50)));
-          for (final m in [merge(file, moved, settled), merge(file, settled, moved)]) {
+          for (final (m, again) in [(merge(file, moved, settled), asked), (merge(file, settled, moved), false)]) {
             expect(_seal(_box(m, 's')), _seal(_box(settled, 's')));
-            expect(_box(m, 's').isConflicted, isFalse);
+            expect(recordedSeals(_box(m, 's')), [if (again) _seal(_box(file, 's'))]);
           }
         }
       }
@@ -681,6 +683,226 @@ void main() {
     test('three-way without landed marks: a certified box beside a foreign node keeps its seal', () {
       final merged = mergePage(_page([]), _page([foreign('s')]), _page([_sealed()]), _codecs(), theirsTime: 5, markLanded: false).page;
       expect(recordedSeals(merged.nodes.whereType<BoxRecord>().single), [_sealS1]);
+    });
+
+    // Fix pass 1: a merge of two seals drops neither on the base's word alone.
+    String rec(BoxRecord b) => '{"node":${b.toRaw().text},"at":5}';
+    BoxRecord third({String? conflicts}) =>
+        _node('s', data: '"q"', text: 'snap:q', rev: 'q1', seal: '{"box":"s","rev":"q1"}', conflicts: conflicts);
+    NotedPage merge3(NotedPage base, NotedPage mine, NotedPage theirs) {
+      final out = mergePage(base, mine, theirs, _codecs(), theirsTime: 5).page;
+      expect(mergeLosesRecord(base: base, mine: mine, theirs: theirs, merged: out), isNull);
+      return saved(out);
+    }
+
+    // The result of [merge3], the same when the same page arrives again, twice.
+    BoxRecord merged3(BoxRecord base, BoxRecord mine, BoxRecord theirs) {
+      final file = _page([theirs]);
+      final out = merge3(_page([base]), _page([mine]), file);
+      final again = merge3(file, merge3(file, out, file), file);
+      expect(writePage(again), writePage(out), reason: 'a repeat adds nothing');
+      return _box(out, 's');
+    }
+
+    test('RA-1: two seals, the page of before the merge comes back: it is shown, the replaced one recorded', () {
+      final base = _sealed(conflicts: '[${rec(other())}]');
+      final r = merged3(base, base, other());
+      expect(_seal(r), sealS2);
+      expect(recordedSeals(r), [_sealS1]);
+      expect(mergePage(_page([base]), _page([base]), _page([other()]), _codecs(), theirsTime: 5).conflictedIds, {'s'});
+    });
+
+    test('RA-1: two seals, the other settled here and its page comes back: this side\'s is shown, the other recorded', () {
+      final base = _sealed(conflicts: '[${rec(other())}]');
+      final r = merged3(base, _sealed(), other());
+      expect(_seal(r), _sealS1);
+      expect(recordedSeals(r), [sealS2]);
+    });
+
+    test('RA-1: two seals, the recorded one chosen here and the page of before comes back: it is recorded', () {
+      final base = other(conflicts: '[${rec(_sealed())}]');
+      final r = merged3(base, _sealed(), other());
+      expect(_seal(r), _sealS1);
+      expect(recordedSeals(r), [sealS2]);
+    });
+
+    test('RA-1: a certified record the arriving page has nowhere is kept with it, at any depth', () {
+      final q = rec(third());
+      final deep = rec(_node('s', data: '"d"', text: 'snap:d', rev: 'd1', conflicts: '[$q]'));
+      for (final (mine, theirs, seal, want) in [
+        (_sealed(conflicts: '[${rec(other())},$q]'), other(), sealS2, {'q1', 's1'}),
+        (_sealed(conflicts: '[${rec(other())},$deep]'), other(), sealS2, {'d1', 's1'}),
+        (_sealed(conflicts: '[$q]'), other(conflicts: '[${rec(_sealed())}]'), sealS2, {'q1', 's1'}),
+        (_sealed(conflicts: '[$q]'), stripped(), _sealS1, {'q1'}),
+      ]) {
+        final r = merged3(mine, mine, theirs);
+        expect(_seal(r), seal);
+        expect(_recordedRevs(r).toSet(), want);
+        expect(r.conflicts, hasLength(want.length));
+      }
+      // One the arriving page holds inside a record is not taken twice.
+      final base = _sealed(conflicts: '[$q]');
+      expect(merged3(base, base, other(conflicts: '[${rec(_sealed())},$deep]')).conflicts, hasLength(2));
+    });
+
+    test('RA-1: a node that isn\'t a box at a certified box\'s id is recorded on it, once', () {
+      final base = _page([_sealed()]);
+      final theirs = _page([foreign('s')]);
+      final first = mergePage(base, base, theirs, _codecs(), theirsTime: 5);
+      final s = _box(saved(first.page), 's');
+      expect(_seal(s), _sealS1);
+      expect(s.conflicts.single.node, foreign('s').toRaw());
+      expect(first.conflictedIds, {'s'});
+      expect(writePage(merge3(saved(first.page), saved(first.page), theirs)), writePage(saved(first.page)));
+    });
+
+    test('RA-1: a choice between two seals on either device, in any order: one page, one more question at most', () {
+      for (final keep in [keepMine, keepOther]) {
+        for (final otherMoved in [true, false]) {
+          for (final order in ['chooser first', 'other first', 'crossed']) {
+            final why = '${keep == keepMine ? 'mine' : 'other'}, moved: $otherMoved, $order';
+            final start = _page([_sealed(conflicts: '[${rec(other())}]')]);
+            var file = start;
+            final page = [
+              saved(keep(start, 's', codec: const _Plain())),
+              if (otherMoved) start.replaceNode(_box(start, 's').withBounds(const Bounds(70, 0, 100, 50))) else start,
+            ];
+            final chosen = _seal(_box(page[0], 's'));
+            final base = [start, start];
+            void sync(int d, NotedPage from) {
+              final out = merge3(base[d], page[d], from);
+              expect(writePage(merge3(from, merge3(from, out, from), from)), writePage(out), reason: why);
+              base[d] = page[d] = file = out; // saved: the base is what was written
+            }
+
+            void round() {
+              for (final d in order == 'other first' ? [1, 0] : [0, 1]) {
+                sync(d, file);
+              }
+            }
+
+            if (order == 'crossed') {
+              final [a, b] = [...page];
+              sync(0, b);
+              sync(1, a);
+            }
+            for (var i = 0; i < 3; i++) {
+              round();
+            }
+            final settled = writePage(page[0]);
+            expect(writePage(page[1]), settled, reason: why);
+            for (var i = 0; i < 3; i++) {
+              round();
+              expect([writePage(page[0]), writePage(page[1])], [settled, settled], reason: '$why: it stops changing');
+            }
+            final s = _box(page[0], 's');
+            expect(_seal(s), chosen, reason: why);
+            expect(s.conflicts.length, lessThanOrEqualTo(1), reason: why);
+            expect(s.conflicts.every((c) => c.inner.isEmpty), isTrue, reason: why);
+            if (keep == keepOther) expect(recordedSeals(s), [_sealS1], reason: '$why: the replaced one stays recorded');
+            // Asked once more, on the other device: the same answer ends it.
+            page[1] = saved(keepMine(page[1], 's', codec: const _Plain()));
+            for (var i = 0; i < 3; i++) {
+              round();
+            }
+            for (final p in page) {
+              expect(_seal(_box(p, 's')), chosen, reason: why);
+              expect(_box(p, 's').isConflicted, isFalse, reason: why);
+            }
+          }
+        }
+      }
+    });
+
+    test('RA-1: recordLostEdits: a certified version of a settled record is recorded when the file has the other alone', () {
+      final base = _page([_sealed(conflicts: '[${rec(other())}]')]);
+      for (final mine in [_page([_sealed()]), _page([_sealed(x: 40, conflicts: '[${rec(other())}]')])]) {
+        final r = saved(recordLostEdits(base, mine, mine, _page([other()]), at: 7).page);
+        expect(_seal(_box(r, 's')), sealS2);
+        expect(recordedSeals(_box(r, 's')), [_sealS1]);
+        expect(identical(recordLostEdits(base, mine, mine, r, at: 8).page, r), isTrue);
+      }
+    });
+
+    test('R-3: the check of a merge takes a sealed version recorded whole as holding its own records', () {
+      const newer = '{"v9":{"node":1}}';
+      final copy = _page([other(conflicts: '[$newer]')]);
+      final original = _page([_sealed()]);
+      final merged = mergeCopy(original, copy);
+      expect(verify(merged, original, copy), isNull);
+      expect(held(merged, copy), isNull);
+      expect(verify(merged, merged, copy), isNull);
+      // Recorded without it, the entry is lost.
+      expect(verify(_page([_sealed(conflicts: '[${rec(other())}]')]), original, copy), isNotNull);
+      expect(verify(_page([_sealed(conflicts: '[${rec(other(conflicts: '[{"v9":{"node":2}}]'))}]')]), original, copy), isNotNull);
+    });
+
+    test('R-4: a certified box that took a new id with its version recorded is reported as conflicted', () {
+      final here = _page([foreign('s')]), there = _page([_sealed()]);
+      for (final flag in [true, false]) {
+        for (final m in [
+          mergePage(_page([]), here, there, _codecs(), theirsTime: 5, markLanded: flag),
+          mergeConflictCopy(here, there, _codecs(), copyTime: 5, topOfChain: true, forRecovery: flag),
+        ]) {
+          expect(m.conflictedIds, {m.page.nodes.whereType<BoxRecord>().single.id});
+        }
+        // One that isn't sealed is not in conflict under its new id.
+        expect(mergePage(_page([]), here, _page([stripped()]), _codecs(), theirsTime: 5, markLanded: flag).conflictedIds, isEmpty);
+      }
+    });
+
+    // The certified record as another writer left it: a field added, or changed.
+    BoxRecord variant(String from, String to) {
+      final text = _sealed().toRaw().text.replaceFirst(from, to);
+      expect(text, isNot(_sealed().toRaw().text));
+      return readNode(RawJson.trusted(text), fallbackId: 's') as BoxRecord;
+    }
+
+    test('RA-3: a record of the box\'s own version stays while it says more than where the box is', () {
+      for (final (from, to, kept) in [
+        ('"type":"text"', '"type":"text","color":"1"', true),
+        ('"v":1', '"v":1,"x9":{"a":1}', true),
+        ('"v":1', '"v":1,"baseRev":"b0"', true),
+        ('"v":1', '"v":1,"at":77', true),
+        ('"v":1', '"v":1,"device":"d1"', true),
+        ('"x":0', '"x":70', false),
+        ('"label":"snapshot"', '"label":"digest"', false),
+        ('"v":1', '"v":1,"landed":{"at":5}', false),
+        ('"v":1', '"v":1,"fixedHeight":true', false),
+      ]) {
+        final e = rec(variant(from, to));
+        final original = _page([_node('s', data: '"m"', text: 'snap:m', rev: 'm1', conflicts: '[$e]')]);
+        final copy = _page([_sealed()]);
+        bool has(NotedPage p) => _box(p, 's').conflicts.any((c) => c.raw.text == e);
+        final merged = mergeCopy(original, copy);
+        expect(has(merged), kept, reason: to);
+        expect(verify(merged, original, copy), isNull, reason: to);
+        expect(writePage(mergeCopy(mergeCopy(merged, copy, at: 6), copy, at: 7)), writePage(merged), reason: to);
+        expect(has(merge3(_page([stripped()]), copy, original)), kept, reason: to);
+        // The same at the check for lost records, and in the replay of a landed page.
+        final bare = _page([_sealed()]);
+        expect(mergeLosesRecord(base: null, mine: original, theirs: copy, merged: bare), kept ? isNotNull : isNull, reason: to);
+        final r = saved(recordLostEdits(_page([]), original, original, bare, at: 7).page);
+        expect(has(r), kept, reason: to);
+        expect(identical(recordLostEdits(_page([]), original, original, r, at: 8).page, r), isTrue, reason: to);
+      }
+    });
+
+    test('RA-3: two devices with a field this build does not know on their seals: the page stops growing', () {
+      final m = variant('"v":1', '"v":1,"x9":1');
+      final t = readNode(RawJson.trusted(m.toRaw().text.replaceFirst('"at":1000', '"at":2000')), fallbackId: 's') as BoxRecord;
+      final start = _page([stripped()]);
+      var a = _page([m]), b = _page([t]);
+      // Each merged the other's page at once and saved it, then they share one file.
+      (a, b) = (merge3(start, a, b), merge3(start, b, a));
+      final pages = <String>{};
+      for (var i = 0; i < 4; i++) {
+        b = merge3(b, b, a);
+        a = merge3(a, a, b);
+        pages.addAll([writePage(a), writePage(b)]);
+      }
+      expect(pages, hasLength(1));
+      expect(_box(a, 's').conflicts, hasLength(1));
     });
 
     test('a page of before revisions merges with no new conflict', () {

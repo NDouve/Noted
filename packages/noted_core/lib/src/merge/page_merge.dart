@@ -36,8 +36,11 @@ final class PageMerge {
 ///   codec-merged; the side whose `rev` is its seal's is kept (mine if both or
 ///   neither), and the other, when its content differs or it is a sealed version
 ///   with another seal, is recorded in its `conflicts` ([sealedKeep]). Of two
-///   sealed versions the one [theirs] shows is taken when mine is unchanged and
-///   [theirs] records or settled it, so two devices end up with one page.
+///   sealed versions the one [theirs] shows is taken when mine shows the base's
+///   and still records it, or [theirs] records mine, so two devices end up with
+///   one page. The other is recorded, since a page where it was settled looks
+///   like one of before the merge; only where [theirs] is still the base's does
+///   mine's own choice let it go.
 /// - Geometry, fixed height and the label: last write wins. Theirs is taken
 ///   when mine is unchanged; if both changed, mine is kept (the next save is
 ///   the later write). A sealed result keeps its own label.
@@ -99,10 +102,12 @@ PageMerge mergePage(
     // Nodes that can't be compared by revision: compare the text.
     if (_same(m, t) || (b != null && _same(b, t))) {
       out.add(m);
-    } else if (b != null && _same(b, m)) {
+    } else if (b != null && _same(b, m) && !(m is BoxRecord && isSealedVersion(m))) {
       out.add(t);
     } else if (m is BoxRecord) {
-      out.add(m.withConflict(BoxConflict.other(node: t.toRaw(), at: theirsTime, device: t is BoxRecord ? t.device : null)));
+      // Also a sealed version unchanged here: a node in its place doesn't record it.
+      final other = BoxConflict.other(node: t.toRaw(), at: theirsTime, device: t is BoxRecord ? t.device : null);
+      out.add(m.conflicts.any((k) => k.node == other.node) ? m : m.withConflict(other));
       conflicted.add(m.id);
     } else {
       // Mine is a node Noted doesn't own and both changed it: keep mine and
@@ -110,12 +115,14 @@ PageMerge mergePage(
       // it, as the conflict-copy merge does, so nothing is lost. A foreign
       // node that isn't a JSON object can't take an id and is kept as it is.
       out.add(m);
-      out.add(switch (t) {
-        ForeignNode() => t.copyWithId(newId()) ?? t,
-        BoxRecord() => markLanded
-            ? markLandedIfOverlapping(underNewId(t, at: theirsTime), [m], mergeTime: theirsTime)
-            : underNewId(t, at: theirsTime),
-      });
+      switch (t) {
+        case ForeignNode():
+          out.add(t.copyWithId(newId()) ?? t);
+        case BoxRecord():
+          final moved = underNewId(t, at: theirsTime);
+          out.add(markLanded ? markLandedIfOverlapping(moved, [m], mergeTime: theirsTime) : moved);
+          if (isSealedVersion(t) && !holdsBoxVersion(moved, t)) conflicted.add(moved.id);
+      }
     }
   }
 
@@ -227,19 +234,22 @@ bool _unchanged(CanvasNode a, CanvasNode b) => _same(a, b) || onlyReflowMoved(a,
   final sealed = m.isSealed || t.isSealed;
   BoxRecord? recordOther;
   if (sealed) {
-    // Two sealed versions of one box (sealed on two devices). A side that is
-    // still the base's while the other records it, or settled it, is taken
-    // from; the reverse is what this device recorded and settled.
+    // Two sealed versions of one box (sealed on two devices). A page where the
+    // other device chose one looks like a page of before the merge, so neither
+    // is let go on the base's word alone. Theirs is shown when it records the
+    // one shown here, or this side still records theirs (nothing was chosen
+    // here); the one that isn't shown is recorded. Not one chosen against here
+    // while the arriving page is still the base's.
     final two = b != null && isSealedVersion(m) && isSealedVersion(t) && !holdsBoxVersion(m, t);
-    final settledThere = two && holdsBoxVersion(b, m) && (recordsVersion(t, m) || recordsVersion(b, t));
-    final settledHere = two && !settledThere && holdsBoxVersion(b, t) && recordsVersion(b, m);
-    final keep = settledThere ? t : sealedKeep(m, t);
+    final shownThere = two && holdsBoxVersion(b, m) && (recordsVersion(t, m) || recordsVersion(b, t) && recordsVersion(m, t));
+    final settledHere = two && !shownThere && holdsBoxVersion(b, t) && recordsVersion(b, m) && recordsVersion(t, m);
+    final keep = shownThere ? t : sealedKeep(m, t);
     final other = identical(keep, m) ? t : m;
     r = withStickySeal(keep, other);
     // The same content under another seal, or none, isn't the sealed version.
     final sealLost = isSealedVersion(other) && !holdsBoxVersion(r, other);
-    if (!settledThere && !settledHere && (contentDiffers(keep, other) || sealLost)) {
-      isConflict = true;
+    if (!settledHere && (contentDiffers(keep, other) || sealLost)) {
+      isConflict = !shownThere; // there, only when it has to be recorded below
       recordOther = other;
     }
   } else if (!theirsChanged) {
@@ -302,7 +312,9 @@ bool _unchanged(CanvasNode a, CanvasNode b) => _same(a, b) || onlyReflowMoved(a,
   final bc = b?.conflicts ?? const <BoxConflict>[];
   List<BoxConflict> want;
   if (_sameList(mc, bc)) {
-    want = tc;
+    // Theirs, with the sealed versions recorded here that a page showing another
+    // version has nowhere: it may be older than their record.
+    want = isSealedVersion(m) && !holdsBoxVersion(t, m) ? [...tc, ...sealedRecordsMissing(m, t)] : tc;
   } else if (_sameList(tc, bc)) {
     want = mc;
   } else {
@@ -327,10 +339,13 @@ bool _unchanged(CanvasNode a, CanvasNode b) => _same(a, b) || onlyReflowMoved(a,
     r = l == null ? r.withoutLanded() : r.withLanded(l);
   }
 
-  if (isConflict) {
+  if (isConflict || recordOther != null) {
     final o = recordOther ?? t;
     final node = isSealedVersion(o) ? sealedNode(o) : o.toRaw();
-    if (lacksRecord(r, o, node)) r = r.withConflict(BoxConflict.other(node: node, at: theirsTime, device: o.device));
+    if (lacksRecord(r, o, node)) {
+      r = r.withConflict(BoxConflict.other(node: node, at: theirsTime, device: o.device));
+      isConflict = true;
+    }
   }
   return (r, isConflict);
 }
