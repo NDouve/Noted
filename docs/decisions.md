@@ -4399,6 +4399,40 @@ A dated record of Noted's product and technical decisions. Each entry gives the 
 - **Rationale:** dropping the entry once its outer version is on the page would leave the versions inside it in no file.
 - **Alternatives considered:** recording the shown version again whole (asks about a version already on screen).
 
+## 0344 — An encrypted box that Focus view hides holds nothing readable
+- **Date:** 2026-12-30
+- **Status:** Active (the build team: the PM chat's run file, built in run 2026-12-30-01). Extends 0321 for encrypted boxes.
+- **Decision:** when Focus view shows another box, an open encrypted box seals what was typed and lets go of its editor; it opens again when it is shown.
+  - **Released.** Editor, selection, undo and any prompt or copy still waiting go at once, also in a hidden window, and a waiting Cut deletes nothing (`packages/boxes/encrypted/test/editor_released_test.dart`, "released when Focus view shows another box: $name"; `focus_hidden_test.dart`, "the passphrase dialog goes away in a hidden window too", "a waiting ${cut ? 'Cut' : 'copy'} is dropped and nothing is deleted"). The box that comes back has a fresh editor with no undo ("hidden and shown before the next frame: a fresh editor, no undo").
+  - **Locked meanwhile, it stays locked** ("Lock all while hidden: it stays locked, even with the key back").
+  - **Text still waiting** (10 ms, phone or tablet) is sealed first, except over a synced body, below (`focus_hidden_test.dart`, "$what is sealed as another box is shown (${platform.name})").
+  - **Never over sync.** A body that sync brought and the box hasn't drawn is not written over; what was typed in the last 10 ms on a phone or tablet is then dropped ("a synced body not built yet is never written over: $how").
+  - Box API 0.30: a box can ask whether another one is shown in its place (`packages/noted_canvas/test/focus_view_test.dart`, "a box knows whether another one is shown in its place").
+- **Rationale:** an editor off screen is plaintext outside "the on-screen editor state" of invariant 3.
+- **Alternatives considered:** keeping the hidden editor (breaks invariant 3); locking the box (asks for the passphrase again on every change of box).
+
+## 0345 — A box marked encrypted is closed to AI in the app too
+- **Date:** 2026-12-30
+- **Status:** Active (the build team: the PM chat's run file, built in run 2026-12-30-01). Applies invariants 2 and 3.
+- **Decision:** the mark (an `encrypted` or `cipher` field in the box's settings, or a type whose name contains `encrypt`) counts whatever the box's type, on the box or on a version it records.
+  - **No AI read or write**, on an open or a closed page, also when the mark lands while the user is asked or the write is under way (`app/test/ai_write_test.dart`, "a mark that syncs in while the user is asked stops the write ($where)", "a mark that lands during $name is not written over$how ($where)", "$what: $kind neither reads nor writes ($where)", "a code in the box\'s settings is not read ($where)"). Without the mark the code works again ("the code works again once the mark is gone ($where)").
+  - **The closed server** takes no grant from a box with a marked version, at any depth (`packages/noted_mcp/test/settings_in_document_test.dart`, "at any depth ("$key"): no code in the settings reads or writes").
+  - **The merge** never reads a marked version of another type with that type's codec. In a three-way merge, a version that only gained the mark, over an unchanged one, is taken byte for byte; where both sides changed, one is recorded beside the other (`packages/noted_core/test/encrypted_mark_merge_test.dart`, "the incoming version only gained the mark: taken byte for byte", "both sides changed from a marked base: the codec merges nothing").
+- **Rationale:** the server refused such a box and the app didn't.
+- **Alternatives considered:** checking the type alone (misses a newer version's encrypted types).
+
+## 0346 — The Sheet box: names, commands and pastes while sync changes the box
+- **Date:** 2026-12-30
+- **Status:** Active (the build team: the PM chat's run file, built in run 2026-12-30-01). Extends 0322 and 0323.
+- **Decision:**
+  - **A typed sheet name that can be used** goes into the page before a version without its sheet, or with another name for it, replaces the box: one conflict keeps both (`packages/boxes/sheet/test/sheet_name_sync_test.dart`, "$what: one conflict keeps both versions, before the next build"). A field the user hasn't changed takes the new name ("takes the new name; a name typed then replaces it, with no conflict").
+  - **A name that can't be used** keeps the field open on Enter ("on Enter, for a sheet that sync brought, stays open with the reason"). When the user leaves the field it closes with the reason ("closes with the reason when the keyboard leaves, and adds no box"). When sync or the host (a locked or left page) closes it, the text goes to a new box and a notice says so; Discard changes drops it ("its sheet $what by sync: the text goes to a box below, as typed", "kept in a box since $what, it says so"; `app/test/draft_read_only_test.dart`, "a sheet name that can't be used, its page $how: ${how == 'discarded' ? 'gone too' : 'its text is kept'}").
+  - **A command acts only on what is on screen.** Until a synced change is drawn, commands and keys change nothing ("Delete sheet, its sheet deleted, leaves the next one").
+  - **A paste that waited for the clipboard** writes nothing when its cells, or the cells that were cut, changed meanwhile (`sheet_move_test.dart`, "writes no $what when $where changed", "refuses each paste that waits when the cut sheet changed"). A cut clears its cells only when the clipboard has them ("clears the cells only when the clipboard has them").
+  - Box API 0.31: an editor can say how its draft is kept when a merge or the host closes it (`packages/noted_canvas/test/editor_commit_test.dart`, "a page that is left, or turns read-only: the same, each asked in its turn"). The notebook checks the merge again after the draft went in, and refuses one that would lose a recorded version (`draft_read_only_test.dart`, "a remote version, and the merge would lose a recorded version: it is refused").
+- **Rationale:** a synced change could take typed text, or send a command to another sheet.
+- **Alternatives considered:** holding sync back while a name is typed (the page would go stale); dropping a refused name with a notice in every case (loses typed text, against 0322).
+
 ## Open items
 - **Apple build path:** resolved: CI builds the macOS app and an unsigned `.ipa` on GitHub's macOS runners (0093, 0134).
 - **Equation block sourcing:** resolved (0048).
