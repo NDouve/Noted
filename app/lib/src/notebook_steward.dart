@@ -1961,10 +1961,7 @@ extension NotebookSteward on Notebook {
             .where((e) => e.value == binderPath)
             .map((e) => e.key)
             .toList()) {
-      if (isReadOnlyPage(id) ||
-          disallowedBoxTypesFor(id).contains('noted.note')) {
-        continue;
-      }
+      if (isReadOnlyPage(id)) continue;
       final c = _current;
       final NotedPage page;
       if (c != null && c.page.id == id) {
@@ -1976,6 +1973,8 @@ extension NotebookSteward on Notebook {
           continue;
         }
       }
+      // Asked of the page itself, as File does: no note is decoded where notes are off (0166).
+      if (!_stewardTypeAllowedOn(page, 'noted.note')) continue;
       for (final n in page.nodes) {
         if (n is! BoxRecord ||
             n.typeId != 'noted.note' ||

@@ -445,6 +445,39 @@ void main() {
       });
     }
 
+    test('a note on a closed page that disallows notes is no target, for File or Route: nothing is recorded or written', () async {
+      final code = await nb.connectBinderSteward(binderPath, 'Mine');
+      expect((await tool(code, 'add_inbox_entry', {'text': 'Entry', 'type': 'finding'})).ok, isTrue);
+      final entry = (await nb.stewardView(binderPath, settle: false))!.inbox!.data.entries.single;
+      final healthy = createBox(nb.modules.codecs.codecFor('noted.note')!, const Bounds(40, 600, 300, 40));
+      nb.current!.insertBox(healthy);
+      final away = await nb.createPage(binderPath: binderPath);
+      await nb.open(home);
+      await nb.flush();
+      final target = createBox(nb.modules.codecs.codecFor('noted.note')!, const Bounds(40, 40, 300, 40));
+      writeInto(away, [target]);
+      final top = jsonDecode(pageFile(away).readAsStringSync()) as Map<String, dynamic>;
+      (top['noted'] as Map)['boxTypes'] = {'noted.note': false};
+      pageFile(away).writeAsStringSync(jsonEncode(top));
+      await nb.reopenForTest(binderPath);
+      final before = pageFile(away).readAsStringSync();
+
+      for (final route in [false, true]) {
+        final boxes = [for (final t in await nb.stewardFileTargets(binderPath, route: route)) t.box];
+        expect(boxes, contains(healthy.id));
+        expect(boxes, isNot(contains(target.id)), reason: 'route: $route');
+      }
+      await expectLater(
+        nb.fileStewardEntry(binderPath, entry.id, page: away, box: target.id),
+        throwsA(isA<NotebookException>().having((x) => x.message, 'message', "That box can't take the entry.")),
+      );
+      Future<StewardEntry> now() async => (await nb.stewardView(binderPath, settle: false))!.inbox!.data.findEntry(entry.id)!;
+      expect((await now()).filing, isNull, reason: 'the entry waits for no box');
+      expect(pageFile(away).readAsStringSync(), before);
+      await nb.fileStewardEntry(binderPath, entry.id, page: home, box: healthy.id);
+      expect((await now()).filed, (page: home, box: healthy.id));
+    });
+
     // The target page's file is one, copies of it with the same page id others:
     // only the one File writes to says whether the target reads.
     Future<({StewardEntry entry, BoxRecord healthy, BoxRecord target, String away, File copy})> withTarget() async {
