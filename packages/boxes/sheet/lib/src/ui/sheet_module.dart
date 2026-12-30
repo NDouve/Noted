@@ -9,6 +9,7 @@ import 'package:noted_core/noted_core.dart';
 import '../../sheet_model.dart';
 import 'sheet_box_view.dart';
 import 'sheet_calculator.dart';
+import 'sheet_clipboard.dart';
 import 'sheet_geometry.dart';
 import 'sheet_scrollbar.dart' show sheetScrollbarSize;
 import 'sheet_tabs.dart' show sheetTabsHeight;
@@ -34,6 +35,9 @@ final class SheetModule extends BoxModule<SheetData> {
   /// The cells copied last, with their formulas and styles. A Sheet can't be in
   /// an encrypted box, so they are never encrypted content.
   SheetClip? clip;
+
+  /// What is under way with the clipboard, and what waits for that.
+  final ClipboardTurns turns = ClipboardTurns();
 
   // The sheet each box shows, by box id, the one shown last at the end. For
   // this session only.

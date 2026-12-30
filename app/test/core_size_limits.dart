@@ -15,7 +15,7 @@ const Map<String, int> fileLineLimits = {
   'app/lib/src/steward_settings_section.dart': 1558,
   'packages/boxes/flow/lib/src/flow_view.dart': 2227,
   'packages/boxes/plan/lib/src/ui/active_plan.dart': 2187,
-  'packages/boxes/sheet/lib/src/ui/sheet_box_view.dart': 1763,
+  'packages/boxes/sheet/lib/src/ui/sheet_box_view.dart': 1756,
   'packages/noted_canvas/lib/src/canvas_controller.dart': 1556,
   'packages/noted_canvas/lib/src/page_canvas.dart': 3254,
   'packages/noted_core/lib/src/ai/box_settings.dart': 1623,

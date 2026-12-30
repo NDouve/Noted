@@ -1,0 +1,108 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+import 'dart:async';
+
+import 'package:flutter/foundation.dart' show TargetPlatform, defaultTargetPlatform;
+import 'package:flutter/services.dart';
+
+import '../../sheet_model.dart';
+import 'sheet_selection.dart';
+
+/// A cut, a copy or a paste, from the key press until it is done.
+final class ClipboardTurn {
+  ClipboardTurn(this.boxId, this._sheet, this.selection);
+
+  final String boxId;
+
+  /// What was selected when it was asked for.
+  final SheetSelection selection;
+
+  // The sheet as it was then, with what the operations before this one wrote.
+  Worksheet _sheet;
+
+  /// Where its sheet is in [data], if only those operations changed it.
+  int? placeIn(SheetData data) {
+    final at = data.indexOf(_sheet.id);
+    return at >= 0 && data.sheets[at] == _sheet ? at : null;
+  }
+}
+
+/// The clipboard operations of all Sheet boxes, one after another: each finds
+/// what the one before it left.
+final class ClipboardTurns {
+  final List<ClipboardTurn> _turns = [];
+  Future<void>? _last;
+
+  /// Does [step] when the operations before it are done, also when one failed.
+  Future<void> add(ClipboardTurn turn, Future<void> Function(ClipboardTurn turn) step) async {
+    final last = _last, done = Completer<void>();
+    _last = done.future;
+    _turns.add(turn);
+    if (last != null) await last;
+    try {
+      await step(turn);
+    } finally {
+      _turns.remove(turn);
+      if (identical(_last, done.future)) _last = null;
+      done.complete();
+    }
+  }
+
+  /// An operation made [now] of what box [boxId] had: no other edit for those
+  /// that wait.
+  void wrote(String boxId, SheetData was, SheetData now) {
+    for (final turn in _turns) {
+      if (turn.boxId != boxId || turn.placeIn(was) == null) continue;
+      final at = now.indexOf(turn._sheet.id);
+      if (at >= 0) turn._sheet = now.sheets[at];
+    }
+  }
+}
+
+/// Puts [range] on the clipboard, for a cut or a copy; else null, and [onRefused] has why.
+Future<SheetClip?> copyToClipboard(
+  ShownValues shown,
+  CellRange range, {
+  required bool hasResults,
+  required bool isCut,
+  required void Function(String why) onRefused,
+}) async {
+  SheetClip? refuse(String why) {
+    onRefused(why);
+    return null;
+  }
+
+  final clip = copyCells(shown, range);
+  if (clip == null) return refuse('Select fewer cells to copy.');
+  // Without results the text would have "…" for each formula.
+  if (!hasResults && clip.cells.values.any((cell) => cell.engineContent is FormulaContent)) {
+    return refuse("These cells can't be copied: their formulas have no results.");
+  }
+  if (await _put(clip, isCut: isCut)) return clip;
+  return refuse("The clipboard can't be used now. Nothing was copied.");
+}
+
+// Whether the clipboard took [clip]: not while another program holds it.
+Future<bool> _put(SheetClip clip, {required bool isCut}) async {
+  try {
+    await Clipboard.setData(ClipboardData(text: clip.text));
+    // Flutter's macOS side says that it wrote also when it couldn't.
+    if (!isCut || defaultTargetPlatform != TargetPlatform.macOS) return true;
+    final text = (await Clipboard.getData(Clipboard.kTextPlain))?.text;
+    return text != null && clip.matches(text);
+  } on Exception {
+    return false;
+  }
+}
+
+/// The text on the clipboard; empty when there is none, or another program
+/// holds it.
+Future<String> textOnClipboard() async {
+  try {
+    return (await Clipboard.getData(Clipboard.kTextPlain))?.text ?? '';
+  } on Exception {
+    return '';
+  }
+}
