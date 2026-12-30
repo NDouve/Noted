@@ -15,8 +15,12 @@ part of 'canvas_controller.dart';
 /// incoming one, so both versions are kept (0020). `incoming` can be of another
 /// type, sealed, or of a newer version than the editor reads.
 ///
-/// `incoming` is null when the box goes away or won't be read any more. The
-/// editor closes then: null as the answer has its ordinary commit run.
+/// `incoming` is null when the editor has to close: the box goes away or won't
+/// be read any more, or the host closes it, since the page is left or turns
+/// read-only, or the box's type is disallowed. Nobody can correct what it holds
+/// after that, so the action also keeps what the ordinary commit would refuse
+/// (0322). Null as the answer has the ordinary commit run. Leaving the editor
+/// and Undo don't ask: they run the ordinary commit.
 ///
 /// Asking changes nothing: the page may be asked about more than once, and not
 /// be taken in after all. Only the action writes, and it isn't run on a page
@@ -30,11 +34,7 @@ extension HostEditorDrafts on CanvasController {
   /// only: the notebook calls it before it merges a page that disallows them.
   /// Any other draft stays open, as in [CanvasController.applyExternal].
   void commitOpenEditorsOf(Set<String> types) {
-    final boxes = _draftBoxesOf(types);
-    _runCommits([
-      for (final MapEntry(key: commit, value: id) in _editorCommits.entries.toList())
-        if (boxes.contains(id ?? _focusViewId)) _whenGone(commit),
-    ]);
+    _commitEditorsOf(_draftBoxesOf(types));
   }
 
   /// Commits the drafts [CanvasController.applyExternal] with [page] would
@@ -68,8 +68,21 @@ extension _EditorDrafts on CanvasController {
     ];
   }
 
-  // What closes the editor of [commit], whose box goes or won't be read.
+  // What closes the editor of [commit], whose box goes or won't be read, or
+  // that the host closes.
   VoidCallback _whenGone(VoidCallback commit) => _asked(commit, null) ?? commit;
+
+  // Each is asked when its turn comes, about the page the one before it made.
+  void _closeEditors(Iterable<VoidCallback> commits) => _runCommits([
+    for (final commit in commits.toList()) () => _whenGone(commit)(),
+  ]);
+
+  // The editors of [boxes] only. One that didn't say which box it is in may be
+  // in the one in Focus view.
+  void _commitEditorsOf(Set<String> boxes) => _closeEditors([
+    for (final MapEntry(key: commit, value: id) in _editorCommits.entries)
+      if (boxes.contains(id ?? _focusViewId)) commit,
+  ]);
 
   VoidCallback? _whenReplaced(VoidCallback commit, NotedPage page) {
     final id = _editorCommits[commit];

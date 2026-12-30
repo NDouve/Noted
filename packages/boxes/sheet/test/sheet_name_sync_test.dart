@@ -281,6 +281,25 @@ void main() {
       expect(field, findsNothing);
     });
 
+    for (final moved in [
+      const TextSelection.collapsed(offset: 2),
+      const TextSelection.collapsed(offset: 4),
+      const TextSelection(baseOffset: 1, extentOffset: 3),
+    ]) {
+      testWidgets('takes it with the caret at the end once ${moved.start}-${moved.end} was picked', (t) async {
+        final w = await naming(t, text: null);
+        final text = w.nameField.controller!..selection = moved;
+        w.outsideChange(toBudget);
+        expect((text.text, text.selection), ('Budget', const TextSelection.collapsed(offset: 6)));
+        await w.settle();
+        expect((text.text, text.selection), ('Budget', const TextSelection.collapsed(offset: 6)));
+        w.outsideChange((c) => c.renameSheet(0, 'Plans'));
+        expect((text.text, text.selection), ('Plans', const TextSelection.collapsed(offset: 5)));
+        await w.enter();
+        expect([w.saved.sheets.first.name, w.c.canUndo], ['Plans', false]);
+      });
+    }
+
     testWidgets('a name typed before the next build replaces the name it took', (t) async {
       final w = await naming(t, text: null);
       w.outsideChange(toBudget);
@@ -441,19 +460,97 @@ void main() {
       expect((w.saved.sheets.first.name, w.c.canUndo), ('Main', false));
     });
 
-    for (final (what, end) in <(String, void Function(SheetWorld w))>[
-      ('a page switch', (w) => w.c.commitOpenEditors()),
-      ('a page that turns read-only', (w) => w.c.readOnly = true),
-      ('Undo', (w) => w.c.undo()),
+    for (final (what, close) in <(String, void Function(SheetWorld w))>[
+      ('the page is left', (w) => w.c.commitOpenEditors()),
+      ('the page turns read-only', (w) => w.c.readOnly = true),
+      ('its type is disallowed here', (w) => w.c.disallowedTypes = {SheetCodec.id}),
+      (
+        'sync disallows its type',
+        (w) => w.c.applyExternal(w.c.page.withMeta(w.c.page.meta.withBoxType(SheetCodec.id, false))),
+      ),
     ]) {
-      testWidgets('adds no box on $what', (t) async {
+      // An empty name is refused too, and holds nothing.
+      for (final (text, kept, how) in [
+        ('Other', ['Other'], 'its text is kept in a box, once'),
+        ('=[1/2]', ["'=[1/2]"], 'its text is kept as typed'),
+        ('', <String>[], 'an empty one leaves no box'),
+        (null, <String>[], 'an untouched one leaves no box'),
+      ]) {
+        for (final entered in [false, if (text == 'Other') true]) {
+          testWidgets('$what${entered ? ' after Enter' : ''}: $how', (t) async {
+            final w = await naming(t, text: text);
+            if (entered) await w.enter();
+            close(w);
+            expect([w.beside, w.saved.sheets.first.name, w.c.hasOpenEditorCommits], [kept, 'Main', false]);
+            w.c.commitOpenEditors();
+            await w.settle();
+            expect([w.beside, field.evaluate()], [kept, isEmpty]);
+            await t.pumpWidget(const SizedBox());
+            expect(w.beside, kept);
+          });
+        }
+      }
+    }
+
+    testWidgets('adds no box on Undo', (t) async {
+      final w = await naming(t, text: 'Other');
+      w.c.undo();
+      await w.settle();
+      expect([w.beside, w.saved.sheets.first.name, w.c.canRedo], [isEmpty, 'Main', false]);
+      expect([field.evaluate(), hasNotice], [isEmpty, true]);
+    });
+
+    for (final (what, close) in <(String, void Function(SheetWorld w))>[
+      ('the host closed it', (w) => w.c.commitOpenEditors()),
+      ('sync deleted its sheet', (w) => w.outsideChange(deleteMain)),
+      ('sync renamed its sheet', (w) => w.outsideChange(toBudget)),
+      ('sync made the box unreadable', (w) => w.replacedBy(1, {'v': 1, 'sheets': 'x'})),
+    ]) {
+      testWidgets('kept in a box since $what, it says so', (t) async {
         final w = await naming(t, text: 'Other');
-        end(w);
+        close(w);
+        expect(w.beside, ['Other']);
+        expect(w.state.notice, 'That name can\'t be used. Your text is in a new box below.');
         await w.settle();
-        expect([w.beside, w.saved.sheets.first.name, w.c.canRedo], [isEmpty, 'Main', false]);
-        expect(field, findsNothing);
+        if (what.contains('unreadable')) return; // The host shows the box from here on.
+        expect(find.text(sheetNameKeptNotice), findsOneWidget);
       });
     }
+
+    testWidgets('on Enter, then Escape: the reason goes too', (t) async {
+      for (final focused in [true, false]) {
+        final w = SheetWorld(t, start);
+        await w.pump();
+        await w.click('A1');
+        w.commands[SheetTool.renameSheet.id]!.run();
+        if (focused) {
+          await w.settle();
+          await t.enterText(field, 'Other');
+          await w.enter();
+        } else {
+          for (final k in 'Other'.split('')) {
+            await t.sendKeyEvent(LogicalKeyboardKey.keyA, character: k);
+          }
+          await t.sendKeyEvent(LogicalKeyboardKey.enter);
+        }
+        expect(w.state.notice, isNotNull);
+        await t.sendKeyEvent(LogicalKeyboardKey.escape);
+        await w.settle();
+        expect([field.evaluate(), hasNotice, w.saved.sheets.first.name], [isEmpty, false, 'Main']);
+        await t.pumpWidget(const SizedBox());
+      }
+    });
+
+    testWidgets('Escape leaves a notice that says something else', (t) async {
+      final w = await naming(t, text: 'Other');
+      await w.enter();
+      w.outsideChange(addCosts);
+      w.state.run(SheetTool.bold);
+      expect(w.state.notice, sheetChangedNotice);
+      await w.settle();
+      await w.key(LogicalKeyboardKey.escape);
+      expect(w.state.notice, sheetChangedNotice);
+    });
 
     for (final (what, change) in [('deleted', deleteMain), ('renamed', toBudget)]) {
       testWidgets('its sheet $what by sync: the text goes to a box below, as typed', (t) async {
@@ -582,15 +679,20 @@ void main() {
         typeId: 'x.other',
         dataVersion: 1,
         bounds: w.record.bounds,
-        data: RawJson.encode({'a': 1}),
+        // A sheet's data, though it isn't for this module to read.
+        data: RawJson.encode(const SheetCodec().encode(edited(start, addCosts))),
         snapshotText: 'x',
         rev: newId(),
       );
+      final read = w.codec.decodes;
       w.c.applyExternal(w.c.page.replaceNode(other));
-      expect(w.record.typeId, 'x.other');
+      expect([w.record.typeId, w.record.data, w.codec.decodes], ['x.other', other.data, read]);
       expect(w.beside, ['Costs']);
       await w.settle();
-      expect(w.beside, ['Costs']);
+      expect([w.record.data, w.beside], [
+        other.data,
+        ['Costs'],
+      ]);
     });
   });
 
@@ -699,6 +801,8 @@ void main() {
       expect(w.record.conflicts, isEmpty);
     });
   }
+
+  // What sync brought is loaded before it is drawn: with a name open, or after
   // a command that was refused for it.
   group('a change from sync that isn\'t drawn yet:', () {
     /// `A`, `B` and `C`, `B` shown with A2:B3 selected.
@@ -862,6 +966,7 @@ void main() {
     });
   });
 
+  // It is closed by sync or by the host, and still on screen.
   group('keys for a name that was just closed', () {
     for (final (closed, name, close) in <(String, String, void Function(SheetWorld w))>[
       ('with a conflict', 'Co', (w) => w.outsideChange(toBudget)),
@@ -869,6 +974,8 @@ void main() {
       ('and kept beside a newer box', 'Co', (w) => w.replacedBy(99, {'v': 99})),
       ('since sync gave its sheet that name', 'Costs', (w) => w.outsideChange(toCosts)),
       ('with its sheet, untouched', '', (w) => w.outsideChange(deleteMain)),
+      ('by the host', 'Co', (w) => w.c.commitOpenEditors()),
+      ('by the host, untouched', '', (w) => w.c.commitOpenEditors()),
     ]) {
       for (final focused in [false, true]) {
         testWidgets('$closed ${focused ? 'in the field' : 'before it has the keyboard'} don\'t reach the cells', (

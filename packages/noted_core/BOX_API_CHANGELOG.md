@@ -10,7 +10,7 @@ Versions are listed newest first.
 
 ## 0.31 — 2026-12-30
 - `CanvasController.addEditorCommit({beforeExternal})` in noted_canvas (run 2026-12-30-01, task 3 a): an open editor is asked before the page takes in another version of its box (`BeforeExternal`, given the box as it is and the incoming one). It answers null to stay open, or an action that puts what it holds in the page, in the form the box is saved in; that page is then merged with the incoming one, so both versions are kept (0020). It needs `boxId`.
-- Behaviour note: the incoming box is null when the box goes away or its type gets disallowed. The action runs then, or the ordinary commit when the answer is null or the callback throws. Asking must change nothing: the page may be asked about twice, or not be taken in.
+- Behaviour note: the incoming box is null when the editor has to close: the box goes away, or the page is left or turns read-only, or the box's type gets disallowed (by sync or on this device). The action runs then, and also keeps what the ordinary commit would refuse (0322); the ordinary commit runs when the answer is null or the callback throws. Leaving the editor and Undo don't ask. Asking must change nothing: the page may be asked about twice, or not be taken in.
 - Additive: an optional parameter; without it a commit is called when it was before. Under 0.x `canHost` matches the exact version, so every 0.30 module must be rebuilt for 0.31. `BoxCodec` is unchanged. Decided by the PM under delegated authority.
 
 ## 0.30 — 2026-12-30

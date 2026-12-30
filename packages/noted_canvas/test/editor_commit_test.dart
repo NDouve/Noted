@@ -289,13 +289,41 @@ void main() {
         }
       });
 
-      test('a type disallowed on this device has the ordinary commit; by the notebook\'s merge, the answer', () {
+      test('a type disallowed on this device, or by the notebook\'s merge: the same', () {
+        for (final gone in [false, true]) {
+          for (final disallow in <void Function()>[
+            () => c.disallowedTypes = {other},
+            () => c.commitOpenEditorsOf({other}),
+          ]) {
+            openAsked(gone: gone);
+            disallow();
+            expect(asked, [('o', null)]);
+            expect((textOf('o'), textOf('a')), (gone ? 'kept o' : 'draft o', 'alpha'));
+          }
+        }
+      });
+
+      test('a page that is left, or turns read-only: the same, each asked in its turn', () {
+        for (final gone in [false, true]) {
+          for (final close in <void Function()>[() => c.commitOpenEditors(), () => c.readOnly = true]) {
+            openAsked(gone: gone);
+            close();
+            final (how, text) = gone ? ('answer', 'kept') : ('commit', 'draft');
+            expect(asked, [('a', null), ('b', null), ('o', null)]);
+            expect(ran, [('a', how), ('b', how), ('o', how)]);
+            expect((textOf('a'), textOf('b'), textOf('o')), ('$text a', '$text b', '$text o'));
+          }
+        }
+      });
+
+      test('Undo asks none: each has its ordinary commit run', () {
         openAsked(gone: true);
-        c.disallowedTypes = {other};
-        expect((textOf('o'), textOf('a'), asked.length), ('draft o', 'alpha', 0));
-        openAsked(gone: true);
-        c.commitOpenEditorsOf({other});
-        expect((textOf('o'), textOf('a')), ('kept o', 'alpha'));
+        c.undo();
+        expect([asked, ran], [
+          isEmpty,
+          [('a', 'commit'), ('b', 'commit'), ('o', 'commit')],
+        ]);
+        expect((textOf('a'), textOf('b'), textOf('o')), ('draft a', 'draft b', 'draft o'));
       });
 
       test('an ask that throws has the ordinary commit run, and the page is taken in', () {

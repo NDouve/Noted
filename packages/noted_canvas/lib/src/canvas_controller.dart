@@ -657,7 +657,8 @@ class CanvasController extends ChangeNotifier {
   /// [beforeExternal] (Box API 0.31, additive; it needs [boxId]) is asked
   /// before an outside change replaces that box with another version: a draft
   /// that collides with it goes in the page first. Without it such a draft
-  /// stays open, and its editor checks what the page has before it commits.
+  /// stays open, and its editor checks what the page has before it commits. It
+  /// is asked too when the host closes the editor.
   ///
   /// Listeners are told only when this is the first registration (so
   /// [hasOpenEditorCommits] turned true), never for a later one.
@@ -711,14 +712,7 @@ class CanvasController extends ChangeNotifier {
   /// it before it captures the page for saving and closes the page (a
   /// keyboard page switch, a close, an exit), so a draft typed and not yet
   /// submitted isn't lost with the view.
-  void commitOpenEditors() => _runCommits(List.of(_editorCommits.keys));
-
-  // The same for the editors of [boxes] only. One that didn't say which box it
-  // is in may be in the one in Focus view.
-  void _commitEditorsOf(Set<String> boxes) => _runCommits([
-    for (final MapEntry(key: commit, value: id) in _editorCommits.entries)
-      if (boxes.contains(id ?? _focusViewId)) commit,
-  ]);
+  void commitOpenEditors() => _closeEditors(_editorCommits.keys);
 
   void _runCommits(List<VoidCallback> commits) {
     if (_disposed || _readOnly) return;
@@ -983,12 +977,11 @@ class CanvasController extends ChangeNotifier {
     _set(_page.removeNode(id));
   }
 
-  /// Undoes the last step. Open editors commit first ([commitOpenEditors]),
-  /// so a draft or editing session still open becomes the step that is
-  /// undone.
+  /// Undoes the last step. Open editors run their commit first, so a draft or
+  /// editing session still open becomes the step that is undone.
   void undo() {
     if (_readOnly) return;
-    commitOpenEditors();
+    _runCommits(List.of(_editorCommits.keys));
     _applyStep(
       _history.undo(_page, modules.codecs, blockedTypes: _blocked),
       redo: false,

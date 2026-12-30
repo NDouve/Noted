@@ -4,6 +4,9 @@
 
 part of 'sheet_box_view.dart';
 
+/// A typed name the host or sync closed the field of, that can't be used.
+const String sheetNameKeptNotice = 'That name can\'t be used. Your text is in a new box below.';
+
 /// The name of a sheet while it is typed in its tab.
 final class _SheetNameDraft {
   _SheetNameDraft(this._view);
@@ -21,9 +24,12 @@ final class _SheetNameDraft {
   /// its.
   bool coming = false;
 
-  /// Whether sync closed the field and that isn't drawn yet: the keys the user
-  /// presses are for the name, so the cells don't get them.
+  /// Whether sync or the host closed the field and that isn't drawn yet: the
+  /// keys the user presses are for the name, so the cells don't get them.
   bool shut = false;
+
+  // What a refused Enter said, until Escape.
+  String? _refusal;
 
   // Which rename waits for the keyboard.
   int _renames = 0;
@@ -45,6 +51,7 @@ final class _SheetNameDraft {
     if (_view._draft != null) return;
     sheet = id;
     shut = false;
+    _refusal = null;
     _take(_view._shownSheet.name);
     _view._canvas!.addEditorCommit(end, boxId: _view._id, beforeExternal: _beforeExternal);
     coming = true;
@@ -52,14 +59,16 @@ final class _SheetNameDraft {
     _view._update();
   }
 
-  // The field shows [name], all of it selected.
-  void _take(String name) {
+  // The field shows [name], all of it selected unless the user moved the caret.
+  void _take(String name, {bool all = true}) {
     _was = name;
     text.value = TextEditingValue(
       text: name,
-      selection: TextSelection(baseOffset: 0, extentOffset: name.length),
+      selection: TextSelection(baseOffset: all ? 0 : name.length, extentOffset: name.length),
     );
   }
+
+  bool get _allSelected => text.selection.start == 0 && text.selection.end == text.text.length;
 
   // A field that hasn't got the keyboard after [frames] isn't going to.
   void _await(int rename, int frames) => _view._afterFrame(() {
@@ -67,7 +76,7 @@ final class _SheetNameDraft {
     frames > 1 ? _await(rename, frames - 1) : end();
   });
 
-  /// As leaving the field does. The host asks for it too.
+  /// As leaving the field does. Undo asks for it too.
   void end() => done(write: true);
 
   /// The typed name ends: it is written, or left with Escape. Returns false
@@ -78,8 +87,13 @@ final class _SheetNameDraft {
     if (!entered) {
       final change = _change;
       _close();
-      if (write) _view._write(change, oneCell: true);
+      if (write) {
+        _view._write(change, oneCell: true);
+      } else if (_refusal != null && _view._notice == _refusal) {
+        _view._notice = null;
+      }
     } else if (!_rename()) {
+      _refusal = _view._notice;
       return false;
     }
     _left();
@@ -125,15 +139,16 @@ final class _SheetNameDraft {
     _left();
   }
 
-  // Sync -------------------------------------------------------------------
+  // Sync and the host ------------------------------------------------------
 
   // The typed name goes in the page before a version without its sheet, or
-  // with another name for it, replaces the box. Any other change leaves the
-  // field open.
+  // with another name for it, replaces the box, and when the host closes the
+  // field. Any other change leaves the field open.
   VoidCallback? _beforeExternal(BoxRecord current, BoxRecord? incoming) {
     final id = sheet;
-    if (id == null || _untouched) return null;
+    if (id == null) return null;
     if (incoming == null) return _force;
+    if (_untouched) return null;
     final theirs = _view._live.read(incoming);
     // The box stays as sync brought it, and the text goes below it.
     if (theirs == null) return _aside;
@@ -148,17 +163,18 @@ final class _SheetNameDraft {
 
   void _force() {
     if (sheet == null) return;
-    if (_rename()) {
-      _shutNow();
-    } else {
-      _aside();
-    }
+    if (!_untouched && !_rename()) _aside();
+    if (sheet != null) _shutNow();
   }
 
   // The name can't be used: its text is kept, as it was typed, in a new box.
   void _aside() {
     if (sheet == null) return;
-    if (text.text.isEmpty || _view._keepBeside(_view._canvas!, _view._id, text.text)) _shutNow();
+    if (text.text.isNotEmpty) {
+      if (!_view._keepBeside(_view._canvas!, _view._id, text.text)) return;
+      _view._notice = sheetNameKeptNotice;
+    }
+    _shutNow();
   }
 
   /// Shows what the page has for the box at once: after sync, a key can come
@@ -186,7 +202,7 @@ final class _SheetNameDraft {
     final name = _view._data.sheets[at].name;
     if (name == _was) return;
     if (_untouched) {
-      _take(name);
+      _take(name, all: _allSelected);
     } else if (name == text.text && !_view._writing) {
       _shutNow();
     }
