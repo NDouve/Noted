@@ -343,3 +343,5 @@ One line per entry of `decisions.md`: number, status, title. Generated from `dec
 - 0339 Active: The local server files entries to `Inbox.md` under a local grant
 - 0340 Active: A steward may replace text it didn't write, where the user allows it
 - 0341 Active: The core may only shrink: a size limit and an ownership count
+- 0342 Active: What the pull reads again, what AI writes answer, links in a read-only note, and the connector's pages
+- 0343 Active: A version shown without what it records isn't held
