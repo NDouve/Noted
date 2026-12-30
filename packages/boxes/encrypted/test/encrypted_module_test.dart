@@ -289,6 +289,35 @@ void main() {
       expect(pageJson(c), isNot(contains(marker)));
     });
 
+    // R-1 of the review of 2026-12-29: the other boxes stay mounted offstage.
+    testWidgets('Focus view on one box closes every other one, and leaving it opens them again', (t) async {
+      final (a, _) = await sealedData(passphrase: _p1, inner: noteInner('alpha'));
+      final (b, _) = await sealedData(passphrase: _p1, kdf: a.kdf, inner: noteInner('beta'));
+      final c = await pump(t, pageOf([encryptedRecord('a', a), encryptedRecord('b', b, y: 400)]));
+      await unlock(t, passphrase: _p1);
+      await unlock(t);
+      await type(t, await edit(t), marker);
+      // Typed and entered with no frame in between.
+      await editorOf(t).insertTextAtCurrentSelection('LAST');
+      expect(c.enterFocusView('b'), isTrue);
+      expect(encryptedBoxDebugState('a'), (plain: false, lastJson: false, dataKey: false));
+      expect(encryptedBoxDebugState('b'), (plain: true, lastJson: true, dataKey: true));
+      await t.pumpAndSettle();
+      expect(noteLiveCount('a'), 0);
+      expect(find.byType(AppFlowyEditor, skipOffstage: false), findsNothing);
+      expect(find.textContaining(marker, findRichText: true, skipOffstage: false), findsNothing);
+      expect(pageJson(c), isNot(contains(marker)));
+      final raw = rawOf(c, 'a');
+      final rev = (c.page.node('a')! as BoxRecord).rev;
+      c.leaveFocusView();
+      await t.pumpAndSettle();
+      expect(encryptedBoxDebugState('a')!.dataKey, isTrue);
+      expect(find.textContaining('${marker}LAST', findRichText: true), findsOneWidget);
+      expect(debugSealCounters.derivations, 1);
+      expect(rawOf(c, 'a'), raw);
+      expect((c.page.node('a')! as BoxRecord).rev, rev);
+    });
+
     testWidgets('a locked box can be shown in Focus view, and unlocking stays in it', (t) async {
       final c = await pump(t, pageOf([]));
       final id = await create(t, c);
