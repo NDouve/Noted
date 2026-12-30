@@ -13,6 +13,8 @@ import 'editor_focus_hold.dart';
 import 'module_registry.dart';
 import 'page_ai_merge.dart' show MergeSource;
 
+part 'canvas_editor_drafts.dart';
+
 /// Default size of a box created by clicking the canvas.
 const double newBoxWidth = 360;
 const double newBoxHeight = 40;
@@ -627,6 +629,9 @@ class CanvasController extends ChangeNotifier {
   // The registered commits in order, each with the id of its box if it gave one.
   final Map<VoidCallback, String?> _editorCommits = {};
 
+  // What those that gave one are asked before their box is replaced.
+  final Map<VoidCallback, BeforeExternal> _beforeExternal = {};
+
   // The box in Focus view and those with an open editor.
   Set<String> get _draftBoxes => {?_focusViewId, ..._editorCommits.values.nonNulls};
 
@@ -649,11 +654,18 @@ class CanvasController extends ChangeNotifier {
   /// ([applyExternal], [disallowedTypes]); without it only while that box is
   /// in Focus view.
   ///
+  /// [beforeExternal] (Box API 0.31, additive; it needs [boxId]) is asked
+  /// before an outside change replaces that box with another version: a draft
+  /// that collides with it goes in the page first. Without it such a draft
+  /// stays open, and its editor checks what the page has before it commits.
+  ///
   /// Listeners are told only when this is the first registration (so
   /// [hasOpenEditorCommits] turned true), never for a later one.
-  void addEditorCommit(VoidCallback commit, {String? boxId}) {
+  void addEditorCommit(VoidCallback commit, {String? boxId, BeforeExternal? beforeExternal}) {
+    assert(beforeExternal == null || boxId != null, 'beforeExternal is about a box');
     if (_editorCommits.containsKey(commit)) return;
     _editorCommits[commit] = boxId;
+    if (beforeExternal != null) _beforeExternal[commit] = beforeExternal;
     if (_editorCommits.length == 1) _notify();
   }
 
@@ -665,6 +677,7 @@ class CanvasController extends ChangeNotifier {
   void removeEditorCommit(VoidCallback commit) {
     if (!_editorCommits.containsKey(commit)) return;
     final id = _editorCommits.remove(commit);
+    _beforeExternal.remove(commit);
     if (id != null && _leftWithDraft.contains(id)) {
       // Not at once: the editor may still put the draft in the page.
       SchedulerBinding.instance.addPostFrameCallback((_) => _draftsEndedIn(id));
@@ -699,11 +712,6 @@ class CanvasController extends ChangeNotifier {
   /// keyboard page switch, a close, an exit), so a draft typed and not yet
   /// submitted isn't lost with the view.
   void commitOpenEditors() => _runCommits(List.of(_editorCommits.keys));
-
-  /// [commitOpenEditors] for the drafts in boxes of [types] only (host-only,
-  /// not the Box API): the notebook calls it before it merges a page that
-  /// disallows them. Any other draft stays open, as in [applyExternal].
-  void commitOpenEditorsOf(Set<String> types) => _commitEditorsOf(_draftBoxesOf(types));
 
   // The same for the editors of [boxes] only. One that didn't say which box it
   // is in may be in the one in Focus view.
@@ -1052,9 +1060,10 @@ class CanvasController extends ChangeNotifier {
   /// ([addEditorCommit] with its id, or the box in Focus view), or its header
   /// disallows the type of one, the draft is committed first and merged with
   /// [page], so the box is kept with what was typed, and flagged when both
-  /// changed it (0020). Nothing decodes a box of that type after it (0166). A
-  /// draft in any other box stays open: its editor checks what the page has
-  /// before it commits.
+  /// changed it (0020). Nothing decodes a box of that type after it (0166). So
+  /// is a draft whose editor says that it collides with [page]
+  /// ([BeforeExternal]). Any other stays open: its editor checks what the page
+  /// has before it commits.
   void applyExternal(NotedPage page, {bool save = true}) {
     if (_disposed) return;
     final kept = _withDrafts(page);
@@ -1082,34 +1091,6 @@ class CanvasController extends ChangeNotifier {
     _pruneMulti();
     if (save && !_readOnly) _tellChanged();
     _notify();
-  }
-
-  // [page] merged with the drafts open in the boxes it deletes or disallows; null
-  // when there is nothing to keep.
-  NotedPage? _withDrafts(NotedPage page) {
-    if (_readOnly || !hasOpenEditorCommits) return null;
-    final disallowed = fileDisallowedBoxTypes([page.meta]).difference(fileDisallowedBoxTypes([_page.meta]));
-    final gone = {
-      for (final id in _draftBoxes)
-        if (_page.node(id) != null && page.node(id) == null) id,
-      ..._draftBoxesOf(disallowed),
-    };
-    if (gone.isEmpty) return null;
-    final before = _page;
-    _holdChanged = true;
-    try {
-      _commitEditorsOf(gone);
-    } finally {
-      _holdChanged = false;
-    }
-    if (identical(_page, before)) return null;
-    // A type either page disallows is never decoded (0166).
-    final off = {..._blocked, ...fileDisallowedBoxTypes([_page.meta]), ...fileDisallowedBoxTypes([page.meta])};
-    final codecs = CodecRegistry();
-    for (final c in modules.codecs.codecs) {
-      codecs.register(c, enabled: modules.codecs.isEnabled(c.typeId) && !off.contains(c.typeId));
-    }
-    return mergePage(before, _page, page, codecs, theirsTime: _clock()).page;
   }
 
   // True while [_withDrafts] commits: the page it makes is told, not the
