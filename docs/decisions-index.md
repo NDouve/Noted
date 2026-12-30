@@ -345,3 +345,6 @@ One line per entry of `decisions.md`: number, status, title. Generated from `dec
 - 0341 Active: The core may only shrink: a size limit and an ownership count
 - 0342 Active: What the pull reads again, what AI writes answer, links in a read-only note, and the connector's pages
 - 0343 Active: A version shown without what it records isn't held
+- 0344 Active: An encrypted box that Focus view hides holds nothing readable
+- 0345 Active: A box marked encrypted is closed to AI in the app too
+- 0346 Active: The Sheet box: names, commands and pastes while sync changes the box
