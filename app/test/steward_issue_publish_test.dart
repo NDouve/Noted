@@ -40,7 +40,7 @@ const Duration kDeadline = Duration(seconds: 7);
 const Duration bound = Duration(seconds: 5);
 
 /// Fails its next [failures] saves, as a store that is busy for a moment.
-class FlakyAliasStore extends AiAliasStore {
+class FlakyAliasStore extends InProcessAliasStore {
   FlakyAliasStore(super.dir);
 
   int failures = 0;
@@ -81,7 +81,7 @@ void main() {
   Future<void> boot({AiLinkTimings timings = const AiLinkTimings(), ModuleRegistry Function()? modules, AiAliasStore Function(Directory dir)? aliasStore, Duration backoffFirst = const Duration(seconds: 2), Duration busyReadWindow = const Duration(seconds: 10)}) async {
     root = await Directory.systemTemp.createTemp('noted_steward_issue');
     data = await Directory('${root.path}/data').create();
-    service = AiAccessService(dataFolder: data, aliasStore: aliasStore?.call(aliasFolderOf(data)) ?? AiAliasStore(aliasFolderOf(data)));
+    service = AiAccessService(dataFolder: data, aliasStore: aliasStore?.call(aliasFolderOf(data)) ?? InProcessAliasStore(aliasFolderOf(data)));
     final store = PageStore(await Directory('${data.path}/pages').create());
     nb = Notebook(
       store,
@@ -1122,7 +1122,7 @@ void main() {
       final code = await connected();
       final box = await makeAi(code, page: p2);
       final first = codesOf(await ask(code, one(p2, box))).single;
-      expect(first['code'], isA<String>(), reason: '${first['refused']}');
+      expect(first['code'], isA<String>(), reason: '${first['refused']} ${first['message']}');
       await nb.flush();
       final file = File('$binderPath/$p2.canvas');
       final original = file.readAsStringSync();
@@ -2456,6 +2456,29 @@ void main() {
       expect(pending(s.box), isFalse, reason: 'settled');
       expect(revokedIn(page2().readAsStringSync(), s.box).length, 1);
       expect(nb.issuePassesForTest - passes, inInclusiveRange(2, 3));
+    });
+
+    test('a page is moved and the first alias for it can not be restricted: refused, no code or alias is left, and the next request works', () async {
+      var asked = 0, failAt = 0;
+      await boot(aliasStore: (dir) => InProcessAliasStore(dir, restricts: () => ++asked != failAt));
+      await nb.move(p2, parentId: p1);
+      final code = await connected();
+      final box = await makeAi(code, page: p2);
+      final before = (await saved(p2, box)).data!.decode()! as Map;
+      failAt = asked + 2; // the check before the question is the first
+      final no = codesOf(await ask(code, one(p2, box))).single;
+      expect(no['refused'], 'save_failed');
+      expect(no['message'], contains('the new code was revoked'));
+      expect(service.aliases!.read().aliases, isEmpty);
+      expect(aliasFolderOf(data).listSync().map((f) => f.path), everyElement(isNot(endsWith('.tmp'))));
+      expect(pending(box), isFalse);
+      final access = (await settingsOf(p2, box)).access!;
+      expect(access.revoked, hasLength(1));
+      expect(access.codes.where((c) => !access.revoked.contains(c.id)), isEmpty, reason: 'no code that works is left');
+      expect(((await saved(p2, box)).data!.decode()! as Map)['document'], before['document'], reason: 'the text is as it was');
+      expect(readPage(page2().readAsStringSync()).meta.parentId, p1, reason: 'the move stays');
+      final yes = codesOf(await ask(code, one(p2, box))).single;
+      expect(await write(yes['code']! as String, box, AiLinkMode.append), isA<AiLinkWritten>());
     });
 
     // Discovery 2, R-4: "held" and "absent" need every stored entry and
