@@ -641,10 +641,13 @@ String? verifyConflictCopyMerge(
     for (var i = 0; i < disk.length; i++)
       if (!used.contains(i)) disk[i],
   ];
+  // Asked for every pair, so not searched for each time; the first node of an id
+  // counts, as in [NotedPage.node].
+  final diskById = {for (final d in disk.reversed) d.id: d};
   final matched = _matchNodes(boxes.length, free.length, (i, j) {
     final c = boxes[i];
     final d = free[j];
-    if (onDisk.node(c.id) is BoxRecord ? d.id != c.id : originalById.containsKey(d.id) || copyById.containsKey(d.id)) {
+    if (diskById[c.id] is BoxRecord ? d.id != c.id : originalById.containsKey(d.id) || copyById.containsKey(d.id)) {
       return false; // another box
     }
     return d is BoxRecord &&
