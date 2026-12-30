@@ -78,4 +78,22 @@ void main() {
     ));
     expect(asked(box('x', 'test.plain', 'x'), strict: false), (0, true));
   });
+
+  // Without a restart the box is known by its id, whatever type it gets.
+  test('the box B was placed in, or A itself, encrypted later: B is asked for only while that box is missing', () {
+    final mark = ConsumedCopy('g', copy, 0, merged, merged);
+    final x = box('x', 'test.plain', 'x edited twice', at: after);
+    mark.noteEdits(copy, page([a, x]));
+    final sealedX = box('x', 'noted.encrypted', 'sealed', at: after);
+    final sealedA = box('a', 'noted.encrypted', 'sealed A', at: after);
+    mark.noteEdits(page([a, x]), page([sealedA, sealedX]));
+    bool asksFor(NotedPage disk) => switch (mark.required(copy.node('a')!, disk, CodecRegistry())) {
+      final BoxRecord need => need.conflicts.any((k) => k.node == b.toRaw()),
+      _ => false,
+    };
+    expect(asksFor(page([sealedA, sealedX])), isFalse);
+    expect(asksFor(page([a, x])), isFalse);
+    expect(asksFor(page([sealedA])), isTrue);
+    expect(asksFor(page([a])), isTrue);
+  });
 }
