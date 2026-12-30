@@ -520,9 +520,11 @@ class _ImageBoxState extends State<_ImageBox> {
     final codec = c.modules.codecs.codecFor(now.typeId);
     if (codec == null || now.dataVersion > codec.dataVersion) return _showBox(c);
     if (BoxIdentity.of(base).matches(now)) {
-      widget.box.commit(next);
-      final after = _record(c);
-      if (after == null || identical(after, now)) return _showBox(c);
+      // Through the controller, not the host: the host's record is that of its
+      // last build, which a merged edit of this field may have passed since,
+      // and it would merge this one against that older record.
+      final after = c.commit(now.id, next);
+      if (after == null) return _showBox(c);
       _shown = next;
       _shownRecord = after;
       return;
@@ -548,15 +550,20 @@ class _ImageBoxState extends State<_ImageBox> {
     // neither when the device has no name (0052).
     final time = c.deviceName == null ? null : DateTime.now().millisecondsSinceEpoch;
     final mine = commitBox(base, codec, next, device: c.deviceName, at: time);
+    final basePage = c.page.replaceNode(base);
+    final minePage = c.page.replaceNode(mine);
     final merged = mergePage(
-      c.page.replaceNode(base),
-      c.page.replaceNode(mine),
+      basePage,
+      minePage,
       c.page,
       c.modules.codecs,
       theirsTime: now.editedAt ?? time ?? DateTime.now().millisecondsSinceEpoch,
       markLanded: false,
-    );
-    c.applyExternal(merged.page, save: true);
+    ).page;
+    // Asked here, before the page is shown and saved: the autosave writes what
+    // the screen holds, also a page that could not be read back.
+    if (mergeLosesRecord(base: basePage, mine: minePage, theirs: c.page, merged: merged) != null) return _showBox(c);
+    c.applyExternal(merged, save: true);
     // The field shows what the box holds now.
     _showBox(c);
   }

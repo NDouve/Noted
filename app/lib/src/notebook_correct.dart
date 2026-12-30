@@ -426,7 +426,7 @@ extension NotebookCorrect on Notebook {
         ? const <String>[]
         : [
             for (final e in rec.indexEntries)
-              if (e.pageId == pageId && _superseded.containsKey(e.gen)) e.gen,
+              if (e.pageId == pageId && _superseded.containsKey(e.key)) e.key,
           ];
     for (final g in carried) {
       _superseded[g] = out; // the published text moved on by this write alone

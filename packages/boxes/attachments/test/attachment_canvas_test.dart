@@ -1576,6 +1576,26 @@ void main() {
       expect(saves, 0);
     });
 
+    testWidgets('a merge the page reader could not read back: nothing written, the field shows the box', (t) async {
+      await focusAlt(t, device: 'PC');
+      final b = image('B', rev: 'r-2');
+      final nested = '${'[' * 505}1${']' * 505}';
+      final theirs = b.withContent(
+        data: RawJson.trusted(b.data!.text.replaceFirst('{', '{"x":$nested,')),
+        dataVersion: b.dataVersion,
+        snapshotText: b.snapshotText,
+        newRev: 'r-3',
+      );
+      c.applyExternal(c.page.replaceNode(theirs), save: false);
+      expect(pageReadProblem(c.page), isNull);
+      saves = 0;
+      t.testTextInput.enterText('A2');
+      expect(field(t), 'B');
+      await t.pump();
+      expect(now().toRaw().text, theirs.toRaw().text);
+      expect(saves, 0);
+    });
+
     testWidgets('the same edit before the rebuild mints nothing (discovery D-3)', (t) async {
       await focusAlt(t, device: 'PC');
       final theirs = image('C', rev: 'r-2');
@@ -1585,6 +1605,41 @@ void main() {
       await t.pump();
       expect(now().toRaw().text, theirs.toRaw().text);
       expect(saves, 0);
+    });
+
+    testWidgets('an edit after the same edit, both before the rebuild, is no conflict', (t) async {
+      await focusAlt(t, device: 'PC');
+      c.applyExternal(c.page.replaceNode(image('AB', rev: 'r-2')), save: false);
+      saves = 0;
+      t.testTextInput.enterText('AB');
+      t.testTextInput.enterText('ABC');
+      void edited(String alt) {
+        expect(shown(now()).alt, alt);
+        expect(now().isConflicted, isFalse);
+        expect(now().device, 'PC');
+        expect(field(t), alt);
+      }
+
+      edited('ABC');
+      expect(now().baseRev, 'r-2');
+      expect(saves, 1);
+      await t.pump();
+      edited('ABC');
+      t.testTextInput.enterText('ABCD');
+      await t.pump();
+      edited('ABCD');
+    });
+
+    testWidgets('an edit after a merged edit, both before the rebuild, adds no other version', (t) async {
+      await focusAlt(t, device: 'PC');
+      final theirs = image('B', rev: 'r-2');
+      c.applyExternal(c.page.replaceNode(theirs), save: false);
+      t.testTextInput.enterText('A2');
+      t.testTextInput.enterText('A23');
+      await t.pump();
+      expect(shown(now()).alt, 'A23');
+      expect(now().conflicts.single.node, theirs.toRaw());
+      expect(field(t), 'A23');
     });
 
     for (final device in ['PC', null]) {

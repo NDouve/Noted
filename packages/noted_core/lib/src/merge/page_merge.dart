@@ -57,7 +57,7 @@ final class PageMerge {
 ///
 /// A recorded version this build can't read is never combined: before the
 /// result is published or shown, the caller asks [mergeLosesRecord] and refuses
-/// a merge that drops one.
+/// a merge that drops one, or that nests deeper than the page reader goes.
 PageMerge mergePage(
   NotedPage base,
   NotedPage mine,
@@ -336,7 +336,8 @@ bool _sameList(List<BoxConflict> a, List<BoxConflict> b) {
 }
 
 /// Merges the content of a box both sides changed, through its codec; null
-/// if this device can't or the codec reports a conflict.
+/// if this device can't or the codec reports a conflict. It has the stamp of
+/// [m], the version written here (0052).
 BoxRecord? _mergeContent(BoxRecord? b, BoxRecord m, BoxRecord t, CodecRegistry codecs) {
   if (b == null || b.typeId != m.typeId || t.typeId != m.typeId) return null;
   final codec = codecs.codecFor(m.typeId);
@@ -347,7 +348,7 @@ BoxRecord? _mergeContent(BoxRecord? b, BoxRecord m, BoxRecord t, CodecRegistry c
   if (rb is! LiveBox || rm is! LiveBox || rt is! LiveBox) return null;
   try {
     final result = codec.merge(rb.data, rm.data, rt.data);
-    if (result is Merged<Object?>) return commitBox(m, codec, result.data);
+    if (result is Merged<Object?>) return commitBox(m, codec, result.data, device: m.device, at: m.editedAt);
   } on Object {
     return null;
   }

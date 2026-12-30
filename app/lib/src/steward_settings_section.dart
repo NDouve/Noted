@@ -862,9 +862,10 @@ class StewardEntryCard extends StatelessWidget {
 
   Future<({String page, String box})?> _pickBox(
     BuildContext context,
-    String title,
-  ) async {
-    final targets = await notebook.stewardFileTargets(binderPath);
+    String title, {
+    bool route = false,
+  }) async {
+    final targets = await notebook.stewardFileTargets(binderPath, route: route);
     if (!context.mounted) return null;
     return showDialog<({String page, String box})>(
       context: context,
@@ -906,7 +907,7 @@ class StewardEntryCard extends StatelessWidget {
   }
 
   Future<void> _route(BuildContext context) async {
-    final t = await _pickBox(context, 'Route to');
+    final t = await _pickBox(context, 'Route to', route: true);
     if (t == null) return;
     await run(
       () =>
