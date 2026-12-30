@@ -1507,6 +1507,53 @@ void main() {
           },
         );
       });
+
+      // The user's box records B, which records C; the other writer's file shows a
+      // bare B (Codex 2026-12-17 design-review-3 R-2).
+      NotedPage recordsNested(NotedPage b) {
+        final c = edited(first(b), 'theirs C');
+        final v = edited(first(b), 'theirs B').withConflict(BoxConflict.other(node: c.toRaw(), at: 1));
+        return b.replaceNode(edited(first(b), 'mine').withConflict(BoxConflict.other(node: v.toRaw(), at: 2)));
+      }
+
+      void showsBare(File f, NotedPage cur, NotedPage base) =>
+          f.writeAsStringSync(writePage(cur.replaceNode(edited(first(base), 'theirs B'))));
+
+      void holdsNested(NotedPage d, NotedPage base) {
+        expect(first(d).rev, edited(first(base), 'theirs B').rev);
+        expect(first(d).conflicts.map((k) => k.node), contains(edited(first(base), 'theirs C').toRaw()));
+      }
+
+      test('a recorded version shown without the one it records', () async {
+        await killed('nested', showsBare, mineOf: recordsNested, check: holdsNested);
+      });
+
+      test('a recorded version shown without the one it records, and no kill', () async {
+        final (nb, x, base) = await parkedEntry(showsBare, mineOf: recordsNested);
+        await nb.load();
+        holdsNested(disk(x), base);
+        await expectClean(nb);
+      });
+
+      // Codex 2026-12-29 discovery-2 R-5.
+      test('a recorded version that records a deletion, shown in the file with mine recorded: the entry goes', () async {
+        BoxRecord version(NotedPage base, String text) => edited(first(base), text);
+        final (nb, x, base) = await parkedEntry(
+          null,
+          mineOf: (b) => b.replaceNode(
+            version(b, 'mine').withConflict(
+              BoxConflict.other(node: version(b, 'theirs B').withConflict(BoxConflict.deleted(at: 1)).toRaw(), at: 2),
+            ),
+          ),
+          beforeLoad: (f, b) => f.writeAsStringSync(
+            writePage(b.replaceNode(version(b, 'theirs B').withConflict(BoxConflict.other(node: version(b, 'mine').toRaw(), at: 3)))),
+          ),
+        );
+        await nb.load();
+        expect(first(disk(x)).rev, version(base, 'theirs B').rev);
+        expect(first(disk(x)).conflicts.map((k) => k.node), [version(base, 'mine').toRaw()]);
+        await expectClean(nb);
+      });
     });
 
     // 9
