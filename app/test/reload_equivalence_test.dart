@@ -9291,6 +9291,66 @@ void main() {
       }
     });
 
+    // Run 2026-12-29-03, task 2: a merged copy brings a recorded version, the
+    // user places it in a box of its own and edits that twice, and sync puts the
+    // page from before the merge back. The version is recorded again; placed
+    // again, every reload shows the same page.
+    for (final restart in [false, true]) {
+      test('a version placed from a merged copy, then the older file put back${restart ? ' after a restart' : ''}: recorded again, and reloads agree', () async {
+        final run = _Run(919);
+        try {
+          await run.start();
+          final id = run.model.keys.firstWhere((i) => run.model[i]!.boxes.isNotEmpty);
+          final other = run.model.keys.firstWhere((i) => i != id);
+          final m = run.model[id]!;
+          final codec = run.modules.codecs.codecFor('noted.note')!;
+          run._kind = 'conflict:placedReverted';
+          run.trace.add('conflict:placedReverted on ${run._short(id)} in ${m.loc}');
+          await run.nb.open(other);
+          final disk = run._disk(id);
+          final a = m.boxes.keys.first;
+          final b = run._newBox(run._text('recorded'));
+          final path = '${run.dirs[m.loc]!.path}${run.sep}$id-DESKTOP-1.canvas';
+          File(path).writeAsStringSync(
+            writePage(disk.replaceNode((disk.node(a)! as BoxRecord).withConflicts([BoxConflict.other(node: b.toRaw(), at: 1)]))),
+          );
+          await run.nb.checkFile(path);
+
+          Future<BoxRecord> place() async {
+            await run.nb.open(id);
+            final before = {for (final n in run.nb.current!.page.nodes) n.id};
+            run.nb.current!.resolveKeepBoth(a);
+            return run.nb.current!.page.nodes.whereType<BoxRecord>().singleWhere((x) => !before.contains(x.id));
+          }
+
+          final x = await place();
+          run.nb.current!.commit(x.id, codec.decode(_doc('placed 1'), 1));
+          run.nb.current!.commit(x.id, codec.decode(_doc('placed 2'), 1));
+          await run.nb.flush();
+          await run.nb.open(other);
+          if (restart) {
+            run._drop();
+            run.nb = run._make();
+            run._spare.add(run.nb);
+            await run.nb.load();
+            if (run.nb.currentId != other) await run.nb.open(other);
+          }
+          run._externalWriteSync(id, disk);
+          await run._recheckConsumed();
+          final again = run._disk(id).node(a)! as BoxRecord;
+          expect(again.conflicts.map((k) => k.node), [b.toRaw()], reason: 'the placed version is recorded again');
+          final placed = await place();
+          expect(_textOf(placed), _textOf(b));
+          m.boxes[placed.id] = _val(placed);
+          await run.nb.flush();
+          await run.nb.open(other);
+          await run._settle();
+          await run.verify('after the step', fresh: true);
+        } finally {
+          await run.stop();
+        }
+      });
+    }
     // Review R-1 (diagnose, 2026-12-06): `kept:replaceTarget` with another
     // recovery pass reaching the landing: the one fault is injected once, the
     // damaged copy is set aside once, and the kept file goes after the repair.
