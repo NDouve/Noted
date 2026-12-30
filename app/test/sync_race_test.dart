@@ -620,11 +620,9 @@ void main() {
       final leave = nb.createPage().whenComplete(() => left = true);
       await realIoUntil(saving, 'the save to be under way');
       expect(left, isFalse, reason: 'the leave waits for the save until its limit');
-      final inTime = inRealTime();
-      while (!left) {
-        expect(inTime(), isTrue, reason: 'the leave did not return at its limit');
-        await clock.forward(const Duration(milliseconds: 200), () => realIoPause(10));
-      }
+      // Once: recovery's own limit is on this clock too, and must not pass while it writes.
+      await clock.forward(const Duration(milliseconds: 200), () => realIoPause(10));
+      await realIoUntil(() => left, 'the leave to return at its limit');
       await leave;
     }
 
