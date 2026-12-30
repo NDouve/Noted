@@ -35,6 +35,18 @@ const Map<String, (int, String)> _allowed = {
     1,
     'the ai-link file (port and secret) of this app, not a page file',
   ),
+  'app/lib/src/ai/local_server.dart|readAsBytesSync': (
+    2,
+    'the installed AI server and the one beside the app, not a page file',
+  ),
+  'app/lib/src/ai/local_server.dart|readAsStringSync': (
+    1,
+    'the version file beside the app, not a page file',
+  ),
+  'app/lib/src/steward_history.dart|readAsBytes': (
+    6,
+    "the kept texts in the app's own folder, not a page file",
+  ),
 };
 
 /// notebook.dart's unguarded reads: `member|name` -> (how many, why it is not
@@ -61,6 +73,10 @@ const Map<String, (int, String)> _userPaths = {
   '_updateClosedPageNow|readText': (
     1,
     'inside a closed-page write, which holds its own ticket',
+  ),
+  '_ancestorsChanged|readText': (
+    1,
+    'inside a conditional AI write, under its folder lock and its own ticket, which a gated read would wait for',
   ),
   '_mergeRemoteClosed|readText': (1, 'sync merge of a remote copy'),
   '_restoreAside|sweepLeftovers': (1, 'sync restore'),
@@ -246,6 +262,7 @@ class A {
   test('the steward and AI-link files read pages only through _stewardPageRead', () {
     final files = <File>[
       File('lib/src/notebook_steward.dart'),
+      File('lib/src/notebook_correct.dart'),
       File('lib/src/ai_access_note.dart'),
       ...Directory('lib/src').listSync().whereType<File>().where(
         (f) => RegExp(r'[\\/]steward_[^\\/]*\.dart$').hasMatch(f.path),

@@ -2,7 +2,7 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-// BoxCodec.mergeFrame (Box API 0.30) in the three-way page merge: when it is
+// BoxCodec.mergeFrame (Box API 0.32) in the three-way page merge: when it is
 // asked, what it gets, and what the merge does with its answer. The drawing
 // box's own answer is tested in its package.
 

@@ -569,9 +569,11 @@ class _ImageBoxState extends State<_ImageBox> {
     if (codec == null || now.dataVersion > codec.dataVersion) return _showBox(c);
     if (BoxIdentity.of(base).matches(now)) {
       if (!_sessionHolds) _dropSession();
-      widget.box.commit(next);
-      final after = _record(c);
-      if (after == null || identical(after, now)) return _showBox(c);
+      // Through the controller, not the host: the host's record is that of its
+      // last build, which a merged edit of this field may have passed since,
+      // and it would merge this one against that older record.
+      final after = c.commit(now.id, next);
+      if (after == null) return _showBox(c);
       _shown = next;
       _shownRecord = after;
       _continueSession(c, shown.storedAlt, value, after);

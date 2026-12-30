@@ -232,9 +232,28 @@ final class FolderMirror {
   // While a copy is ended for a refusal that [refuse] couldn't put on the disk.
   Future<void>? _keeping;
 
-  // The versions a copy was made anew for, so that a disk that never keeps one
-  // doesn't start it again and again.
-  final Set<(String, String?)> _damagedOnce = {};
+  // The versions a copy was made anew for, and when; those of them that were read whole
+  // since; and when it was last made anew for one of them again.
+  final Map<(String, String?), DateTime> _madeAnewFor = {};
+  final Set<(String, String?)> _wholeSince = {};
+  DateTime? _madeAnewAgain;
+
+  // How long a disk that keeps damaging the copy has to wait for the next one.
+  static const Duration _pause = Duration(hours: 1);
+
+  // Whether the copy is to be made anew for [file], which is damaged: the first time,
+  // and again when that had helped, or after a pause.
+  bool _takeDamage((String, String?) file) {
+    final now = _clock.now(), before = _madeAnewFor[file];
+    bool isRecent(DateTime? at) => at != null && now.difference(at).abs() < _pause;
+    if (before != null) {
+      if (_isRenewing || isRecent(_madeAnewAgain) || isRecent(before) && !_wholeSince.contains(file)) return false;
+      _madeAnewAgain = now;
+    }
+    _madeAnewFor[file] = now;
+    _wholeSince.remove(file);
+    return true;
+  }
 
   // The files that were listed and not here, by the refresh that first found it so.
   Map<(String, String?), int> _awaited = {};
@@ -265,10 +284,13 @@ final class FolderMirror {
 
   /// Its name for a person: where it was when it was chosen, and what it is called
   /// now.
-  String get label {
-    final name = copy?.name ?? '';
-    return name.isEmpty ? _label : '${_label.substring(0, _label.lastIndexOf('/') + 1)}$name';
-  }
+  String get label => listedLabel ?? _label;
+
+  /// As [label], only while there is a copy that says what it is called.
+  String? get listedLabel => switch (copy?.name ?? '') {
+    '' => null,
+    final name => '${_label.substring(0, _label.lastIndexOf('/') + 1)}$name',
+  };
 
   /// Brings the copy to what OneDrive holds now, as the refresh [number]. Never
   /// throws.
@@ -320,7 +342,11 @@ final class FolderMirror {
           _gone = (since: _gone?.since ?? _clock.now(), until: asked);
           freshAt = number;
           // What was in it isn't served any more, now or after a restart.
-          _renew();
+          try {
+            _renew();
+          } on FileSystemException {
+            await _endGone();
+          }
         default:
           if (_listed && engine == _engine && engine.binderCopy != null) {
             _gone = null;
@@ -357,7 +383,23 @@ final class FolderMirror {
   // done, nothing is served as long as the server runs, and each refresh tries again.
   Future<void> _keepRefusal() async {
     if (_stopped || !isRefused || _copies.keepRefusal(key) || _engine == null) return;
+    if (await _copies.giveUp(key)) _dropEngines();
+  }
+
+  // Ends the copies of a folder that is gone when there was no room for a new one, for
+  // which a full disk has room, and starts that one in the room this makes. When they
+  // can't be ended, [_gone] withholds them as long as the server runs, and the next
+  // refresh that hears of it tries again. A read under way asks again meanwhile.
+  Future<void> _endGone() async {
+    if (_stopped) return;
+    _rounds++;
+    _isChanging = true;
     if (!await _copies.giveUp(key)) return;
+    _dropEngines();
+    _renew();
+  }
+
+  void _dropEngines() {
     _engine?.dispose();
     _next?.engine.dispose();
     _engine = null;
@@ -421,8 +463,8 @@ final class FolderMirror {
 
   /// The files of [copy] that count, each null when it can't be read. Null when one
   /// isn't what was put there, or was listed and isn't here yet: the next refresh
-  /// tries again, and makes the copy anew when that didn't help. While a round runs on
-  /// the copy, a file that changed says nothing about it.
+  /// tries again, and makes the copy anew when that didn't help ([_takeDamage]). While a
+  /// round runs on the copy, a file that changed says nothing about it.
   Future<Map<String, List<int>?>?> read(BinderCopy copy) async {
     final before = _rounds;
     final awaited = {
@@ -433,7 +475,7 @@ final class FolderMirror {
     _awaited = awaited;
     if (awaited.isNotEmpty) {
       for (final MapEntry(key: file, value: at) in awaited.entries) {
-        if (at < triedAt && _damagedOnce.add(file)) _isDamaged = true;
+        if (at < triedAt && _takeDamage(file)) _isDamaged = true;
       }
       return null;
     }
@@ -445,13 +487,14 @@ final class FolderMirror {
       final bytes = read is StoredBytes ? read.bytes : null;
       if (path != null && (bytes == null || ContentIdentity.ofBytes(bytes) != f.identity)) {
         if (_rounds != before || _isChanging || _isDamaged) return null;
-        if (_damagedOnce.add((f.name, f.version))) {
+        if (_takeDamage((f.name, f.version))) {
           _isDamaged = true;
           return null;
         }
         out[f.name] = null;
         continue;
       }
+      if (path != null && _madeAnewFor.containsKey((f.name, f.version))) _wholeSince.add((f.name, f.version));
       out[f.name] = bytes;
     }
     return out;

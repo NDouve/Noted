@@ -18,6 +18,7 @@ import 'package:noted_core/noted_core.dart' show BoxRecord, Bounds, RawJson, new
 import '../../sheet_model.dart';
 import 'live_record.dart';
 import 'sheet_calculator.dart';
+import 'sheet_clipboard.dart';
 import 'sheet_geometry.dart';
 import 'sheet_module.dart';
 import 'sheet_painter.dart';
@@ -25,6 +26,8 @@ import 'sheet_scrollbar.dart';
 import 'sheet_selection.dart';
 import 'sheet_tabs.dart';
 import 'sheet_tools.dart';
+
+part 'sheet_name_draft.dart';
 
 /// The height of the formula bar.
 const double sheetFormulaBarHeight = 28;
@@ -46,10 +49,6 @@ const String sheetChangedNotice = 'The sheet changed. Try again.';
 
 /// Over the engine's work limit.
 const String sheetOverLimitNotice = "Too many calculations. Formulas aren't shown.";
-
-const String _uncopiedNotice = "These cells can't be copied: their formulas have no results.";
-
-const String _clipboardNotice = "The clipboard can't be used now. Nothing was copied.";
 
 const String _blockedNotice = "This sheet can't be changed now.";
 
@@ -103,23 +102,16 @@ class SheetBoxViewState extends State<SheetBoxView> with SingleTickerProviderSta
   bool _active = false;
   bool _barShown = false;
   bool _writing = false;
+
+  // [_data] was changed elsewhere and isn't drawn yet, so no command is for it.
+  bool _unseen = false;
   String? _notice;
   String? _focusView;
 
   // The grid took the focus when Focus view began, so it gives it back.
   bool _tookFocus = false;
 
-  // The id of the sheet whose name is being changed, the name its field opened
-  // with, and the text typed for it.
-  String? _renaming;
-  String _nameWas = '';
-  final TextEditingController _name = TextEditingController();
-  // Whether the name's field is about to get the keyboard, so the grid's keys
-  // are its; and which rename waits.
-  bool _nameComing = false;
-  int _renames = 0;
-  // The tap region of the grid, shared with the name's field.
-  final Object _nameRegion = Object();
+  late final _SheetNameDraft _name = _SheetNameDraft(this);
 
   late final AnimationController _fling = AnimationController.unbounded(vsync: this)..addListener(_flung);
   Offset _flingFrom = Offset.zero;
@@ -196,7 +188,7 @@ class SheetBoxViewState extends State<SheetBoxView> with SingleTickerProviderSta
     _canvas?.removeListener(_canvasChanged);
     _canvas?.editorFocusHeld.removeListener(_focusHeld);
     _canvas?.removeEditorCommit(_hostCommit);
-    _canvas?.removeEditorCommit(_hostName);
+    _canvas?.removeEditorCommit(_name.end);
   }
 
   @override
@@ -221,21 +213,19 @@ class SheetBoxViewState extends State<SheetBoxView> with SingleTickerProviderSta
 
   @override
   void dispose() {
-    final draft = _draft, renaming = _renaming, canvas = _canvas;
-    if (canvas != null && (draft != null || renaming != null)) {
+    final draft = _draft, rename = _name.sheet == null ? null : _name._change, canvas = _canvas;
+    if (canvas != null && (draft != null || rename != null)) {
       // Taken away with a draft or a name open: it is written once the frame is
       // over.
-      final text = _text.text, name = _name.text, was = _nameWas, data = _data, id = _id;
-      final old = draft != null ? draft.startText : was;
-      final typed = draft != null ? text : name;
+      final text = _text.text, data = _data, id = _id;
+      final old = draft != null ? draft.startText : _name._was;
+      final typed = draft != null ? text : _name.text.text;
       SchedulerBinding.instance.addPostFrameCallback(
         (_) => _writeLeft(
           canvas,
           id,
           data,
-          (commands) => draft != null
-              ? draft.commitDraft(commands, text, forced: true)
-              : _renameIn(commands, renaming!, was, name),
+          (commands) => draft != null ? draft.commitDraft(commands, text, forced: true) : rename!(commands),
           typed: typed == old ? '' : typed,
         ),
       );
@@ -248,56 +238,12 @@ class SheetBoxViewState extends State<SheetBoxView> with SingleTickerProviderSta
     _fling.dispose();
     _texts.dispose();
     _text.dispose();
-    _name.dispose();
+    _name.text.dispose();
     _cellField.dispose();
     _barField.dispose();
     _grid.dispose();
     _root.dispose();
     super.dispose();
-  }
-
-  void _writeLeft(
-    CanvasController canvas,
-    String id,
-    SheetData data,
-    SheetOutcome Function(SheetCommands commands) change, {
-    required String typed,
-  }) {
-    final now = switch (_live.check(canvas, id, data)) {
-      LiveState.blocked => null,
-      LiveState.changed => _live.outside!,
-      LiveState.same => data,
-    };
-    if (now == null) {
-      if (typed.isNotEmpty) _keepBeside(canvas, id, typed);
-      return;
-    }
-    if (change(SheetCommands(now)) case SheetChanged(:final data, :final undo)) {
-      canvas.editBox(id, data, undo: undo);
-    }
-  }
-
-  // Sync brought a box this version can't read, or not write, over the one with
-  // the open text: that box stays as it is, and the text goes to a new one below
-  // it.
-  void _keepBeside(CanvasController canvas, String id, String typed) {
-    final codec = widget.module.codec, box = canvas.page.node(id);
-    if (box is! BoxRecord || box.isSealed || box.typeId != codec.typeId) return;
-    if (!canvas.modules.codecs.isEnabled(codec.typeId)) return;
-    final place = Bounds(box.bounds.x, box.bounds.bottom + 16, newSheetBoxSize.width, newSheetBoxSize.height);
-    final data = SheetDraft.recovered(codec.create(), typed);
-    canvas.insertBox(
-      BoxRecord.create(
-        id: newId(),
-        typeId: codec.typeId,
-        dataVersion: codec.dataVersion,
-        bounds: place,
-        data: RawJson.encode(codec.encode(data)),
-        snapshotText: codec.snapshotText(data),
-        rev: newId(),
-        device: canvas.deviceName,
-      ),
-    );
   }
 
   void _afterFrame(VoidCallback run) {
@@ -321,6 +267,7 @@ class SheetBoxViewState extends State<SheetBoxView> with SingleTickerProviderSta
   // Active -----------------------------------------------------------------
 
   void _canvasChanged() {
+    if (_name.sheet != null) _name.catchUp();
     if (_canvas?.focusViewId != _focusView || (_active && !_root.hasFocus)) _afterFrame(_syncActive);
   }
 
@@ -349,7 +296,7 @@ class SheetBoxViewState extends State<SheetBoxView> with SingleTickerProviderSta
     final canvas = _canvas;
     if (canvas == null || canvas.editorFocusHeld.value || _appAway) return;
     _commitDraft();
-    _endRename();
+    _name.end();
     _afterFrame(_syncActive);
   }
 
@@ -416,6 +363,7 @@ class SheetBoxViewState extends State<SheetBoxView> with SingleTickerProviderSta
   // selection stays on its cell.
   void _load(SheetData data) {
     _data = data;
+    _unseen = true;
     _resizing = null;
     _afterData();
     if (_draft?.locate(data) case final at? when at.sheet == _sheet) _selection = SheetSelection(at.row, at.column);
@@ -436,7 +384,7 @@ class SheetBoxViewState extends State<SheetBoxView> with SingleTickerProviderSta
     // The commands and an export go by the module's record. One that was never
     // picked has none there until its place changes.
     if (at != was) widget.module.showsSheet(_id, _sheetId);
-    if (_renaming != null && _data.indexOf(_renaming!) < 0) _endName();
+    _name.follow();
     _calculator?.load(_data);
     _windowSize = null;
     _syncText();
@@ -451,9 +399,9 @@ class SheetBoxViewState extends State<SheetBoxView> with SingleTickerProviderSta
   }
 
   /// Runs [change] on the page's data and writes what comes of it. When the
-  /// page has other data than the grid, that is shown first, and only a change
-  /// to [oneCell] or to a sheet's name goes on. Null when nothing could be
-  /// written.
+  /// page has other data than the grid, that is shown first, and until it is
+  /// drawn only a change to [oneCell] or to a sheet's name goes on. Null when
+  /// nothing could be written.
   SheetOutcome? _write(SheetOutcome Function(SheetCommands commands) change, {bool oneCell = false}) {
     final canvas = _canvas;
     if (canvas == null || _writing) return null;
@@ -465,12 +413,12 @@ class SheetBoxViewState extends State<SheetBoxView> with SingleTickerProviderSta
           return null;
         case LiveState.changed:
           _load(_live.outside!);
-          if (!oneCell) {
-            _notice = sheetChangedNotice;
-            return null;
-          }
         case LiveState.same:
           break;
+      }
+      if (_unseen && !oneCell) {
+        _notice = sheetChangedNotice;
+        return null;
       }
       final outcome = change(SheetCommands(_data));
       switch (outcome) {
@@ -501,7 +449,7 @@ class SheetBoxViewState extends State<SheetBoxView> with SingleTickerProviderSta
 
   void _select(SheetSelection selection, {bool show = true}) {
     if (!_commitDraft()) return;
-    _endRename();
+    _name.end();
     if (selection != _selection) {
       _selection = selection;
       _syncText();
@@ -541,7 +489,7 @@ class SheetBoxViewState extends State<SheetBoxView> with SingleTickerProviderSta
     // An export takes the sheet picked last, also when it shows already.
     if (sheet == _sheet) widget.module.showsSheet(_id, _sheetId);
     if (sheet == _sheet || sheet < 0 || sheet >= _data.sheets.length) return;
-    _endRename();
+    _name.end();
     _left[_sheetId] = (_selection, _scroll);
     _sheet = sheet;
     _sheetId = _shownSheet.id;
@@ -554,67 +502,16 @@ class SheetBoxViewState extends State<SheetBoxView> with SingleTickerProviderSta
     _update();
   }
 
-  void _rename(int sheet) {
-    if (!_canEdit) return;
-    _endRename();
-    _showSheet(sheet);
-    if (_draft != null) return;
-    final name = _nameWas = _shownSheet.name;
-    _name.value = TextEditingValue(
-      text: name,
-      selection: TextSelection(baseOffset: 0, extentOffset: name.length),
-    );
-    _update(() => _renaming = _sheetId);
-    _canvas!.addEditorCommit(_hostName, boxId: _id);
-    _nameComing = true;
-    _awaitName(++_renames, 4);
-  }
-
-  // A field that hasn't got the keyboard after [frames] isn't going to.
-  void _awaitName(int rename, int frames) => _afterFrame(() {
-    if (rename != _renames || !_nameComing) return;
-    frames > 1 ? _awaitName(rename, frames - 1) : _endRename();
-  });
-
-  // As leaving the name's field does.
-  void _endRename() {
-    if (_renaming != null) _renamed(write: true);
-  }
-
-  // The typed name ends: it is written, or left with Escape.
-  void _renamed({required bool write}) {
-    final id = _renaming;
-    // A field that goes away with its box says so while the tree is locked.
-    if (!mounted || id == null) return;
-    _endName();
-    final name = _name.text;
-    if (write) _write((commands) => _renameIn(commands, id, _nameWas, name), oneCell: true);
-    _update();
-    if (_root.hasFocus) _grid.requestFocus();
-  }
-
-  // Nothing when the sheet is gone or has the name, or when the field still has
-  // the one it opened with: sync may have renamed the sheet since.
-  static SheetOutcome _renameIn(SheetCommands commands, String id, String was, String name) {
-    if (name == was) return const SheetUnchanged();
-    final sheet = commands.data.indexOf(id);
-    return sheet < 0 ? const SheetUnchanged() : commands.renameSheet(sheet, name);
-  }
-
-  void _hostName() => _renamed(write: true);
-
-  void _endName() {
-    _renaming = null;
-    _nameComing = false;
-    _canvas?.removeEditorCommit(_hostName);
-  }
-
   // Draft --------------------------------------------------------------------
 
   void _beginDraft({String? text, bool bar = false}) {
     if (!_canEdit) return;
-    _endRename();
+    _name.end();
     if (_draft == null) {
+      if (_unseen) {
+        _syncText();
+        return _refuseUnseen();
+      }
       _typing = text != null;
       _draft = SheetDraft.begin(
         _data,
@@ -715,11 +612,12 @@ class SheetBoxViewState extends State<SheetBoxView> with SingleTickerProviderSta
 
   KeyEventResult _onKey(FocusNode node, KeyEvent event) {
     if (event is KeyUpEvent || !widget.editable) return KeyEventResult.ignored;
+    if (_name.shut) return KeyEventResult.handled;
     final keys = HardwareKeyboard.instance;
     final command = _mac ? keys.isMetaPressed : keys.isControlPressed;
     if (_cellField.hasPrimaryFocus || _barField.hasPrimaryFocus) return _draftKey(event, keys);
     if (!_grid.hasPrimaryFocus) return KeyEventResult.ignored;
-    if (_nameComing) return _nameKey(event, keys);
+    if (_name.coming) return _name.key(event, keys);
     // The cell's field has the keyboard only some time after its draft opens.
     if (_draft != null && !_inBar) return _earlyKey(event, keys);
     if (_gridKey(event.logicalKey, keys.isShiftPressed, command)) return KeyEventResult.handled;
@@ -745,24 +643,6 @@ class SheetBoxViewState extends State<SheetBoxView> with SingleTickerProviderSta
   KeyEventResult _earlyKey(KeyEvent event, HardwareKeyboard keys) {
     if (_draftKey(event, keys) == KeyEventResult.handled) return KeyEventResult.handled;
     return _editEarly(_text, event, keys);
-  }
-
-  // The same for a sheet's name, whose field gets the keyboard as late. Tab
-  // leaves that field, which writes the name.
-  KeyEventResult _nameKey(KeyEvent event, HardwareKeyboard keys) {
-    final key = event.logicalKey;
-    // Enter and the arrows are the input method's while it composes.
-    if (_name.value.composing.isValid) return KeyEventResult.ignored;
-    if (key == LogicalKeyboardKey.escape) {
-      _renamed(write: false);
-    } else if (key == LogicalKeyboardKey.enter ||
-        key == LogicalKeyboardKey.numpadEnter ||
-        key == LogicalKeyboardKey.tab) {
-      _renamed(write: true);
-    } else {
-      return _editEarly(_name, event, keys);
-    }
-    return KeyEventResult.handled;
   }
 
   // Does in [field] what [event] would do there.
@@ -960,23 +840,8 @@ class SheetBoxViewState extends State<SheetBoxView> with SingleTickerProviderSta
   }
 
   // The active cell's format with [by] more decimals.
-  SheetNumberFormat? _decimals(int by) {
-    final format = _style?.format, kind = format?.kind;
-    if (kind == SheetFormatKind.date || kind == SheetFormatKind.datetime) return null;
-    var now = format?.decimals;
-    if (now == null) {
-      final shown = _shown.textAt(_sheet, _selection.row, _selection.column);
-      now = RegExp(r'\.(\d+)').firstMatch(shown)?[1]!.length ?? 0;
-    }
-    final next = math.min(now, SheetNumberFormat.maxDecimals) + by;
-    if (next < 0 || next > SheetNumberFormat.maxDecimals) return null;
-    return SheetNumberFormat(
-      kind ?? SheetFormatKind.number,
-      decimals: next,
-      grouping: format?.grouping ?? false,
-      currency: format?.currency,
-    );
-  }
+  SheetNumberFormat? _decimals(int by) =>
+      withMoreDecimals(_style?.format, by, () => _shown.textAt(_sheet, _selection.row, _selection.column));
 
   @override
   bool canRun(SheetTool tool) {
@@ -1019,7 +884,7 @@ class SheetBoxViewState extends State<SheetBoxView> with SingleTickerProviderSta
   @override
   void run(SheetTool tool) {
     if (!canRun(tool)) return;
-    final shown = _sheetId;
+    final shown = _sheetId, unseen = _unseen;
     // A draft whose cell was gone is shown on another sheet, which the command
     // isn't for.
     if (!_commitDraft() || _sheetId != shown) return;
@@ -1029,11 +894,11 @@ class SheetBoxViewState extends State<SheetBoxView> with SingleTickerProviderSta
     void align(SheetAlignment to) => set((commands) => commands.setAlignment(range, on ? null : to));
     switch (tool) {
       case SheetTool.cut:
-        unawaited(_cut());
+        _inTurn(_cut);
       case SheetTool.copyCells:
-        unawaited(_copy());
+        _inTurn(_copy);
       case SheetTool.paste:
-        unawaited(_paste());
+        _inTurn(_paste);
       case SheetTool.bold:
         set((commands) => commands.setBold(range, bold: !on));
       case SheetTool.alignLeft:
@@ -1081,7 +946,8 @@ class SheetBoxViewState extends State<SheetBoxView> with SingleTickerProviderSta
         final outcome = _write((commands) => commands.addSheet(at: sheet + 1));
         if (outcome case SheetChanged(at: final at?)) _showSheet(at.sheet);
       case SheetTool.renameSheet:
-        _rename(sheet);
+        // What sync brought may show another sheet in its place.
+        unseen ? _refuseUnseen() : _name.begin(_sheetId);
       case SheetTool.moveSheetLeft:
         set((commands) => commands.moveSheet(sheet, sheet - 1));
       case SheetTool.moveSheetRight:
@@ -1095,58 +961,68 @@ class SheetBoxViewState extends State<SheetBoxView> with SingleTickerProviderSta
     }
   }
 
+  void _refuseUnseen() => _update(() => _notice = sheetChangedNotice);
+
+  void _inTurn(Future<void> Function(ClipboardTurn turn) step) {
+    if (_unseen) return _refuseUnseen();
+    if (_name.shut) return;
+    final module = widget.module, isCut = module.clip?.movesIn(_data) ?? false;
+    unawaited(module.turns.add(_id, _shownSheet, _selection, isCut: isCut, step: step));
+  }
+
+  // [_write] for a clipboard operation.
+  SheetOutcome? _writeInTurn(SheetOutcome Function(SheetCommands commands) change, {bool endsCut = false}) {
+    final was = _data, outcome = _write(change);
+    if (outcome is SheetChanged) widget.module.turns.wrote(_id, was, outcome.data, endsCut: endsCut);
+    return outcome;
+  }
+
   // Null when nothing was copied. The clipboard comes first: it can fail.
-  Future<SheetClip?> _copy() async {
-    final clip = copyCells(_shown, _selection.range(_sheet));
-    if (clip == null) {
-      _update(() => _notice = 'Select fewer cells to copy.');
-      return null;
-    }
-    // Without results the text would have "…" for each formula.
-    if (_calculator?.results == null && clip.cells.values.any((cell) => cell.engineContent is FormulaContent)) {
-      _update(() => _notice = _uncopiedNotice);
-      return null;
-    }
-    final module = widget.module;
-    try {
-      await Clipboard.setData(ClipboardData(text: clip.text));
-    } on Exception {
-      _update(() => _notice = _clipboardNotice);
-      return null;
-    }
+  Future<SheetClip?> _copy(ClipboardTurn turn, {bool isCut = false}) async {
+    final sheet = mounted ? _unchanged(turn) : null, module = widget.module;
+    if (sheet == null) return module.turns.lost();
+    final range = turn.selection.range(sheet), hasResults = _calculator?.results != null;
+    void refused(String why) => _update(() => _notice = why);
+    final clip = await copyToClipboard(_shown, range, hasResults: hasResults, isCut: isCut, onRefused: refused);
+    if (clip == null) return null;
+    module.turns.took(_id, isCut: isCut);
     return module.clip = clip;
   }
 
   // Clears the cells once the clipboard has them, if their sheet is still what
   // was copied. Else they are only copied.
-  Future<void> _cut() async {
-    final id = _sheetId, before = _shownSheet, selection = _selection;
-    final clip = await _copy();
+  Future<void> _cut(ClipboardTurn turn) async {
+    final clip = await _copy(turn, isCut: true);
     if (clip == null || !mounted || !_canEdit) return;
-    final sheet = _data.indexOf(id);
-    if (_draft != null || sheet < 0 || _data.sheets[sheet] != before) {
-      _update(() => _notice = sheetChangedNotice);
-      return;
-    }
-    final outcome = _write((commands) => commands.clear(selection.range(sheet)));
+    final sheet = _unchanged(turn);
+    if (sheet == null) return;
+    final outcome = _writeInTurn((commands) => commands.clear(turn.selection.range(sheet)));
     if (outcome is SheetChanged) widget.module.clip = clip.cutFrom(outcome.data);
+    if (outcome is SheetUnchanged) widget.module.turns.took(_id, isCut: false); // Blank cells are only copied.
   }
 
-  Future<void> _paste() async {
-    final id = _sheetId, row = _selection.top, column = _selection.left;
-    final text = (await Clipboard.getData(Clipboard.kTextPlain))?.text;
-    if (!mounted || !_canEdit || _draft != null || text == null || text.isEmpty) return;
-    final sheet = _data.indexOf(id);
-    if (sheet < 0) return;
-    final at = CellAddress(sheet, row, column), clip = widget.module.clip;
-    if (clip == null || !clip.matches(text)) {
-      _write((commands) => commands.pasteText(text, at));
-      return;
-    }
-    _write((commands) => commands.pasteClip(clip, at));
+  // Where the sheet of [turn] is, if nothing else changed it since the key
+  // press and no draft is open. Else null, and the notice says so.
+  int? _unchanged(ClipboardTurn turn) {
+    final sheet = _draft == null ? turn.placeIn(_data) : null;
+    if (sheet == null) _refuseUnseen();
+    return sheet;
+  }
+
+  // Writes only on the sheet as it was when the paste was asked for.
+  Future<void> _paste(ClipboardTurn turn) async {
+    if (!mounted) return;
+    final text = await textOnClipboard();
+    if (!mounted || !_canEdit || text.isEmpty) return;
+    final sheet = _unchanged(turn);
+    if (sheet == null) return;
+    final at = CellAddress(sheet, turn.selection.top, turn.selection.left), clip = widget.module.clip;
+    final isClip = clip != null && clip.matches(text);
+    if (!turn.mayPaste(isClip ? clip : null, _data)) return _refuseUnseen();
+    _writeInTurn((commands) => isClip ? commands.pasteClip(clip, at) : commands.pasteText(text, at), endsCut: isClip);
     // The cells are moved now, so another paste copies them, until undo takes
     // this one back.
-    widget.module.clip = clip;
+    if (isClip) widget.module.clip = clip;
   }
 
   // Scrolling -------------------------------------------------------------------
@@ -1251,7 +1127,7 @@ class SheetBoxViewState extends State<SheetBoxView> with SingleTickerProviderSta
 
   void _onDown(PointerDownEvent event) {
     _fling.stop();
-    _endRename();
+    _name.end();
     if (event.kind != PointerDeviceKind.mouse) {
       _fingers.add(event.pointer);
       return;
@@ -1393,6 +1269,7 @@ class SheetBoxViewState extends State<SheetBoxView> with SingleTickerProviderSta
 
   @override
   Widget build(BuildContext context) {
+    _unseen = _name.shut = false;
     final scheme = Theme.of(context).colorScheme;
     final sheets = _data.sheets;
     final notice = _notice ?? ((_calculator?.overLimit ?? false) ? sheetOverLimitNotice : null);
@@ -1415,7 +1292,7 @@ class SheetBoxViewState extends State<SheetBoxView> with SingleTickerProviderSta
                 focusNode: _grid,
                 canRequestFocus: editing,
                 child: TapRegion(
-                  groupId: _nameRegion,
+                  groupId: _name.region,
                   child: LayoutBuilder(builder: (context, box) => _gridOf(context, box.biggest, editing)),
                 ),
               ),
@@ -1429,12 +1306,12 @@ class SheetBoxViewState extends State<SheetBoxView> with SingleTickerProviderSta
                   if (editing && !_root.hasFocus) _grid.requestFocus();
                   _showSheet(sheet);
                 },
-                renaming: _renaming,
-                name: _name,
-                nameRegion: _nameRegion,
-                onRename: working ? _rename : null,
-                onRenamed: working ? _renamed : null,
-                onNameFocused: () => _nameComing = false,
+                renaming: _name.sheet,
+                name: _name.text,
+                nameRegion: _name.region,
+                onRename: working ? (sheet) => _name.begin(sheets[sheet].id) : null,
+                onRenamed: working ? _name.done : null,
+                onNameFocused: () => _name.coming = false,
                 onMove: working ? (sheet, to) => _write((commands) => commands.moveSheet(sheet, to)) : null,
                 onAdd: working ? () => run(SheetTool.addSheet) : null,
               ),

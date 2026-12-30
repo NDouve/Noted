@@ -364,10 +364,10 @@ void _numberCases(_Field field) {
     });
   }
 
-  for (final what in ['a newer version of Noted saved', 'the steward sealed']) {
+  for (final what in _unwritables) {
     testWidgets('$what the box: it isn\'t written anywhere', (t) async {
       final w = await _typed(t, field);
-      final old = w.record!, next = _unwritable(old, isNewer: what.startsWith('a newer'));
+      final old = w.record!, next = _unwritable(old, what);
       w.c.applyExternal(w.c.page.replaceNode(next), save: false);
       await w.settle();
       expect(w.record!.toRaw(), next.toRaw());
@@ -416,17 +416,28 @@ final class _WatchedCodec extends BoxCodec<PlanData> {
   AiExposure aiExposure(PlanData data) => _plans.aiExposure(data);
 }
 
-BoxRecord _unwritable(BoxRecord old, {required bool isNewer}) => isNewer
-    ? BoxRecord.create(
-        id: old.id,
-        typeId: old.typeId,
-        dataVersion: 2,
-        bounds: old.bounds,
-        data: RawJson.encode({'v': 2, 'more': 'x'}),
-        snapshotText: '',
-        rev: 'newer',
-      )
-    : old.withSeal(BoxSeal(rev: old.rev, at: 5, by: 'steward'));
+const _unwritables = ['a newer version of Noted saved', 'the steward sealed', 'a mark (encrypted) is on', 'a mark (cipher) is on'];
+
+BoxRecord _unwritable(BoxRecord old, String what) => switch (what) {
+  'a newer version of Noted saved' => BoxRecord.create(
+    id: old.id,
+    typeId: old.typeId,
+    dataVersion: 2,
+    bounds: old.bounds,
+    data: RawJson.encode({'v': 2, 'more': 'x'}),
+    snapshotText: '',
+    rev: 'newer',
+  ),
+  'the steward sealed' => old.withSeal(BoxSeal(rev: old.rev, at: 5, by: 'steward')),
+  _ =>
+    readNode(
+          RawJson.trusted(
+            old.toRaw().text.replaceFirst('"noted":{', '"noted":{"${what.contains('cipher') ? 'cipher' : 'encrypted'}":true,'),
+          ),
+          fallbackId: old.id,
+        )
+        as BoxRecord,
+};
 
 void main() {
   for (final field in _fields) {
@@ -493,10 +504,10 @@ void main() {
         });
       }
 
-      for (final what in ['a newer version of Noted saved', 'the steward sealed']) {
+      for (final what in _unwritables) {
         testWidgets('$what the box: that isn\'t touched, and it is in a new box', (t) async {
           final w = await _typed(t, field);
-          final next = _unwritable(w.record!, isNewer: what.startsWith('a newer'));
+          final next = _unwritable(w.record!, what);
           w.c.applyExternal(w.c.page.replaceNode(next), save: false);
           await w.settle();
           expect(w.record!.toRaw(), next.toRaw());

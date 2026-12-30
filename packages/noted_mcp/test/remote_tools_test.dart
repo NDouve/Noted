@@ -1344,6 +1344,29 @@ void main() {
       expect(filing['status'], 'not_filed');
     });
 
+    test('a filing decided by an earlier copy carries that warning too, and names no binder the call doesn\'t see', () async {
+      final a = _Served(_binder('Trips'), []), b = _Served(_binder('Work'), []), c = _Served(_binder('Attic'), []), d = _Served(_binder('Vault'), []);
+      final w = _World([a, b, c, d]);
+      Future<Map<String, Object?>> file(String? warning, [String? binder]) async {
+        final tools = RemoteTools(_Grants(w), _Copies(w, warning), w.inbox, _Audit(w));
+        return jsonDecode((await tools.call('c1', 'file_to_inbox', {'text': 'x', 'entry_id': 'e', 'binder': ?binder})).text) as Map<String, Object?>;
+      }
+
+      w.grants = [w.grant(a, Permission.readAndFile), w.grant(b, Permission.readAndFile), w.grant(c, Permission.readAndFile, w.bound(Fallback.nothing))];
+      const names = {
+        'binders': ['Trips', 'Work'],
+      };
+      expect(await file('Old.'), {'status': 'choose_binder', 'warning': 'Old.', 'data': names});
+      expect(await file(null), {'status': 'choose_binder', 'data': names});
+      for (final hidden in ['Attic', 'Vault', 'None']) {
+        expect(await file('Old.', hidden), {'status': 'no_such_binder', 'warning': 'Old.'}, reason: hidden);
+      }
+      w.grants = [w.grant(a)];
+      expect(await file('Old.', 'Trips'), {'status': 'read_only', 'warning': 'Old.'});
+      expect(await file('Old.'), {'status': 'no_filing_access', 'warning': 'Old.'});
+      expect(w.inbox.requests, isEmpty);
+    });
+
     test('is in no answer, error, log line or filed entry', () async {
       final a = _Served(_binder('A'), [_note(_page, 'Pa', _box, _word)]);
       final w = _World([a]);

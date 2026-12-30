@@ -71,9 +71,14 @@ final class SheetWorld {
       if (call.method == 'Clipboard.setData') {
         await clipboardWait?.future;
         if (clipboardFails) throw PlatformException(code: 'Clipboard error');
-        clipboard = (call.arguments as Map)['text'] as String?;
+        if (!clipboardIgnores) clipboard = (call.arguments as Map)['text'] as String?;
       }
-      if (call.method == 'Clipboard.getData') return {'text': clipboard};
+      if (call.method == 'Clipboard.getData') {
+        clipboardReads++;
+        await clipboardReadWait?.future;
+        if (clipboardReadFails) throw PlatformException(code: 'Clipboard error');
+        return {'text': clipboard};
+      }
       return null;
     });
   }
@@ -91,6 +96,15 @@ final class SheetWorld {
   /// Whether a write to the clipboard fails, and what it waits for.
   bool clipboardFails = false;
   Completer<void>? clipboardWait;
+
+  /// Whether a write says that it is done and isn't, as Flutter's on macOS.
+  bool clipboardIgnores = false;
+
+  /// What a read of the clipboard waits for, whether it fails, and how many
+  /// there were.
+  Completer<void>? clipboardReadWait;
+  bool clipboardReadFails = false;
+  int clipboardReads = 0;
 
   Future<void> pump({
     Size window = const Size(1400, 900),

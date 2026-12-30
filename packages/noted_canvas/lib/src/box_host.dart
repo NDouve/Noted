@@ -7,6 +7,7 @@ import 'dart:math' as math;
 import 'package:flutter/foundation.dart' show TargetPlatform, ValueListenable, defaultTargetPlatform;
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart' show ContainerLayer, Layer, RenderObject, RenderOffstage;
 import 'package:flutter/scheduler.dart';
 import 'package:flutter/services.dart' show HardwareKeyboard, KeyDownEvent, KeyEvent, LogicalKeyboardKey;
 import 'package:noted_core/noted_core.dart';
@@ -40,6 +41,51 @@ enum BoxPresentation {
 }
 
 enum _Edge { left, right, bottom, bottomLeft, bottomRight }
+
+/// An [Offstage] that forgets what its child painted and its semantics when it
+/// hides it. Nothing updates either while it is offstage, so they would keep an
+/// encrypted box's editor and its text after the box locked.
+class _HiddenBox extends Offstage {
+  const _HiddenBox({required super.offstage, required super.child});
+
+  @override
+  RenderOffstage createRenderObject(BuildContext context) => _RenderHiddenBox(offstage: offstage);
+}
+
+class _RenderHiddenBox extends RenderOffstage {
+  _RenderHiddenBox({super.offstage});
+
+  // Its own layer, so that every layer below is found from it.
+  @override
+  bool get isRepaintBoundary => true;
+
+  @override
+  set offstage(bool value) {
+    final hides = value && !offstage;
+    super.offstage = value;
+    if (!hides) return;
+    child?.clearSemantics();
+    if (layer case final ContainerLayer painted) _empty(painted);
+    child?.visitChildren(_repaintLater);
+    child?.markNeedsPaint();
+  }
+
+  static void _empty(ContainerLayer layer) {
+    Layer? child = layer.firstChild;
+    while (child != null) {
+      final next = child.nextSibling;
+      if (child is ContainerLayer) _empty(child);
+      child = next;
+    }
+    layer.removeAllChildren();
+  }
+
+  // An emptied layer is drawn again when the box is shown.
+  static void _repaintLater(RenderObject child) {
+    child.markNeedsPaint();
+    child.visitChildren(_repaintLater);
+  }
+}
 
 /// One node on the canvas: its frame, drag grip and resize handles around
 /// either its module's widget or, for a box this device can't run, its
@@ -283,6 +329,8 @@ class _BoxHostState extends State<BoxHost> {
           // While the host holds the editor focus (a menu has it for a
           // moment), losing it is not the end of editing.
           if (!focused && c.editorFocusHeld.value) return;
+          // A box Focus view hides doesn't become the one being edited.
+          if (focused && _hiddenByFocusView) return;
           if (focused) _autofocus = false;
           c.setEditing(node.id, focused);
         },
@@ -294,6 +342,7 @@ class _BoxHostState extends State<BoxHost> {
             bounds: Rect.fromLTWH(b.x, b.y, w, h),
             readOnly: readOnly || sealed,
             focusView: focused,
+            hidden: hidden,
             autoHeight: fill == null && c.isAutoHeight(node as BoxRecord),
             autofocus: _autofocus,
             commit: (data) => _commit(node.id, liveBox.codec, data),
@@ -352,7 +401,7 @@ class _BoxHostState extends State<BoxHost> {
       height: h + top + m,
       // Always in the tree, so a change of presentation keeps every element
       // (the editor's state is the one it had).
-      child: Offstage(
+      child: _HiddenBox(
         offstage: hidden,
         child: ExcludeFocus(
         excluding: hidden,
@@ -868,6 +917,12 @@ class _BoxHostState extends State<BoxHost> {
     _downTime = e.timeStamp;
   }
 
+  // Asked of the controller: Focus view may have started since the last build.
+  bool get _hiddenByFocusView {
+    final shown = widget.controller.focusViewId;
+    return shown != null && shown != widget.node.id;
+  }
+
   void _contentUp(PointerUpEvent e, String id) {
     final at = _downAt;
     final time = _downTime;
@@ -877,6 +932,8 @@ class _BoxHostState extends State<BoxHost> {
     void check() {
       final c = widget.controller;
       if (!mounted || c.readOnly || c.editingId == id) return;
+      // Focus view hid the box in the meantime.
+      if (_hiddenByFocusView) return;
       // A menu or dialog the click opened has the focus.
       if (!(ModalRoute.of(context)?.isCurrent ?? true)) return;
       if (c.page.node(id) == null) return;
@@ -931,9 +988,9 @@ class _BoxHostState extends State<BoxHost> {
   }
 
   // Whether the page's box holds other content than the module was given or
-  // last committed.
+  // last committed ([sameBoxContent], 0203), or was sealed since.
   static bool _replaced(BoxRecord shown, BoxRecord now) =>
-      now.typeId != shown.typeId || (!identical(now.data, shown.data) && now.data != shown.data);
+      !identical(now, shown) && (!sameBoxContent(now, shown) || (now.isSealed && !shown.isSealed));
 
   // The box was replaced (a sync, an AI write) and the module hasn't been
   // rebuilt with it, so its [data] doesn't know the replacement. It is merged

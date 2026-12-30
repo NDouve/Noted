@@ -9,7 +9,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:noted_core/noted_core_read.dart';
 import 'package:noted_mcp/noted_mcp.dart';
 
-import 'closed_test.dart' show readLog, token;
+import 'closed_test.dart' show askLater, blockLog, readLog, token;
 import 'fixture.dart';
 
 // The steward's tools while Noted is closed (0239, 0241): the server checks an
@@ -414,6 +414,47 @@ void main() {
     final out = await call('create_box', {'page_id': Ids.binderPage, 'content': 'x'});
     expect(out.isError, isTrue);
     expect(readLog(data).last.result, aiMcpResultPendingApproval);
+  });
+
+  group('a request for approval that cannot be recorded is busy:', () {
+    test('never approved here', () async {
+      install();
+      File('${data.path}/ai-access.json').writeAsStringSync(jsonEncode({'format': 1, 'codes': <Object?>[]}));
+      blockLog(data);
+      expect((await call('list_binder')).text, startsWith(askLater));
+    });
+
+    test('closed writes turned on since the approval', () async {
+      install();
+      approve(grantedClosedWrites: false);
+      blockLog(data);
+      expect((await call('create_box', {'page_id': Ids.binderPage, 'content': 'x'})).text, startsWith(askLater));
+    });
+
+    test('closed writes turned on while the write waited for its hold', () async {
+      install();
+      for (final blocked in [false, true]) {
+        approve();
+        if (blocked) blockLog(data);
+        final t = NotedToolbox(
+          data,
+          session: 's',
+          app: 'Test App',
+          greetingTimeout: const Duration(milliseconds: 500),
+          responseTimeout: const Duration(seconds: 5),
+          beforeClosedHold: (_) async => approve(grantedClosedWrites: false),
+        );
+        final out = await t.steward('create_box', code: token(_id), args: {'page_id': Ids.binderPage, 'content': 'x'});
+        expect(out.isError, isTrue);
+        if (blocked) {
+          expect(out.text, startsWith(askLater));
+        } else {
+          // The row is what makes Noted ask, so "it will ask you" is true.
+          expect(out.text, approveInNotedFirst);
+          expect(readLog(data).last.result, aiMcpResultPendingApproval);
+        }
+      }
+    });
   });
 
   test('inbox: add, read only its own, file; another code sees none of it', () async {

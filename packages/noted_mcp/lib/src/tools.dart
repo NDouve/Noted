@@ -216,17 +216,7 @@ final class NotedTools {
   /// What [listPages] lists.
   List<Map<String, Object?>> pageEntries() {
     final shown = {for (final p in visible) p.id: p};
-    final metas = {for (final q in library.pages) q.id: q.page.meta};
-    String? parentOf(LibraryPage p) {
-      final seen = <String>{p.id};
-      var at = p.page.meta.parentId;
-      while (at != null && seen.add(at)) {
-        if (shown.containsKey(at)) return at;
-        at = metas[at]?.parentId;
-      }
-      return null;
-    }
-
+    final parentOf = _parents(shown.keys.toSet());
     final pages = [
       for (final p in shown.values)
         {
@@ -242,6 +232,40 @@ final class NotedTools {
       return l != 0 ? l : '${a['title']}'.compareTo('${b['title']}');
     });
     return pages;
+  }
+
+  /// The visible pages of the binders whose folders are [paths], as the steward's
+  /// `list_binder` gives those of one, each with its binder's name.
+  ToolOutput listBinders(Set<String> paths) {
+    final shown = [
+      for (final p in library.pages)
+        if (p.location.binder != null && paths.contains(p.location.path) && _canRead(p)) p,
+    ];
+    final parentOf = _parents({for (final p in shown) p.id});
+    return (
+      text: const JsonEncoder.withIndent('  ').convert({
+        'pages': [
+          for (final p in shown)
+            {'id': p.id, 'title': p.title, 'parent': parentOf(p), 'order': p.page.meta.order, 'binder': p.location.name},
+        ],
+      }),
+      isError: false,
+    );
+  }
+
+  // Each page's nearest ancestor in [shown], so a hidden one in between is not
+  // revealed.
+  String? Function(LibraryPage) _parents(Set<String> shown) {
+    final metas = {for (final q in library.pages) q.id: q.page.meta};
+    return (p) {
+      final seen = <String>{p.id};
+      var at = p.page.meta.parentId;
+      while (at != null && seen.add(at)) {
+        if (shown.contains(at)) return at;
+        at = metas[at]?.parentId;
+      }
+      return null;
+    };
   }
 
   // ---------------------------------------------------------------------------
@@ -406,7 +430,7 @@ final class NotedTools {
         'source:',
         if (page != null) 'page `${_idText(page)}`',
         if (source.box case final box?) 'box `${_idText(box)}`',
-        if (title != null && page != null && _visiblePage(page) != null) 'title: ${plainMarkdownText(title)}',
+        if (title != null && page != null && _linkedPage(page) != null) 'title: ${plainMarkdownText(title)}',
       ].join(' '));
     }
     if (parts.isNotEmpty) b.write('\n${parts.join(' · ')}');
@@ -779,14 +803,37 @@ final class NotedTools {
     if (link == null) return null;
     switch (link.kind) {
       case NotedLinkKind.page:
-        return _visiblePage(link.id) == null ? null : href;
+        return _linkedPage(link.id) == null ? null : href;
       case NotedLinkKind.box:
         // A remote connection is not told that a hidden page has the id too.
         if (_permissions != null) return _boxesReadable(link.id) == 1 ? href : null;
         final pages = _boxPages[link.id];
+        if (pages != null && pages.hidden > 0 && !_hiddenLinks.containsKey(link.id)) {
+          _hiddenLinks[link.id] = [
+            for (final p in library.pages)
+              if (!_canRead(p) && p.page.node(link.id) is BoxRecord) p,
+          ];
+        }
         return pages != null && pages.hidden == 0 ? href : null;
     }
   }
+
+  // The visible page [id] a link or a seal names; another one is noted.
+  LibraryPage? _linkedPage(String id) {
+    final p = library.page(id);
+    if (p == null || _canRead(p)) return p;
+    if (_permissions == null) _hiddenLinks[id] = [p];
+    return null;
+  }
+
+  // By the id a link gave: the pages it needs that this caller can't read.
+  final Map<String, List<LibraryPage>> _hiddenLinks = {};
+
+  /// The pages that what was shown so far would link to if they were Open or
+  /// granted: for each such link, all it needs. One that needs a Guarded or a
+  /// locked page isn't here. Never for a remote connection.
+  Iterable<List<LibraryPage>> get hiddenLinks =>
+      _hiddenLinks.values.where((l) => l.every((p) => p.access == AiAccess.privileged && !p.locked));
 
   // ---------------------------------------------------------------------------
   // search

@@ -80,8 +80,9 @@ const Map<String, (int, String)> _callers = {
   ),
   // --- noted_core ----------------------------------------------------------
   'packages/noted_core/lib/src/ai/box_settings.dart|withContent': (
-    1,
-    'rawBoxForCopy: only on copies, made with BoxRecord.unsealedCopy first (placeBoth, withoutCopiedSettings)',
+    2,
+    'rawBoxForCopy: only on copies, made with BoxRecord.unsealedCopy first (placeBoth, withoutCopiedSettings); '
+        'withoutReplaceRight skips a sealed record',
   ),
   'packages/noted_core/lib/src/edit/page_history.dart|commitBox': (
     2,
@@ -194,8 +195,12 @@ const Map<String, (int, String)> _callers = {
     'LiveRecord.check blocks a sealed record first, and editBox refuses one too (null): the plan says that it can\'t be changed; a sealed box has no active plan (read-only binding)',
   ),
   'packages/boxes/sheet/lib/src/ui/sheet_box_view.dart|editBox': (
-    2,
+    1,
     'LiveRecord.check blocks a sealed record first, and editBox refuses one too (null): the editor says so and keeps the draft; a sealed box opens no draft (read-only binding)',
+  ),
+  'packages/boxes/sheet/lib/src/ui/sheet_name_draft.dart|editBox': (
+    1,
+    '_writeLeft, a draft or name whose view is gone: LiveRecord.check blocks a sealed record first (the text goes to a new box), and editBox refuses one too (null)',
   ),
   'packages/boxes/note/lib/src/note_module.dart|commit': (
     1,
@@ -239,13 +244,21 @@ const Map<String, (int, String)> _callers = {
     'sealRefusal on the bytes first (boxRefusal, _stewardLastCheck); catches SealedBoxError explicitly',
   ),
   // --- the app -------------------------------------------------------------
+  'app/lib/src/notebook_correct.dart|commitBox': (
+    1,
+    'a correction: _correctionVerdict (through _stewardLive) is null for a sealed box, on the same reading of the file',
+  ),
+  'app/lib/src/notebook_correct.dart|replaceBoxData': (
+    1,
+    'restoring a previous version: restoreRefusal answers sealRefusal right before; replaceBoxData returns 0 for a sealed record',
+  ),
   'app/lib/src/notebook_steward.dart|commitBox': (
     2,
     'orphan reassign skips a sealed box (_stewardOrphanSkip, sealedBoxText) and _stewardPublishBox returns null for one',
   ),
   'app/lib/src/notebook.dart|commitBox': (
-    7,
-    'closed steward writes, the revoke of an issued code whose alias could not be saved (_stewardLive) and the AI writes (the closed page\'s, and the open page\'s replace with expect_revision, made from the file\'s box): _stewardLive is null for a sealed box, written() answers sealRefusal, _aiTargetRefusal refuses it',
+    8,
+    'closed steward writes, the revoke of an issued code whose alias could not be saved (_stewardLive) and the AI writes (the closed page\'s, its conditional build on the round\'s snapshot, and the open page\'s replace with expect_revision, made from the file\'s box): _stewardLive is null for a sealed box, written() answers sealRefusal, _aiTargetRefusal refuses it (the conditional build judges the snapshot first)',
   ),
   'app/lib/src/notebook.dart|putBoxRecord': (
     1,

@@ -29,8 +29,8 @@ final class LiveOutside<D> extends LiveCheck<D> {
   final RawJson raw;
 }
 
-/// The record can't be written by this module (gone, sealed, another type, off,
-/// disallowed, a newer data version, or unreadable). Nothing was decoded
+/// The record can't be written by this module (gone, sealed, marked encrypted,
+/// another type, off, disallowed, a newer data version, or unreadable). Nothing was decoded
 /// unless the data itself failed to decode.
 final class LiveBlocked<D> extends LiveCheck<D> {
   const LiveBlocked();
@@ -42,7 +42,7 @@ final class LiveBlocked<D> extends LiveCheck<D> {
 /// learns of it only at its next build.
 ///
 /// With no [canvas] (a box hosted alone) the answer is a match. Otherwise:
-/// 1. the node must be an unsealed [BoxRecord] of [codec]'s type, the type
+/// 1. the node must be an unsealed, unmarked [BoxRecord] of [codec]'s type, the type
 ///    switched on and not disallowed on the page, and its data version not
 ///    newer than [codec]'s. These decode nothing.
 /// 2. fast path: the record's data is [ownRaw] (the same object, or the same
@@ -62,6 +62,7 @@ LiveCheck<D> liveRecordMatches<D>(
   final node = canvas.page.node(boxId);
   if (node is! BoxRecord ||
       node.isSealed ||
+      hasEncryptionMark(node) ||
       node.typeId != codec.typeId ||
       !canvas.modules.codecs.isEnabled(node.typeId) ||
       canvas.disallowedTypes.contains(node.typeId) ||

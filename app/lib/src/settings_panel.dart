@@ -650,7 +650,8 @@ class _SettingsPanelState extends State<SettingsPanel> {
         _muted(
           context,
           'Open: any AI using Noted can read it. Privileged: only a chat with a code can. '
-          'Guarded: no AI can. An AI writes only in its own AI box.',
+          'Guarded: no AI can. This is about reading. An AI writes only where you let it: in an AI box, '
+          "as a binder's steward, or in a binder's inbox.",
         ),
         SizedBox(height: m.space1),
         _muted(context, 'Now: $now.', key: const ValueKey('settings-ai-now')),

@@ -104,8 +104,8 @@ Future<AttachmentState> verifyAttachment(
   return v.state;
 }
 
-/// Whether a check that came out fine still set a damaged copy aside (the
-/// store then served a verified copy from the recovery folder).
+/// Whether a check that came out fine still met a damaged file (the store then
+/// served a verified copy: from the recovery folder, or one kept beside it).
 bool _keptAside(VerifiedAttachment v) =>
     v.state == AttachmentState.ok && (v.keptAs != null || v.leftAt != null);
 
@@ -116,6 +116,11 @@ String _otherFileNotice(AttachmentRef ref) =>
     '"${ref.name}" was not shown: the file it points to belongs to different content, so it was not used.';
 
 String _folderDamagedNotice(AttachmentRef ref, VerifiedAttachment? v) {
+  // The damaged file still has its own name, so [keptAs] is not its copy: it is
+  // the good one that was used.
+  if (v != null && v.state == AttachmentState.ok && v.keptAs != null && v.leftAt == ref.file) {
+    return '"${ref.name}": the file "${v.leftAt}" does not match its hash, so the good copy "${v.keptAs}" beside it was used. The damaged file was left where it is.';
+  }
   final head = v != null && v.state == AttachmentState.ok
       ? '"${ref.name}": the file in the page\'s folder does not match its hash, so the copy kept for recovery was used.'
       : '"${ref.name}" is damaged: the file in the page\'s folder does not match its hash, so it was not used.';

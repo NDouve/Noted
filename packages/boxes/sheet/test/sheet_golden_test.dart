@@ -133,6 +133,10 @@ void main() {
       await t.enterText(find.byKey(const ValueKey('sheet-name-field')), 'Notes');
       await t.testTextInput.receiveAction(TextInputAction.done);
       await t.pump();
+      // The name isn't taken: leaving the field closes it, with the reason.
+      await w.click('A2');
+      // Undo is off again, and its colour has faded.
+      await t.pump(const Duration(seconds: 1));
       await matches('small_$look');
     }, skip: skip);
 

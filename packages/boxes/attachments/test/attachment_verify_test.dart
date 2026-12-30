@@ -349,6 +349,38 @@ void main() {
       },
     );
 
+    test('a good kept copy that was used is not called damaged', () async {
+      final told = <String>[];
+      vs.arrive('$pngHash.png', png);
+      vs.result = (name) => VerifiedAttachment(
+        AttachmentState.ok,
+        keptAs: '$name.kept-1',
+        leftAt: name,
+      );
+      await readAttachment(pngRef(), vs);
+      await verifyAttachment(pngRef(), vs, notify: told.add);
+      for (final said in [vs.notices.single, told.single]) {
+        expect(said, contains('the good copy "$pngHash.png.kept-1"'));
+        expect(said, contains('the file "$pngHash.png" does not match'));
+        expect(said, isNot(contains('damaged copy')));
+      }
+    });
+
+    test('a damaged file moved aside while the recovery copy was used is named as before', () async {
+      vs.arrive('$pngHash.png', png);
+      vs.result = (name) => VerifiedAttachment(
+        AttachmentState.ok,
+        keptAs: '$name.damaged-0123456789ab',
+        leftAt: '$name.damaged-0123456789ab',
+      );
+      await readAttachment(pngRef(), vs);
+      expect(vs.notices.single, contains('the copy kept for recovery was used'));
+      expect(
+        vs.notices.single,
+        contains('The damaged copy was kept as "$pngHash.png.damaged-0123456789ab"'),
+      );
+    });
+
     test('a good file is read through the store', () async {
       vs.arrive('$pngHash.png', png);
       final r = await readAttachment(pngRef(), vs);
