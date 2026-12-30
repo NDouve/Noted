@@ -1077,24 +1077,28 @@ class SheetBoxViewState extends State<SheetBoxView> with SingleTickerProviderSta
     }
   }
 
-  void _inTurn(Future<void> Function(ClipboardTurn turn) step) =>
-      unawaited(widget.module.turns.add(ClipboardTurn(_id, _shownSheet, _selection), step));
+  void _inTurn(Future<void> Function(ClipboardTurn turn) step) {
+    final module = widget.module, isCut = module.clip?.movesIn(_data) ?? false;
+    unawaited(module.turns.add(_id, _shownSheet, _selection, isCut: isCut, step: step));
+  }
 
   // [_write] for a clipboard operation.
-  SheetOutcome? _writeInTurn(SheetOutcome Function(SheetCommands commands) change) {
+  SheetOutcome? _writeInTurn(SheetOutcome Function(SheetCommands commands) change, {bool endsCut = false}) {
     final was = _data, outcome = _write(change);
-    if (outcome is SheetChanged) widget.module.turns.wrote(_id, was, outcome.data);
+    if (outcome is SheetChanged) widget.module.turns.wrote(_id, was, outcome.data, endsCut: endsCut);
     return outcome;
   }
 
   // Null when nothing was copied. The clipboard comes first: it can fail.
   Future<SheetClip?> _copy(ClipboardTurn turn, {bool isCut = false}) async {
-    final sheet = mounted ? _unchanged(turn) : null;
-    if (sheet == null) return null;
-    final module = widget.module, range = turn.selection.range(sheet), hasResults = _calculator?.results != null;
+    final sheet = mounted ? _unchanged(turn) : null, module = widget.module;
+    if (sheet == null) return module.turns.lost();
+    final range = turn.selection.range(sheet), hasResults = _calculator?.results != null;
     void refused(String why) => _update(() => _notice = why);
     final clip = await copyToClipboard(_shown, range, hasResults: hasResults, isCut: isCut, onRefused: refused);
-    return clip == null ? null : module.clip = clip;
+    if (clip == null) return null;
+    module.turns.took(_id, isCut: isCut);
+    return module.clip = clip;
   }
 
   // Clears the cells once the clipboard has them, if their sheet is still what
@@ -1106,6 +1110,7 @@ class SheetBoxViewState extends State<SheetBoxView> with SingleTickerProviderSta
     if (sheet == null) return;
     final outcome = _writeInTurn((commands) => commands.clear(turn.selection.range(sheet)));
     if (outcome is SheetChanged) widget.module.clip = clip.cutFrom(outcome.data);
+    if (outcome is SheetUnchanged) widget.module.turns.took(_id, isCut: false); // Blank cells are only copied.
   }
 
   // Where the sheet of [turn] is, if nothing else changed it since the key
@@ -1119,22 +1124,17 @@ class SheetBoxViewState extends State<SheetBoxView> with SingleTickerProviderSta
   // Writes only on the sheet as it was when the paste was asked for.
   Future<void> _paste(ClipboardTurn turn) async {
     if (!mounted) return;
-    final moves = widget.module.clip?.movesIn(_data) ?? false;
     final text = await textOnClipboard();
     if (!mounted || !_canEdit || text.isEmpty) return;
     final sheet = _unchanged(turn);
     if (sheet == null) return;
     final at = CellAddress(sheet, turn.selection.top, turn.selection.left), clip = widget.module.clip;
-    if (clip == null || !clip.matches(text)) {
-      _writeInTurn((commands) => commands.pasteText(text, at));
-      return;
-    }
-    // Cut cells whose own sheet changed meanwhile would be copied.
-    if (moves && !clip.movesIn(_data)) return _update(() => _notice = sheetChangedNotice);
-    _writeInTurn((commands) => commands.pasteClip(clip, at));
+    final isClip = clip != null && clip.matches(text);
+    if (!turn.mayPaste(isClip ? clip : null, _data)) return _update(() => _notice = sheetChangedNotice);
+    _writeInTurn((commands) => isClip ? commands.pasteClip(clip, at) : commands.pasteText(text, at), endsCut: isClip);
     // The cells are moved now, so another paste copies them, until undo takes
     // this one back.
-    widget.module.clip = clip;
+    if (isClip) widget.module.clip = clip;
   }
 
   // Scrolling -------------------------------------------------------------------

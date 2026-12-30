@@ -10,9 +10,13 @@ import 'package:flutter/services.dart';
 import '../../sheet_model.dart';
 import 'sheet_selection.dart';
 
+/// What the clipboard has for a paste: cells to copy, cells to move, or none,
+/// because the cut or the copy it waited for was stopped by another edit.
+enum ClipSource { copied, cut, lost }
+
 /// A cut, a copy or a paste, from the key press until it is done.
 final class ClipboardTurn {
-  ClipboardTurn(this.boxId, this._sheet, this.selection);
+  ClipboardTurn._(this.boxId, this._sheet, this.selection, this._source);
 
   final String boxId;
 
@@ -21,6 +25,14 @@ final class ClipboardTurn {
 
   // The sheet as it was then, with what the operations before this one wrote.
   Worksheet _sheet;
+
+  // As it was then, but for what the operations before this one did.
+  ClipSource _source;
+
+  /// Whether a paste of [clip], or of other text, in [data] does what it was
+  /// asked for: another edit since can have made a move a copy.
+  bool mayPaste(SheetClip? clip, SheetData data) =>
+      _source != ClipSource.lost && (clip == null || clip.movesIn(data) == (_source == ClipSource.cut));
 
   /// Where its sheet is in [data], if only those operations changed it.
   int? placeIn(SheetData data) {
@@ -35,8 +47,19 @@ final class ClipboardTurns {
   final List<ClipboardTurn> _turns = [];
   Future<void>? _last;
 
-  /// Does [step] when the operations before it are done, also when one failed.
-  Future<void> add(ClipboardTurn turn, Future<void> Function(ClipboardTurn turn) step) async {
+  /// Does [step] for what is selected in box [boxId] when the operations before
+  /// it are done, also when one failed. [isCut] is whether a paste would move
+  /// cells now.
+  Future<void> add(
+    String boxId,
+    Worksheet sheet,
+    SheetSelection selection, {
+    required bool isCut,
+    required Future<void> Function(ClipboardTurn turn) step,
+  }) async {
+    // What another edit changed since is for the paste to find.
+    final before = _turns.where((turn) => turn.boxId == boxId).lastOrNull?._source;
+    final turn = ClipboardTurn._(boxId, sheet, selection, before ?? (isCut ? ClipSource.cut : ClipSource.copied));
     final last = _last, done = Completer<void>();
     _last = done.future;
     _turns.add(turn);
@@ -50,10 +73,26 @@ final class ClipboardTurns {
     }
   }
 
-  /// An operation made [now] of what box [boxId] had: no other edit for those
-  /// that wait.
-  void wrote(String boxId, SheetData was, SheetData now) {
+  /// The clipboard has cells of box [boxId], which only that box can move.
+  void took(String boxId, {required bool isCut}) {
     for (final turn in _turns) {
+      turn._source = isCut && turn.boxId == boxId ? ClipSource.cut : ClipSource.copied;
+    }
+  }
+
+  /// Another edit stopped a cut or a copy: a paste after it has nothing.
+  Null lost() {
+    for (final turn in _turns) {
+      turn._source = ClipSource.lost;
+    }
+  }
+
+  /// An operation made [now] of what box [boxId] had: no other edit for those
+  /// that wait. With [endsCut] the cells that were cut have their new place, so
+  /// the next paste copies them.
+  void wrote(String boxId, SheetData was, SheetData now, {required bool endsCut}) {
+    for (final turn in _turns) {
+      if (endsCut && turn.boxId == boxId && turn._source == ClipSource.cut) turn._source = ClipSource.copied;
       if (turn.boxId != boxId || turn.placeIn(was) == null) continue;
       final at = now.indexOf(turn._sheet.id);
       if (at >= 0) turn._sheet = now.sheets[at];
