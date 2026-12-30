@@ -18,6 +18,7 @@ import 'package:noted_core/noted_core.dart' show BoxRecord, Bounds, RawJson, new
 import '../../sheet_model.dart';
 import 'live_record.dart';
 import 'sheet_calculator.dart';
+import 'sheet_clipboard.dart';
 import 'sheet_geometry.dart';
 import 'sheet_module.dart';
 import 'sheet_painter.dart';
@@ -46,10 +47,6 @@ const String sheetChangedNotice = 'The sheet changed. Try again.';
 
 /// Over the engine's work limit.
 const String sheetOverLimitNotice = "Too many calculations. Formulas aren't shown.";
-
-const String _uncopiedNotice = "These cells can't be copied: their formulas have no results.";
-
-const String _clipboardNotice = "The clipboard can't be used now. Nothing was copied.";
 
 const String _blockedNotice = "This sheet can't be changed now.";
 
@@ -1014,11 +1011,11 @@ class SheetBoxViewState extends State<SheetBoxView> with SingleTickerProviderSta
     void align(SheetAlignment to) => set((commands) => commands.setAlignment(range, on ? null : to));
     switch (tool) {
       case SheetTool.cut:
-        unawaited(_cut());
+        _inTurn(_cut);
       case SheetTool.copyCells:
-        unawaited(_copy());
+        _inTurn(_copy);
       case SheetTool.paste:
-        unawaited(_paste());
+        _inTurn(_paste);
       case SheetTool.bold:
         set((commands) => commands.setBold(range, bold: !on));
       case SheetTool.alignLeft:
@@ -1080,65 +1077,61 @@ class SheetBoxViewState extends State<SheetBoxView> with SingleTickerProviderSta
     }
   }
 
+  void _inTurn(Future<void> Function(ClipboardTurn turn) step) =>
+      unawaited(widget.module.turns.add(ClipboardTurn(_id, _shownSheet, _selection), step));
+
+  // [_write] for a clipboard operation.
+  SheetOutcome? _writeInTurn(SheetOutcome Function(SheetCommands commands) change) {
+    final was = _data, outcome = _write(change);
+    if (outcome is SheetChanged) widget.module.turns.wrote(_id, was, outcome.data);
+    return outcome;
+  }
+
   // Null when nothing was copied. The clipboard comes first: it can fail.
-  Future<SheetClip?> _copy() async {
-    final clip = copyCells(_shown, _selection.range(_sheet));
-    if (clip == null) {
-      _update(() => _notice = 'Select fewer cells to copy.');
-      return null;
-    }
-    // Without results the text would have "…" for each formula.
-    if (_calculator?.results == null && clip.cells.values.any((cell) => cell.engineContent is FormulaContent)) {
-      _update(() => _notice = _uncopiedNotice);
-      return null;
-    }
-    final module = widget.module;
-    try {
-      await Clipboard.setData(ClipboardData(text: clip.text));
-    } on Exception {
-      _update(() => _notice = _clipboardNotice);
-      return null;
-    }
-    return module.clip = clip;
+  Future<SheetClip?> _copy(ClipboardTurn turn, {bool isCut = false}) async {
+    final sheet = mounted ? _unchanged(turn) : null;
+    if (sheet == null) return null;
+    final module = widget.module, range = turn.selection.range(sheet), hasResults = _calculator?.results != null;
+    void refused(String why) => _update(() => _notice = why);
+    final clip = await copyToClipboard(_shown, range, hasResults: hasResults, isCut: isCut, onRefused: refused);
+    return clip == null ? null : module.clip = clip;
   }
 
   // Clears the cells once the clipboard has them, if their sheet is still what
   // was copied. Else they are only copied.
-  Future<void> _cut() async {
-    final id = _sheetId, before = _shownSheet, selection = _selection;
-    final clip = await _copy();
+  Future<void> _cut(ClipboardTurn turn) async {
+    final clip = await _copy(turn, isCut: true);
     if (clip == null || !mounted || !_canEdit) return;
-    final sheet = _unchanged(id, before);
+    final sheet = _unchanged(turn);
     if (sheet == null) return;
-    final outcome = _write((commands) => commands.clear(selection.range(sheet)));
+    final outcome = _writeInTurn((commands) => commands.clear(turn.selection.range(sheet)));
     if (outcome is SheetChanged) widget.module.clip = clip.cutFrom(outcome.data);
   }
 
-  // Where the sheet [id] is after a wait for the clipboard, if it is still
-  // [before] and no draft is open. Else null, and the notice says so.
-  int? _unchanged(String id, Worksheet before) {
-    final sheet = _data.indexOf(id);
-    if (_draft == null && sheet >= 0 && _data.sheets[sheet] == before) return sheet;
-    _update(() => _notice = sheetChangedNotice);
-    return null;
+  // Where the sheet of [turn] is, if nothing else changed it since the key
+  // press and no draft is open. Else null, and the notice says so.
+  int? _unchanged(ClipboardTurn turn) {
+    final sheet = _draft == null ? turn.placeIn(_data) : null;
+    if (sheet == null) _update(() => _notice = sheetChangedNotice);
+    return sheet;
   }
 
   // Writes only on the sheet as it was when the paste was asked for.
-  Future<void> _paste() async {
-    final id = _sheetId, before = _shownSheet, row = _selection.top, column = _selection.left;
+  Future<void> _paste(ClipboardTurn turn) async {
+    if (!mounted) return;
     final moves = widget.module.clip?.movesIn(_data) ?? false;
-    final text = (await Clipboard.getData(Clipboard.kTextPlain))?.text;
-    if (!mounted || !_canEdit || text == null || text.isEmpty) return;
-    final sheet = _unchanged(id, before);
+    final text = await textOnClipboard();
+    if (!mounted || !_canEdit || text.isEmpty) return;
+    final sheet = _unchanged(turn);
     if (sheet == null) return;
-    final at = CellAddress(sheet, row, column), clip = widget.module.clip;
+    final at = CellAddress(sheet, turn.selection.top, turn.selection.left), clip = widget.module.clip;
     if (clip == null || !clip.matches(text)) {
-      _write((commands) => commands.pasteText(text, at));
+      _writeInTurn((commands) => commands.pasteText(text, at));
       return;
     }
     // Cut cells whose own sheet changed meanwhile would be copied.
     if (moves && !clip.movesIn(_data)) return _update(() => _notice = sheetChangedNotice);
-    _write((commands) => commands.pasteClip(clip, at));
+    _writeInTurn((commands) => commands.pasteClip(clip, at));
     // The cells are moved now, so another paste copies them, until undo takes
     // this one back.
     widget.module.clip = clip;
