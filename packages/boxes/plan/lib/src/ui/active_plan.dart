@@ -157,8 +157,8 @@ final class PlanTextEntry {
   /// The keys that may still wait to be done in the field.
   PlanKeyQueue? waiting;
 
-  /// What is typed in it, with what waits behind a cut.
-  String get text => waiting?.textIn(this) ?? controller.text;
+  /// What is typed in it; in a name also what waits for the clipboard.
+  String get text => isNumber ? controller.text : waiting?.textIn(controller.value) ?? controller.text;
 
   bool get isNumber => switch (target) {
     NewRoomName() || RoomName() || SymbolLabel() => false,
@@ -1766,7 +1766,7 @@ final class ActivePlan extends ChangeNotifier {
       return open;
     }
     if (open != null && !commitText() && _text != null) {
-      if (!open.isInPanel) return null;
+      if (!open.isInPanel || (open.waiting?.isWaiting ?? false)) return null;
       // The user went on to this one.
       dropText();
     }
@@ -1997,12 +1997,12 @@ final class ActivePlan extends ChangeNotifier {
   PlanTextEntry? _committing;
 
   /// Writes what is typed in the open field. False when it stays open, because
-  /// it was refused, or when it is a number for what another device changed,
-  /// which isn't used.
+  /// it was refused, or a number that waits for the clipboard, or when it is a
+  /// number for what another device changed, which isn't used.
   bool commitText() {
     final entry = _text;
     if (entry == null) return true;
-    if (_writing) return false;
+    if (_writing || (entry.isNumber && (entry.waiting?.submitLater() ?? false))) return false;
     final typed = entry.text;
     if (!_isTyped(entry)) {
       dropText();

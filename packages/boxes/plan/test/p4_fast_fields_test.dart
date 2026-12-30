@@ -426,20 +426,24 @@ void main() {
         LogicalKeyboardKey.keyX,
       ]) {
         final isCut = key == LogicalKeyboardKey.keyX;
-        testWidgets('drops a waiting ${isCut ? 'Ctrl+X' : key.keyLabel} with its field: $how', (t) async {
+        // Escape ended the field before, and a name that is typed in stays its
+        // own beside another device's.
+        final open = how == 'a change of it elsewhere' && (key == _escape || key == _w) ? null : shown;
+        testWidgets('does a waiting ${isCut ? 'Ctrl+X' : key.keyLabel} no more without its field: $how', (t) async {
           final clipboard = _Clipboard(t, 'New')..wait = Completer();
           final w = await _open(t, data: two, selected: ['chair']);
           await _fast(t, [_enter]);
           await withCommand(t, [_v]);
           isCut ? await withCommand(t, [key]) : await _fast(t, [key]);
           await end(w);
-          final saved = w.saved, selected = w.plan.selection.selected.toList(), open = w.plan.text;
-          expect(open?.controller.text, shown);
+          final saved = w.saved, selected = w.plan.selection.selected.toList(), text = w.plan.text;
+          expect(text?.controller.text, open);
+          if (key == _w) expect(label(w), how == 'its end' ? 'Old' : 'Oldw');
           clipboard.wait!.complete();
           await w.settle();
-          expect((w.saved, w.plan.tool, w.plan.text), (saved, PlanTool.select, open));
+          expect((w.saved, w.plan.tool, w.plan.text), (saved, PlanTool.select, text));
           expect(w.plan.selection.selected, selected);
-          expect((open?.controller.text, clipboard.text), (shown, 'New'));
+          expect((text?.controller.text, clipboard.text), (open, 'New'));
         });
       }
 
@@ -474,15 +478,17 @@ void main() {
       });
     }
 
-    for (final (how, end) in <(String, Future<void> Function(PlanWorld))>[
-      ('a click on the drawing', (w) => w.click(w.place(const PlanPoint(3.5, 1)))),
-      ('another field that opens', (w) async => expect(w.plan.editSelection(), isTrue)),
+    for (final (how, end, isLeft) in <(String, Future<void> Function(PlanWorld), bool)>[
+      ('a click on the drawing', (w) => w.click(w.place(const PlanPoint(3.5, 1))), true),
+      ('another field that opens', (w) async => w.plan.editSelection(), true),
       (
         'a change of the plan elsewhere',
         (w) async => w.outside(changed(furnished, edit(furnished).setUnits(PlanUnits.imperial)).data),
+        false,
       ),
     ]) {
-      testWidgets('drops the keys that wait with the scale\'s field: $how', (t) async {
+      final then = isLeft ? 'is submitted after the keys that wait' : 'ends with them';
+      testWidgets('has the scale\'s field wait, which $then: $how', (t) async {
         final clipboard = _Clipboard(t, '5')..wait = Completer();
         final w = await _open(t, selected: ['s'], details: true);
         w.plan.askScale();
@@ -494,8 +500,14 @@ void main() {
         await end(w);
         await w.settle();
         final saved = w.saved, open = w.plan.text, text = open?.controller.text;
+        if (isLeft) expect((w.saved, text), (furnished, '4'));
         clipboard.wait!.complete();
         await w.settle();
+        if (isLeft) {
+          expect((w.saved.scaled, w.plan.text), (true, null));
+          expect((w.saved['s']! as PlanWall).length, closeTo(458, 1e-6));
+          return;
+        }
         expect((w.saved, w.plan.text, open?.controller.text), (saved, open, text));
         for (final field in find.byKey(scaleKey).evaluate()) {
           expect((field.widget as TextField).controller!.text, '');
@@ -504,14 +516,14 @@ void main() {
     }
 
     // A cut that waits, with "wd" typed after it. The field ends, and is written
-    // with that; the clipboard's answer changes nothing more.
+    // with both: the clipboard can still refuse. Its answer changes nothing more.
     for (final (how, end, label) in <(String, Future<void> Function(PlanWorld), String)>[
-      ('a click on another symbol', (w) => w.click(w.place(const PlanPoint(4, 3))), 'wd'),
-      ('another field that opens', (w) async => (w.plan..select(['lamp'])).editSelection(), 'wd'),
-      ('the page is saved', (w) async => w.c.commitOpenEditors(), 'wd'),
-      ('Focus view is left', (w) async => w.c.leaveFocusView(), 'wd'),
-      ('the page turns read-only', (w) async => w.c.readOnly = true, 'wd'),
-      ('the type is disallowed', (w) async => w.c.disallowedTypes = const {PlanCodec.id}, 'wd'),
+      ('a click on another symbol', (w) => w.click(w.place(const PlanPoint(4, 3))), 'Oldwd'),
+      ('another field that opens', (w) async => (w.plan..select(['lamp'])).editSelection(), 'Oldwd'),
+      ('the page is saved', (w) async => w.c.commitOpenEditors(), 'Oldwd'),
+      ('Focus view is left', (w) async => w.c.leaveFocusView(), 'Oldwd'),
+      ('the page turns read-only', (w) async => w.c.readOnly = true, 'Oldwd'),
+      ('the type is disallowed', (w) async => w.c.disallowedTypes = const {PlanCodec.id}, 'Oldwd'),
       ('Escape', (w) => w.key(_escape).then((_) => w.c.commitOpenEditors()), 'Old'),
     ]) {
       testWidgets('that waits to cut a label has what is typed after it written with that: $how', (t) async {
@@ -548,7 +560,7 @@ void main() {
       await w.settle();
       clipboard.writeWait!.complete();
       await w.settle();
-      expect(label(w), 'wd');
+      expect(label(w), 'Oldwd');
       expect(w.record!.conflicts.single.node!.text, contains('Stool'));
     });
 
@@ -565,7 +577,7 @@ void main() {
       );
       await w.settle();
       final other = w.c.page.nodes.whereType<BoxRecord>().singleWhere((box) => box.id != w.id);
-      expect(w.module.codec.decode(other.data!.decode(), 1).symbols.single.label, 'wd');
+      expect(w.module.codec.decode(other.data!.decode(), 1).symbols.single.label, 'Oldwd');
     });
 
     testWidgets('that waits to cut a room\'s name has what is typed after it written with that', (t) async {
@@ -575,13 +587,13 @@ void main() {
       await withCommand(t, [LogicalKeyboardKey.keyX]);
       await _fast(t, [_w, _d]);
       w.c.commitOpenEditors();
-      expect(w.saved.rooms.single.name, 'wd');
+      expect(w.saved.rooms.single.name, 'Officewd');
       clipboard.writeWait!.complete();
       await w.settle();
-      expect((w.saved.rooms.single.name, w.plan.tool), ('wd', PlanTool.select));
+      expect((w.saved.rooms.single.name, w.plan.tool), ('Officewd', PlanTool.select));
     });
 
-    testWidgets('that waits to cut a wall\'s length has what is typed after it written with that', (t) async {
+    testWidgets('that waits to cut a wall\'s length is submitted once the clipboard answered', (t) async {
       for (final (typed, length) in [
         ([_eight], 8.0),
         (<LogicalKeyboardKey>[], (furnished['s']! as PlanWall).length),
@@ -592,15 +604,14 @@ void main() {
         await withCommand(t, [LogicalKeyboardKey.keyA, LogicalKeyboardKey.keyX]);
         await _fast(t, typed);
         await w.click(w.place(const PlanPoint(3.5, 1)));
-        expect(((w.saved['s']! as PlanWall).length, w.plan.text), (length, null));
-        final saved = w.saved;
+        expect((w.saved, w.plan.text!.controller.text), (furnished, '4'));
         clipboard.writeWait!.complete();
         await w.settle();
-        expect((w.saved, w.plan.text), (saved, null));
+        expect(((w.saved['s']! as PlanWall).length, w.plan.text?.controller.text), (length, null));
       }
     });
 
-    testWidgets('that waits to cut a length for the scale has what is typed after it written with that', (t) async {
+    testWidgets('that waits to cut a length for the scale is submitted once the clipboard answered', (t) async {
       for (final typed in [true, false]) {
         final clipboard = _Clipboard(t, 'x')..writeWait = Completer();
         final w = await _open(t, selected: ['s'], details: true);
@@ -610,12 +621,12 @@ void main() {
         if (typed) await _fast(t, [_four]);
         await w.settle();
         await w.click(w.place(const PlanPoint(3.5, 1)));
-        final length = (furnished['s']! as PlanWall).length;
-        expect(((w.saved['s']! as PlanWall).length, w.saved.scaled), (typed ? 4.0 : length, typed));
-        final saved = w.saved;
+        expect((w.saved, w.plan.text!.controller.text), (furnished, '8'));
         clipboard.writeWait!.complete();
         await w.settle();
-        expect((w.saved, w.plan.text), (saved, null));
+        final length = (furnished['s']! as PlanWall).length;
+        expect(((w.saved['s']! as PlanWall).length, w.saved.scaled), (typed ? 4.0 : length, typed));
+        expect(w.plan.text, null);
       }
     });
 
@@ -652,14 +663,14 @@ void main() {
       t.testTextInput.enterText('5');
       await t.testTextInput.receiveAction(TextInputAction.done);
       await w.settle();
-      expect((_field(t, scaleKey).controller.text, w.saved), ('45', furnished));
+      expect((_field(t, scaleKey).controller.text, w.saved), ('8', furnished));
       clipboard.writeWait!.complete();
       await w.settle();
       expect((w.saved['s']! as PlanWall).length, closeTo(45, 1e-9));
       expect(clipboard.text, '8');
     });
 
-    testWidgets('that waits to cut a label has what an input method does wait, or go in after the keys', (t) async {
+    testWidgets('that waits to cut a label has what an input method does wait too', (t) async {
       final clipboard = _Clipboard(t, 'x')..writeWait = Completer();
       final w = await _open(t, data: furnishedLabel, selected: ['chair']);
       await _fast(t, [_enter]);
@@ -680,7 +691,7 @@ void main() {
       await w.settle();
       t.testTextInput.enterText('é');
       await w.settle();
-      _expectField(t, planTextKey, 'dé');
+      expect(_field(t, planTextKey).controller.text, 'w');
       clipboard.writeWait!.complete();
       await w.settle();
       _expectField(t, planTextKey, 'dé');
@@ -709,7 +720,7 @@ void main() {
       expect((clipboard.text, clipboard.reads), ('Old', 0));
     }, variant: TargetPlatformVariant.desktop());
 
-    testWidgets('that can\'t cut a length for the scale leaves it, and the Enter after it writes that', (t) async {
+    testWidgets('that can\'t cut a length for the scale leaves it open, whatever came after it', (t) async {
       _Clipboard(t, 'x').writeFails = true;
       final w = await _measuring(t);
       await _fast(t, [_enter, _eight]);
@@ -717,7 +728,7 @@ void main() {
       await _fast(t, [_enter]);
       await w.settle();
       expect(t.takeException(), isNull);
-      expect((w.saved.scaled, w.plan.text), (true, null));
+      expect((w.saved.scaled, w.plan.text!.controller.text), (false, '8'));
     });
 
     testWidgets('cuts a length for the scale, before the keys after it', (t) async {
@@ -746,6 +757,223 @@ void main() {
       final length = (furnished['s']! as PlanWall).length;
       expect((w.saved['s']! as PlanWall).length, closeTo(length * 8 / from.distanceTo(to), 1e-6));
     }, variant: TargetPlatformVariant.desktop());
+
+    // Every field that has such a queue, open: what is typed in it, before a
+    // command, behind that and by an input method; and what the plan has of it.
+    final all = LogicalKeyboardKey.keyA, x = LogicalKeyboardKey.keyX;
+    const click = PlanPoint(3.5, 2.5);
+    Object? name(PlanWorld w) => label(w);
+    Object? length(PlanWorld w) => double.parse((w.saved['s']! as PlanWall).length.toStringAsFixed(6));
+    final fields = <(String, Key, bool, Object?, Object? Function(PlanWorld), Future<PlanWorld> Function(WidgetTester))>[
+      (
+        'a label',
+        planTextKey,
+        false,
+        'Old',
+        name,
+        (t) async {
+          final w = await _open(t, data: two, selected: ['chair']);
+          await _fast(t, [_enter]);
+          return w;
+        },
+      ),
+      (
+        'a room\'s name',
+        planTextKey,
+        false,
+        'Office',
+        (w) => w.saved.rooms.single.name,
+        (t) async {
+          final w = await _open(t, data: _twoRooms, selected: ['r']);
+          await _fast(t, [_enter]);
+          return w;
+        },
+      ),
+      (
+        'a wall\'s length',
+        planTextKey,
+        true,
+        (furnished['s']! as PlanWall).length,
+        length,
+        (t) async {
+          final w = await _open(t, selected: ['s']);
+          await _fast(t, [_enter]);
+          return w;
+        },
+      ),
+      (
+        'the scale',
+        scaleKey,
+        true,
+        (furnished['s']! as PlanWall).length,
+        length,
+        (t) async {
+          final w = await _open(t, selected: ['s'], details: true);
+          w.plan.askScale();
+          return w;
+        },
+      ),
+    ];
+
+    for (final (what, key, isNumber, was, now, start) in fields) {
+      String shown(WidgetTester t) => _field(t, key).controller.text;
+      final (first, second, third) = isNumber ? ('8', '4', '5') : ('w', 'd', 'é');
+      final keys = isNumber ? [_eight, _four] : [_w, _d];
+
+      // [first] is cut and the clipboard waits; [second] is typed and cut too,
+      // and an input method types [third].
+      Future<(PlanWorld, _Clipboard)> cutTwice(WidgetTester t) async {
+        final clipboard = _Clipboard(t, 'x')..writeWait = Completer();
+        final w = await start(t);
+        await _fast(t, [keys.first]);
+        await withCommand(t, [all, x]);
+        await _fast(t, [keys.last]);
+        await withCommand(t, [all, x]);
+        await w.settle();
+        t.testTextInput.enterText(third);
+        await w.settle();
+        expect((shown(t), now(w), clipboard.text), (first, was, 'x'));
+        return (w, clipboard);
+      }
+
+      testWidgets('of $what has what an input method types wait for each cut', (t) async {
+        final (w, clipboard) = await cutTwice(t);
+        clipboard.writeWait!.complete();
+        await w.settle();
+        expect((clipboard.text, shown(t), now(w)), (second, third, was));
+      });
+
+      testWidgets('of $what loses nothing that the clipboard didn\'t take', (t) async {
+        final (w, clipboard) = await cutTwice(t);
+        clipboard
+          ..writeFails = true
+          ..writeWait!.complete();
+        await w.settle();
+        expect((clipboard.text, shown(t), now(w)), ('x', isNumber ? first : '$first$second$third', was));
+      });
+
+      testWidgets('of $what loses nothing when it is left before a second cut', (t) async {
+        final (w, clipboard) = await cutTwice(t);
+        await w.click(w.place(click));
+        await w.settle();
+        expect(now(w), isNumber ? was : '$first$second$third');
+        clipboard.writeWait!.complete();
+        await w.settle();
+        expect((now(w), w.plan.text), (isNumber ? 5.0 : '$first$second$third', null));
+      });
+
+      for (final isWhole in [false, true]) {
+        for (final how in ['a click', if (!isNumber) 'the page is saved', if (key == scaleKey) 'the keyboard goes elsewhere']) {
+          testWidgets('of $what that cuts ${isWhole ? 'all' : 'the end'} is waited for: $how', (t) async {
+            final typed = '$first$second';
+            for (final fails in [true, false]) {
+              final clipboard = _Clipboard(t, 'x')
+                ..writeWait = Completer()
+                ..writeFails = fails;
+              final w = await start(t);
+              await _fast(t, keys);
+              if (isWhole) {
+                await withCommand(t, [all]);
+              } else {
+                await t.sendKeyDownEvent(LogicalKeyboardKey.shiftLeft);
+                await _fast(t, [LogicalKeyboardKey.arrowLeft]);
+                await t.sendKeyUpEvent(LogicalKeyboardKey.shiftLeft);
+              }
+              await withCommand(t, [x]);
+              await w.settle();
+              switch (how) {
+                case 'a click':
+                  await w.click(w.place(click));
+                case 'the page is saved':
+                  w.c.commitOpenEditors();
+                default:
+                  _field(t, key).focusNode.unfocus();
+              }
+              await w.settle();
+              expect(now(w), isNumber ? was : typed);
+              if (isNumber) expect(shown(t), typed);
+              clipboard.writeWait!.complete();
+              await w.settle();
+              expect(clipboard.text, fails ? 'x' : (isWhole ? typed : second));
+              expect(now(w), !isNumber ? typed : (fails || isWhole ? was : 8.0));
+              if (isNumber && fails) expect(w.plan.text!.controller.text, typed);
+            }
+          });
+        }
+      }
+
+      for (final command in [_v, x]) {
+        testWidgets('of $what is dropped by Escape at once: ${command == x ? 'a cut' : 'a paste'}', (t) async {
+          final wait = Completer<void>();
+          _Clipboard(t, '5')
+            ..wait = wait
+            ..writeWait = wait;
+          final w = await start(t);
+          await _fast(t, [keys.first]);
+          await withCommand(t, [if (command == x) all, command]);
+          await _fast(t, [keys.last]);
+          await w.settle();
+          await _fast(t, [_escape]);
+          expect(w.plan.text, null);
+          await w.click(w.place(click));
+          await w.settle();
+          final record = w.record;
+          wait.complete();
+          await w.settle();
+          expect((now(w), w.plan.text, w.record), (was, null, record));
+        });
+      }
+    }
+
+    testWidgets('that Escape dropped does nothing to what is typed next', (t) async {
+      for (final fails in [true, false]) {
+        final clipboard = _Clipboard(t, '5')
+          ..writeWait = Completer()
+          ..writeFails = fails;
+        final w = await _open(t, selected: ['s'], details: true);
+        w.plan.askScale();
+        await _fast(t, [_eight]);
+        await withCommand(t, [all, x]);
+        await w.settle();
+        await _fast(t, [_escape]);
+        final first = clipboard.writeWait!, second = clipboard.writeWait = Completer();
+        w.plan.askScale();
+        await _fast(t, [_four]);
+        await withCommand(t, [all, x]);
+        await _fast(t, [_eight]);
+        await w.settle();
+        first.complete();
+        await w.settle();
+        expect((_field(t, scaleKey).controller.text, w.saved), ('4', furnished));
+        clipboard.writeFails = false;
+        second.complete();
+        await w.settle();
+        expect((_field(t, scaleKey).controller.text, clipboard.text, w.saved), ('8', '4', furnished));
+      }
+    });
+
+    testWidgets('has each step of an input method\'s composition replace the one before', (t) async {
+      final clipboard = _Clipboard(t, 'x')..writeWait = Completer();
+      final w = await _open(t, data: furnishedLabel, selected: ['chair']);
+      await _fast(t, [_enter]);
+      await withCommand(t, [x]);
+      await w.settle();
+      for (final text in ['n', 'ni']) {
+        t.testTextInput.updateEditingValue(
+          TextEditingValue(
+            text: text,
+            selection: TextSelection.collapsed(offset: text.length),
+            composing: TextRange(start: 0, end: text.length),
+          ),
+        );
+        await w.settle();
+        expect(_field(t, planTextKey).controller.text, 'Old');
+      }
+      clipboard.writeWait!.complete();
+      await w.settle();
+      final value = _field(t, planTextKey).controller.value;
+      expect((value.text, value.composing, clipboard.text), ('ni', const TextRange(start: 0, end: 2), 'Old'));
+    });
   });
 
   group('Before the scale\'s field has the keyboard', () {

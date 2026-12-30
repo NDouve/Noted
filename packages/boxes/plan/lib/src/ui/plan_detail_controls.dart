@@ -294,6 +294,8 @@ class _PlanDetailFieldState extends State<PlanDetailField> {
   Future<void>? _press(PlanFieldKey key) {
     if (!mounted) {
       _early.clear();
+    } else if (key.isSubmit) {
+      if (_entry != null && identical(_plan.text, _entry)) _plan.commitText();
     } else if (key.isEnter) {
       if (key.isRepeat) return null;
       _onDone();
@@ -305,21 +307,29 @@ class _PlanDetailFieldState extends State<PlanDetailField> {
       key.isShift ? _focus.previousFocus() : _focus.nextFocus();
       _early.clear();
     } else {
-      final before = _text.text, open = identical(_plan.text, _entry) ? _entry : null;
-      // Whether what is typed in the field is still open, or none was and none
-      // is but this field's.
-      bool isOpen() =>
-          mounted &&
-          (open != null
-              ? identical(_plan.text, open)
-              : _focus.hasFocus && (_plan.text == null || identical(_plan.text, _entry)));
+      final before = _text.text, turn = _early.turn;
+      // What is typed after it is this field's, also when the field was as it is
+      // in the plan until now.
+      if (key.waits) _onChanged(before);
+      final open = _entry;
+      bool isOpen() => mounted && turn == _early.turn && open != null && identical(_plan.text, open);
       void changed() {
         if (_text.text != before) _onChanged(_text.text);
       }
 
-      final wait = key.edit(_text, start: _entry?.start ?? _value, isOpen: isOpen);
+      final wait = key.edit(
+        _text,
+        start: _entry?.start ?? _value,
+        isOpen: isOpen,
+        onRefused: () => _early.refused(_text, isNumber: true),
+      );
       // The keys that wait end with it.
-      if (wait != null) return wait.then((_) => isOpen() ? changed() : _early.clear());
+      if (wait != null) {
+        return wait.then((_) {
+          if (isOpen()) return changed();
+          if (turn == _early.turn) _early.clear();
+        });
+      }
       changed();
     }
     return null;
@@ -417,7 +427,7 @@ class _PlanDetailFieldState extends State<PlanDetailField> {
                 key: planFieldKey(widget.name),
                 controller: _text,
                 focusNode: _focus,
-                inputFormatters: [PlanTypedInTurn(() => _entry), const PlanOneLine()],
+                inputFormatters: [PlanTypedInTurn(() => _early), const PlanOneLine()],
                 textInputAction: TextInputAction.done,
                 style: style,
                 decoration: planFieldDecoration(context, isProblem: problem != null).copyWith(

@@ -264,12 +264,20 @@ class PlanBoxViewState extends State<PlanBoxView> {
     } else if (text == null) {
       // One before it ended the field.
       key.press(plan);
-    } else if (key.isEnter || key.key == LogicalKeyboardKey.tab || key.key == LogicalKeyboardKey.escape) {
+    } else if (key.isEnter ||
+        key.isSubmit ||
+        key.key == LogicalKeyboardKey.tab ||
+        key.key == LogicalKeyboardKey.escape) {
       if (key.isRepeat) return null;
       key.key == LogicalKeyboardKey.escape ? plan.escape() : plan.commitText();
       if (_overlayText == null) _surface.requestFocus();
     } else {
-      return key.edit(text.controller, start: text.start, isOpen: () => identical(text, _overlayText));
+      return key.edit(
+        text.controller,
+        start: text.start,
+        isOpen: () => identical(text, _overlayText),
+        onRefused: () => _early.refused(text.controller, isNumber: text.isNumber),
+      );
     }
     return null;
   }

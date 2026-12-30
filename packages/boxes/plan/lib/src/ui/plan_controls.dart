@@ -73,7 +73,7 @@ class PlanTextField extends StatelessWidget {
             focusNode: focus,
             // What was typed before it had the keyboard stays unselected.
             selectAllOnFocus: false,
-            inputFormatters: [PlanTypedInTurn(() => entry), const PlanOneLine()],
+            inputFormatters: [PlanTypedInTurn(() => entry.waiting), const PlanOneLine()],
             textInputAction: TextInputAction.done,
             style: NotedTypography.of(context).body,
             decoration: planFieldDecoration(context).copyWith(
