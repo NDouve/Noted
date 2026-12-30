@@ -79,6 +79,67 @@ void main() {
     expect(asked(box('x', 'test.plain', 'x'), strict: false), (0, true));
   });
 
+  group('after a restart, a change the user makes here', () {
+    final now = DateTime.now().millisecondsSinceEpoch;
+    ConsumedCopy read() =>
+        ConsumedCopy('g', copy, 0, merged, merged)
+          ..takeOwn(RecoveryConsumed(copyTime: 0));
+    int unsure(ConsumedCopy mark, NotedPage disk) {
+      var times = 0;
+      mark.required(
+        copy.node('a')!,
+        disk,
+        CodecRegistry(),
+        unsure: () => times++,
+      );
+      return times;
+    }
+
+    // [box] as edited an hour from now, so after the mark is read.
+    BoxRecord here(String id, String text) =>
+        box(id, 'test.plain', text, at: now + 3600000);
+
+    test('makes no box that may hold B', () {
+      final mark = read()..noteEdits(page([a]), page([a, here('n', 'new')]));
+      expect(unsure(mark, page([a, here('n', 'new')])), 0);
+      expect(
+        unsure(mark, page([a, here('n', 'new'), here('o', 'outside')])),
+        1,
+      );
+    });
+
+    test('leaves a box that was there one that may, also once the entry is read again and the file lost it', () {
+      final x = box('x', 'test.plain', 'x', at: after);
+      final mark = read()..noteEdits(page([a, x]), page([a, here('x', 'x 2')]));
+      expect(unsure(mark, page([a, here('x', 'x 2')])), 1);
+      mark
+        ..takeOwn(RecoveryConsumed(copyTime: 0))
+        ..noteEdits(page([a]), page([a, here('x', 'x 3')]));
+      expect(unsure(mark, page([a, here('x', 'x 3')])), 1);
+    });
+
+    test('leaves it so while A still records B', () {
+      final x = box('x', 'test.plain', 'x', at: after);
+      final recording = copy.node('a')!;
+      final mark = read()
+        ..noteEdits(page([recording, x]), page([recording, here('x', 'x 2')]));
+      expect(unsure(mark, page([a, here('x', 'x 2')])), 1);
+    });
+
+    test('and puts B in makes one that may, once the entry is read again', () {
+      final mark = read()
+        ..noteEdits(page([copy.node('a')!]), page([a, here('n', 'edited twice')]))
+        ..takeOwn(RecoveryConsumed(copyTime: 0));
+      expect(unsure(mark, page([a, here('n', 'edited twice')])), 1);
+    });
+
+    test('that brings a box last edited before the restart leaves it one that may', () {
+      final x = box('x', 'test.plain', 'x', at: after);
+      final mark = read()..noteEdits(page([a]), page([a, x]));
+      expect(unsure(mark, page([a, x])), 1);
+    });
+  });
+
   // Without a restart the box is known by its id, whatever type it gets.
   test('the box B was placed in, or A itself, encrypted later: B is asked for only while that box is missing', () {
     final mark = ConsumedCopy('g', copy, 0, merged, merged);

@@ -1013,7 +1013,7 @@ void main() {
         expect(survives(await putBack(preMerge), b), isTrue);
       });
 
-      test('put back, then another note made there before the re-check: B is ${again ? 'kept in the entry, which waits' : 'there'}', () async {
+      test('put back, then another note made there by another PC before the re-check: B is ${again ? 'kept in the entry, which waits' : 'there'}', () async {
         device = 'This PC';
         await start();
         final b = version('theirs B', 900);
@@ -1068,7 +1068,264 @@ void main() {
         expect(survives(read(originalPath()), b), isTrue);
       });
 
+      // A box sealed or encrypted since, which arrives with the page's file
+      // (nothing in the app seals or encrypts a box that is there).
+      BoxRecord sealed(BoxRecord x) => x.withSeal(BoxSeal(rev: x.rev, at: 1, by: 'steward'));
+      BoxRecord encrypted(BoxRecord x) => BoxRecord.create(
+        id: x.id,
+        typeId: 'noted.encrypted',
+        dataVersion: 1,
+        bounds: const Bounds(10, 900, 200, 40),
+        data: RawJson.encode({'v': 1}),
+        snapshotText: 'Encrypted box',
+        rev: x.rev!,
+      ).withContent(
+        data: RawJson.encode({'v': 1, 'sealed': true}),
+        dataVersion: 1,
+        snapshotText: 'Encrypted box',
+        newRev: 'encrypted-rev',
+        device: 'Another PC',
+        at: DateTime.now().millisecondsSinceEpoch,
+      );
+      final changes = <String, ({bool x, BoxRecord Function(BoxRecord) to})>{
+        'A sealed': (x: false, to: sealed),
+        'X sealed': (x: true, to: sealed),
+        'A encrypted': (x: false, to: encrypted),
+        'X encrypted': (x: true, to: encrypted),
+      };
+      changes.forEach((name, change) {
+        for (final edits in [0, 2]) {
+          for (final reverted in [false, true]) {
+            // An encrypted A can't be shown to hold what B revokes, so B is
+            // asked again though the page is unchanged (0249, as before this task).
+            final askedAgain = name == 'A encrypted';
+            final shows = edits == 0 && name != 'X encrypted' || askedAgain; // X, as it was placed, or A's record
+            final want = reverted || shows
+                ? 'there, retired'
+                : again
+                ? 'gone, waits'
+                : 'gone, retired';
+            test('Place both${edits == 0 ? '' : ', edited twice'}, $name, ${reverted ? 'put back' : 'the page unchanged'}: B is $want', () async {
+              device = 'This PC';
+              await start();
+              final b = version('theirs B', 900);
+              final preMerge = await mergedWith([record(b)]);
+              final x = place();
+              if (edits > 0) editedTwice(x);
+              await nb.flush();
+              final page = read(originalPath());
+              final box = page.node(change.x ? x.id : baseBox.id)! as BoxRecord;
+              File(originalPath()).writeAsStringSync(writePage(page.replaceNode(change.to(box))));
+              await nb.checkFile(originalPath());
+              final shown = nb.current!.page.node(box.id)! as BoxRecord;
+              expect(shown.isSealed || isEncryptedBox(shown), isTrue);
+              await leave();
+              if (reverted) File(originalPath()).writeAsStringSync(preMerge);
+              final before = File(originalPath()).readAsStringSync();
+              await nb.recheckConsumedCopiesForTest();
+              await nb.recheckConsumedCopiesForTest();
+              final after = File(originalPath()).readAsStringSync();
+              final kept = (await entries()).contains(id);
+              final got = '${survives(readPage(after), b) ? 'there' : 'gone'}, ${waits() ? 'waits' : kept ? 'kept' : 'retired'}';
+              expect(got, want);
+              expect(after != before, reverted || askedAgain, reason: 'the page is written only when B is asked for');
+              expect(nb.recoveryProblems, isEmpty);
+            });
+          }
+        }
+      });
       if (!again) return;
+
+      // What this app sees the user do after the restart says nothing about B:
+      // only a box that was there before, or comes from outside, may hold it.
+      BoxRecord old() => nb.current!.page.nodes.whereType<BoxRecord>().singleWhere((x) => x.snapshotText == 'only in the original');
+      final later = <String, Future<void> Function()>{
+        'a note made': () async => type('unrelated'),
+        'an older note edited': () async => edit(old(), 'edited later'),
+        'a note made, edited, deleted and brought back': () async {
+          type('unrelated');
+          final made = nb.current!.page.nodes.whereType<BoxRecord>().singleWhere((x) => x.snapshotText == 'unrelated');
+          edit(made, 'unrelated 2');
+          nb.current!.delete(made.id);
+          nb.current!.undo();
+        },
+        'a note made, saved and deleted': () async {
+          type('unrelated');
+          await nb.flush();
+          nb.current!.delete(nb.current!.page.nodes.whereType<BoxRecord>().singleWhere((x) => x.snapshotText == 'unrelated').id);
+        },
+      };
+      later.forEach((name, act) {
+        for (final first in [true, false]) {
+          for (final saved in [true, false]) {
+            test('put back ${first ? 'before' : 'after'} the restart, then $name here, saved ${saved ? 'on the open page' : 'as the page is left'}: B is there', () async {
+              device = 'This PC';
+              await start();
+              final b = version('theirs B', 900);
+              final preMerge = await mergedWith([record(b)]);
+              editedTwice(place());
+              await nb.flush();
+              await nb.createPage();
+              if (first) File(originalPath()).writeAsStringSync(preMerge);
+              await startAgain();
+              if (nb.currentId == id) await nb.createPage();
+              if (!first) File(originalPath()).writeAsStringSync(preMerge);
+              await nb.open(id);
+              expect(survives(nb.current!.page, b), isFalse, reason: 'the older page is shown');
+              await act();
+              if (saved) await nb.flush();
+              await nb.createPage(); // an open page isn't re-checked
+              await nb.flush();
+              await nb.recheckConsumedCopiesForTest();
+              expect(waits(), isFalse, reason: nb.stuckStateForTest(id));
+              expect(survives(read(originalPath()), b), isTrue);
+              await nb.recheckConsumedCopiesForTest();
+              expect(await entries(), isEmpty);
+            });
+          }
+        }
+      });
+
+      test('put back while the page is open after the restart, then a note made here: B is there', () async {
+        device = 'This PC';
+        await start();
+        final b = version('theirs B', 900);
+        final preMerge = await mergedWith([record(b)]);
+        editedTwice(place());
+        await restartAndOpen();
+        File(originalPath()).writeAsStringSync(preMerge);
+        await nb.checkFile(originalPath());
+        type('unrelated');
+        await nb.flush();
+        await nb.createPage();
+        await nb.recheckConsumedCopiesForTest();
+        expect(survives(read(originalPath()), b), isTrue);
+      });
+
+      // The limit that is left: nothing tells the other note from X.
+      test('put back, then another note made, both before the restart: B is kept in the entry, which waits', () async {
+        device = 'This PC';
+        await start();
+        final b = version('theirs B', 900);
+        final preMerge = await mergedWith([record(b)]);
+        await nb.flush();
+        await nb.createPage();
+        File(originalPath()).writeAsStringSync(preMerge);
+        await nb.open(id);
+        type('unrelated');
+        await nb.flush();
+        await nb.createPage();
+        await startAgain();
+        if (nb.currentId == id) await nb.createPage();
+        await nb.recheckConsumedCopiesForTest();
+        expect(waits(), isTrue, reason: nb.stuckStateForTest(id));
+        expect(survives(read(originalPath()), b), isFalse);
+        expect((await nb.recoveryStoreForTest!.list()).entries.single.pageText, contains('theirs B'));
+        expect(nb.recoveryProblems, isEmpty);
+      });
+
+      // X was there when Noted started: it stays one that may hold B.
+      final editedAgain = <String, Future<void> Function(BoxRecord x)>{
+        'X edited again': (x) async => edit(x, 'X 3'),
+        'X edited again, saved, edited again': (x) async {
+          edit(x, 'X 3');
+          await nb.flush();
+          edit(x, 'X 4');
+        },
+        'X deleted and brought back, then edited': (x) async {
+          nb.current!.delete(x.id);
+          await nb.flush();
+          nb.current!.undo();
+          edit(x, 'X 3');
+        },
+        'X edited again, and a note made': (x) async {
+          edit(x, 'X 3');
+          type('unrelated');
+        },
+      };
+      editedAgain.forEach((name, act) {
+        test('Place both, edited twice, a restart, $name, the page not put back: nothing is added, the entry waits', () async {
+          device = 'This PC';
+          await start();
+          final b = version('theirs B', 900);
+          await mergedWith([record(b)]);
+          final x = editedTwice(place());
+          await restartAndOpen();
+          await act(x);
+          await nb.flush();
+          await nb.createPage();
+          final before = File(originalPath()).readAsStringSync();
+          for (var i = 0; i < 2; i++) {
+            await nb.recheckConsumedCopiesForTest();
+            expect(waits(), isTrue, reason: nb.stuckStateForTest(id));
+          }
+          expect(File(originalPath()).readAsStringSync(), before);
+          expect(nb.recoveryProblems, isEmpty);
+        });
+      });
+
+      test('X edited again after the restart, put back under it, then edited: X still may hold B', () async {
+        device = 'This PC';
+        await start();
+        final b = version('theirs B', 900);
+        final preMerge = await mergedWith([record(b)]);
+        final x = editedTwice(place());
+        await restartAndOpen();
+        edit(x, 'X 3');
+        File(originalPath()).writeAsStringSync(preMerge);
+        await nb.checkFile(originalPath());
+        expect(nb.current!.page.node(x.id), isNotNull, reason: 'an edited box is kept by the merge');
+        edit(x, 'X 4');
+        await nb.flush();
+        await nb.createPage();
+        await nb.recheckConsumedCopiesForTest();
+        expect(waits(), isTrue, reason: nb.stuckStateForTest(id));
+        expect(survives(read(originalPath()), b), isFalse);
+      });
+
+      test('X comes back from outside after the restart, with a note made here before: nothing is added, the entry waits', () async {
+        device = 'This PC';
+        await start();
+        final b = version('theirs B', 900);
+        final preMerge = await mergedWith([record(b)]);
+        final x = editedTwice(place());
+        await nb.flush();
+        await nb.createPage();
+        final placed = File(originalPath()).readAsStringSync();
+        File(originalPath()).writeAsStringSync(preMerge);
+        await startAgain();
+        await nb.open(id);
+        type('unrelated');
+        await nb.flush();
+        final made = nb.current!.page.nodes.whereType<BoxRecord>().singleWhere((n) => n.snapshotText == 'unrelated');
+        File(originalPath()).writeAsStringSync(writePage(readPage(placed).insertNode(made)));
+        await nb.checkFile(originalPath());
+        expect(nb.current!.page.node(x.id), isNotNull);
+        await nb.flush();
+        await nb.createPage();
+        final before = File(originalPath()).readAsStringSync();
+        await nb.recheckConsumedCopiesForTest();
+        expect(waits(), isTrue, reason: nb.stuckStateForTest(id));
+        expect(File(originalPath()).readAsStringSync(), before);
+      });
+
+      test('put back, a note made here, then moved to another folder: B is there', () async {
+        device = 'This PC';
+        await start();
+        final b = version('theirs B', 900);
+        final preMerge = await mergedWith([record(b)]);
+        await leave();
+        File(originalPath()).writeAsStringSync(preMerge);
+        await nb.open(id);
+        type('unrelated');
+        await nb.flush();
+        await nb.createPage();
+        final extraDir = await Directory('${dir.path}-extra').create();
+        addTearDown(() => deleteTestFolder(extraDir));
+        expect(await nb.moveToFolder(id, extraDir.path), isTrue);
+        await nb.recheckConsumedCopiesForTest();
+        expect(survives(read('${extraDir.path}$sep$id.canvas'), b), isTrue);
+      });
 
       // A waiting entry: what has it looked at again, and what ends it.
       Future<(BoxRecord, String)> waiting() async {

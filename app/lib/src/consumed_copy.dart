@@ -94,6 +94,12 @@ class ConsumedCopy {
   // after a restart ([_fromEntry]) the page's boxes are asked instead.
   final Map<String, List<_Placed>> _placed = {};
   bool _fromEntry = false;
+  // After a restart ([_readAt]), by id, whether a box that looks like one a
+  // version was put in ([_mayHold]) does so only for what the user did here
+  // since: no earlier *Place both* made it, so it holds none. The first answer
+  // stands. Memory only.
+  final Map<String, bool> _ownBoxes = {};
+  int? _readAt;
   // The last page noted from the screen, and its base: between two saves each
   // change is compared with the one before, not with the file again.
   NotedPage? _lastBase, _lastMine;
@@ -137,6 +143,7 @@ class ConsumedCopy {
     _placed.clear();
     _lastBase = _lastMine = null;
     _fromEntry = true;
+    _readAt ??= DateTime.now().millisecondsSinceEpoch;
   }
 
   /// Takes the state of [source], the mark of the entry this one is a copy of
@@ -148,6 +155,7 @@ class ConsumedCopy {
     failed = source.failed;
     decideNow = source.decideNow;
     settledOn.addAll(source.settledOn);
+    _ownBoxes.addAll(source._ownBoxes);
   }
 
   /// The user changed the page from [base] to [mine]. [live]: [mine] is the page
@@ -169,6 +177,7 @@ class ConsumedCopy {
       _lastBase = base;
       _lastMine = mine;
     }
+    if (_fromEntry) _noteOwnBoxes(base, mine);
     // Of the boxes the copy doesn't have, only one that may have held a version
     // says anything, and only after a restart ([_evidence]).
     touched
@@ -179,6 +188,24 @@ class ConsumedCopy {
     if (base.meta.rawAiAccess == ai) return;
     headerTouched = ai != copyAi;
     userAi = headerTouched ? ai : null;
+  }
+
+  // Fills [_ownBoxes]. A box that looked like one in [base], or that a version
+  // was put in here, stays one, whatever the user does with it.
+  void _noteOwnBoxes(NotedPage base, NotedPage mine) {
+    for (final x in base.nodes) {
+      if (_mayHoldAny(x)) _ownBoxes.putIfAbsent(x.id, () => false);
+    }
+    for (final list in _placed.values) {
+      for (final p in list) {
+        for (final id in p.at) {
+          _ownBoxes[id] = false;
+        }
+      }
+    }
+    for (final x in mine.nodes) {
+      if (x is BoxRecord && _mayHoldAny(x)) _ownBoxes.putIfAbsent(x.id, () => x.editedAt! >= _readAt!);
+    }
   }
 
   // Which recorded versions left their box for one of their own between [base]
@@ -300,8 +327,9 @@ class ConsumedCopy {
 
   // Where the version [k] of the copy's box [id] may have been put, by the boxes
   // of [page] the copy doesn't have: one that comes from it, else any edited
-  // since the merge that is of its type (or encrypted since), and one
-  // deleted after a restart. Null when there is none.
+  // since the merge that is of its type (or encrypted since) and isn't the
+  // user's own ([_ownBoxes]), and one deleted after a restart. Null when there
+  // is none.
   _Placed? _evidence(NotedPage page, BoxConflict k, String id) {
     final v = _boxOf(k, id);
     if (v == null) return null;
@@ -317,10 +345,16 @@ class ConsumedCopy {
     return maybe.isEmpty ? null : (_Placed(k, maybe, guess: true)..deleted.addAll(gone));
   }
 
-  bool _mayHold(BoxRecord x, String type) => (x.typeId == type || isEncryptedBox(x)) && (x.editedAt ?? 0) >= mergedAt.millisecondsSinceEpoch;
+  bool _mayHold(BoxRecord x, String type) =>
+      (x.typeId == type || isEncryptedBox(x)) && (x.editedAt ?? 0) >= mergedAt.millisecondsSinceEpoch && _ownBoxes[x.id] != true;
 
-  bool _mayHoldAny(CanvasNode? x) =>
-      x is BoxRecord && _versions.entries.any((e) => e.value.any((k) => _mayHold(x, _boxOf(k, e.key)?.typeId ?? '')));
+  bool _mayHoldAny(CanvasNode? x) => x is BoxRecord && _types.any((type) => _mayHold(x, type));
+
+  // The types of [_versions].
+  late final Set<String> _types = {
+    for (final e in _versions.entries)
+      for (final k in e.value) ?_boxOf(k, e.key)?.typeId,
+  };
 
   /// The copy's node [n] as a re-check requires it of the page [disk], without
   /// what the user settled or deleted since the merge (0120). A version they
