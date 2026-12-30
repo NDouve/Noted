@@ -22435,7 +22435,10 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     if (_isBusy(id)) return const RemoteMergeResult.changed();
     final knownBefore = _known[key]; // the file as last seen, before the merge
     _commitDraftsBefore(c, remotePage);
-    final merged = mergePage(basePage, c.page, remotePage, _mergeCodecs(id, [basePage, c.page, remotePage]), theirsTime: time).page;
+    NotedPage merge() =>
+        mergePage(basePage, c.page, remotePage, _mergeCodecs(id, [basePage, c.page, remotePage]), theirsTime: time).page;
+    var merged = merge();
+    if (c.commitEditorsBefore(merged)) merged = merge(); // what is checked is what is applied
     final lost = mergeLosesRecord(base: basePage, mine: c.page, theirs: remotePage, merged: merged);
     if (lost != null) return RemoteMergeResult.refused(lost);
     final changed = writePage(merged) != writePage(c.page);
@@ -24625,21 +24628,22 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       return c != null && c.page.id == id && _loc[id] == loc;
     }
 
+    ({NotedPage copy, NotedPage merged, bool top}) mergeInto(NotedPage original) {
+      final copy = required?.call(original) ?? source;
+      final top = _topOfChain(loc, original);
+      final merged = mergeConflictCopy(original, copy, _mergeCodecs(id, [original, copy]), copyTime: time, topOfChain: top).page;
+      return (copy: copy, merged: conflictMergeHook?.call(merged) ?? merged, top: top);
+    }
+
     // The page on screen: merge into it, keeping unsaved edits, and save it.
     Future<({String? failure, bool passing})> openBranch(CanvasController c) async {
       _commitDraftsBefore(c, source);
-      final original = c.page;
-      final copy = required?.call(original) ?? source;
-      final top = _topOfChain(loc, original);
-      final merged = (conflictMergeHook ?? (p) => p)(
-        mergeConflictCopy(
-          original,
-          copy,
-          _mergeCodecs(id, [original, copy]),
-          copyTime: time,
-          topOfChain: top,
-        ).page,
-      );
+      var original = c.page;
+      var m = mergeInto(original);
+      // A draft that collides with the merge goes in the page first, and is
+      // merged and checked with it.
+      if (c.commitEditorsBefore(m.merged)) m = mergeInto(original = c.page);
+      final (:copy, :merged, :top) = m;
       // A merge that drops a node of the page or the copy is refused before it
       // is applied to the screen or saved: that failure is permanent.
       final dropped = verifyConflictCopyMerge(readPage(writePage(merged)), original, copy, topOfChain: top);
@@ -24650,8 +24654,6 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
         _syncDisallowed();
       }
       await flush();
-      // What was read back after the save differing from it can be another
-      // writer's file: that failure passes.
       // What was read back may be another writer's file: a valid page that differs passes.
       final String backText = await st.readText(id);
       final NotedPage backPage;
@@ -24664,7 +24666,6 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       if (backPage.id != id) throw _OriginalBad('the page file holds another page');
       return (failure: verifyConflictCopyMerge(backPage, original, copy, topOfChain: top), passing: true);
     }
-
 
     // The page is closed: one chain job from the read of the original to
     // `_applyClosed`, so an open of the page can't run between the read and the
@@ -24696,17 +24697,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       // A file replaced by another page's bytes is not this page's original:
       // nothing is merged or written (the copy is kept and listed).
       if (original.id != id) throw _OriginalBad('the page file holds another page');
-      final copy = required?.call(original) ?? source;
-      final top = _topOfChain(loc, original);
-      final merged = (conflictMergeHook ?? (p) => p)(
-        mergeConflictCopy(
-          original,
-          copy,
-          _mergeCodecs(id, [original, copy]),
-          copyTime: time,
-          topOfChain: top,
-        ).page,
-      );
+      final (:copy, :merged, :top) = mergeInto(original);
       final out = pageFileText(merged, text);
       if (out == text) {
         return (open: false, failure: verifyConflictCopyMerge(readPage(text), original, copy, topOfChain: top));
@@ -25093,6 +25084,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       ownCopyRepointHookForTest?.call(originalPath);
       var applied = true;
       _commitDraftsBefore(c, merged);
+      if (identical(c.page, snapshot)) c.commitEditorsBefore(merged);
       if (identical(c.page, snapshot)) {
         _base = merged;
         c.applyExternal(merged, save: false);
@@ -25644,10 +25636,10 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
 
   /// The open page's file changed: merge it into the page on screen.
   ///
-  /// The merge is computed first (after the open drafts, when [theirs] disallows
-  /// the type of a box); only when it works do the base, the screen and the metas
-  /// change, together. Returns false, with nothing changed, for a
-  /// file that is not this page or a merge that throws or would drop a recorded
+  /// The merge is computed first, and again when a draft it collides with went in
+  /// the page; only when it works do the base, the screen and the metas change,
+  /// together. Returns false, with nothing but such a draft changed, for a file
+  /// that is not this page or a merge that throws or would drop a recorded
   /// version ([mergeLosesRecord]). The file is then not taken in, so a save of
   /// the page is refused over it and kept in recovery. With no base, an
   /// editable page merges as a conflict copy (0053), as replay does; a preview is
@@ -25686,11 +25678,11 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       return true;
     }
     _commitDraftsBefore(c, theirs);
-    final NotedPage merged;
+    NotedPage merged;
     try {
       final loc = _loc[c.page.id] ?? _orphanLoc ?? _standalone;
       final top = _topOfChain(loc, theirs);
-      merged = base == null
+      NotedPage merge() => base == null
           ? mergeConflictCopy(
               theirs,
               c.page,
@@ -25700,6 +25692,8 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
               forRecovery: true,
             ).page
           : mergePage(base, c.page, theirs, _mergeCodecs(c.page.id, [base, c.page, theirs]), theirsTime: time).page;
+      merged = merge();
+      if (c.commitEditorsBefore(merged)) merged = merge();
       final why = base == null
           ? verifyConflictCopyMerge(merged, theirs, c.page, topOfChain: top, forRecovery: true)
           : mergeLosesRecord(base: base, mine: c.page, theirs: theirs, merged: merged);

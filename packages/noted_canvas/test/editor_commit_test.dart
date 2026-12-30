@@ -92,7 +92,7 @@ void main() {
     String? textOf(String id) => (c.page.node(id) as BoxRecord?)?.data!.decode() as String?;
 
     /// The boxes `a` and `b`, and `o` of another type, each with a draft open.
-    void open({String? Function(String id)? boxId}) {
+    void open({String? Function(String id)? boxId, bool drafts = true}) {
       saved = [];
       c = CanvasController(
         tpage([
@@ -106,6 +106,7 @@ void main() {
         onChanged: saved.add,
       );
       addTearDown(c.dispose);
+      if (!drafts) return;
       for (final id in ['a', 'b', 'o']) {
         c.addEditorCommit(() => c.commit(id, 'draft $id'), boxId: boxId == null ? id : boxId(id));
       }
@@ -201,6 +202,176 @@ void main() {
       gone.addEditorCommit(gone.dispose);
       gone.readOnly = true;
       expect(gone.readOnly, isFalse);
+    });
+
+    group('that is asked first (Box API 0.31):', () {
+      late List<(String, Object?)> asked, ran;
+
+      /// Every box's draft is asked. The answer writes `kept <id>`, for a version
+      /// that says `clash`, or a box that goes when [gone].
+      void openAsked({bool gone = false}) {
+        open(drafts: false);
+        asked = [];
+        ran = [];
+        for (final id in ['a', 'b', 'o']) {
+          c.addEditorCommit(
+            () {
+              ran.add((id, 'commit'));
+              c.commit(id, 'draft $id');
+            },
+            boxId: id,
+            beforeExternal: (current, incoming) {
+              expect(current, same(c.page.node(id)));
+              final text = incoming?.data!.decode();
+              asked.add((id, text));
+              if (incoming == null ? !gone : text != 'clash') return null;
+              return () {
+                ran.add((id, 'answer'));
+                c.commit(id, 'kept $id');
+              };
+            },
+          );
+        }
+      }
+
+      CanvasNode version(String id, String text) {
+        final box = c.page.node(id)! as BoxRecord;
+        return tbox(id, box.typeId, box.bounds, text);
+      }
+
+      test('only the draft that collides is written; the others stay open', () {
+        openAsked();
+        c.applyExternal(c.page.replaceNode(version('a', 'clash')).replaceNode(version('b', 'synced')));
+        expect(asked, [('a', 'clash'), ('b', 'synced')], reason: 'the box that stays as it is isn\'t asked about');
+        expect(ran, [('a', 'answer')]);
+        expect((textOf('a'), textOf('b'), textOf('o')), ('kept a', 'synced', 'oscar'));
+        final conflict = (c.page.node('a')! as BoxRecord).conflicts.single;
+        expect((readNode(conflict.node!, fallbackId: 'a') as BoxRecord).data!.decode(), 'clash');
+        expect(saved, [c.page], reason: 'the page with the draft alone is never told');
+      });
+
+      test('a box that is only moved, or has the same data, isn\'t asked about', () {
+        openAsked();
+        final a = c.page.node('a')! as BoxRecord;
+        c.applyExternal(c.page.replaceNode(a.withBounds(const Bounds(50, 50, 100, 40))).replaceNode(version('b', 'bravo')));
+        expect([asked, ran], [isEmpty, isEmpty]);
+        expect((c.page.node('a')! as BoxRecord).bounds.x, 50);
+      });
+
+      test('a box of another type, sealed or of another version is, with the same data too', () {
+        openAsked();
+        final a = c.page.node('a')! as BoxRecord;
+        CanvasNode having(String field) => readNode(
+          RawJson.trusted(a.toRaw().text.replaceFirst('"noted":{', '"noted":{$field,')),
+          fallbackId: 'a',
+        );
+        final sealed = having('"seal":1'), marked = having('"encrypted":true');
+        expect(((sealed as BoxRecord).isSealed, hasEncryptionMark(marked as BoxRecord)), (true, true));
+        final newer = a.withContent(data: a.data!, dataVersion: 9, snapshotText: '', device: '', at: 1, newRev: 'n');
+        for (final next in [tbox('a', other, a.bounds, 'alpha'), sealed, marked, newer]) {
+          asked.clear();
+          c.applyExternal(c.page.replaceNode(next), save: false);
+          expect(asked, [('a', 'alpha')]);
+          c.applyExternal(c.page.replaceNode(a), save: false);
+        }
+        expect(ran, isEmpty);
+      });
+
+      test('a box that goes, or is of a type that is disallowed: the answer, or the ordinary commit', () {
+        for (final gone in [false, true]) {
+          openAsked(gone: gone);
+          final page = c.page.removeNode('a');
+          c.applyExternal(page.withMeta(page.meta.withBoxType(other, false)), save: false);
+          final (how, text) = gone ? ('answer', 'kept') : ('commit', 'draft');
+          expect(asked, [('a', null), ('o', null)]);
+          expect(ran, [('a', how), ('o', how)]);
+          expect((textOf('a'), textOf('b'), textOf('o')), ('$text a', 'bravo', '$text o'));
+        }
+      });
+
+      test('a type disallowed on this device, or by the notebook\'s merge: the same', () {
+        for (final gone in [false, true]) {
+          for (final disallow in <void Function()>[
+            () => c.disallowedTypes = {other},
+            () => c.commitOpenEditorsOf({other}),
+          ]) {
+            openAsked(gone: gone);
+            disallow();
+            expect(asked, [('o', null)]);
+            expect((textOf('o'), textOf('a')), (gone ? 'kept o' : 'draft o', 'alpha'));
+          }
+        }
+      });
+
+      test('a page that is left, or turns read-only: the same, each asked in its turn', () {
+        for (final gone in [false, true]) {
+          for (final close in <void Function()>[() => c.commitOpenEditors(), () => c.readOnly = true]) {
+            openAsked(gone: gone);
+            close();
+            final (how, text) = gone ? ('answer', 'kept') : ('commit', 'draft');
+            expect(asked, [('a', null), ('b', null), ('o', null)]);
+            expect(ran, [('a', how), ('b', how), ('o', how)]);
+            expect((textOf('a'), textOf('b'), textOf('o')), ('$text a', '$text b', '$text o'));
+          }
+        }
+      });
+
+      test('Undo asks none: each has its ordinary commit run', () {
+        openAsked(gone: true);
+        c.undo();
+        expect([asked, ran], [
+          isEmpty,
+          [('a', 'commit'), ('b', 'commit'), ('o', 'commit')],
+        ]);
+        expect((textOf('a'), textOf('b'), textOf('o')), ('draft a', 'draft b', 'draft o'));
+      });
+
+      test('an ask that throws has the ordinary commit run, and the page is taken in', () {
+        open(drafts: false);
+        c.addEditorCommit(
+          () => c.commit('a', 'draft a'),
+          boxId: 'a',
+          beforeExternal: (_, _) => throw StateError('ask'),
+        );
+        c.applyExternal(c.page.replaceNode(version('a', 'synced')));
+        expect(textOf('a'), 'draft a');
+        expect((c.page.node('a')! as BoxRecord).conflicts, hasLength(1));
+      });
+
+      test('one that is removed isn\'t asked, and a new one without the question replaces it', () {
+        openAsked();
+        void commit() => c.commit('a', 'draft a');
+        var questions = 0;
+        c.addEditorCommit(commit, boxId: 'a', beforeExternal: (_, _) {
+          questions++;
+          return null;
+        });
+        c.removeEditorCommit(commit);
+        c.applyExternal(c.page.replaceNode(version('a', 'one')), save: false);
+        c.addEditorCommit(commit, boxId: 'a');
+        c.applyExternal(c.page.replaceNode(version('a', 'two')), save: false);
+        expect((questions, textOf('a')), (0, 'two'));
+      });
+
+      test('on a read-only page nothing is asked', () {
+        openAsked();
+        c.readOnly = true;
+        asked.clear();
+        c.applyExternal(c.page.replaceNode(version('a', 'clash')), save: false);
+        expect([asked, textOf('a')], [isEmpty, 'clash']);
+      });
+
+      test('the notebook has the drafts written before it merges again, and only those', () {
+        openAsked();
+        final page = c.page;
+        expect(c.commitEditorsBefore(page.replaceNode(version('b', 'synced'))), isFalse);
+        expect((c.page, saved.length), (page, 0));
+        expect(c.commitEditorsBefore(page.replaceNode(version('a', 'clash'))), isTrue);
+        expect((textOf('a'), textOf('b')), ('kept a', 'bravo'));
+        expect(c.commitEditorsBefore(c.page), isFalse);
+        final gone = CanvasController(tpage([]), ModuleRegistry())..dispose();
+        expect(gone.commitEditorsBefore(page), isFalse);
+      });
     });
   });
 
