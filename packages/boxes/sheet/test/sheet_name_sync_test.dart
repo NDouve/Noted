@@ -627,6 +627,34 @@ void main() {
     await w.settle();
   });
 
+  for (final (what, end) in <(String, void Function(SheetWorld w))>[
+    ('closes', (w) => w.c.commitOpenEditors()),
+    ('turns read-only', (w) => w.c.readOnly = true),
+  ]) {
+    testWidgets('a page that $what has it written first', (t) async {
+      final w = await naming(t);
+      end(w);
+      w.expectOurs(conflicts: 0);
+      await w.settle();
+      expect(field, findsNothing);
+    });
+  }
+
+  testWidgets('a page that is read-only already opens none', (t) async {
+    final w = SheetWorld(t, start);
+    await w.pump();
+    await w.click('A1');
+    final rename = w.commands[SheetTool.renameSheet.id]!;
+    w.c.readOnly = true;
+    rename.run();
+    await w.settle();
+    expect([field.evaluate(), w.c.hasOpenEditorCommits, names(w.saved)], [
+      isEmpty,
+      false,
+      ['Main', 'Other'],
+    ]);
+  });
+
   testWidgets('Escape after a change from sync leaves theirs', (t) async {
     final w = await naming(t);
     w.outsideChange((c) => c.renameSheet(1, 'Next'));
