@@ -647,6 +647,7 @@ void main() {
     final rename = w.commands[SheetTool.renameSheet.id]!;
     w.c.readOnly = true;
     rename.run();
+    expect(w.c.hasOpenEditorCommits, isFalse);
     await w.settle();
     expect([field.evaluate(), w.c.hasOpenEditorCommits, names(w.saved)], [
       isEmpty,
