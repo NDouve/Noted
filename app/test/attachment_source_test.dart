@@ -14,6 +14,8 @@ import 'package:noted/src/notebook.dart';
 import 'package:noted/src/recovery_store.dart';
 import 'package:noted/src/save_trouble.dart';
 import 'package:noted_box_attachments/noted_box_attachments.dart';
+import 'package:noted_box_drawing/noted_box_drawing.dart';
+import 'package:noted_box_note/noted_box_note.dart';
 import 'package:noted_box_plan/noted_box_plan.dart';
 import 'package:noted_canvas/noted_canvas.dart';
 import 'package:noted_core/noted_core.dart';
@@ -25,6 +27,7 @@ import 'support/notebook_folder.dart';
 import 'support/real_io.dart';
 import 'support/same_path.dart';
 import 'support/trouble_world.dart' show FailStore, accessDenied;
+import 'support/test_clock.dart';
 import 'support/user_move.dart';
 
 // The bytes of an embedded image or file after "Move attachments to folder":
@@ -894,6 +897,151 @@ void main() {
       opened.remove(nb);
       nb.dispose();
       await staysAsLeft((page: k.page, box: k.box, gone: k.gone, last: k.last));
+    });
+
+    // A save over 3 s long: the edits are kept meanwhile, in an entry over the version
+    // that the save replaces. That entry takes the place of the kept copy of it.
+    group('while a save takes so long that the edits are kept as well', () {
+      const drawing = DrawingCodec(), note = NoteCodec();
+      Stroke stroke(String id) => Stroke(id: id, points: Float64List.fromList([1, 1, .5, 0, 9, 9, .5, 10]));
+      NoteData text(String t) => note.decode({
+        'document': {
+          'type': 'page',
+          'children': [
+            {
+              'type': 'paragraph',
+              'data': {
+                'delta': [
+                  {'insert': t},
+                ],
+              },
+            },
+          ],
+        },
+      }, 1);
+
+      // The page with a file only it embeds, a text, a drawing and another file.
+      // [change] is made with the damaged box, and saved; [meanwhile] happens when the
+      // new page is in place. Then the page as it was left.
+      Future<({Notebook nb, String page, NotedPage left})> slowlySaved(
+        TestClock clock,
+        Future<void> Function(Notebook nb, String page, ({String file, String text, String drawing}) boxes) change, {
+        void Function(String aside)? meanwhile,
+      }) async {
+        final k = await saved();
+        final t = commitBox(createBox(note, const Bounds(0, 200, 100, 50)), note, text('first'));
+        final d = commitBox(createBox(drawing, const Bounds(0, 400, 100, 50)), drawing, DrawingData(strokes: [stroke('s0'), stroke('s1')]));
+        pageFile(k.page).writeAsStringSync(
+          writePage(k.file.replaceNode(holding(k.box, bytes)).insertNode(holding(k.gone, second)).insertNode(t).insertNode(d)),
+        );
+        final nb = make();
+        nb.recoveryStoreForTest!.uptime = () => clock.now;
+        await nb.load();
+        await nb.open(k.page);
+        await change(nb, k.page, (file: k.gone, text: t.id, drawing: d.id));
+        expect(nb.current!.putBoxRecord(k.last), isTrue, reason: 'set-up');
+        final gate = Completer<void>();
+        addTearDown(() {
+          if (!gate.isCompleted) gate.complete();
+        });
+        String? aside;
+        nb.asideDeleteHookForTest = (path) async {
+          if (aside != null) return;
+          aside = path;
+          await gate.future;
+        };
+        final left = nb.current!.page;
+        final save = nb.flush();
+        await realIoUntil(() => aside != null, 'the new page to be in place');
+        List<RecoveryEntry> kept() => nb.recoveryStoreForTest!.indexEntries;
+        expect(kept().single.pageText, kept().single.baseText, reason: 'set-up: a kept copy of the replaced version');
+        await clock.forward(const Duration(milliseconds: 3500), () => realIoPause(10));
+        await realIoUntil(() => kept().any((e) => e.pageText == writePage(left)), 'the edits to be kept');
+        meanwhile?.call(aside!);
+        gate.complete();
+        await save;
+        await settleNotebooks(notebooks: [nb]);
+        return (nb: nb, page: k.page, left: left);
+      }
+
+      // What the user sees of [page], and every version recorded in a box.
+      List<String> described(NotedPage page) => [
+        'title ${page.meta.title}',
+        for (final n in page.nodes.cast<BoxRecord>())
+          '${n.id} ${n.typeId} at ${n.bounds.x},${n.bounds.y}: ${n.data?.text}${n.conflicts.isEmpty ? '' : ', and ${n.conflicts.length} other versions'}',
+      ];
+
+      Future<void> edit(Notebook nb, String id, Object? data) async => expect(nb.current!.editBox(id, data), isNotNull, reason: 'set-up');
+      final changes = <String, Future<void> Function(Notebook nb, String page, ({String file, String text, String drawing}) boxes)>{
+        'a deleted box': (nb, _, x) async => nb.current!.delete(x.file),
+        'a text edited once': (nb, _, x) => edit(nb, x.text, text('second')),
+        'a text edited twice': (nb, _, x) async {
+          await edit(nb, x.text, text('second'));
+          await edit(nb, x.text, text('third'));
+        },
+        'a moved box': (nb, _, x) async => nb.current!.requestBounds(x.text, const Bounds(500, 500, 100, 50)),
+        'a new title': (nb, _, x) async => nb.current!.updateMeta(nb.current!.page.meta.withTitle('Newer')),
+        'a box taken to another page': (nb, page, x) async {
+          final box = nb.current!.page.node(x.text)! as BoxRecord;
+          await nb.createPage();
+          nb.current!.insertBox(box);
+          await nb.flush();
+          await nb.open(page);
+          nb.current!.delete(x.text);
+        },
+        'an erased stroke': (nb, _, x) => edit(nb, x.drawing, DrawingData(strokes: [stroke('s0')])),
+        'a deleted drawing': (nb, _, x) async => nb.current!.delete(x.drawing),
+      };
+      for (final MapEntry(key: what, value: change) in changes.entries) {
+        final clock = TestClock();
+        test('the version it replaced does not undo $what', () => clock.run(() async {
+          final r = await slowlySaved(clock, change);
+          Future<void> asLeft(String when) async {
+            await settleNotebooks(notebooks: [r.nb]);
+            expect(described(r.nb.current!.page), described(r.left), reason: 'on screen, $when');
+            expect(described(readPage(pageFile(r.page).readAsStringSync())), described(r.left), reason: 'on disk, $when');
+          }
+
+          await asLeft('after the save');
+          await r.nb.checkFolders();
+          await r.nb.recoverNowForTest();
+          await asLeft('after a folder check');
+          expect(holders(bytes), [contains('/rec/')], reason: 'the last copy of the file is kept');
+          expect(pages.listSync().map((f) => f.path), everyElement(isNot(contains('recovered'))));
+        }));
+      }
+
+      final after = TestClock();
+      test('the kept copy goes with the box once the save has ended', () => after.run(() async {
+        final r = await slowlySaved(after, (nb, _, x) async => nb.current!.delete(x.file));
+        r.nb.current!.delete(r.left.nodes.first.id);
+        await r.nb.flush();
+        await r.nb.recoverNowForTest();
+        await settleNotebooks(notebooks: [r.nb]);
+        expect(holders(bytes), isEmpty);
+        expect(r.nb.recoveryStoreForTest!.indexEntries, isEmpty);
+      }));
+
+      final clock = TestClock();
+      test('what another device writes into that version meanwhile is merged', () => clock.run(() async {
+        final theirs = commitBox(createBox(note, const Bounds(0, 800, 100, 50)), note, text('theirs'));
+        final r = await slowlySaved(
+          clock,
+          (nb, _, x) => edit(nb, x.text, text('second')),
+          meanwhile: (aside) {
+            final f = File(aside);
+            f.writeAsStringSync(writePage(readPage(f.readAsStringSync()).insertNode(theirs)));
+          },
+        );
+        await r.nb.checkFolders();
+        await settleNotebooks(notebooks: [r.nb]);
+        for (final page in [r.nb.current!.page, readPage(pageFile(r.page).readAsStringSync())]) {
+          expect((page.node(theirs.id) as BoxRecord?)?.data?.text, theirs.data!.text);
+          for (final n in r.left.nodes) {
+            expect((page.node(n.id) as BoxRecord?)?.data?.text, (n as BoxRecord).data!.text, reason: 'what was edited here stays');
+          }
+        }
+      }));
     });
 
     test('nor does one a closed writer folded into its own', () async {
