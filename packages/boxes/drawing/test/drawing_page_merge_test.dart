@@ -271,6 +271,28 @@ void main() {
     expect(_box(_merge(base, b.page, a.page)).bounds, _box(b.page).bounds);
   });
 
+  test('a conflict keeps each version as it is, with its own frame (2026-12-30 discovery-7 R-1)', () {
+    // Edited outside Noted: the revision stayed, the snapshot text didn't.
+    final was = _box(base);
+    final mine = base.replaceNode(
+      was.withContent(data: was.data!, dataVersion: 1, snapshotText: 'kept', newRev: 'x').withLayoutRestored(
+        null,
+        rev: was.rev,
+        baseRev: was.baseRev,
+      ),
+    );
+    expect((_box(mine).rev, _data(mine).originX), (was.rev, 0));
+    b.draw(const Offset(120, 150), const Offset(64, 150));
+    expect((b.rect.left, _data(b.page).originX), (60, 40));
+    for (final (m, t) in [(mine, b.page), (b.page, mine)]) {
+      final r = mergePage(base, m, t, CodecRegistry()..register(_codec), theirsTime: 5);
+      expect(r.conflictedIds, {_boxId});
+      expect(_box(r.page).withoutConflicts().toRaw(), _box(m).toRaw());
+      expect(_box(r.page).conflicts.single.node, _box(t).toRaw());
+      expect(_ink(r.page), _ink(m));
+    }
+  });
+
   test('an origin that is not whole keeps the ink exactly in place', () {
     final box = _box(base);
     final d = _data(base);

@@ -228,9 +228,9 @@ void main() {
     final outside = _page(_box('t', 'r0', bounds: _b2));
     final codec = _Framed((c) => (data: '${c.merged}!', bounds: _fit));
     final r = _merge(base, mine, outside, codec);
-    expect(codec.calls.single.merged, 'm');
+    expect(codec.calls, isEmpty);
     expect(r.conflictedIds, {'n'});
-    expect(_of(r).data!.decode(), 'm!');
+    expect(_of(r).withoutConflicts().toRaw(), mine.node('n')!.toRaw());
     expect(_of(r).conflicts.single.node, outside.node('n')!.toRaw());
   });
 

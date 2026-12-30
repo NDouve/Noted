@@ -567,7 +567,9 @@ following the winner: a side without a `layout` (a hold) wins, else a side with
 recovery replay), `layout` is one value that moves with `x` and `width`: the
 side that changed it brings them; if both did, the same order of winners
 applies (original means mine); where `layout` is the same on both sides,
-`x`/`width`, `y` and `height` merge separately, three-way. A box deleted on one
+`x`/`width`, `y` and `height` merge separately, three-way. A box whose content
+is in conflict there combines nothing: the version kept and the one recorded
+each have their own bounds, `layout`, fixed height and label. A box deleted on one
 side and moved only in `y` (by a reflow) on the other stays deleted.
 
 When the same node id differs and one side is a foreign node:
