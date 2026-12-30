@@ -15,6 +15,7 @@ import 'package:noted/src/ai/ai_link_authority.dart';
 import 'package:noted/src/ai/approval_attention.dart';
 import 'package:noted/src/home.dart' show Home;
 import 'package:noted/src/notebook.dart';
+import 'package:noted/src/recovery_lock.dart' show RecoveryLock;
 import 'package:noted/src/recovery_store.dart' show RecoveryAiOrigin, RecoveryStore;
 import 'package:noted/src/save_trouble.dart' show KeepKind, TroubleKind, UserQuestion;
 import 'package:noted_box_ai/noted_box_ai.dart';
@@ -297,7 +298,7 @@ void main() {
     await deleteTestFolder(root);
   });
 
-  Notebook make({PageStore? store, Directory? recovery, Duration? backoff, Duration? saveDelay, Duration? leaveLimit}) {
+  Notebook make({PageStore? store, Directory? recovery, RecoveryLock? lock, Duration? backoff, Duration? saveDelay, Duration? leaveLimit}) {
     final nb = Notebook(
       store ?? PageStore(pages),
       modules,
@@ -310,6 +311,7 @@ void main() {
       aiAccess: service,
       aiTimings: timings,
       recoveryDirectory: recovery,
+      recoveryLock: lock,
     );
     nb.aiAttention = attention;
     nb.aiApprover = (r) {
@@ -3218,9 +3220,10 @@ void main() {
       AiWriterPermission permission = AiWriterPermission.full,
       Future<void> Function(Notebook nb, String a, File file)? beforeAi,
       Duration? backoff,
+      RecoveryLock? lock,
     }) async {
       final store = _SyncingStore(pages);
-      final nb = make(store: store, recovery: recDir(), backoff: backoff);
+      final nb = make(store: store, recovery: recDir(), lock: lock, backoff: backoff);
       await nb.load();
       final a = nb.currentId!;
       nb.current!.insertBox(box('ba', text: 'old'));
@@ -4472,6 +4475,58 @@ void main() {
           }
         });
       }
+
+      // The delete that waits for the lock remembers what was agreed to.
+      for (final (what, change) in <(String, void Function(File)?)>[
+        ('is as it was: it goes', null),
+        ('holds another authority: it is kept', (f) => otherAuthority(f, true)),
+        ('is an ordinary edit: it is kept', (f) => otherAuthority(f, false)),
+      ]) {
+        test('deleting a page and its withdrawn write without the recovery lock, whose entry, once it is back, $what', () async {
+          final lock = _SwitchLock(File('${root.path}/recovery.lock'));
+          final t = await kept(lock: lock);
+          final entry = entryFiles().single;
+          await service.revoke(t.codeId);
+          await folderBack(t.nb, t.file, t.bytes);
+          await t.nb.recoverNowForTest();
+          t.nb.questioner = (q, title) async => lock.broken = true;
+          await t.nb.delete(t.a);
+          expect(t.file.existsSync(), isFalse, reason: 'the page is deleted');
+          expect(entry.existsSync(), isTrue, reason: 'nothing is deleted without the lock');
+
+          change?.call(entry);
+          final bytes = entry.readAsBytesSync();
+          lock.broken = false;
+          await t.nb.checkFolders();
+          await t.nb.recoverNowForTest();
+          await t.nb.recoverNowForTest();
+
+          expect(entry.existsSync(), change != null);
+          if (change != null) expect(entry.readAsBytesSync(), bytes);
+        });
+      }
+
+      test('a delete that waited for the lock takes the entry agreed to, not one of the same edits with another authority', () async {
+        final lock = _SwitchLock(File('${root.path}/recovery.lock'));
+        final t = await kept(lock: lock);
+        final entry = entryFiles().single;
+        await service.revoke(t.codeId);
+        await folderBack(t.nb, t.file, t.bytes);
+        await t.nb.recoverNowForTest();
+        t.nb.questioner = (q, title) async => lock.broken = true;
+        await t.nb.delete(t.a);
+
+        final other = entry.copySync(entry.path.replaceFirst('.entry', '_dup2.entry'));
+        otherAuthority(other, true);
+        final bytes = other.readAsBytesSync();
+        lock.broken = false;
+        await t.nb.checkFolders();
+        await t.nb.recoverNowForTest();
+        await t.nb.recoverNowForTest();
+
+        expect(entry.existsSync(), isFalse);
+        expect(other.readAsBytesSync(), bytes);
+      });
 
       for (final relisted in [false, true]) {
         test('deleting a page whose withdrawn write holds another authority since it was agreed to${relisted ? ', and was listed again' : ''}: it is kept', () async {
@@ -8536,3 +8591,16 @@ class _SpyAiModule extends BoxModule<AiBoxData> {
 ModuleRegistry _modules() => buildModules()
   ..register(const _Module(_Codec('test.ai')))
   ..register(const _Module(_Codec('test.noai', writes: false)));
+
+// A recovery lock that can be made to fail and come back.
+class _SwitchLock extends RecoveryLock {
+  _SwitchLock(super.file);
+
+  bool broken = false;
+
+  @override
+  bool check() => !broken;
+
+  @override
+  bool ensure() => !broken;
+}

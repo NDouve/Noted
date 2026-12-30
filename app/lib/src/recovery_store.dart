@@ -936,8 +936,10 @@ class RecoveryStore {
       if (d.pageId == pageId) d,
   ];
 
-  // Generations whose page landed but whose entry could not be deleted yet.
-  final Set<String> _landed = {};
+  // Generations whose page landed but whose entry could not be deleted yet, each
+  // with the authority of that entry: a generation doesn't name it, and one with
+  // another authority was not approved (never landed, never deleted for this).
+  final Set<(String, RecoveryAiOrigin?)> _landed = {};
 
   // Old-form files whose re-keyed twin exists but which could not be deleted:
   // the twin's generation -> the generations of all of them (one generation
@@ -948,7 +950,7 @@ class RecoveryStore {
   // disk (the re-key pass or the listing of one generation once adds each
   // alias whose delete fails again).
   final Map<String, Set<String>> _twinOf = {};
-  final Set<String> _landedOld = {};
+  final Set<(String, RecoveryAiOrigin?)> _landedOld = {};
 
   // The files of each recorded alias (its generation -> the paths of its
   // old-form files; two can share one generation), so retiring the twin can
@@ -987,30 +989,28 @@ class RecoveryStore {
       if (e.pageId == pageId) e,
   ];
 
-  /// Whether generation [gen] landed in its page but is still on disk.
-  bool isLanded(String gen) => _landed.contains(gen);
+  /// Whether generation [gen] of authority [ai] landed in its page but is still on disk.
+  bool isLanded(String gen, [RecoveryAiOrigin? ai]) => _landed.contains((gen, ai));
 
   /// Whether the entry of generation [gen] still brings its edits back: it is in
   /// the index and did not land, and its file, read again now, holds exactly what
   /// the index has, marks included. Synchronous, for the guard of a delete that
   /// this entry justifies ([guardRetire]).
   bool holdsNow(String gen) {
-    if (_landed.contains(gen)) return false;
     final e = _index.where((x) => x.gen == gen).firstOrNull;
-    return e != null && !e.isDone && _stillHolds(e.file.path, _envOf(e));
+    return e != null && !isLanded(gen, e.ai) && !e.isDone && _stillHolds(e.file.path, _envOf(e));
   }
 
-  /// Marks [gen] as landed: open and replay delete it and merge nothing.
-  void markLanded(String gen) {
-    _landed.add(gen);
-    final olds = _twinOf[gen];
-    if (olds != null) _landedOld.addAll(olds);
+  /// Marks [gen] of authority [ai] as landed: open and replay delete it and merge nothing.
+  void markLanded(String gen, [RecoveryAiOrigin? ai]) {
+    _landed.add((gen, ai));
+    _retireTwin(gen, ai);
   }
 
   /// The landed generations that are still in the index.
   List<RecoveryEntry> get landedEntries => [
     for (final e in _index)
-      if (_landed.contains(e.gen)) e,
+      if (isLanded(e.gen, e.ai)) e,
   ];
 
   void _indexPut(RecoveryEntry e) {
@@ -1020,14 +1020,15 @@ class RecoveryStore {
 
   // A retired generation with an old-form twin that could not be deleted: the
   // twin is retired with it, so no later listing offers it again.
-  void _retireTwin(String gen) {
-    final twins = _twinOf[gen];
-    if (twins != null) _landedOld.addAll(twins);
+  void _retireTwin(String gen, RecoveryAiOrigin? ai) {
+    for (final old in _twinOf[gen] ?? const <String>{}) {
+      _landedOld.add((old, ai));
+    }
   }
 
   void _indexRemove(RecoveryEntry e) {
     _index.removeWhere((x) => x.file.path == e.file.path && x.gen == e.gen);
-    if (!_index.any((x) => x.gen == e.gen)) _landed.remove(e.gen);
+    if (!_index.any((x) => x.gen == e.gen && x.ai == e.ai)) _landed.remove((e.gen, e.ai));
   }
 
   static int _fnv(String s) {
@@ -1376,7 +1377,7 @@ class RecoveryStore {
     final stored = storedPath(folder, windows: windows);
     File? target;
     String? selectedGen;
-    String? replacedGen;
+    (String, RecoveryAiOrigin?)? replaced;
     for (var k = 1; target == null; k++) {
       final f = _slot(folder, page.id, k);
       if (!await f.exists()) {
@@ -1391,7 +1392,7 @@ class RecoveryStore {
         // Nor is a merged copy's entry by a write without its mark.
         if (passOver.contains(gen) || (e.ai != null && ai == null) || (e.consumed != null && consumed == null)) continue;
         selectedGen = gen;
-        replacedGen = selectedGen;
+        replaced = (gen, e.ai);
         if (replaceable != null && !replaceable.contains(selectedGen)) {
           throw const RecoveryRefused('the recovery folder holds an entry for this page that Noted did not write');
         }
@@ -1421,7 +1422,7 @@ class RecoveryStore {
       consumed,
     );
     // The generation this one replaced is retired, and so is its old-form twin.
-    if (replacedGen != null) _retireTwin(replacedGen);
+    if (replaced != null) _retireTwin(replaced.$1, replaced.$2);
     _indexPut(written);
     return written;
   }
@@ -2054,7 +2055,7 @@ class RecoveryStore {
     if (tx.abandoned) throw const RecoveryTimeout();
     await _listOnce(entries, oldBytes, tx);
     for (final e in entries) {
-      if (_landedOld.contains(e.gen)) _landed.add(e.gen);
+      if (_landedOld.contains((e.gen, e.ai))) _landed.add((e.gen, e.ai));
     }
     _setDamagedAi(damagedAi);
     _setIndex(entries);
@@ -2213,7 +2214,7 @@ class RecoveryStore {
       // A generation that landed (the replay could not delete its entry) is
       // left for deletion, never re-keyed into a new generation that would
       // replay again.
-      if (_landedOld.contains(oldGen) || _landed.contains(oldGen)) continue;
+      if (_landedOld.contains((oldGen, env.ai)) || isLanded(oldGen, env.ai)) continue;
       try {
         await _rekeyOne(tx, old, bytes, env, oldGen);
       } on FileSystemException {
@@ -2321,11 +2322,10 @@ class RecoveryStore {
       ..clear()
       ..addAll(entries);
     _indexed = true;
-    final gens = {for (final e in entries) e.gen};
-    _landed.removeWhere((g) => !gens.contains(g));
+    _landed.retainAll({for (final e in entries) (e.gen, e.ai)});
     // A done mark is a landed generation (found again after a restart).
     for (final e in entries) {
-      if (e.isDone) markLanded(e.gen);
+      if (e.isDone) markLanded(e.gen, e.ai);
     }
     // The settle marks are adopted here, in the same synchronous step as the
     // fill, before anything reads the new index (P6).
@@ -2614,7 +2614,7 @@ class RecoveryStore {
       case LandedMarkOutcome.published:
         break;
     }
-    markLanded(entry.gen);
+    markLanded(entry.gen, entry.ai);
     note(RetireOutcome.deleted);
     final remaining = {...aliases};
     for (final ag in aliases) {
@@ -2626,7 +2626,7 @@ class RecoveryStore {
     }
     if (remaining.isNotEmpty) {
       _twinOf[entry.gen] = remaining;
-      _landedOld.addAll(remaining);
+      _retireTwin(entry.gen, entry.ai);
       return;
     }
     if (_aliasMayBeUnknown(entry.pageId)) {
@@ -2672,12 +2672,8 @@ class RecoveryStore {
       final env = _envOfBytes(file, bytes);
       if (env == null) return false;
       if (_generationOf(env.folder, env.time, env.base, env.text) != gen) return true;
-      if (env.ai != ai) {
-        // An entry of its own now, which landed nowhere: the next listing offers it.
-        _landedOld.remove(gen);
-        _landed.remove(gen);
-        return true;
-      }
+      // An entry of its own now, which landed nowhere: the next listing offers it.
+      if (env.ai != ai) return true;
       final r = await (deleteForTest ?? deleteFileIfUnchanged)(path, bytes);
       return r.deleted || r.outcome == DeleteOutcome.absent;
     } on StorageBusy {
@@ -2769,7 +2765,7 @@ class RecoveryStore {
         _indexRemove(entry);
         note(RetireOutcome.gone);
       case LandedMarkOutcome.published:
-        markLanded(entry.gen);
+        markLanded(entry.gen, entry.ai);
         note(RetireOutcome.deleted);
     }
   }
@@ -2860,7 +2856,7 @@ class RecoveryStore {
       // Only the bytes that were read above: a file put in the slot since stays.
       final r = await deleteFileIfMatches(f.path, bytes: bytes, stillRedundant: () => guardsHold() && !(tx?.abandoned ?? false));
       if (r.deleted || r.outcome == DeleteOutcome.absent) {
-        _retireTwin(entry.gen);
+        _retireTwin(entry.gen, entry.ai);
         _indexRemove(entry);
         note(r.deleted ? RetireOutcome.deleted : RetireOutcome.gone);
         return;
