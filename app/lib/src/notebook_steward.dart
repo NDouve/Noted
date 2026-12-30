@@ -1540,7 +1540,7 @@ extension NotebookSteward on Notebook {
     final published = await _stewardPublishPage(loc, pageId, (p) {
       changed = false;
       final b = p.node(boxId);
-      if (b is! BoxRecord || blocksAiWrite(b) || b.isSealed) return null;
+      if (b is! BoxRecord || blocksAiWrite(b) || b.isSealed || isEncryptedBox(b)) return null;
       if (!effectiveBoxTypeAllowed(b.typeId, [
         p.meta,
         ..._metaChain(p.id).skip(1),
@@ -1815,7 +1815,7 @@ extension NotebookSteward on Notebook {
   StewardInboxRead? _stewardInboxIn(NotedPage p, String boxId) {
     final n = p.node(boxId);
     if (n is! BoxRecord || n.typeId != stewardInboxTypeId) return null;
-    if (blocksAiWrite(n) || n.dataVersion != stewardInboxVersion) return null;
+    if (blocksAiWrite(n) || isEncryptedBox(n) || n.dataVersion != stewardInboxVersion) return null;
     if (!_stewardTypeAllowedOn(p, stewardInboxTypeId)) return null;
     try {
       return (

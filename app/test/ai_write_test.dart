@@ -21,6 +21,7 @@ import 'package:noted_canvas/noted_canvas.dart';
 import 'package:noted_core/noted_core.dart';
 import 'package:noted_core/src/storage/dataless.dart' show debugDatalessPaths, debugMarkDataless, debugUnmarkDataless;
 import 'package:noted_core/src/storage/exclusive_publish.dart' show debugPublishAsAndroid, nonLinkPublisher;
+import 'support/alias_helpers.dart';
 import 'support/marked_file.dart';
 import 'support/raw_fields.dart';
 import 'support/notebook_folder.dart';
@@ -7925,6 +7926,112 @@ void main() {
       expect(service.trimMcpLog(keep: 5), isFalse, reason: 'nothing left to drop');
       expect([for (final e in service.activityFor(AiCodeTargetKind.box, 'ba')) e.op], isNot(contains('write_entry')));
       expectDuplicate(await append(t.nb, t.code), revision: 'aaaaaaaaaaaaaaaa');
+    });
+  });
+
+  group('a box marked encrypted takes no AI write and keeps its codes (R-2 of 2026-12-29)', () {
+    // The record as another build marks it: its header says so, while its data
+    // still reads as the type's own.
+    BoxRecord marked(BoxRecord b, String key) =>
+        readNode(RawJson.trusted(b.toRaw().text.replaceFirst('"noted":{', '"noted":{"$key":true,')), fallbackId: b.id) as BoxRecord;
+
+    BoxRecord aiRecord(String id) => BoxRecord.create(
+      id: id,
+      typeId: aiBoxTypeId,
+      dataVersion: 1,
+      bounds: const Bounds(40, 40, 200, 80),
+      data: RawJson.trusted('{"document":{"type":"page","children":[{"type":"paragraph","data":{"delta":[{"insert":"old"}]}}]}}'),
+      snapshotText: 'old',
+      rev: 'r-$id',
+    );
+
+    String onDisk(String page, String id) =>
+        (readPage(File('${pages.path}/$page.canvas').readAsStringSync()).node(id)! as BoxRecord).toRaw().text;
+
+    Future<void> mark(Notebook nb, String id, String key) async {
+      final c = nb.current!;
+      c.applyExternal(c.page.replaceNode(marked(c.page.node(id)! as BoxRecord, key)));
+      await nb.flush();
+      expect(isEncryptedBox((readPage(File('${pages.path}/${nb.currentId}.canvas').readAsStringSync()).node(id)! as BoxRecord)), isTrue);
+    }
+
+    for (final key in ['encrypted', 'cipher']) {
+      for (final shut in [false, true]) {
+        final where = '"$key", ${shut ? 'closed' : 'open'} page';
+
+        test('a code in the box\'s settings is not read ($where)', () async {
+          final nb = make();
+          await nb.load();
+          final a = nb.currentId!;
+          nb.current!.insertBox(aiRecord('ba'));
+          await nb.flush();
+          final code = await service.connect('ba', role: AiCodeRole.writer, label: 'Work chat');
+          await service.setWriterPermission('ba', AiWriterPermission.full);
+          await mark(nb, 'ba', key);
+          if (shut) await nb.createPage();
+          final before = onDisk(a, 'ba');
+
+          // As the closed server answers: it reads no code from such a box.
+          expect(await codeOf(nb, req('ba', code, mode: AiLinkMode.append)), AiLinkCode.badCode);
+          await nb.flush();
+          expect(onDisk(a, 'ba'), before);
+        });
+
+        for (final type in ['test.ai', aiBoxTypeId]) {
+          test('a code in the local store writes nothing and the box is never decoded ($type, $where)', () async {
+            final nb = make();
+            await nb.load();
+            final a = nb.currentId!;
+            nb.current!.insertBox(type == aiBoxTypeId ? aiRecord('ba') : box('ba', text: 'old'));
+            await nb.flush();
+            await mark(nb, 'ba', key);
+            // Not [issue]: a marked box takes no permission change.
+            final code = await service.issue(const AiCodeTarget.box('ba'), role: AiCodeRole.writer, label: 'Work chat');
+            if (shut) await nb.createPage();
+            final before = onDisk(a, 'ba');
+            final decodes = _Codec.decodes;
+
+            expect(await codeOf(nb, req('ba', code, mode: AiLinkMode.append)), AiLinkCode.notWritable);
+            await nb.flush();
+            expect(onDisk(a, 'ba'), before);
+            expect(_Codec.decodes, decodes);
+          });
+        }
+      }
+    }
+
+    test('its codes are not revoked, moved into it or issued again', () async {
+      service.dispose();
+      service = AiAccessService(dataFolder: data, aliasFolder: aliasFolderOf(data));
+      final nb = make();
+      await nb.load();
+      final a = nb.currentId!;
+      nb.current!.insertBox(aiRecord('ba'));
+      await nb.flush();
+      final token = await service.connect('ba', role: AiCodeRole.writer, label: 'Work chat');
+      final id = parseAiToken(token)!.id;
+      expect((await service.aliasOffer(token)!.save('Mine', null)).ok, isTrue);
+      await mark(nb, 'ba', 'encrypted');
+      // An older build's Writer code, still in the local store.
+      final legacy = parseAiToken(await service.issue(const AiCodeTarget.box('ba'), role: AiCodeRole.writer, label: 'Older'))!.id;
+      final before = onDisk(a, 'ba');
+      // Opening the page again is when local codes move into their boxes.
+      await nb.createPage();
+      await nb.open(a);
+      await settleNotebooks(notebooks: [nb]);
+      expect(onDisk(a, 'ba'), before);
+      final ids = [for (final c in service.store.codes()) c.id];
+
+      await expectLater(service.connect('ba', role: AiCodeRole.writer, label: 'Again'), throwsA(isA<AiAccessException>()));
+      await expectLater(service.revoke(id), throwsA(isA<AiAccessException>()));
+      await nb.flush();
+      expect(await service.sweepAliases(), isTrue);
+
+      expect(onDisk(a, 'ba'), before);
+      expect([for (final c in service.store.codes()) c.id], ids, reason: 'no new code');
+      expect(service.store.codes().singleWhere((c) => c.id == legacy).isRevoked, isFalse);
+      expect(service.aliases!.read().named('Mine')?.codeId, id);
+      expect(await service.aliasCodeState(id), isNot(AiAliasCodeState.revoked));
     });
   });
 }

@@ -1321,4 +1321,49 @@ void main() {
       await io(t, () => settleNotebooks(notebooks: [nb]));
     });
   });
+
+  group('a box marked encrypted is not read or written for the steward (R-2 of 2026-12-29)', () {
+    // The inbox box on [home], marked encrypted as another build writes it.
+    void markInbox() {
+      final p = disk(home);
+      final b = p.nodes.whereType<BoxRecord>().singleWhere((b) => b.typeId == stewardInboxTypeId);
+      final marked = readNode(RawJson.trusted(b.toRaw().text.replaceFirst('"noted":{', '"noted":{"encrypted":true,')), fallbackId: b.id);
+      expect(isEncryptedBox(marked as BoxRecord), isTrue);
+      pageFile(home).writeAsStringSync(writePage(p.replaceNode(marked)));
+    }
+
+    // An entry in the inbox on [home], with another page open: its id.
+    Future<String> entryOnClosedPage() async {
+      final code = await nb.connectBinderSteward(binderPath, 'Mine');
+      expect((await tool(code, 'add_inbox_entry', {'text': 'Entry', 'type': 'finding'})).ok, isTrue);
+      final entry = (await nb.stewardView(binderPath, settle: false))!.inbox!.data.entries.single.id;
+      await nb.open(await nb.createPage(binderPath: binderPath));
+      await nb.flush();
+      return entry;
+    }
+
+    test('a marked inbox box is not decoded', () async {
+      await entryOnClosedPage();
+      markInbox();
+      await nb.reopenForTest(binderPath);
+      final view = (await nb.stewardView(binderPath, settle: false))!;
+      expect(view.inboxes, hasLength(1));
+      expect(view.inbox, isNull);
+    });
+
+    test('a mark landing while the inbox is being written stops the write', () async {
+      final entry = await entryOnClosedPage();
+      var landed = false;
+      String? after;
+      nb.syncHook = (point, path) async {
+        if (landed || point != 'closed-update-read' || !path.endsWith('$home.canvas')) return;
+        landed = true;
+        markInbox();
+        after = pageFile(home).readAsStringSync();
+      };
+      await expectLater(nb.markStewardEntryHandled(binderPath, entry), throwsA(isA<NotebookException>()));
+      expect(landed, isTrue);
+      expect(pageFile(home).readAsStringSync(), after);
+    });
+  });
 }
