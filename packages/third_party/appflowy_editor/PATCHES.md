@@ -144,10 +144,14 @@ Upstream main (checked 2026-12-08, `cabdd281`) still builds its own
 - What: on iOS and Android `updateEditingValue` applies typed text from a 10 ms
   timer. That text is a field of the service, no longer captured by the timer's
   closure. `AppFlowyKeyboardService.applyWaitingInput` applies it before it
-  returns (character shortcuts and interceptors don't run on it), and
-  `EditorState.dispose` drops it. Each service has its own debounce key; the
-  static one let one editor cancel another's text. A test's platform override
-  turns the debounce on.
+  returns (character shortcuts and interceptors don't run on it). It applies the
+  delta as the whole change to the text: an insertion goes at its own offset and
+  deletes no selection, and over a selection of several blocks what stands at the
+  platform's selection replaces them. An update back to the text the editor has
+  drops what waits; so do `EditorState.dispose` and the keyboard widget's
+  `dispose`, which also takes its listener off the editor state. Each service has
+  its own debounce key; the static one let one editor cancel another's text. A
+  test's platform override turns the debounce on.
 - Why: an encrypted box that closes within those 10 ms must seal the text while
   it still has its key, and nothing may hold it afterwards (invariant 3,
   decisions 0295 and 0322).

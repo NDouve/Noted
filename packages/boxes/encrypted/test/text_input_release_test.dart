@@ -10,7 +10,7 @@
 
 import 'dart:convert';
 
-import 'package:appflowy_editor/appflowy_editor.dart' show AppFlowyEditor, EditorState;
+import 'package:appflowy_editor/appflowy_editor.dart' show AppFlowyEditor, EditorState, Position, Selection;
 import 'package:appflowy_editor/src/editor/editor_component/service/ime/non_delta_input_service.dart';
 import 'package:appflowy_editor/src/editor/editor_component/service/ime/text_input_service.dart';
 import 'package:appflowy_editor/src/editor/editor_component/service/keyboard_service_widget.dart';
@@ -22,6 +22,7 @@ import 'package:leak_tracker/leak_tracker.dart' show forceGC;
 import 'package:noted_box_encrypted/noted_box_encrypted.dart';
 import 'package:noted_box_note/noted_box_note.dart';
 import 'package:noted_canvas/noted_canvas.dart';
+import 'package:noted_core/noted_core.dart';
 
 import 'support.dart';
 
@@ -194,6 +195,27 @@ void main() {
       }
     });
 
+    testWidgets('waiting text that is taken back is not applied (${platform.name})', (t) async {
+      debugDefaultTargetPlatformOverride = platform;
+      try {
+        final s = _service();
+        s.attach(_start, _config);
+        _typeInto(s, 'abcd');
+        _typeInto(s, 'abc');
+        expect(s.takeWaitingInput(), isEmpty);
+        _typeInto(s, 'abcd');
+        _typeInto(s, 'abc');
+        await t.pump(const Duration(milliseconds: 20));
+        expect(_told, isEmpty);
+        _typeInto(s, 'abce');
+        await t.pump(const Duration(milliseconds: 20));
+        expect(_told, ['insert e']);
+        s.close();
+      } finally {
+        debugDefaultTargetPlatformOverride = null;
+      }
+    });
+
     testWidgets('one editor\'s typing doesn\'t cancel another\'s (${platform.name})', (t) async {
       debugDefaultTargetPlatformOverride = platform;
       try {
@@ -224,6 +246,99 @@ void main() {
     await t.runAsync(() => forceGC(fullGcCycles: 3).timeout(const Duration(seconds: 60)));
     expect(weak.target, isNotNull);
     weak.target!.close();
+  });
+
+  // A plain note keeps its editor state (its undo history) as it goes back to
+  // the light view; the input service of each visit goes.
+  group('a plain note', () {
+    Future<void> show(WidgetTester t) async {
+      const note = NoteCodec();
+      final controller = CanvasController(
+        pageOf([
+          BoxRecord.create(
+            id: 'n',
+            typeId: note.typeId,
+            dataVersion: note.dataVersion,
+            bounds: const Bounds(100, 100, 360, 120),
+            data: RawJson.encode(noteDoc('plain')),
+            snapshotText: 'plain',
+            rev: 'r-n',
+          ),
+        ]),
+        ModuleRegistry()..register(const NoteModule(), alwaysOn: true, isDefault: true),
+      );
+      await t.pumpWidget(
+        MaterialApp(
+          theme: notedThemeData(Brightness.light),
+          localizationsDelegates: noteLocalizationsDelegates,
+          home: Scaffold(body: PageCanvas(controller: controller)),
+        ),
+      );
+      await t.pumpAndSettle();
+    }
+
+    Future<void> enter(WidgetTester t) async {
+      await t.tapAt(t.getTopLeft(find.textContaining('plain', findRichText: true)) + const Offset(20, 8));
+      for (var i = 0; i < 8; i++) {
+        await t.pump(const Duration(milliseconds: 50));
+      }
+      expect(find.byType(AppFlowyEditor), findsOneWidget);
+    }
+
+    // No time passes, so a debounce that waits has not run.
+    Future<void> leave(WidgetTester t) async {
+      FocusManager.instance.primaryFocus?.unfocus();
+      for (var i = 0; i < 5; i++) {
+        await t.pump();
+      }
+      expect(find.byType(AppFlowyEditor), findsNothing);
+    }
+
+    Future<(WeakReference<TextInputService>, WeakReference<EditorState>)> visit(WidgetTester t) async {
+      await enter(t);
+      final service = t.state<KeyboardServiceWidgetState>(find.byType(KeyboardServiceWidget)).textInputService;
+      final editor = t.widget<AppFlowyEditor>(find.byType(AppFlowyEditor)).editorState;
+      expect(service.attached, isTrue);
+      await leave(t);
+      return (WeakReference(service), WeakReference(editor));
+    }
+
+    testWidgets('entered and left again and again, its input services don\'t add up', (t) async {
+      await show(t);
+      final visits = [for (var i = 0; i < 4; i++) await visit(t)];
+      await t.pump(const Duration(seconds: 2));
+      await t.runAsync(() => forceGC(fullGcCycles: 3).timeout(const Duration(seconds: 60)));
+      for (final (_, editor) in visits) {
+        expect(editor.target, isNotNull, reason: 'the control: the note keeps its editor state');
+        expect(editor.target, same(visits.first.$2.target));
+      }
+      // Something outside the editor state keeps the last visit's until the next
+      // one, so only that they don't add up is checked.
+      expect(
+        [for (final (i, (service, _)) in visits.take(3).indexed) if (service.target != null) i],
+        isEmpty,
+        reason: 'the visits whose input service is still held',
+      );
+    });
+
+    testWidgets('text still waiting as it is left is not typed at the next caret', (t) async {
+      debugDefaultTargetPlatformOverride = TargetPlatform.android;
+      try {
+        await show(t);
+        await enter(t);
+        final service = t.state<KeyboardServiceWidgetState>(find.byType(KeyboardServiceWidget)).textInputService;
+        final editor = t.widget<AppFlowyEditor>(find.byType(AppFlowyEditor)).editorState;
+        _typeInto(service as NonDeltaTextInputService, 'plain!');
+        await leave(t);
+        // The next visit's caret, before the time is up.
+        editor.selection = Selection.collapsed(Position(path: [0]));
+        await t.pump(const Duration(milliseconds: 20));
+        expect(editor.document.root.children.first.delta!.toPlainText(), 'plain');
+        await t.pump(const Duration(seconds: 2));
+      } finally {
+        debugDefaultTargetPlatformOverride = null;
+      }
+    });
   });
 
   // The same for the live editor of an unlocked box in Focus view: what the

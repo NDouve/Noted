@@ -146,6 +146,9 @@ class NonDeltaTextInputService extends TextInputService with TextInputClient {
     value = _normalizeComposingSelection(value);
 
     if (currentTextEditingValue == value) {
+      // Noted patch: back at what the editor has, so what waits was undone.
+      dropWaitingInput();
+
       return;
     }
 

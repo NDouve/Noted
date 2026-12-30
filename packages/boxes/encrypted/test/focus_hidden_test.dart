@@ -561,6 +561,18 @@ void main() {
       nothingCommitted('a', text);
     });
 
+    testWidgets('the box an ended editor was given commits nothing once it is open again', (t) async {
+      await pump(t);
+      final stale = t.widgetList<NoteEditorView>(find.byType(NoteEditorView)).firstWhere((v) => v.box.boxId == 'a').box;
+      await hide(t);
+      await leave(t);
+      expect(state('a'), _open);
+      final text = raw('a');
+      stale.commit(NoteData(noteDoc('stale')));
+      nothingCommitted('a', text);
+      expect(sealedText('a', aKey), isNot(contains('stale')));
+    });
+
     testWidgets('it opens once however often the canvas tells its listeners', (t) async {
       await pump(t);
       await hide(t);
@@ -749,6 +761,23 @@ void main() {
       TextEditingValue(text: ' $text', selection: TextSelection.collapsed(offset: caret + 1)),
     );
 
+    final twoLines = {
+      'document': {
+        'type': 'page',
+        'children': [
+          for (final s in ['alpha words', 'second line'])
+            {
+              'type': 'paragraph',
+              'data': {
+                'delta': [
+                  {'insert': s},
+                ],
+              },
+            },
+        ],
+      },
+    };
+
     // Runs [body] as on [platform]. Reset in the test body: the binding checks
     // the override before tear-downs run.
     Future<void> as(TargetPlatform platform, Future<void> Function() body) async {
@@ -825,29 +854,7 @@ void main() {
 
     testWidgets('typing over a selection of two paragraphs is sealed', (t) async {
       await as(TargetPlatform.android, () async {
-        await pump(
-          t,
-          inner: bodyPlaintext(
-            'noted.note',
-            1,
-            jsonEncode({
-              'document': {
-                'type': 'page',
-                'children': [
-                  for (final s in ['alpha words', 'second line'])
-                    {
-                      'type': 'paragraph',
-                      'data': {
-                        'delta': [
-                          {'insert': s},
-                        ],
-                      },
-                    },
-                ],
-              },
-            }),
-          ),
-        );
+        await pump(t, inner: bodyPlaintext('noted.note', 1, jsonEncode(twoLines)));
         final editor = await edit(t, 'a');
         editor.selection = Selection(start: Position(path: [0], offset: 6), end: Position(path: [1], offset: 7));
         await t.pump();
@@ -867,6 +874,146 @@ void main() {
         expect(sealedText('a', aKey), isNot(contains('second')));
         expect(state('a'), _closed);
         await t.pumpAndSettle();
+      });
+    });
+
+    // Selected in 'alpha words', what stands in its place once typed over, and
+    // the caret.
+    final overs = <String, ({int from, int to, String typed})>{
+      'a longer text that starts with it': (from: 0, to: 5, typed: 'alphabet'),
+      'a longer text that ends with it': (from: 0, to: 5, typed: 'the alpha'),
+      'a longer text with it in the middle': (from: 0, to: 5, typed: 'an alphabet'),
+      'a longer text without it': (from: 0, to: 5, typed: 'epsilon'),
+      'its first letters': (from: 0, to: 5, typed: 'al'),
+      'its last letters': (from: 0, to: 5, typed: 'pha'),
+      'a shorter text': (from: 0, to: 5, typed: 'xy'),
+      'a text as long': (from: 0, to: 5, typed: 'omega'),
+      'the same text': (from: 0, to: 5, typed: 'alpha'),
+      'at the end, a longer text that starts with it': (from: 6, to: 11, typed: 'wordsmith'),
+      'the whole line twice': (from: 0, to: 11, typed: 'alpha wordsalpha words'),
+      'no selection, at the start': (from: 0, to: 0, typed: 'x'),
+      'no selection, a letter as the one before': (from: 5, to: 5, typed: 'a'),
+      'no selection, at the end': (from: 11, to: 11, typed: '!'),
+    };
+    overs.forEach((what, over) {
+      testWidgets('typed over the selection, the text is what the keyboard shows: $what', (t) async {
+        await as(TargetPlatform.android, () async {
+          await pump(t);
+          final editor = await edit(t, 'a');
+          editor.selection = Selection(
+            start: Position(path: [0], offset: over.from),
+            end: Position(path: [0], offset: over.to),
+          );
+          await t.pump();
+          final text = 'alpha words'.replaceRange(over.from, over.to, over.typed);
+          send(t, text, over.from + over.typed.length);
+          c.enterFocusView('b');
+          expect(sealedText('a', aKey), contains('"$text"'));
+          expect(state('a'), _closed);
+          await t.pumpAndSettle();
+        });
+      });
+    });
+
+    // The platform has 'words\nsecond l' selected as offsets 6 and 8 of the
+    // joined text, so it types over 'wo'.
+    for (final typed in ['w', 'word', 'X', 'long text', '']) {
+      testWidgets('"$typed" over a selection of two paragraphs replaces it whole', (t) async {
+        await as(TargetPlatform.android, () async {
+          await pump(t, inner: bodyPlaintext('noted.note', 1, jsonEncode(twoLines)));
+          final editor = await edit(t, 'a');
+          editor.selection = Selection(start: Position(path: [0], offset: 6), end: Position(path: [1], offset: 8));
+          await t.pump();
+          send(t, 'alpha words\nsecond line'.replaceRange(6, 8, typed), 6 + typed.length);
+          c.enterFocusView('b');
+          expect(sealedText('a', aKey), contains('"alpha ${typed}ine"'));
+          expect(sealedText('a', aKey), isNot(contains('second')));
+          expect(state('a'), _closed);
+          await t.pumpAndSettle();
+        });
+      });
+    }
+
+    testWidgets('typed and taken back within the wait, nothing is sealed', (t) async {
+      await as(TargetPlatform.android, () async {
+        await pump(t);
+        await edit(t, 'a');
+        final text = raw('a');
+        send(t, 'alpha words!', length + 1);
+        send(t, 'alpha words', length);
+        c.enterFocusView('b');
+        nothingCommitted('a', text);
+        await t.pumpAndSettle();
+        nothingCommitted('a', text);
+        await leave(t);
+        expect(shown('alpha words!'), findsNothing);
+        expect(shown('alpha words'), findsOneWidget);
+      });
+    });
+
+    // Every way the waiting text is sealed, with the record changed under the
+    // editor and no frame between.
+    final closes = <String, void Function(WidgetTester t)>{
+      'another box is shown': (_) => c.enterFocusView('b'),
+      'Lock all': (_) => access.lockAllNow(),
+      'the box\'s own Lock': (t) => t.widget<IconButton>(k('enc-lock').first).onPressed!(),
+    };
+    closes.forEach((how, close) {
+      testWidgets('a synced body not built yet is never written over: $how', (t) async {
+        await as(TargetPlatform.android, () async {
+          await pump(t);
+          await edit(t, 'a');
+          send(t, 'alpha words!', length + 1);
+          replace(a.withBody(sealBodyFor(aKey, a, 'theirs')));
+          final synced = raw('a');
+          close(t);
+          expect(state('a'), _closed);
+          nothingCommitted('a', synced);
+          await t.pumpAndSettle();
+          nothingCommitted('a', synced);
+          expect(record('a').rev, 'r-next');
+          expect(sealedText('a', aKey), contains('theirs'));
+          expect(shown('alpha words!'), findsNothing);
+        });
+      });
+
+      testWidgets('another box synced under its id is never written over: $how', (t) async {
+        await as(TargetPlatform.android, () async {
+          await pump(t);
+          await edit(t, 'a');
+          send(t, 'alpha words!', length + 1);
+          final (other, _) = await sealedData(passphrase: _pass, kdf: a.kdf, inner: noteInner('other'));
+          replace(other);
+          final synced = raw('a');
+          close(t);
+          nothingCommitted('a', synced);
+          await t.pumpAndSettle();
+          nothingCommitted('a', synced);
+        });
+      });
+
+      testWidgets('moved, or rewrapped, and not built yet, it is sealed with that kept: $how', (t) async {
+        await as(TargetPlatform.android, () async {
+          await pump(t);
+          await edit(t, 'a');
+          send(t, 'alpha words!', length + 1);
+          final kdf = KdfParams.create(salt: newSalt(), memory: 64, iterations: 1);
+          final kek = await fakeKek('another passphrase', kdf);
+          final wrap = wrapDataKey(kek, aKey.bytes, scope: 'binder:x', kid: a.kid, kdf: kdf);
+          replace(a.withWrap(scope: 'binder:x', kdf: kdf, wrap: wrap));
+          c.applyExternal(
+            c.page.replaceNode(record('a').withBounds(const Bounds(140, 120, 360, 120))),
+            save: false,
+          );
+          close(t);
+          expect(state('a'), _closed);
+          expect(sealedText('a', aKey), contains('alpha words!'));
+          final kept = storedData(c.page, 'a');
+          expect(kept.scope, 'binder:x');
+          expect(kept.wrap, wrap);
+          expect(record('a').bounds.x, 140);
+          await t.pumpAndSettle();
+        });
       });
     });
 

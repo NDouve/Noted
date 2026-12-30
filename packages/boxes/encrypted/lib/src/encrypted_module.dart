@@ -566,6 +566,35 @@ class _EncryptedBoxState extends State<_EncryptedBox> {
   /// committed to it).
   void _markBuilt() => _built = _liveRecord();
 
+  /// Seals the input the editor still holds back, as the box is about to close.
+  void _sealWaiting() {
+    // When a synced body replaced the box since the last build, sealing the old
+    // note would write over it. At most the input still in the editor's 10 ms
+    // timer is lost then, as on a rebuild.
+    if (_canvas != null && !_takeLiveWrap()) return;
+    _flushInput.fire();
+  }
+
+  /// Whether the record still has the key and body this editor has. A rewrap
+  /// not built yet is taken, so that a commit keeps it.
+  bool _takeLiveWrap() {
+    final live = _liveRecord();
+    final data = live?.data;
+    if (live == null || data == null) return false;
+    if (identical(data, _built?.data)) return true;
+    const codec = EncryptedCodec();
+    if (live.typeId != codec.typeId || live.dataVersion > codec.dataVersion) return false;
+    final EncryptedBoxData now;
+    try {
+      now = codec.decode(data.decode(), live.dataVersion);
+    } on FormatException {
+      return false;
+    }
+    if (now.kid != _kid || now.body != _current.body) return false;
+    _current = now;
+    return true;
+  }
+
   /// A new editor generation begins: its copies carry a fresh origin.
   void _beginGeneration() {
     _origin = Object();
@@ -634,7 +663,7 @@ class _EncryptedBoxState extends State<_EncryptedBox> {
     final unlocking = _unlocking;
     _endUnlocks();
     if (_unlocked) {
-      _flushInput.fire();
+      _sealWaiting();
       _lock();
     } else if (unlocking) {
       setState(() {});
@@ -699,7 +728,7 @@ class _EncryptedBoxState extends State<_EncryptedBox> {
     _prompt?.fire();
     final kid = _kid;
     if (!_unlocked || kid == null) return;
-    if (!duringBuild) _flushInput.fire();
+    if (!duringBuild) _sealWaiting();
     _resume = (kid: kid, session: _m.session.generation, firstMount: false);
     _lockQuietly();
   }
@@ -819,7 +848,7 @@ class _EncryptedBoxState extends State<_EncryptedBox> {
   // Another box's copy stays (R5).
   void _lockByUser() {
     _resume = null;
-    _flushInput.fire();
+    _sealWaiting();
     _lock();
     final page = _pageId;
     // Without a page id the copy of this box cannot be told from another page's:
