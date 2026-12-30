@@ -387,19 +387,81 @@ BoxRecord? withoutSettledRecords(
   return owed.isEmpty ? open : withConflictRecords(open ?? onto.withoutConflicts(), owed);
 }
 
-/// The box [box] of a merged conflict copy, as the page must still hold it: under
-/// the id it took when [settled] (the records the user settled, by box id) has
-/// it on another box. A sealed version merged beside a node that isn't a box
-/// takes a new id and records itself there; settled, only that box is asked
-/// for. Else [box] itself.
-BoxRecord underSettledId(BoxRecord box, Map<String, Set<BoxConflict>> settled, NotedPage disk) {
-  if (!isSealedVersion(box) || disk.node(box.id) is BoxRecord) return box;
+// The id [box] of a merged conflict copy has on the page: its own, or the one a
+// sealed version took beside a node that isn't a box, where it records itself.
+// That box is known by what was settled there, or by its record on [disk].
+String _idOnPage(BoxRecord box, Map<String, Set<BoxConflict>> settled, NotedPage disk) {
+  if (!isSealedVersion(box) || disk.node(box.id) is BoxRecord) return box.id;
+  final inside = _everyRecord(box);
   for (final MapEntry(key: id, value: records) in settled.entries) {
-    if (id == box.id) continue;
-    final here = records.map(recordedBox).any((v) => v != null && v.id == box.id && holdsBoxVersion(v, box));
-    if (here) return box.withId(id);
+    if (id != box.id && records.any((k) => _recordsAs(k, box) || inside.contains(k))) return id;
   }
-  return box;
+  for (final d in disk.nodes) {
+    if (d is BoxRecord && d.id != box.id && d.conflicts.any((k) => _recordsAs(k, box))) return d.id;
+  }
+  return box.id;
+}
+
+// Whether [k] records the sealed version [box] under its own id.
+bool _recordsAs(BoxConflict k, BoxRecord box) {
+  final v = recordedBox(k);
+  return v != null && v.id == box.id && holdsBoxVersion(v, box);
+}
+
+/// The records on [box] of a sealed version under another id than its own: what
+/// it was before it took a new one. Kept with the deletion of [box], so the
+/// version is known to be deleted too ([stillOpenOf]).
+List<BoxConflict> recordsUnderOtherId(BoxRecord box) => [
+  for (final k in box.conflicts)
+    if (recordedBox(k) case final v? when v.id != box.id && isSealedVersion(v)) k,
+];
+
+/// The box [box] of a merged conflict copy as the page [disk] must still hold it,
+/// without what the user settled since the merge (0120), all by box id: the
+/// records [settled] (each on the box [settledOn] has, when that is known), the
+/// landed markers [dismissed] and the boxes [deleted]. Null when nothing of it is
+/// still open. See [withoutSettledRecords].
+///
+/// A sealed version that took a new id is looked up under that id. Its own record
+/// there says which version it was: settled, the box is still asked for, without
+/// that record; still open, it is asked for with it ([at]: the copy's time).
+BoxRecord? stillOpenOf(
+  BoxRecord box,
+  NotedPage disk, {
+  required Map<String, Set<BoxConflict>> settled,
+  required Map<String, BoxRecord> settledOn,
+  required Set<String> dismissed,
+  required Set<String> deleted,
+  required BoxCodec<Object?>? Function(String typeId) codecFor,
+  required int at,
+}) {
+  final id = _idOnPage(box, settled, disk);
+  final on = disk.node(id);
+  // Under its own id a node that isn't a box is there: that one was deleted.
+  final foreign = isSealedVersion(box) && id == box.id && on is ForeignNode;
+  if (deleted.contains(id) && !foreign) return null;
+  final b = box.landed != null && dismissed.contains(id) ? box.withoutLanded() : box;
+  final records = settled[id];
+  if (records == null) return b;
+  var gone = records, asked = b;
+  if (id != box.id) {
+    final own = {for (final k in records) if (_recordsAs(k, box)) k};
+    final kept = settledOn[id] ?? (on is BoxRecord ? on : null);
+    // The user kept another version of that box instead of this one.
+    final replaced = kept != null &&
+        !holdsBoxVersion(kept, box) &&
+        _everyRecord(box).map(recordedBox).any((v) => v != null && holdsBoxVersion(kept, v));
+    if (!replaced) gone = records.difference(own);
+    final open = own.isEmpty && !(on is BoxRecord && on.conflicts.any((k) => _recordsAs(k, box)));
+    asked = open ? underNewId(b, at: at, id: id) : b.withId(id);
+  }
+  return withoutSettledRecords(
+    asked,
+    gone,
+    disk,
+    codec: codecFor(on is BoxRecord ? on.typeId : box.typeId),
+    kept: settledOn[id],
+  );
 }
 
 // [withoutSettledRecords] by content alone: what is still open of [box].

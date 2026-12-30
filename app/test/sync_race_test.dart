@@ -2545,8 +2545,10 @@ void main() {
 
     // The copy's sealed box where the original has a node that isn't a box: it
     // took a new id, which its seal doesn't name.
-    Future<BoxRecord> sealedBesideForeign() async {
-      await withCopy(shape: (c) => c.replaceNode(sealed(extra)));
+    // [shape] changes the copy's box further.
+    Future<BoxRecord> sealedBesideForeign([BoxRecord Function(BoxRecord x)? shape]) async {
+      late BoxRecord x;
+      await withCopy(shape: (c) => c.replaceNode(x = (shape ?? (b) => b)(sealed(extra))));
       final node = readNode(
         RawJson.trusted('{"id":"${extra.id}","type":"text","x":900,"y":900,"width":5,"height":5,"text":"F"}'),
         fallbackId: extra.id,
@@ -2557,9 +2559,23 @@ void main() {
       await nb.checkFile(copy);
       final z = onDisk(id).nodes.whereType<BoxRecord>().singleWhere((b) => b.id != box.id);
       expect(z.id, isNot(extra.id));
-      expect(z.conflicts.single.node, sealed(extra).toRaw());
+      expect(z.conflicts.map((k) => k.node), contains(x.withoutConflicts().toRaw()), reason: 'what X recorded is recorded on Z itself');
       return z;
     }
+
+    // The versions of the copy's box X that the box [b] records, at any depth.
+    Set<String> askedOf(BoxRecord b) => {
+      for (final k in b.conflicts) ...{
+        k.node!.text.contains('"C"') && !k.node!.text.contains('from the copy') ? 'C' : 'X',
+        for (final i in k.inner) i.node!.text.contains('"C"') ? 'C' : 'X',
+      },
+    };
+
+    // Reads the page on disk: the boxes of the copy's X, whatever their id.
+    List<BoxRecord> placedX() => [
+      for (final b in onDisk(id).nodes)
+        if (b is BoxRecord && b.id != box.id) b,
+    ];
 
     test('(d7) a sealed box that took a new id: put back after a revert, no second one, then retired', () async {
       await start();
@@ -2601,6 +2617,329 @@ void main() {
       expect(nb.consumedCopiesForTest, isEmpty, reason: 'not parked');
       expect(sealOf(onDisk(id).node(box.id)), sealOf(ours));
       expect(diskBox(box.id).conflicts, isEmpty);
+    });
+
+    // X records C, and takes a new id Z in the page, where it records itself too
+    // (R-2): what is settled on Z is settled for X.
+    BoxRecord version(String text) {
+      final codec = modules.codecs.codecFor('noted.note')!;
+      return commitBox(extra, codec, codec.decode(doc(text), 1));
+    }
+
+    BoxRecord recordingC(BoxRecord x) => x.withConflict(BoxConflict.other(node: version('C').toRaw(), at: 5));
+
+    for (final settle in [
+      ['C', 'X'],
+      ['X', 'C'],
+      ['C'],
+      ['X'],
+    ]) {
+      final open = {'C', 'X'}.difference(settle.toSet());
+      for (final back in [false, true]) {
+        test('(d9) Keep mine against ${settle.join(', then ')} on a sealed box that took a new id, ${back ? 'then a revert' : 'no revert'}: '
+            '${open.isEmpty ? 'none is' : 'only ${open.single} is'} asked about', () async {
+          await start();
+          final z = await sealedBesideForeign(recordingC);
+          expect(askedOf(z), {'C', 'X'});
+          final away = nb.currentId!;
+          await nb.open(id);
+          final c = nb.current!;
+          for (final t in settle) {
+            final records = (c.page.node(z.id)! as BoxRecord).conflicts;
+            final isC = [for (final k in records) !k.node!.text.contains('from the copy')];
+            c.resolveKeepMine(z.id, conflict: records[isC.indexOf(t == 'C')]);
+          }
+          await nb.flush();
+          await nb.open(away);
+          final saved = File(pathOf(id)).readAsStringSync();
+          expect(askedOf(diskBox(z.id)), open);
+
+          if (back) revert();
+          for (var i = 0; i < 3; i++) {
+            await recheck();
+            expect(placedX(), hasLength(1), reason: 'pass $i');
+            expect(sealOf(placedX().single), sealOf(sealed(extra)), reason: 'pass $i');
+            expect(askedOf(placedX().single), open, reason: 'pass $i');
+          }
+          if (!back) expect(File(pathOf(id)).readAsStringSync(), saved);
+          expect(await entries(), isEmpty);
+          expect(nb.consumedCopiesForTest, isEmpty, reason: 'not parked');
+        });
+      }
+    }
+
+    for (final back in [false, true]) {
+      test('(d9) the landed marker dismissed on a sealed box that took a new id, ${back ? 'then a revert' : 'no revert'}: it stays dismissed', () async {
+        await start();
+        final z = await sealedBesideForeign(withMarker);
+        final away = nb.currentId!;
+        await nb.open(id);
+        nb.current!.resolveKeepMine(z.id);
+        nb.current!.leaveLanded(z.id);
+        await nb.flush();
+        await nb.open(away);
+        final saved = File(pathOf(id)).readAsStringSync();
+        if (back) revert();
+        for (var i = 0; i < 3; i++) {
+          await recheck();
+          expect(placedX(), hasLength(1), reason: 'pass $i');
+          expect(placedX().single.landed, isNull, reason: 'pass $i');
+          expect(sealOf(placedX().single), sealOf(sealed(extra)));
+        }
+        if (!back) expect(File(pathOf(id)).readAsStringSync(), saved);
+        expect(await entries(), isEmpty);
+        expect(nb.consumedCopiesForTest, isEmpty, reason: 'not parked');
+      });
+
+      test('(d9) a sealed box that took a new id deleted, ${back ? 'then a revert' : 'no revert'}: it stays deleted', () async {
+        await start();
+        final z = await sealedBesideForeign(recordingC);
+        final away = nb.currentId!;
+        await nb.open(id);
+        nb.current!.delete(z.id);
+        await nb.flush();
+        await nb.open(away);
+        if (back) revert();
+        for (var i = 0; i < 3; i++) {
+          await recheck();
+          expect(ids(), {box.id, extra.id}, reason: 'pass $i: the foreign node alone');
+        }
+        expect(await entries(), isEmpty);
+        expect(nb.consumedCopiesForTest, isEmpty, reason: 'not parked');
+      });
+    }
+
+    test('(d9) a sealed box that took a new id deleted, the delete undone, then a revert: it is back with its records', () async {
+      await start();
+      final z = await sealedBesideForeign(recordingC);
+      final away = nb.currentId!;
+      await nb.open(id);
+      nb.current!.delete(z.id);
+      await nb.flush();
+      nb.current!.undo();
+      await nb.flush();
+      await nb.open(away);
+      revert();
+      for (var i = 0; i < 3; i++) {
+        await recheck();
+        expect(placedX().single.conflicts, isNotEmpty, reason: 'pass $i');
+        expect(askedOf(placedX().single), {'C', 'X'}, reason: 'pass $i');
+      }
+      expect(await entries(), isEmpty);
+      expect(nb.consumedCopiesForTest, isEmpty);
+    });
+
+    test('(d9) the node that is not a box deleted, then a revert: the sealed box merged beside it is still asked for', () async {
+      await start();
+      await sealedBesideForeign(recordingC);
+      final away = nb.currentId!;
+      await nb.open(id);
+      nb.current!.delete(extra.id);
+      await nb.flush();
+      await nb.open(away);
+      revert();
+      await recheck();
+      expect(placedX(), hasLength(1));
+      expect(sealOf(placedX().single), sealOf(sealed(extra)));
+      await recheck();
+      expect(await entries(), isEmpty);
+    });
+
+    // Two sealed versions of one box in the original and the copy, each with
+    // its own content: the merge records the copy's.
+    Future<(BoxRecord ours, BoxRecord theirs)> twoSeals() async {
+      await withCopy();
+      final codec = modules.codecs.codecFor('noted.note')!;
+      BoxRecord of(String text) => sealed(commitBox(box, codec, codec.decode(doc(text), 1)));
+      final ours = of('ours'), theirs = of('theirs');
+      before = writePage(readPage(before).replaceNode(ours));
+      revert();
+      await nb.checkFile(pathOf(id));
+      File(copy).writeAsStringSync(writePage(readPage(File(copy).readAsStringSync()).replaceNode(theirs)));
+      return (ours, theirs);
+    }
+
+    // Whether the page [p] shows [v] with its seal and content, or records it.
+    bool holds(NotedPage p, BoxRecord v) => p.nodes.whereType<BoxRecord>().any(
+      (b) => b.rev == v.rev && b.data!.text == v.data!.text && sealOf(b) == sealOf(v) || b.conflicts.any((k) => k.node == v.toRaw()),
+    );
+
+    // Place both puts the copy's version there without its seal, which holds its
+    // content and not the certified version. So the re-check records that one:
+    // left there, it ends with one question. Keep this version on it is asked
+    // again on each of the three rounds a mark has, then the entry is parked
+    // (RA-2: a repeated question, nothing lost).
+    for (final restarted in [false, true]) {
+      for (final answered in [false, true]) {
+        test('(d10) Place both between two seals, saved, then the re-check${restarted ? ' after a restart' : ''}: nothing is lost, '
+            '${answered ? 'Keep this version is asked three times, then the entry is parked' : 'asked once more, and it ends'}', () async {
+          await start();
+          final (ours, theirs) = await twoSeals();
+          await nb.checkFile(copy);
+          expect(diskBox(box.id).conflicts.single.node, theirs.toRaw());
+          final away = nb.currentId!;
+          await nb.open(id);
+          nb.current!.resolveKeepBoth(box.id);
+          expect(nb.current!.page.nodes.whereType<BoxRecord>().where((b) => b.conflicts.isNotEmpty), isEmpty);
+          await nb.flush();
+          await nb.open(away);
+          final placed = ids();
+          if (restarted) {
+            await restart();
+            await recheck();
+            await until(() => diskBox(box.id).conflicts.isNotEmpty, 'the first re-check');
+          }
+          var asked = 0;
+          for (var i = 0; i < 6; i++) {
+            if (!restarted || i > 0) await recheck();
+            final page = onDisk(id);
+            expect(holds(page, ours), isTrue, reason: 'pass $i');
+            expect(ids(), placed, reason: 'pass $i: no box is added or lost');
+            expect(page.nodes.whereType<BoxRecord>().where((b) => b.data!.text.contains('"theirs"')), hasLength(1), reason: 'pass $i');
+            final open = diskBox(box.id).conflicts;
+            if (open.isEmpty) continue;
+            expect(open.single.node, theirs.toRaw(), reason: 'pass $i');
+            if (answered || asked == 0) asked++;
+            if (answered) await settleIssue('conflict', box.id);
+          }
+          expect(asked, answered ? 3 : 1);
+          if (answered) {
+            expect(holds((await entries()).single.page, theirs), isTrue, reason: 'the certified version stays in recovery');
+            expect(nb.consumedCopiesForTest.values, [true], reason: 'parked');
+          } else {
+            expect(await entries(), isEmpty);
+            expect(nb.consumedCopiesForTest, isEmpty);
+          }
+        });
+      }
+    }
+    // The fault rows of the design with a sealed box (RA-4).
+    test('(d11) the merge of a sealed copy can not be published: the copy stays, and the next pass merges it', () async {
+      await start();
+      final (ours, theirs) = await twoSeals();
+      counting.beforeWrite = () => throw const FileSystemException('refused');
+      await nb.checkFile(copy);
+      counting.beforeWrite = null;
+      expect(File(copy).existsSync(), isTrue, reason: 'the copy is not let go');
+      expect(File(pathOf(id)).readAsStringSync(), before);
+      expect(holds(readPage(File(copy).readAsStringSync()), theirs), isTrue);
+      await nb.checkFile(copy);
+      expect(File(copy).existsSync(), isFalse);
+      expect(holds(onDisk(id), ours) && holds(onDisk(id), theirs), isTrue);
+      await recheck();
+      expect(await entries(), isEmpty);
+    });
+
+    test('(d11) the redo of a sealed copy can not be published: the entry stays, and the next pass redoes it', () async {
+      await start();
+      final (ours, theirs) = await twoSeals();
+      await nb.checkFile(copy);
+      revert();
+      counting.beforeWrite = () => throw const FileSystemException('refused');
+      await recheck();
+      counting.beforeWrite = null;
+      expect(File(pathOf(id)).readAsStringSync(), before);
+      expect(holds((await entries()).single.page, theirs), isTrue, reason: 'kept as evidence');
+      await recheck();
+      expect(holds(onDisk(id), ours) && holds(onDisk(id), theirs), isTrue);
+      await recheck();
+      expect(await entries(), isEmpty);
+    });
+
+    test('(d11) the original put back at the unlink of a sealed copy\'s entry: the entry stays until its version is recorded', () async {
+      await start();
+      final (ours, theirs) = await twoSeals();
+      await nb.checkFile(copy);
+      var fired = false;
+      nb.recoveryStoreForTest!.hook = (p) async {
+        if (p != 'delete' || fired) return;
+        fired = true;
+        revert();
+      };
+      await recheck();
+      nb.recoveryStoreForTest!.hook = null;
+      expect(fired, isTrue);
+      expect(holds((await entries()).single.page, theirs), isTrue);
+      await recheck();
+      expect(holds(onDisk(id), ours) && holds(onDisk(id), theirs), isTrue);
+      await recheck();
+      expect(await entries(), isEmpty);
+    });
+
+    test('(d11) the choice between two seals undone, then a revert: it is asked again, and nothing is lost', () async {
+      await start();
+      final (ours, theirs) = await twoSeals();
+      await nb.checkFile(copy);
+      final away = nb.currentId!;
+      await nb.open(id);
+      nb.current!.resolveKeepMine(box.id);
+      await nb.flush();
+      nb.current!.undo();
+      await nb.flush();
+      await nb.open(away);
+      revert();
+      await recheck();
+      expect(sealOf(diskBox(box.id)), sealOf(ours));
+      expect(diskBox(box.id).conflicts.single.node, theirs.toRaw());
+      await recheck();
+      expect(await entries(), isEmpty);
+    });
+
+    for (final restarted in [false, true]) {
+      test('(d11) the original put back again and again after a choice between two seals${restarted ? ', with a restart' : ''}: the choice stands', () async {
+        await start();
+        final (ours, _) = await twoSeals();
+        await nb.checkFile(copy);
+        await settleIssue('conflict', box.id);
+        if (restarted) await restart();
+        for (var i = 0; i < 2; i++) {
+          revert();
+          await recheck();
+          if (i == 0) await until(() => ids().contains(extra.id), 'the redo');
+          expect(sealOf(diskBox(box.id)), sealOf(ours), reason: 'revert $i');
+          expect(diskBox(box.id).data!.text, ours.data!.text, reason: 'revert $i');
+          expect(diskBox(box.id).conflicts, isEmpty, reason: 'revert $i');
+        }
+        await recheck();
+        expect(await entries(), isEmpty);
+      });
+    }
+
+    test('(d11) the original put back on each of the three rounds of a sealed copy: the entry is parked and keeps its version', () async {
+      await start();
+      final (ours, theirs) = await twoSeals();
+      await nb.checkFile(copy);
+      for (var i = 0; i < 4; i++) {
+        revert();
+        await recheck();
+      }
+      expect(sealOf(diskBox(box.id)), sealOf(ours));
+      expect(holds((await entries()).single.page, theirs), isTrue);
+      expect(nb.consumedCopiesForTest.values, [true], reason: 'parked');
+    });
+
+    // R-1: the base records the version, so its return alone doesn't say another
+    // device chose it.
+    test('(d12) Keep this version on a seal, the earlier file with the other one back before autosave: both are kept', () async {
+      await start();
+      final (ours, theirs) = await twoSeals();
+      await nb.checkFile(copy);
+      await recheck();
+      expect(await entries(), isEmpty);
+      final earlier = writePage(onDisk(id).replaceNode(theirs));
+      final away = nb.currentId!;
+      await nb.open(id);
+      final c = nb.current!;
+      expect((c.page.node(box.id)! as BoxRecord).conflicts.single.node, theirs.toRaw());
+      c.resolveKeepMine(box.id);
+      File(pathOf(id)).writeAsStringSync(earlier);
+      await nb.checkFile(pathOf(id));
+      await nb.flush();
+      await nb.open(away);
+      expect(holds(onDisk(id), ours), isTrue, reason: 'the version kept here');
+      expect(holds(onDisk(id), theirs), isTrue, reason: 'the version that came back');
+      expect(sealOf(diskBox(box.id)), sealOf(ours));
+      expect(diskBox(box.id).conflicts.single.node, theirs.toRaw());
     });
 
     test('(d5) the same put-back, the app closed before the re-check: the next start keeps the entry until the file records it', () async {

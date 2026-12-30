@@ -20127,8 +20127,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       if (m.touched.isNotEmpty || m.resolved.isNotEmpty || m.dismissed.isNotEmpty) {
         final codecs = _mergeCodecs(id, [of, e.page]);
         redo = NotedPage.fromParts(redo.top, redo.meta, [
-          for (final n in redo.nodes)
-            if (!m.touched.contains(n.id)) ?_settledOf(m, n, of, codecs),
+          for (final n in redo.nodes) ?_settledOf(m, n, of, codecs),
         ]);
       }
       if (m.headerTouched) {
@@ -20309,6 +20308,10 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       if (!sameBoxVersion(n, b)) continue;
       settled[n.id] = recordsSettledBetween(b, n, mineBoxes);
     }
+    // A deleted box keeps the record of the id it had in the copy.
+    for (final i in ids.where(baseBoxes.containsKey)) {
+      settled[i] = recordsUnderOtherId(baseBoxes[i]!);
+    }
     final ai = mine.meta.rawAiAccess;
     return (kept: kept, deleted: ids, settled: settled, cleared: cleared, baseBoxes: baseBoxes, mineBoxes: mineBoxes, ai: ai, header: base.meta.rawAiAccess != ai);
   }
@@ -20317,6 +20320,9 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     m.touched
       ..removeAll(o.kept)
       ..addAll(o.deleted);
+    for (final i in o.deleted) {
+      if (o.settled[i] case final s? when s.isNotEmpty) (m.resolved[i] ??= {}).addAll(s);
+    }
     for (final n in o.mineBoxes) {
       final r = m.resolved[n.id];
       final base = o.baseBoxes[n.id], held = m.settledOn[n.id];
@@ -20345,18 +20351,11 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   }
 
   // The copy's node [n] as a consumed copy's re-check requires it of the page
-  // [disk], without what the user settled since the merge (0120): the landed
-  // marker they dismissed and the versions they resolved away, [n] itself
-  // perhaps ([withoutSettledRecords]), unless [disk]'s box lacks what those
-  // revoke. Null when nothing of it is still open.
-  static CanvasNode? _settledOf(_ConsumedCopy m, CanvasNode n, NotedPage disk, CodecRegistry codecs) {
-    if (n is! BoxRecord) return n;
-    final b = m.dismissed.contains(n.id) && n.landed != null ? n.withoutLanded() : n;
-    final r = m.resolved[n.id];
-    if (r == null) return underSettledId(b, m.resolved, disk);
-    final on = disk.node(n.id);
-    return withoutSettledRecords(b, r, disk, codec: codecs.codecFor(on is BoxRecord ? on.typeId : n.typeId), kept: m.settledOn[n.id]);
-  }
+  // [disk]: null when this app deleted it, or nothing of it is still open since
+  // the user settled its issues (0120, [stillOpenOf]).
+  static CanvasNode? _settledOf(_ConsumedCopy m, CanvasNode n, NotedPage disk, CodecRegistry codecs) => n is BoxRecord
+      ? stillOpenOf(n, disk, settled: m.resolved, settledOn: m.settledOn, dismissed: m.dismissed, deleted: m.touched, codecFor: codecs.codecFor, at: m.copyTime)
+      : m.touched.contains(n.id) ? null : n;
 
   // A delete holding page(s) [d] was let go: their marks are decided by the
   // re-check that follows, with a read of the file (no file retires them).
