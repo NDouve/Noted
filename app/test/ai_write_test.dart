@@ -1533,7 +1533,7 @@ void main() {
         order.add('A');
         return r;
       });
-      await settle();
+      await h.reached; // A holds the old code's turn before the code is replaced
       // A new Writer code replaces the old one; its question is allowed.
       final fresh = await issue('ba', label: 'New chat');
       final b = t.nb.handleAiLink(req('ba', fresh, content: 'B', mode: AiLinkMode.append)).then((r) {
