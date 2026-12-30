@@ -4528,6 +4528,62 @@ void main() {
         expect(other.readAsBytesSync(), bytes);
       });
 
+      // The same two entries, listed before the lock is back, so that each step
+      // below is the first to delete what waits. With [undo] the page is back.
+      Future<({Notebook nb, String a, File entry, File other, List<int> bytes, BinderSection binder})> bothListed({required bool undo}) async {
+        final lock = _SwitchLock(File('${root.path}/recovery.lock'));
+        final t = await kept(lock: lock);
+        final binder = await t.nb.addBinder(folder.path);
+        final entry = entryFiles().single;
+        await service.revoke(t.codeId);
+        await folderBack(t.nb, t.file, t.bytes);
+        await t.nb.recoverNowForTest();
+        t.nb.questioner = (q, title) async => lock.broken = true;
+        final deleted = await t.nb.delete(t.a);
+        if (undo) await t.nb.undoDelete(deleted);
+        final other = entry.copySync(entry.path.replaceFirst('.entry', '_dup2.entry'));
+        otherAuthority(other, true);
+        final bytes = other.readAsBytesSync();
+        await t.nb.refreshRecoveryIndexForTest();
+        final rec = t.nb.recoveryStoreForTest!;
+        expect([for (final e in rec.landedEntries) e.file.uri.pathSegments.last], [entry.uri.pathSegments.last]);
+        expect({for (final e in rec.entriesOfPage(t.a)) e.gen}, hasLength(1), reason: 'one generation');
+        expect(rec.entriesOfPage(t.a), hasLength(2));
+        lock.broken = false;
+        return (nb: t.nb, a: t.a, entry: entry, other: other, bytes: bytes, binder: binder);
+      }
+
+      test('a quit deletes the entry that waited for the lock, not one of the same edits with another authority', () async {
+        final t = await bothListed(undo: false);
+        expect(await t.nb.prepareToExit(), isTrue);
+        expect(t.entry.existsSync(), isFalse);
+        expect(t.other.readAsBytesSync(), t.bytes);
+      });
+
+      test('opening the page deletes the entry that waited for the lock, not one of the same edits with another authority', () async {
+        final t = await bothListed(undo: true);
+        await t.nb.open(t.a);
+        expect(t.entry.existsSync(), isFalse);
+        expect(t.other.readAsBytesSync(), t.bytes);
+      });
+
+      test('moving the page deletes the entry that waited for the lock, not one of the same edits with another authority', () async {
+        final t = await bothListed(undo: true);
+        // The binder holds an entry of the page already, so an AI write waits in place.
+        final e = t.nb.recoveryStoreForTest!.entriesOfPage(t.a).first;
+        await t.nb.recoveryStoreForTest!.write(
+          folder: folder.path,
+          page: e.page,
+          baseText: e.baseText,
+          time: DateTime.utc(2026),
+          ai: const RecoveryAiOrigin(code: 'c', hash: 'h', box: 'ba', mode: 'replace'),
+        );
+        await t.nb.moveToLocation(t.a, binderPath: t.binder.path);
+        expect(File('${folder.path}/${t.a}.canvas').existsSync(), isTrue, reason: 'the page moved');
+        expect(t.entry.existsSync(), isFalse);
+        expect(t.other.readAsBytesSync(), t.bytes);
+      });
+
       for (final relisted in [false, true]) {
         test('deleting a page whose withdrawn write holds another authority since it was agreed to${relisted ? ', and was listed again' : ''}: it is kept', () async {
           final t = await kept();
