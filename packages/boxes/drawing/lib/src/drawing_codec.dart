@@ -173,6 +173,15 @@ bool _jsonEquals(Object? a, Object? b) {
   return a == b;
 }
 
+/// Whether [v], a decoded JSON value, holds no number read as infinity
+/// (`1e999`), at any depth.
+bool _isFinite(Object? v) => switch (v) {
+  double() => v.isFinite,
+  List() => v.every(_isFinite),
+  Map() => v.values.every(_isFinite),
+  _ => true,
+};
+
 /// The entries of [json] that [known] doesn't name.
 Map<String, Object?> _unknown(Map<Object?, Object?> json, Set<String> known) => {
   for (final MapEntry(:key, :value) in json.entries)
@@ -205,6 +214,8 @@ final class DrawingCodec extends BoxCodec<DrawingData> {
   @override
   DrawingData decode(Object? json, int storedVersion) {
     if (json is! Map) throw const FormatException('not a drawing');
+    // It couldn't be written again: the box is read-only and keeps its bytes.
+    if (!_isFinite(json)) throw const FormatException('a number too large to write');
     final origin = json['origin'];
     final strokes = json['strokes'];
     final erased = json['erased'];
