@@ -23,10 +23,14 @@ class _GatedStore extends FakeStore {
   final Set<String> failing = {};
   final List<String> reads = [];
 
+  /// Files whose next read finds nothing.
+  final Set<String> missingOnce = {};
+
   @override
   Future<Uint8List?> read(String fileName) async {
     reads.add(fileName);
     await gates[fileName]?.future;
+    if (missingOnce.remove(fileName)) return null;
     if (failing.contains(fileName)) throw const FileSystemException('gone');
     return super.read(fileName);
   }
@@ -118,17 +122,78 @@ void main() {
       expect(picture, findsOneWidget);
     });
 
-    testWidgets('the same hash under another file name keeps the picture', (t) async {
-      store.folder[nameOf(a)] = a;
+    testWidgets('the same hash under another file name keeps the picture while that file is checked', (t) async {
+      final jpg = '${contentHash(a)}.jpg';
+      store.folder.addAll({nameOf(a): a, jpg: a});
       await open(t, inFolder(a));
       await settleReal(t, until: picture);
       expect(picture, findsOneWidget);
-      Directory('${store.cacheDirectory.path}${Platform.pathSeparator}images').deleteSync(recursive: true);
-      await sync(t, inFolder(a, file: '${contentHash(a)}.jpg'));
+      final gate = store.gates[jpg] = Completer();
+      await sync(t, inFolder(a, file: jpg));
+      await settleReal(t);
       expect(picture, findsOneWidget);
+      expect(store.reads, [nameOf(a), jpg]);
+      gate.complete();
+      await settleReal(t);
+      expect(picture, findsOneWidget);
+      // Checked once.
+      expect(store.reads, [nameOf(a), jpg]);
+    });
+
+    // 2026-12-30 discovery-7 R-4. The display copy in the cache is of the hash,
+    // whatever became of the file.
+    for (final cached in [true, false]) {
+      final how = cached ? 'with its display copy cached' : 'with no display copy';
+      Future<void> shown(WidgetTester t) async {
+        store.folder[nameOf(a)] = a;
+        await open(t, inFolder(a));
+        await settleReal(t, until: picture);
+        expect(displayCopyFile(store.cacheDirectory, contentHash(a)).existsSync(), isTrue);
+        if (!cached) displayCopyFile(store.cacheDirectory, contentHash(a)).deleteSync();
+      }
+
+      testWidgets('a shown picture whose box then holds damaged data is damaged, $how', (t) async {
+        await shown(t);
+        await sync(
+          t,
+          AttachmentRef(name: 'x.png', size: a.length, hash: contentHash(a), damagedData: base64Encode([1, 2, 3])),
+        );
+        expect(picture, findsOneWidget);
+        final damaged = find.text('This image is damaged');
+        await settleReal(t, until: damaged);
+        expect(damaged, findsOneWidget);
+        expect(picture, findsNothing);
+        expect(store.notices.single, contains('is damaged'));
+      });
+
+      testWidgets('a shown picture whose box then names a missing file is still syncing, and comes back, $how', (t) async {
+        await shown(t);
+        final jpg = '${contentHash(a)}.jpg';
+        await sync(t, inFolder(a, file: jpg));
+        await settleReal(t, until: syncing);
+        expect(syncing, findsOneWidget);
+        expect(picture, findsNothing);
+        store.arrive(jpg, a);
+        await settleReal(t, until: picture);
+        expect(picture, findsOneWidget);
+      });
+    }
+
+    testWidgets('a file that arrives while a shown picture is checked is looked at again (R-4)', (t) async {
+      store.folder[nameOf(a)] = a;
+      await open(t, inFolder(a));
       await settleReal(t, until: picture);
+      final jpg = '${contentHash(a)}.jpg';
+      final gate = store.gates[jpg] = Completer();
+      await sync(t, inFolder(a, file: jpg));
+      await settleReal(t);
+      expect(store.reads.last, jpg);
+      store.missingOnce.add(jpg);
+      store.arrive(jpg, a);
+      gate.complete();
+      await settleReal(t);
+      expect(store.reads.where((r) => r == jpg), hasLength(2));
       expect(picture, findsOneWidget);
-      expect(store.reads, [nameOf(a)]);
     });
 
     testWidgets('a damaged embedded copy replaced by a good one under the same hash is shown', (t) async {

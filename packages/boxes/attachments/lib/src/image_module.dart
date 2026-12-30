@@ -290,10 +290,15 @@ File displayCopyFile(Directory cache, String hash) => File(
 /// cache is keyed by the hash, so the original is checked against that hash
 /// before anything is cached (see [readAttachment]). An original whose header
 /// says more than [maxPixels] isn't decoded: the bytes are null.
+///
+/// With [verify], a cached copy is used only after the original was checked.
+/// Damaged embedded data, or a file named by another hash, is never answered
+/// from the cache.
 Future<AttachmentRead> loadDisplayCopyChecked(
   AttachmentRef ref,
   AttachmentStore? store, {
   int? maxPixels,
+  bool verify = false,
 }) async {
   // A file that can't be found is not shown from the cache either.
   if (attachmentNameInvalid(ref)) return (state: AttachmentState.syncing, bytes: null);
@@ -305,9 +310,13 @@ Future<AttachmentRead> loadDisplayCopyChecked(
   final cache = store == null
       ? null
       : displayCopyFile(store.cacheDirectory, ref.hash);
-  if (cache != null) {
+  if (cache != null && !ref.isDamaged && !namedByOtherHash(ref)) {
     try {
       if (await cache.exists()) {
+        if (verify) {
+          final state = await verifyAttachment(ref, store);
+          if (state != AttachmentState.ok) return (state: state, bytes: null);
+        }
         return (state: AttachmentState.ok, bytes: await cache.readAsBytes());
       }
     } on FileSystemException {
@@ -367,6 +376,10 @@ class _ImageBoxState extends State<_ImageBox> {
   // The load key of what the box holds, also while an earlier load runs.
   String? _wanted;
   String? _loadedHash;
+
+  // Whether what the box holds changed under [_shownHash]: the cached copy is
+  // of the hash, so it no longer answers for the file.
+  bool _refChanged = false;
   bool _loading = false;
   bool _retry = false;
   AttachmentState? _state;
@@ -459,11 +472,11 @@ class _ImageBoxState extends State<_ImageBox> {
 
   // A file arrived (or left) in the assets folder: try again if waiting.
   void _filesChanged() {
-    if (_pixels != null || !mounted) return;
-    _loadedHash = null;
+    if (!mounted) return;
     if (_loading) {
       _retry = true;
-    } else {
+    } else if (_pixels == null) {
+      _loadedHash = null;
       _load();
     }
   }
@@ -476,7 +489,8 @@ class _ImageBoxState extends State<_ImageBox> {
 
   // Shows the box's attachment. The pixels and state shown are only ever those
   // of the hash the box holds now: another hash clears them at once, before
-  // the next build. Pixels of the same hash stay, wherever its file is kept.
+  // the next build. When the hash stays but where it is kept changes, the
+  // pixels stay while that is checked, and go if it is damaged or missing.
   Future<void> _load() async {
     final data = widget.box.data;
     if (data?.ref.hash != _shownHash) {
@@ -485,16 +499,20 @@ class _ImageBoxState extends State<_ImageBox> {
       _state = null;
       _stateHash = null;
       _loadedHash = null;
+      _wanted = null;
+      _refChanged = false;
     }
     // A load under way is for what the box held when it began: when it ends,
     // the one for what the box holds then starts.
-    final hash = _wanted = data == null ? null : _loadKey(data.ref);
-    if (data == null || _loading || _pixels != null || _loadedHash == hash) return;
+    final hash = data == null ? null : _loadKey(data.ref);
+    if (_wanted != null && _wanted != hash) _refChanged = true;
+    _wanted = hash;
+    if (data == null || _loading || _loadedHash == hash) return;
     _loading = true;
     _retry = false;
     final AttachmentRead read;
     try {
-      read = await loadDisplayCopyChecked(data.ref, widget.box.attachments);
+      read = await loadDisplayCopyChecked(data.ref, widget.box.attachments, verify: _refChanged);
     } finally {
       _loading = false;
       if (mounted && _wanted != hash) unawaited(_load());
