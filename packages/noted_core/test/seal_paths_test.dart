@@ -584,6 +584,105 @@ void main() {
       expect(held(_page([odd]), _page([odd])), isNull);
     });
 
+    // Another version recorded on a box, as an entry of its `conflicts`.
+    String entry(String data) => '{"node":${_node('s', data: '"$data"', text: 'snap:$data', rev: data).toRaw().text},"at":3}';
+
+    test('two seals with versions of their own: those are combined, nothing nests, and a moved copy adds nothing', () {
+      final original = _page([_sealed(conflicts: '[${entry('e1')}]')]);
+      NotedPage copy(int x) => _page([other(x: x, conflicts: '[${entry('e2')}]')]);
+      final first = mergeCopy(original, copy(30));
+      expect(_box(first, 's').conflicts.map((c) => (readNode(c.node!, fallbackId: 's') as BoxRecord).rev), ['e1', 'e2', 's1']);
+      expect(_box(first, 's').conflicts.every((c) => c.inner.isEmpty), isTrue);
+      expect(writePage(mergeCopy(first, copy(60), at: 6)), writePage(first));
+      expect(verify(first, first, copy(60)), isNull);
+      expect(held(first, copy(60)), isNull);
+      final base = _page([stripped()]);
+      final three = mergePage(base, _page([_sealed()]), copy(30), _codecs(), theirsTime: 5).page;
+      expect(_box(three, 's').conflicts.every((c) => c.inner.isEmpty), isTrue);
+      expect(_box(three, 's').conflicts, hasLength(2));
+    });
+
+    test('the other sealed version with an entry this build can not read is recorded whole', () {
+      const newer = '{"v9":{"node":1}}';
+      final copy = _page([other(conflicts: '[$newer]')]);
+      final known = '[{"node":${other().toRaw().text},"at":4}]';
+      for (final original in [_page([_sealed()]), _page([_sealed(conflicts: known)])]) {
+        final s = _box(mergeCopy(original, copy), 's');
+        expect(s.conflicts.last.node, _box(copy, 's').toRaw());
+      }
+      expect(held(_page([_sealed(conflicts: known)]), copy), isNotNull);
+    });
+
+    test('a certified box beside a foreign node keeps its own versions, once, also when they are not a list', () {
+      for (final conflicts in ['[${entry('e1')}]', '{"v9":1}']) {
+        final copy = _page([_sealed(conflicts: conflicts)]);
+        final merged = mergeCopy(_page([foreign('s')]), copy);
+        expect(verify(merged, _page([foreign('s')]), copy), isNull);
+        expect(held(merged, copy), isNull);
+        expect(writePage(mergeCopy(merged, copy, at: 6)), writePage(merged));
+        final z = merged.nodes.whereType<BoxRecord>().single;
+        expect(z.toRaw().text, contains(conflicts.substring(1, conflicts.length - 1)));
+        if (!conflicts.startsWith('[')) continue;
+        // Edited under its new id: the record still holds the certified one.
+        final edited = merged.replaceNode(_node(z.id, data: '"z"', text: 'snap:z', rev: 'z2', conflicts: z.noted['conflicts']!.text));
+        expect(held(edited, copy), isNull);
+      }
+    });
+
+    test('the check of a merge refuses the unsealed version for the copy\'s certified one', () {
+      expect(verify(_page([stripped()]), _page([stripped()]), _page([_sealed()])), isNotNull);
+    });
+
+    test('a record of the certified version goes when the box is that version, unless it says more', () {
+      final record = _sealed().toRaw().text;
+      final inner = _sealed(conflicts: '[${entry('e1')}]').toRaw().text;
+      for (final (e, kept) in [('{"node":$record,"at":5}', false), ('{"node":$inner,"at":5}', true), ('{"node":$record,"at":5,"x":1}', true)]) {
+        final original = _page([_node('s', data: '"m"', text: 'snap:m', rev: 'm1', conflicts: '[$e]')]);
+        final copy = _page([_sealed()]);
+        final merged = mergeCopy(original, copy);
+        expect(_seal(_box(merged, 's')), _sealS1);
+        expect(_box(merged, 's').conflicts.any((c) => c.raw.text == e), kept);
+        expect(verify(merged, original, copy), isNull);
+      }
+    });
+
+    test('recordLostEdits: another copy of the box does not hide the certified one\'s new id', () {
+      final mine = _page([_sealed()]);
+      final z = _node('z', rev: 's1', seal: _sealS1, label: '"snapshot"', conflicts: '[{"node":${_sealed().toRaw().text},"at":5}]');
+      final now = _page([stripped()]);
+      final r = recordLostEdits(_page([]), mine, _page([stripped(), z]), now, at: 7, structure: false).page;
+      expect(r.node('z'), isNotNull);
+    });
+
+    test('recordLostEdits: a certified version the file records from another place is not recorded twice', () {
+      final now = _page([other(conflicts: '[{"node":${_sealed(x: 40).toRaw().text},"at":5}]')]);
+      expect(identical(recordLostEdits(_page([stripped()]), _page([_sealed()]), _page([_sealed()]), now, at: 7).page, now), isTrue);
+    });
+
+    test('settledInFile: another seal, or a record without the seal, does not take the certified one\'s place', () {
+      final base = _page([stripped()]);
+      final mine = _page([_sealed()]);
+      final q = _node('s', data: '"q"', text: 'snap:q', rev: 'q1', seal: '{"box":"s","rev":"q1"}',
+          conflicts: '[{"node":${stripped().toRaw().text},"at":5}]');
+      for (final theirs in [_page([q]), _page([other(conflicts: '[${entry('e1')}]')])]) {
+        expect(identical(settledInFile(base, mine, theirs), mine), isTrue);
+      }
+      // Shown without its seal and recorded with it: the certified one is shown.
+      final both = _page([_node('s', rev: 's1', label: '"snapshot"', conflicts: '[{"node":${_sealed().toRaw().text},"at":5}]')]);
+      expect(identical(settledInFile(base, mine, both), mine), isTrue);
+    });
+
+    test('three-way: the other device\'s sealed version is taken where it records the one this device has', () {
+      final base = _page([_sealed()]);
+      final theirs = _page([other(conflicts: '[{"node":${_sealed().toRaw().text},"at":5}]')]);
+      expect(writePage(mergePage(base, base, theirs, _codecs(), theirsTime: 6).page), writePage(theirs));
+    });
+
+    test('three-way without landed marks: a certified box beside a foreign node keeps its seal', () {
+      final merged = mergePage(_page([]), _page([foreign('s')]), _page([_sealed()]), _codecs(), theirsTime: 5, markLanded: false).page;
+      expect(recordedSeals(merged.nodes.whereType<BoxRecord>().single), [_sealS1]);
+    });
+
     test('a page of before revisions merges with no new conflict', () {
       final old = _page([noRev(_node('s')), noRev(_node('t', data: '"two"', text: 'snap:two'))]);
       final now = _page([_node('s'), _node('t', data: '"two"', text: 'snap:two', rev: 'r2')]);
