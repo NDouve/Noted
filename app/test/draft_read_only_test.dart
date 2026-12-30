@@ -275,6 +275,39 @@ void main() {
         expect(keptWith('mine'), greaterThan(0));
       });
 
+      test('the page file no longer has the box, a plain draft and a recorded version that can\'t be read', () async {
+        await withNewerRecord();
+        openDraft(nb.current!, () {
+          commits++;
+          write('mine', column: 1);
+        }, boxId: box);
+        final other = writePage(before.removeNode(box));
+        pageFile().writeAsStringSync(other);
+        for (var i = 0; i < 2; i++) {
+          await nb.checkFile(pageFile().path);
+          expectRefused();
+        }
+        await nb.flush();
+        expectRefused();
+        expect(pageFile().readAsStringSync(), other, reason: 'the merge was refused');
+        final kept = nb.recoveryStoreForTest!.indexEntries.where((e) => e.pageId == page && holds(e.page, 'mine'));
+        expect(kept, isNotEmpty);
+        expect([for (final e in kept) rawRecordsOf(e.page, box)], everyElement('[$newerRecord]'));
+      });
+
+      test('a remote version without the box, a plain draft and a recorded version that can\'t be read', () async {
+        await withNewerRecord();
+        openDraft(nb.current!, () {
+          commits++;
+          write('mine', column: 1);
+        }, boxId: box);
+        final r = await merge(before.removeNode(box));
+        expect(r.outcome, RemoteMergeOutcome.refused, reason: '$r');
+        expectRefused();
+        await nb.flush();
+        expect((rawRecordsOf(onDisk(), box), holds(onDisk(), 'mine')), ('[$newerRecord]', true));
+      });
+
       test('a file changed during a save: both are saved', () async {
         collide();
         final other = theirs();
@@ -824,6 +857,100 @@ void main() {
         nb.dispose();
         settings.dispose();
         await deleteTestFolder(root);
+      });
+    });
+  }
+
+  // A sheet's name that is typed and taken by another one, so it can't be used.
+  for (final how in ['gone', 'unreadable', 'left', 'discarded']) {
+    testWidgets('a sheet name that can\'t be used, its page $how: ${how == 'discarded' ? 'gone too' : 'its text is kept'}', (t) async {
+      t.view.physicalSize = const Size(1600, 900);
+      t.view.devicePixelRatio = 1;
+      addTearDown(t.view.reset);
+      const codec = SheetCodec();
+      final w = TroubleWorld();
+      late Notebook nb;
+      late AppSettings settings;
+      late String page, box;
+      // The text in the boxes beside the sheet.
+      List<String> beside(NotedPage p) => [
+        for (final n in p.nodes)
+          if (n is BoxRecord && n.id != box) n.snapshotText.trim(),
+      ];
+      List<List<String>> kept() => [
+        for (final e in nb.recoveryStoreForTest!.indexEntries)
+          if (e.pageId == page) beside(e.page),
+      ];
+      await t.runAsync(() async {
+        await w.init();
+        settings = AppSettings(File('${w.root.path}/settings.json'));
+        nb = w.make(appSettings: settings);
+        await nb.load();
+        page = nb.currentId!;
+        final two = SheetCommands(codec.create()).addSheet(name: 'Taken') as SheetChanged;
+        final sheet = commitBox(createBox(codec, const Bounds(20, 20, 900, 400)), codec, two.data);
+        box = sheet.id;
+        nb.current!.insertBox(sheet);
+        await nb.flush();
+      });
+      await t.pumpWidget(MaterialApp(home: Home(notebook: nb, settings: settings)));
+      final tab = find.byKey(const ValueKey('sheet-tab-0'));
+      for (var i = 0; i < 100 && tab.evaluate().isEmpty; i++) {
+        await t.pump(const Duration(milliseconds: 50));
+        await t.runAsync(() => realIoPause(10));
+      }
+      final at = t.getCenter(tab);
+      for (var i = 0; i < 2 && !nb.current!.hasOpenEditorCommits; i++) {
+        await t.tapAt(at);
+        await t.pump(const Duration(milliseconds: 50));
+        await t.tapAt(at);
+        await t.pump(const Duration(milliseconds: 400));
+      }
+      final field = find.descendant(of: find.byType(ListView), matching: find.byType(TextField));
+      await t.enterText(field, 'Taken');
+      final c = nb.current!;
+      expect(c.hasOpenEditorCommits, isTrue);
+      final file = w.pageFile(page), was = file.readAsStringSync();
+      await t.runAsync(() async {
+        switch (how) {
+          case 'gone':
+            w.pages.renameSync('${w.pages.path}-away');
+            await nb.checkFolders();
+          case 'unreadable':
+            file.writeAsStringSync('garbage');
+            await nb.checkFile(file.path);
+          case 'left':
+            await nb.createPage();
+          default:
+            final other = createBox(codec, const Bounds(20, 500, 300, 200));
+            c.insertBox(other);
+            w.storeFor(w.pages).failWith = accessDenied();
+            await nb.flush();
+            w.storeFor(w.pages).failWith = null;
+            await nb.discardChanges();
+        }
+        await nb.flush();
+      });
+      switch (how) {
+        case 'left':
+          expect(beside(readPage(file.readAsStringSync())), ['Taken']);
+        case 'discarded':
+          expect([file.readAsStringSync(), beside(nb.current!.page), kept()], [was, isEmpty, isEmpty]);
+          expect(identical(nb.current, c), isFalse);
+        default:
+          expect([c.readOnly, beside(c.page), kept()], [
+            true,
+            ['Taken'],
+            [
+              ['Taken'],
+            ],
+          ]);
+      }
+      await t.pumpWidget(const SizedBox());
+      await settleNotebooks(tester: t, notebooks: [nb]);
+      await t.runAsync(() async {
+        await w.dispose();
+        settings.dispose();
       });
     });
   }
