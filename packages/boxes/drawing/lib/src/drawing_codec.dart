@@ -368,6 +368,10 @@ final class DrawingCodec extends BoxCodec<DrawingData> {
       a.erased.length == b.erased.length &&
       a.erased.containsAll(b.erased);
 
+  /// The origin and the frame belong together.
+  @override
+  bool get fitsFrame => true;
+
   /// Merges the anchor (where content zero is on the page: position plus
   /// origin), taken whole from one side, and per axis the frame (the box's edges
   /// in content coordinates). A move changes only the anchor; growing or

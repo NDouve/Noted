@@ -47,12 +47,27 @@ class _Plain extends BoxCodec<String> {
   MergeResult<String> merge(String base, String mine, String theirs) => Merged('$mine+$theirs');
 }
 
+/// Notes what it decodes.
+class _Counted extends _Plain {
+  final List<String> decoded = [];
+
+  @override
+  String decode(Object? json, int storedVersion) {
+    final data = super.decode(json, storedVersion);
+    decoded.add(data);
+    return data;
+  }
+}
+
 /// Answers with [answer] and notes every call.
-class _Framed extends _Plain {
+class _Framed extends _Counted {
   _Framed(this.answer);
 
   final ({String data, Bounds bounds})? Function(_Call call) answer;
   final List<_Call> calls = [];
+
+  @override
+  bool get fitsFrame => true;
 
   @override
   ({String data, Bounds bounds})? mergeFrame({
@@ -120,6 +135,32 @@ void main() {
   final base = _page(_box('b', 'r0'));
   final mine = _page(_box('m', 'r1', baseRev: 'r0', bounds: _b1));
   final theirs = _page(_box('t', 'r2', baseRev: 'r0', bounds: _b2));
+
+  group('each content is decoded once, and only for a codec that needs it (2026-12-30 discovery-7 R-7)', () {
+    final moved = _page(_box('b', 'r0', bounds: _b2));
+
+    test('a type that fits no frames', () {
+      final merge = _Counted();
+      expect(_of(_merge(base, mine, theirs, merge)).data!.decode(), 'm+t');
+      expect(merge.decoded, ['b', 'm', 't']);
+      final move = _Counted();
+      expect(_of(_merge(base, mine, moved, move)).data!.decode(), 'm');
+      expect(move.decoded, isEmpty);
+    });
+
+    test('a type that fits them', () {
+      final merge = _Framed((_) => null);
+      _merge(base, mine, theirs, merge);
+      expect(merge.calls, hasLength(1));
+      expect(merge.decoded, ['b', 'm', 't', 'm+t']);
+      for (final (m, t) in [(mine, moved), (moved, mine)]) {
+        final move = _Framed((_) => null);
+        _merge(base, m, t, move);
+        expect(move.calls, hasLength(1));
+        expect(move.decoded, unorderedEquals(['b', 'm']));
+      }
+    });
+  });
 
   test('it gets every version with the chosen data and bounds', () {
     final codec = _Framed((_) => null);

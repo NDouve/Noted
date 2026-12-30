@@ -224,6 +224,7 @@ bool _unchanged(CanvasNode a, CanvasNode b) => _same(a, b) || onlyReflowMoved(a,
   final mineChanged = b == null ? contentDiffers(m, t) : changedFromBase(m, b);
   final theirsChanged = b == null ? mineChanged : changedFromBase(t, b);
 
+  final versions = _Versions(codecs);
   BoxRecord r;
   var isConflict = false;
   // Either side sealed: the result is sealed (the seal is sticky) and is
@@ -249,7 +250,7 @@ bool _unchanged(CanvasNode a, CanvasNode b) => _same(a, b) || onlyReflowMoved(a,
     r = m;
     isConflict = true;
   } else {
-    final merged = b != null && (keptRevChanged(m, b) || keptRevChanged(t, b)) ? null : _mergeContent(b, m, t, codecs);
+    final merged = b != null && (keptRevChanged(m, b) || keptRevChanged(t, b)) ? null : _mergeContent(b, m, t, versions);
     if (merged != null) {
       r = merged;
     } else {
@@ -291,7 +292,7 @@ bool _unchanged(CanvasNode a, CanvasNode b) => _same(a, b) || onlyReflowMoved(a,
     }
   }
   if (!isConflict) {
-    if (!sealed && b != null) r = _mergeFrame(b, m, t, r, codecs, managed: managed);
+    if (!sealed && b != null) r = _mergeFrame(b, m, t, r, versions, managed: managed);
     r = r.withFixedHeight(b != null && m.fixedHeight == b.fixedHeight ? t.fixedHeight : m.fixedHeight);
 
     // The label: three-way like fixed height; a sealed result keeps its own.
@@ -346,27 +347,45 @@ bool _sameList(List<BoxConflict> a, List<BoxConflict> b) {
   return true;
 }
 
+/// The versions of one box in a merge, decoded: each content once.
+final class _Versions {
+  _Versions(this.codecs);
+
+  final CodecRegistry codecs;
+  final List<(BoxRecord, BoxResolution)> _seen = [];
+
+  BoxResolution resolve(BoxRecord box) {
+    for (final (x, resolution) in _seen) {
+      if (sameBoxContent(x, box)) return resolution;
+    }
+    final resolution = codecs.resolve(box);
+    _seen.add((box, resolution));
+    return resolution;
+  }
+}
+
 /// [r], the merged box with its content and bounds chosen, as its codec fits
 /// the two to each other ([BoxCodec.mergeFrame]); [r] itself when the codec
-/// has no answer or this device can't decode a version.
+/// fits no frames ([BoxCodec.fitsFrame]) or has no answer, or this device can't
+/// decode a version.
 BoxRecord _mergeFrame(
   BoxRecord b,
   BoxRecord m,
   BoxRecord t,
   BoxRecord r,
-  CodecRegistry codecs, {
+  _Versions versions, {
   required bool managed,
 }) {
   // One side is the base: the box is the other side's, nothing was combined.
   if (_same(m, b) || _same(t, b)) return r;
   if (sameBoxContent(m, b) && sameBoxContent(t, b)) return r;
   if (b.typeId != r.typeId || m.typeId != r.typeId || t.typeId != r.typeId) return r;
-  final codec = codecs.codecFor(r.typeId);
-  if (codec == null) return r;
-  final rb = codecs.resolve(b);
-  final rm = codecs.resolve(m);
-  final rt = codecs.resolve(t);
-  final rr = codecs.resolve(r);
+  final codec = versions.codecs.codecFor(r.typeId);
+  if (codec == null || !codec.fitsFrame) return r;
+  final rb = versions.resolve(b);
+  final rm = versions.resolve(m);
+  final rt = versions.resolve(t);
+  final rr = versions.resolve(r);
   if (rb is! LiveBox || rm is! LiveBox || rt is! LiveBox || rr is! LiveBox) return r;
   try {
     final fit = codec.mergeFrame(
@@ -405,13 +424,13 @@ BoxRecord _mergeFrame(
 /// Merges the content of a box both sides changed, through its codec; null
 /// if this device can't or the codec reports a conflict. It has the stamp of
 /// [m], the version written here (0052).
-BoxRecord? _mergeContent(BoxRecord? b, BoxRecord m, BoxRecord t, CodecRegistry codecs) {
+BoxRecord? _mergeContent(BoxRecord? b, BoxRecord m, BoxRecord t, _Versions versions) {
   if (b == null || b.typeId != m.typeId || t.typeId != m.typeId) return null;
-  final codec = codecs.codecFor(m.typeId);
+  final codec = versions.codecs.codecFor(m.typeId);
   if (codec == null) return null;
-  final rb = codecs.resolve(b);
-  final rm = codecs.resolve(m);
-  final rt = codecs.resolve(t);
+  final rb = versions.resolve(b);
+  final rm = versions.resolve(m);
+  final rt = versions.resolve(t);
   if (rb is! LiveBox || rm is! LiveBox || rt is! LiveBox) return null;
   try {
     // No revision and a snapshot its data doesn't give: written outside Noted.
