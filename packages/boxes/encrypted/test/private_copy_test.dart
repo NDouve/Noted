@@ -946,16 +946,19 @@ void main() {
       return data;
     }
 
-    for (final end in ['Lock all', 'a quiet lock (another key id)']) {
+    for (final end in ['Lock all', 'a quiet lock (another key id)', 'Focus view on another box']) {
       testWidgets('guard: a decode held at its codec step takes no frame step after $end', (t) async {
         final data = await imageBox();
+        final (beside, _) = await sealedText('beside');
         steps.gates['codec'] = Completer<void>();
-        await open(t, [encryptedRecord('e', data)]);
+        await open(t, [encryptedRecord('e', data), encryptedRecord('f', beside, y: 600)]);
         await unlock(t);
         await real(t);
         expect(steps.asked, ['buffer', 'descriptor', 'codec'], reason: 'the decode waits at the codec');
         if (end == 'Lock all') {
           access.lockAllNow();
+        } else if (end == 'Focus view on another box') {
+          expect(canvas.enterFocusView('f'), isTrue);
         } else {
           final (other, _) = await sealedText('another box');
           canvas.applyExternal(canvas.page.replaceNode(encryptedRecord('e', other, rev: 'r-next')), save: false);

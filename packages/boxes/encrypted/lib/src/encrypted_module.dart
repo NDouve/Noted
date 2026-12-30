@@ -15,6 +15,7 @@ import 'package:noted_core/noted_core.dart';
 
 import 'encrypted_access.dart';
 import 'encrypted_codec.dart';
+import 'encrypted_passphrase.dart';
 import 'key_session.dart';
 import 'scope_references.dart';
 import 'seal.dart';
@@ -35,9 +36,6 @@ abstract final class EncryptedCommands {
 /// Height of the strip above the unlocked note: the "Encrypted" label, the
 /// scope and Lock, in page units.
 const double encryptedHeaderHeight = 28;
-
-/// The shortest passphrase accepted for a new scope.
-const int minPassphraseLength = 10;
 
 /// Derives a KEK (Argon2id) from a [DeriveRequest]; a seam for tests.
 typedef KekDeriver = Future<List<int>> Function(DeriveRequest request);
@@ -433,170 +431,6 @@ Bounds _placement(CanvasController c, Offset? centre) {
   return Bounds(u.x, u.bottom + gap, w, h);
 }
 
-// The passphrase dialog ---------------------------------------------------
-
-/// What the passphrase dialog returns.
-typedef PassphraseAnswer = ({String passphrase, bool remember});
-
-/// Asks for a passphrase. With [confirm] it asks twice and requires at least
-/// [minPassphraseLength] characters (a new scope). [canRemember] offers
-/// "Remember on this device" (off by default). Null when cancelled.
-Future<PassphraseAnswer?> showPassphraseDialog(
-  BuildContext context, {
-  required String title,
-  required String message,
-  String? note,
-  String? error,
-  bool confirm = false,
-  bool canRemember = false,
-}) => showDialog<PassphraseAnswer>(
-  context: context,
-  builder: (_) => _PassphraseDialog(
-    title: title,
-    message: message,
-    note: note,
-    error: error,
-    confirm: confirm,
-    canRemember: canRemember,
-  ),
-);
-
-class _PassphraseDialog extends StatefulWidget {
-  const _PassphraseDialog({
-    required this.title,
-    required this.message,
-    required this.note,
-    required this.error,
-    required this.confirm,
-    required this.canRemember,
-  });
-
-  final String title;
-  final String message;
-  final String? note;
-  final String? error;
-  final bool confirm;
-  final bool canRemember;
-
-  @override
-  State<_PassphraseDialog> createState() => _PassphraseDialogState();
-}
-
-class _PassphraseDialogState extends State<_PassphraseDialog> {
-  final TextEditingController _first = TextEditingController();
-  final TextEditingController _second = TextEditingController();
-  bool _remember = false;
-  String? _problem;
-
-  @override
-  void initState() {
-    super.initState();
-    _problem = widget.error;
-  }
-
-  @override
-  void dispose() {
-    // The text is dropped with the controllers; clear them first so the
-    // passphrase isn't left in a value something else still holds.
-    _first.clear();
-    _second.clear();
-    _first.dispose();
-    _second.dispose();
-    super.dispose();
-  }
-
-  void _submit() {
-    final text = _first.text;
-    if (text.isEmpty) return;
-    if (widget.confirm) {
-      if (text.length < minPassphraseLength) {
-        setState(() => _problem = 'Use at least $minPassphraseLength characters.');
-        return;
-      }
-      if (_second.text != text) {
-        setState(() => _problem = 'The passphrases don’t match.');
-        return;
-      }
-    }
-    Navigator.of(context).pop<PassphraseAnswer>((passphrase: text, remember: _remember));
-  }
-
-  Widget _field(TextEditingController c, String label, Key key, {bool autofocus = false}) => TextField(
-    key: key,
-    controller: c,
-    autofocus: autofocus,
-    obscureText: true,
-    autofillHints: null,
-    autocorrect: false,
-    enableSuggestions: false,
-    enableIMEPersonalizedLearning: false,
-    decoration: InputDecoration(labelText: label),
-    onSubmitted: (_) => _submit(),
-  );
-
-  @override
-  Widget build(BuildContext context) {
-    // Emptied as the route closes by any way, so the frames that draw it
-    // closing, and the field Flutter keeps after it, hold no passphrase. The
-    // answer was read from the controller before the pop.
-    return PopScope(
-      onPopInvokedWithResult: (didPop, _) {
-        if (!didPop) return;
-        _first.clear();
-        _second.clear();
-      },
-      child: _dialog(context),
-    );
-  }
-
-  Widget _dialog(BuildContext context) {
-    final scheme = Theme.of(context).colorScheme;
-    return AlertDialog(
-      key: const ValueKey('enc-passphrase-dialog'),
-      title: Text(widget.title),
-      content: SizedBox(
-        width: 360,
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Text(widget.message),
-            if (widget.note != null) ...[
-              const SizedBox(height: 8),
-              Text(widget.note!, key: const ValueKey('enc-note')),
-            ],
-            const SizedBox(height: 12),
-            _field(_first, 'Passphrase', const ValueKey('enc-passphrase'), autofocus: true),
-            if (widget.confirm)
-              _field(_second, 'Passphrase again', const ValueKey('enc-passphrase-confirm')),
-            if (_problem != null) ...[
-              const SizedBox(height: 8),
-              Text(_problem!, key: const ValueKey('enc-error'), style: TextStyle(color: scheme.error)),
-            ],
-            if (widget.canRemember)
-              CheckboxListTile(
-                key: const ValueKey('enc-remember'),
-                contentPadding: EdgeInsets.zero,
-                controlAffinity: ListTileControlAffinity.leading,
-                value: _remember,
-                onChanged: (v) => setState(() => _remember = v ?? false),
-                title: const Text('Remember on this device'),
-              ),
-          ],
-        ),
-      ),
-      actions: [
-        TextButton(
-          key: const ValueKey('enc-cancel'),
-          onPressed: () => Navigator.of(context).pop(),
-          child: const Text('Cancel'),
-        ),
-        FilledButton(key: const ValueKey('enc-ok'), onPressed: _submit, child: const Text('OK')),
-      ],
-    );
-  }
-}
-
 // The box ----------------------------------------------------------------
 
 /// What the unlocked box can do with its decrypted body (design B3).
@@ -660,6 +494,24 @@ class _EncryptedBoxState extends State<_EncryptedBox> {
   /// locked, went away or had its editor replaced).
   final LockPulse _auxiliaryLock = LockPulse();
 
+  /// Tells the inner editor to apply and commit the typed text it holds back
+  /// (iOS and Android), before the generation ends.
+  final LockPulse _flushInput = LockPulse();
+
+  /// Focus view shows another box: this one holds no plaintext and no key.
+  bool _hidden = false;
+
+  /// The box that hiding locked (or kept from opening as it mounted), opened
+  /// again when it is shown if nothing else ended it: the same `kid`, in the
+  /// same session. Used once.
+  ({String kid, int session, bool firstMount})? _resume;
+
+  /// Bumped to end the unlock attempts under way.
+  int _unlockEpoch = 0;
+
+  /// The open passphrase dialog of [_unlockPressed].
+  PromptCancel? _prompt;
+
   /// The editor generation that is live: an opaque object that reaches nothing,
   /// handed to every copy this generation asks for. Null while locked, and
   /// after the generation ended; a copy of a closed origin is refused.
@@ -669,8 +521,9 @@ class _EncryptedBoxState extends State<_EncryptedBox> {
   /// committed to it. A Cut deletes only while the live record still has it.
   BoxRecord? _built;
 
-  /// The canvas this box is on, kept for [_leaveFocusView]: a lock can come
-  /// from dispose, when the tree can't be asked any more.
+  /// The canvas this box is on, kept for [_leaveFocusView] (a lock can come
+  /// from dispose, when the tree can't be asked any more) and listened to for
+  /// Focus view.
   CanvasController? _canvas;
 
   FocusNode _editorArea = FocusNode(canRequestFocus: false, skipTraversal: true);
@@ -734,7 +587,7 @@ class _EncryptedBoxState extends State<_EncryptedBox> {
   void initState() {
     super.initState();
     _current = widget.box.data;
-    _canvas = context.findAncestorStateOfType<PageCanvasState>()?.controller;
+    _bindCanvas();
     _markBuilt();
     (_live[widget.box.boxId] ??= []).add(this);
     _m.references.feed(_current, pageId: _pageId);
@@ -742,7 +595,11 @@ class _EncryptedBoxState extends State<_EncryptedBox> {
     // A box on an editable canvas opens by itself with the scope's KEK of
     // this run (the next page doesn't ask again); never in a view or an
     // export.
-    if (widget.editable && !widget.box.offscreen && _openable) {
+    if (_hiddenNow) {
+      // Mounted behind the box Focus view shows: it opens when it is shown.
+      _hidden = true;
+      _resume = (kid: _current.kid, session: _m.session.generation, firstMount: true);
+    } else if (widget.editable && !widget.box.offscreen && _openable) {
       final kek = _m.session.kek(_current.scope, _current.kdf);
       if (kek != null) _openWith(kek);
     }
@@ -751,10 +608,14 @@ class _EncryptedBoxState extends State<_EncryptedBox> {
   @override
   void dispose() {
     _access.lockAll.removeListener(_onLockAll);
+    _canvas?.removeListener(_canvasChanged);
+    _resume = null;
+    _unlockEpoch++;
     final live = _live[widget.box.boxId];
     if (live != null && (live..remove(this)).isEmpty) _live.remove(widget.box.boxId);
     _drop();
     _auxiliaryLock.dispose();
+    _flushInput.dispose();
     for (final node in _retiredAreas) {
       node.dispose();
     }
@@ -768,7 +629,20 @@ class _EncryptedBoxState extends State<_EncryptedBox> {
   }
 
   void _onLockAll() {
-    if (_unlocked) _lock();
+    // A hidden box is locked already: it must not open again when it is shown.
+    _resume = null;
+    final unlocking = _unlocking;
+    _endUnlocks();
+    if (_unlocked) {
+      _flushInput.fire();
+      _lock();
+    } else if (unlocking) {
+      setState(() {});
+    }
+    _askForFrames();
+  }
+
+  void _askForFrames() {
     // A window that is hidden or paused draws no frames, and the editor stays
     // in the tree until one is drawn: ask for one, and for another, because what
     // was open over the editor is taken off as the editor goes.
@@ -778,6 +652,70 @@ class _EncryptedBoxState extends State<_EncryptedBox> {
       if (!binding.framesEnabled) binding.scheduleForcedFrame();
     });
     binding.scheduleForcedFrame();
+  }
+
+  /// Ends the unlock attempts under way: each one stops at its next step, with
+  /// the keys it holds destroyed.
+  void _endUnlocks() {
+    _unlockEpoch++;
+    _unlocking = false;
+  }
+
+  // Follows the controller of the canvas the box is on.
+  void _bindCanvas() {
+    final canvas = context.findAncestorStateOfType<PageCanvasState>()?.controller;
+    if (identical(canvas, _canvas)) return;
+    _canvas?.removeListener(_canvasChanged);
+    _canvas = canvas;
+    canvas?.addListener(_canvasChanged);
+    // What was hidden on another page's controller doesn't open on this one.
+    _resume = null;
+  }
+
+  /// Whether Focus view shows another box. The canvas knows before the binding
+  /// does, which only changes with the next build.
+  bool get _hiddenNow {
+    if (widget.box.hidden) return true;
+    final shown = _canvas?.focusViewId;
+    return shown != null && shown != widget.box.boxId;
+  }
+
+  // Runs as Focus view opens, before any frame. Showing waits for the build,
+  // which has the latest record.
+  void _canvasChanged() {
+    if (!mounted || _hidden || !_hiddenNow) return;
+    _hide();
+    setState(() {});
+    _askForFrames();
+  }
+
+  /// Ends this box's editor generation because Focus view shows another box.
+  /// Every edit was sealed as it was made; only input the editor still holds
+  /// back is committed here, and never [duringBuild].
+  void _hide({bool duringBuild = false}) {
+    if (_hidden) return;
+    _hidden = true;
+    _endUnlocks();
+    _prompt?.fire();
+    final kid = _kid;
+    if (!_unlocked || kid == null) return;
+    if (!duringBuild) _flushInput.fire();
+    _resume = (kid: kid, session: _m.session.generation, firstMount: false);
+    _lockQuietly();
+  }
+
+  /// Opens the box again after Focus view hid it, with the key this run still
+  /// holds. It never asks, derives or reads a remembered key.
+  void _showAgain() {
+    if (!_hidden || _hiddenNow) return;
+    _hidden = false;
+    final resume = _resume;
+    _resume = null;
+    if (resume == null || _unlocked || widget.box.offscreen || !_openable) return;
+    if (resume.session != _m.session.generation || resume.kid != _current.kid) return;
+    if (resume.firstMount && !widget.editable) return;
+    final kek = _m.session.kek(_current.scope, _current.kdf);
+    if (kek != null) _openWith(kek);
   }
 
   /// Opens the box with the scope [kek]: unwraps its data key and decrypts its
@@ -851,6 +789,8 @@ class _EncryptedBoxState extends State<_EncryptedBox> {
     _dataKey = null;
     _kid = null;
     _inner = _Inner.note;
+    _refocus = false;
+    _unlocking = false;
     // At once, before anything else can run: no copy of this generation is
     // sent after this, whatever the editor still in the tree is asked to do.
     _endGeneration();
@@ -878,6 +818,8 @@ class _EncryptedBoxState extends State<_EncryptedBox> {
   // cleared with it, whichever editor generation made it (0010; review R-4).
   // Another box's copy stays (R5).
   void _lockByUser() {
+    _resume = null;
+    _flushInput.fire();
     _lock();
     final page = _pageId;
     // Without a page id the copy of this box cannot be told from another page's:
@@ -912,7 +854,8 @@ class _EncryptedBoxState extends State<_EncryptedBox> {
   @override
   void didUpdateWidget(_EncryptedBox oldWidget) {
     super.didUpdateWidget(oldWidget);
-    _canvas = context.findAncestorStateOfType<PageCanvasState>()?.controller;
+    _bindCanvas();
+    if (_hiddenNow) _hide(duringBuild: true);
     final d = widget.box.data;
     if (identical(d, oldWidget.box.data) || identical(d, _current)) {
       // The data is still what the editor shows: a layout-only change (a drag,
@@ -927,6 +870,7 @@ class _EncryptedBoxState extends State<_EncryptedBox> {
     if (!_unlocked) {
       // A damage message was about the data it replaced (review N6).
       _error = null;
+      if (_resume?.kid != d.kid) _resume = null;
       return;
     }
     final key = _dataKey!;
@@ -996,13 +940,16 @@ class _EncryptedBoxState extends State<_EncryptedBox> {
   bool get _openable => _access.canOpen && _current.kdf.withinBounds;
 
   /// Unlocks with the scope KEK of this run, a remembered KEK after
-  /// biometrics, or the passphrase. A lock all during any of its waits ends
-  /// it, with every key it holds destroyed (review B1).
+  /// biometrics, or the passphrase. A lock all, or Focus view on another box,
+  /// during any of its waits ends it, with every key it holds destroyed
+  /// (review B1).
   Future<void> _unlockPressed() async {
-    if (_unlocking || _unlocked || !_openable) return;
+    if (_unlocking || _unlocked || _hidden || !_openable) return;
     final d = _current;
     final generation = _m.session.generation;
-    bool stop() => !mounted || _m.session.generation != generation || _current.kid != d.kid;
+    final epoch = _unlockEpoch;
+    bool stop() =>
+        !mounted || _unlockEpoch != epoch || _unlocked || _m.session.generation != generation || _current.kid != d.kid;
     final kek = _m.session.kek(d.scope, d.kdf);
     if (kek != null) {
       if (_tryOpen(kek)) return;
@@ -1010,30 +957,41 @@ class _EncryptedBoxState extends State<_EncryptedBox> {
     }
     if (_access.canRemember) {
       final stored = await _access.readKek(rememberKeyName(d.scope, d.kdf));
-      if (stop()) return;
-      if (stored != null) {
-        final ok = await _access.authenticate('Unlock the encrypted box');
+      try {
         if (stop()) return;
-        if (ok) {
-          final k = SecretKeyData(Uint8List.fromList(stored), overwriteWhenDestroyed: true);
-          if (_tryOpen(k)) {
-            _m.session.put(d.scope, d.kdf, k);
-            return;
+        if (stored != null) {
+          final ok = await _access.authenticate('Unlock the encrypted box');
+          if (stop()) return;
+          if (ok) {
+            final k = SecretKeyData(Uint8List.fromList(stored), overwriteWhenDestroyed: true);
+            if (_tryOpen(k)) {
+              _m.session.put(d.scope, d.kdf, k);
+              return;
+            }
+            k.destroy();
           }
-          k.destroy();
         }
+      } finally {
+        stored?.fillRange(0, stored.length, 0);
       }
     }
     String? error;
     while (true) {
       if (!mounted) return;
-      final r = await showPassphraseDialog(
-        context,
-        title: 'Unlock',
-        message: 'Enter the passphrase for “${_access.scopeLabel(d.scope)}”.',
-        canRemember: _access.canRemember,
-        error: error,
-      );
+      final prompt = _prompt = PromptCancel();
+      final PassphraseAnswer? r;
+      try {
+        r = await showPassphraseDialog(
+          context,
+          title: 'Unlock',
+          message: 'Enter the passphrase for “${_access.scopeLabel(d.scope)}”.',
+          canRemember: _access.canRemember,
+          error: error,
+          cancel: prompt,
+        );
+      } finally {
+        if (identical(_prompt, prompt)) _prompt = null;
+      }
       if (r == null || stop()) return;
       setState(() => _unlocking = true);
       // The text is drawn before a derivation that may block (the web).
@@ -1042,7 +1000,7 @@ class _EncryptedBoxState extends State<_EncryptedBox> {
       try {
         if (!stop()) k = await _m.deriveKek(r.passphrase, d.kdf);
       } finally {
-        if (mounted) setState(() => _unlocking = false);
+        if (mounted && _unlockEpoch == epoch) setState(() => _unlocking = false);
       }
       if (k == null) return;
       if (stop()) {
@@ -1053,8 +1011,11 @@ class _EncryptedBoxState extends State<_EncryptedBox> {
         _m.session.put(d.scope, d.kdf, k);
         if (r.remember && _access.canRemember) {
           final bytes = List<int>.of(k.bytes);
-          await _access.writeKek(rememberKeyName(d.scope, d.kdf), bytes);
-          bytes.fillRange(0, bytes.length, 0);
+          try {
+            await _access.writeKek(rememberKeyName(d.scope, d.kdf), bytes);
+          } finally {
+            bytes.fillRange(0, bytes.length, 0);
+          }
         }
         return;
       }
@@ -1143,6 +1104,7 @@ class _EncryptedBoxState extends State<_EncryptedBox> {
 
   @override
   Widget build(BuildContext context) {
+    _showAgain();
     if (widget.box.offscreen || !_unlocked) return _face(context);
     return Column(
       children: [
@@ -1171,15 +1133,16 @@ class _EncryptedBoxState extends State<_EncryptedBox> {
       focusNode: _editorArea,
       child: NoteEditorView(
         key: ValueKey(_generation),
-        box: _PlainBox(this, plain),
+        box: _PlainBox(this, plain, origin),
         editable: widget.editable && _inner == _Inner.note,
         // The copy handler is bound to this generation's origin: once the
         // generation ends, whatever still calls it is refused (R2).
         options: NoteEditorOptions(
           copyHandler: (text) => _copy(text, origin),
           lockSignal: _auxiliaryLock,
+          flushSignal: _flushInput,
           privateInput: true,
-          documentCurrent: _documentCurrent,
+          documentCurrent: () => identical(origin, _origin) && _documentCurrent(),
           cutRefused: () => _say('Only text can be cut from an encrypted box'),
           cutStale: () => _say('The note changed. Cut again.'),
           textRefused: () => _say(_textRefused),
@@ -1319,9 +1282,15 @@ class _EncryptedBoxState extends State<_EncryptedBox> {
 /// minus the header strip. Its commit seals; it has no find, no attachments
 /// and takes no files (design: `_PlainBox`).
 final class _PlainBox implements BoxContext<NoteData> {
-  _PlainBox(this._s, this.data);
+  _PlainBox(this._s, this.data, this._origin);
 
   final _EncryptedBoxState _s;
+
+  /// The generation this editor belongs to. Once it ended, the editor changes
+  /// nothing: the box may be open again with another editor.
+  final Object _origin;
+
+  bool get _live => identical(_origin, _s._origin);
 
   BoxContext<EncryptedBoxData> get _b => _s.widget.box;
 
@@ -1351,16 +1320,21 @@ final class _PlainBox implements BoxContext<NoteData> {
   bool get autofocus => _b.autofocus || _s._refocus;
 
   @override
-  void commit(NoteData data) => _s._sealAndCommit(data);
+  void commit(NoteData data) {
+    if (_live) _s._sealAndCommit(data);
+  }
 
   /// Find on page never looks inside an encrypted box.
   @override
   ValueListenable<BoxFind?> get find => _noFind;
 
   @override
-  void requestBounds(Rect bounds) => _b.requestBounds(
-    Rect.fromLTWH(bounds.left, bounds.top, bounds.width, bounds.height + encryptedHeaderHeight),
-  );
+  void requestBounds(Rect bounds) {
+    if (!_live) return;
+    _b.requestBounds(
+      Rect.fromLTWH(bounds.left, bounds.top, bounds.width, bounds.height + encryptedHeaderHeight),
+    );
+  }
 
   @override
   AttachmentStore? get attachments => null;

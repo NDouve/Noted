@@ -14,6 +14,7 @@ import 'package:appflowy_editor/appflowy_editor.dart' show AppFlowyEditor, Edito
 import 'package:appflowy_editor/src/editor/editor_component/service/ime/non_delta_input_service.dart';
 import 'package:appflowy_editor/src/editor/editor_component/service/ime/text_input_service.dart';
 import 'package:appflowy_editor/src/editor/editor_component/service/keyboard_service_widget.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -64,6 +65,13 @@ WeakReference<NonDeltaTextInputService> _attachedThenClosed({required bool close
   s.attach(_start, _config);
   if (close) s.close();
   return WeakReference(s);
+}
+
+// Typed text that waits for the debounce, held by nothing else.
+WeakReference<TextEditingValue> _typeInto(NonDeltaTextInputService s, String text) {
+  final value = TextEditingValue(text: ' $text', selection: TextSelection.collapsed(offset: text.length + 1));
+  s.updateEditingValue(value);
+  return WeakReference(value);
 }
 
 void main() {
@@ -147,6 +155,63 @@ void main() {
     expect(_told.last, 'floating FloatingCursorDragState.End');
     s.close();
   });
+
+  // On iOS and Android typed text waits 10 ms before it is applied.
+  for (final platform in [TargetPlatform.android, TargetPlatform.iOS]) {
+    testWidgets('waiting text is forgotten when it is dropped, before its timer (${platform.name})', (t) async {
+      debugDefaultTargetPlatformOverride = platform;
+      try {
+        final s = _service();
+        s.attach(_start, _config);
+        final waiting = _typeInto(s, 'abcd');
+        await t.runAsync(() => forceGC(fullGcCycles: 3).timeout(const Duration(seconds: 60)));
+        expect(waiting.target, isNotNull, reason: 'the control: it waits');
+        s.dropWaitingInput();
+        await t.runAsync(() => forceGC(fullGcCycles: 3).timeout(const Duration(seconds: 60)));
+        expect(waiting.target, isNull, reason: 'something still holds the waiting text');
+        await t.pump(const Duration(milliseconds: 20));
+        expect(_told, isEmpty);
+        s.close();
+      } finally {
+        debugDefaultTargetPlatformOverride = null;
+      }
+    });
+
+    testWidgets('waiting text that is taken is not applied again (${platform.name})', (t) async {
+      debugDefaultTargetPlatformOverride = platform;
+      try {
+        final s = _service();
+        s.attach(_start, _config);
+        _typeInto(s, 'abcd');
+        final taken = s.takeWaitingInput().single as TextEditingDeltaInsertion;
+        expect(taken.textInserted, 'd');
+        expect(s.takeWaitingInput(), isEmpty);
+        await t.pump(const Duration(milliseconds: 20));
+        expect(_told, isEmpty);
+        s.close();
+      } finally {
+        debugDefaultTargetPlatformOverride = null;
+      }
+    });
+
+    testWidgets('one editor\'s typing doesn\'t cancel another\'s (${platform.name})', (t) async {
+      debugDefaultTargetPlatformOverride = platform;
+      try {
+        final one = _service();
+        final two = _service();
+        one.attach(_start, _config);
+        _typeInto(one, 'abcd');
+        two.attach(_start, _config);
+        _typeInto(two, 'abce');
+        await t.pump(const Duration(milliseconds: 20));
+        expect(_told, ['insert d', 'insert e']);
+        one.close();
+        two.close();
+      } finally {
+        debugDefaultTargetPlatformOverride = null;
+      }
+    });
+  }
 
   testWidgets('a service closed is no longer reachable (Flutter keeps its last connection)', (t) async {
     final weak = _attachedThenClosed(close: true);
