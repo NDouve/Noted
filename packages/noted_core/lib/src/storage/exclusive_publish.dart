@@ -250,6 +250,7 @@ typedef _LastErrorD = int Function();
   final free = k32.lookupFunction<_FreeC, _FreeD>('LocalFree');
   final a = _wide(alloc, from);
   final b = _wide(alloc, to);
+  lastError(); // warm up the call, so nothing is compiled between move and read
   try {
     // Flags 0: no MOVEFILE_REPLACE_EXISTING, so an existing target fails.
     hook?.call();
@@ -458,13 +459,15 @@ final _FreeD _freeLocal = _k32.lookupFunction<_FreeC, _FreeD>('LocalFree');
 /// exported by the package's libraries.
 ///
 /// With [withError] the queries are leaf calls and a failed one gives its
-/// Windows error; without it they are ordinary calls and it gives 0.
+/// Windows error (0 only if it was lost three times); without it they are
+/// ordinary calls and it gives 0.
 T? readWindowsMetadata<T>(String path, T? Function(WindowsMetadata m) read, {bool withError = false}) {
-  // Everything a failed query needs is looked up before the file is opened: a
-  // lookup sets the thread's last error to 0, so one between the failed query
-  // and GetLastError would lose the query's error.
+  // Everything a failed query needs is looked up and called once before the file
+  // is opened: a lookup, or compiling a call on its first use, can set the
+  // thread's last error to 0 between the failed query and GetLastError.
   final getInfo = withError ? _getInfoLeaf : _getInfo;
   final lastError = withError ? _lastError : null;
+  lastError?.call(); // warm up the call, so nothing is compiled between query and read
   final close = _close;
   final free = _freeLocal;
   final name = _wide(_alloc, windowsPath(path));
@@ -477,8 +480,14 @@ T? readWindowsMetadata<T>(String path, T? Function(WindowsMetadata m) read, {boo
     if (h == -1) return null; // INVALID_HANDLE_VALUE
     try {
       int? query(int infoClass, int at, int length) {
-        if (getInfo(h, infoClass, (buf + at).cast(), length) != 0) return null;
-        return lastError == null ? 0 : lastError();
+        // A failed query never leaves 0. The VM can still lose the error between
+        // the two calls (seen while other isolates allocate): ask again.
+        for (var tries = 1; ; tries++) {
+          if (getInfo(h, infoClass, (buf + at).cast(), length) != 0) return null;
+          if (lastError == null) return 0;
+          final e = lastError();
+          if (e != 0 || tries == 3) return e;
+        }
       }
       // FILE_BASIC_INFO (0) and FILE_STANDARD_INFO (1).
       if (query(0, 0, 40) != null || query(1, 40, 24) != null) return null;

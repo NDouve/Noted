@@ -196,6 +196,10 @@ void main() {
     for (final name in ['_getInfoLeaf', '_lastError', '_close', '_freeLocal']) {
       expect(before, matches(RegExp('\\b$name\\b')), reason: name);
     }
+    // Called once too: a first use compiles the call.
+    expect(before, contains('lastError?.call();'), reason: 'warm up');
+    // And asked again when the error was lost all the same.
+    expect(after, contains('if (e != 0 || tries == 3) return e;'), reason: 'ask again');
     // No top-level lookup is first used once the file is open.
     final cached = RegExp(r'^final \S+ (_\w+) = _k32\.', multiLine: true).allMatches(src).map((m) => m.group(1)!).toList();
     expect(cached, contains('_lastError'));
@@ -203,6 +207,23 @@ void main() {
       expect(after, isNot(matches(RegExp('\\b$name\\b'))), reason: name);
     }
   });
+
+  // The same for a move or a link whose error decides what happens next.
+  for (final (file, function, warmUp) in [
+    ('exclusive_publish', '_moveWindows(String', 'lastError();'),
+    ('exclusive_move', 'int _moveWindows(', 'lastError();'),
+    ('exclusive_move', 'int _moveApple(', 'errno();'),
+    ('exclusive_move', 'int _moveLinux(', 'errno();'),
+    ('exclusive_move', 'int _linkOnce(', 'errno();'),
+  ]) {
+    test('$file $function: the error reader is called before the OS call', () {
+      final src = File('lib/src/storage/$file.dart').readAsStringSync();
+      final start = src.indexOf(function);
+      expect(start, isPositive);
+      final before = src.substring(start, src.indexOf('hook?.call();', src.indexOf('try {', start)));
+      expect(before, matches(RegExp('^\\s*${RegExp.escape(warmUp)}', multiLine: true)));
+    });
+  }
 
   test(
     'a failed query gives its Windows error in a new isolate, where nothing is looked up yet',
