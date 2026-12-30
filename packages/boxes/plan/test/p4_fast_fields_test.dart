@@ -77,7 +77,9 @@ final class _Clipboard {
     messenger.setMockMethodCallHandler(SystemChannels.platform, (call) async {
       switch (call.method) {
         case 'Clipboard.setData':
-          text = (call.arguments as Map)['text'] as String?;
+          await writeWait?.future;
+          if (writeFails) throw PlatformException(code: 'Clipboard error');
+          text =(call.arguments as Map)['text'] as String?;
         case 'Clipboard.getData':
           await wait?.future;
           if (fails) throw PlatformException(code: 'Clipboard error');
@@ -91,10 +93,13 @@ final class _Clipboard {
   }
 
   String? text;
-  bool fails = false;
+  bool fails = false, writeFails = false;
 
-  /// It answers when this is done.
+  /// It answers a read when this is done.
   Completer<void>? wait;
+
+  /// It answers a write when this is done.
+  Completer<void>? writeWait;
 }
 
 void main() {
@@ -266,6 +271,46 @@ void main() {
       _expectField(t, planTextKey, 'wwww');
     }, variant: TargetPlatformVariant.desktop());
 
+    testWidgets('that can\'t cut or copy leaves the text, and the Enter after it writes that', (t) async {
+      for (final key in [LogicalKeyboardKey.keyX, LogicalKeyboardKey.keyC]) {
+        final clipboard = _Clipboard(t, 'x')..writeFails = true;
+        final w = await _open(t, data: furnishedLabel, selected: ['chair']);
+        await _fast(t, [_enter, _v, _d]);
+        await withCommand(t, [LogicalKeyboardKey.keyA, key]);
+        await _fast(t, [_enter]);
+        await w.settle();
+        expect(t.takeException(), isNull, reason: key.keyLabel);
+        expect((label(w), w.plan.text, clipboard.text), ('vd', null, 'x'), reason: key.keyLabel);
+      }
+    });
+
+    testWidgets('cuts once the clipboard has the text, and the keys after it wait', (t) async {
+      final clipboard = _Clipboard(t, 'x')..writeWait = Completer();
+      final w = await _open(t, data: furnishedLabel, selected: ['chair']);
+      await _fast(t, [_enter]);
+      await withCommand(t, [LogicalKeyboardKey.keyX]);
+      await _fast(t, [_d]);
+      // The field has the keyboard by now.
+      await w.settle();
+      await _fast(t, [_enter, _w]);
+      await w.settle();
+      expect((w.plan.text?.controller.text, label(w), w.plan.tool), ('Old', 'Old', PlanTool.select));
+      clipboard.writeWait!.complete();
+      await w.settle();
+      expect((clipboard.text, label(w), w.plan.tool, w.plan.text), ('Old', 'd', PlanTool.wall, null));
+    });
+
+    testWidgets('cuts nothing from a text that is another one by then', (t) async {
+      final clipboard = _Clipboard(t, 'x')..writeWait = Completer();
+      final w = await _open(t, data: furnishedLabel, selected: ['chair']);
+      await _fast(t, [_enter]);
+      await withCommand(t, [LogicalKeyboardKey.keyX]);
+      w.plan.text!.controller.text = 'Newer';
+      clipboard.writeWait!.complete();
+      await w.settle();
+      expect((clipboard.text, w.plan.text!.controller.text), ('Old', 'Newer'));
+    });
+
     testWidgets('takes back what was typed, and nothing of the drawing', (t) async {
       final w = await _open(t, data: furnishedLabel, selected: ['chair']);
       final before = w.record;
@@ -392,6 +437,21 @@ void main() {
         });
       }
 
+      testWidgets('cuts nothing when its field is gone, nor does a waiting Enter: $how', (t) async {
+        final clipboard = _Clipboard(t, 'x')..writeWait = Completer();
+        final w = await _open(t, data: two, selected: ['chair']);
+        await _fast(t, [_enter]);
+        final field = w.plan.text!.controller;
+        await withCommand(t, [LogicalKeyboardKey.keyX]);
+        expect(field.text, 'Old');
+        await _fast(t, [_enter]);
+        await end(w);
+        final saved = w.saved, open = w.plan.text;
+        clipboard.writeWait!.complete();
+        await w.settle();
+        expect((w.saved, w.plan.text, open?.controller.text, clipboard.text), (saved, open, shown, 'Old'));
+      });
+
       testWidgets('holds back no key pressed after its field: $how', (t) async {
         final clipboard = _Clipboard(t, 'New')..wait = Completer();
         final w = await _open(t, data: two, selected: ['chair']);
@@ -436,6 +496,31 @@ void main() {
         }
       });
     }
+
+    testWidgets('that can\'t cut a length for the scale leaves it, and the Enter after it writes that', (t) async {
+      _Clipboard(t, 'x').writeFails = true;
+      final w = await _measuring(t);
+      await _fast(t, [_enter, _eight]);
+      await withCommand(t, [LogicalKeyboardKey.keyA, LogicalKeyboardKey.keyX]);
+      await _fast(t, [_enter]);
+      await w.settle();
+      expect(t.takeException(), isNull);
+      expect((w.saved.scaled, w.plan.text), (true, null));
+    });
+
+    testWidgets('cuts a length for the scale, before the keys after it', (t) async {
+      final clipboard = _Clipboard(t, 'x')..writeWait = Completer();
+      final w = await _measuring(t);
+      await _fast(t, [_enter, _eight]);
+      await withCommand(t, [LogicalKeyboardKey.keyA, LogicalKeyboardKey.keyX]);
+      await _fast(t, [_four]);
+      await w.settle();
+      expect(_field(t, scaleKey).controller.text, '8');
+      clipboard.writeWait!.complete();
+      await w.settle();
+      _expectField(t, scaleKey, '4');
+      expect((clipboard.text, w.saved.scaled), ('8', false));
+    });
 
     testWidgets('pastes a length for the scale', (t) async {
       _Clipboard(t, '8');
