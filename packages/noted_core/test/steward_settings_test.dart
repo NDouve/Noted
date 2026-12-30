@@ -281,7 +281,7 @@ void main() {
       });
     }
 
-    test('one whose type is off, or that is foreign, blocks nothing; other box types are resolved as before', () {
+    test('one whose type is off, or that is foreign, blocks nothing; of other types only the marked version is not decoded', () {
       final box = boxes.values.first;
       expect(
         effectiveSteward(binder: _migrated(d), copies: const [], files: [_file(_page([box]), allowed: false)]),
@@ -292,9 +292,14 @@ void main() {
         effectiveSteward(binder: _migrated(d), copies: const [], files: [_file(_page([_stewardBox(d), foreign]))]),
         isA<StewardInBinder>(),
       );
-      final codec = _CountingCodec('noted.x');
-      final x = RawJson.trusted(box.toRaw().text.replaceFirst('"$stewardBoxTypeId"', '"noted.x"'));
-      expect((CodecRegistry()..register(codec)).resolve(readNode(x, fallbackId: 'stw') as BoxRecord), isA<LiveBox>());
+      BoxResolution resolved(String name, String type) {
+        final x = RawJson.trusted(boxes[name]!.toRaw().text.replaceAll('"$stewardBoxTypeId"', '"$type"'));
+        return (CodecRegistry()..register(_CountingCodec(type))).resolve(readNode(x, fallbackId: 'stw') as BoxRecord);
+      }
+
+      expect(resolved('the box (encrypted)', 'noted.x'), isA<UnsupportedBox>());
+      expect(resolved('a recorded version (encrypted)', 'noted.x'), isA<LiveBox>());
+      expect(resolved('the box (encrypted)', 'noted.encrypted'), isA<LiveBox>(), reason: 'it reads its own data');
     });
   });
 

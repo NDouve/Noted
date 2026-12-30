@@ -62,7 +62,22 @@ import 'support/real_io.dart';
   return ('$name\\', () => expect(call(2 | 4, name, target), isTrue, reason: 'unmapped'));
 }
 
+/// A store that tells [onRead] of each page text about to be read for a write to
+/// a closed page.
+class _ReadStore extends PageStore {
+  _ReadStore(super.directory, this.onRead);
+
+  final void Function(String pageId) onRead;
+
+  @override
+  Future<String> readText(String pageId) {
+    if ('${StackTrace.current}'.contains('_updateClosedPageNow')) onRead(pageId);
+    return super.readText(pageId);
+  }
+}
+
 void main() {
+  void Function(String pageId)? onRead;
   late Directory root;
   void Function()? unmap;
   late Directory data;
@@ -81,6 +96,7 @@ void main() {
       saveDelay: Duration.zero,
       bindersFile: File('${data.path}/binders.json'),
       aiAccess: service,
+      storeFactory: (d) => _ReadStore(d, (id) => onRead?.call(id)),
     );
     nb.aiApprover = (r) async => true;
     await nb.load();
@@ -91,6 +107,8 @@ void main() {
     await nb.open(home);
   });
   tearDown(() async {
+    onRead = null;
+    NotebookSteward.fileStepHookForTest = null;
     NotebookSteward.mirrorRefusedForTest = null;
     NotebookSteward.filesListedHookForTest = null;
     nb.syncHook = null;
@@ -1323,10 +1341,11 @@ void main() {
   });
 
   group('a box marked encrypted is not read or written for the steward (R-2 of 2026-12-29)', () {
-    // The inbox box on [home], marked encrypted as another build writes it.
-    void markInbox() {
+    // The inbox box on [home] (or its box of type [typeId]), marked encrypted as
+    // another build writes it.
+    void markInbox([String typeId = stewardInboxTypeId]) {
       final p = disk(home);
-      final b = p.nodes.whereType<BoxRecord>().singleWhere((b) => b.typeId == stewardInboxTypeId);
+      final b = p.nodes.whereType<BoxRecord>().singleWhere((b) => b.typeId == typeId);
       final marked = readNode(RawJson.trusted(b.toRaw().text.replaceFirst('"noted":{', '"noted":{"encrypted":true,')), fallbackId: b.id);
       expect(isEncryptedBox(marked as BoxRecord), isTrue);
       pageFile(home).writeAsStringSync(writePage(p.replaceNode(marked)));
@@ -1364,6 +1383,157 @@ void main() {
       await expectLater(nb.markStewardEntryHandled(binderPath, entry), throwsA(isA<NotebookException>()));
       expect(landed, isTrue);
       expect(pageFile(home).readAsStringSync(), after);
+    });
+
+    // Sync marks [home]'s inbox (or its box of type [typeId]) right before its text
+    // is read for the write: the page's text as sync left it.
+    String? Function() markBeforeRead([String typeId = stewardInboxTypeId]) {
+      String? after;
+      onRead = (id) {
+        if (id != home || after != null) return;
+        markInbox(typeId);
+        after = pageFile(home).readAsStringSync();
+      };
+      return () => after;
+    }
+
+    final refused = throwsA(isA<NotebookException>().having((e) => e.message, 'message', "The inbox couldn't be changed."));
+
+    final actions = <String, Future<void> Function(String entry)>{
+      'Route': (e) => nb.routeStewardEntry(binderPath, e, nb.currentId!),
+      'Defer': (e) => nb.deferStewardEntry(binderPath, e, DateTime.utc(2027)),
+      'Mark handled': (e) => nb.markStewardEntryHandled(binderPath, e),
+    };
+    actions.forEach((name, act) {
+      test('a mark landing before the inbox is read for $name: the action fails, nothing is written', () async {
+        final entry = await entryOnClosedPage();
+        final after = markBeforeRead();
+        await expectLater(act(entry), refused);
+        expect(after(), isNotNull, reason: 'the mark landed');
+        expect(pageFile(home).readAsStringSync(), after());
+      });
+    });
+
+    // A note box on the open page, to file into.
+    Future<String> note() async {
+      final b = createBox(nb.modules.codecs.codecFor('noted.note')!, const Bounds(40, 600, 300, 40));
+      nb.current!.insertBox(b);
+      await nb.flush();
+      return b.id;
+    }
+
+    test('a mark landing before File records its target: it fails, and nothing is appended', () async {
+      final entry = await entryOnClosedPage();
+      final page = nb.currentId!;
+      final box = await note();
+      final before = pageFile(page).readAsStringSync();
+      final after = markBeforeRead();
+      await expectLater(nb.fileStewardEntry(binderPath, entry, page: page, box: box), refused);
+      await nb.flush();
+      expect(after(), isNotNull, reason: 'the mark landed');
+      expect(pageFile(home).readAsStringSync(), after());
+      expect(pageFile(page).readAsStringSync(), before);
+    });
+
+    test('a mark landing before File finishes: it fails, and the entry isn\'t said to be filed', () async {
+      final entry = await entryOnClosedPage();
+      final page = nb.currentId!;
+      final box = await note();
+      late String? Function() after;
+      NotebookSteward.fileStepHookForTest = (step) async {
+        if (step == 'ii') after = markBeforeRead();
+      };
+      await expectLater(nb.fileStewardEntry(binderPath, entry, page: page, box: box), refused);
+      expect(after(), isNotNull, reason: 'the mark landed');
+      expect(pageFile(home).readAsStringSync(), after());
+    });
+
+    // What File meets after its target is recorded, each of which clears it.
+    final lost = <String, NotedPage Function(NotedPage p, BoxRecord b)>{
+      'is gone': (p, b) => p.removeNode(b.id),
+      'holds a note of an unknown shape': (p, b) => p.replaceNode(
+        b.withContent(data: RawJson.encode({'document': {'type': 'page', 'children': 'other'}}), dataVersion: 1, snapshotText: '', newRev: 'r9'),
+      ),
+    };
+    lost.forEach((name, change) {
+      test('a mark landing before File clears a target that $name: it fails, nothing is written', () async {
+        final entry = await entryOnClosedPage();
+        final page = nb.currentId!;
+        final box = await note();
+        late String? Function() after;
+        NotebookSteward.fileStepHookForTest = (step) async {
+          final c = nb.current!;
+          c.applyExternal(change(c.page, c.page.node(box)! as BoxRecord));
+          await nb.flush();
+          after = markBeforeRead();
+        };
+        await expectLater(nb.fileStewardEntry(binderPath, entry, page: page, box: box), refused);
+        expect(after(), isNotNull, reason: 'the mark landed');
+        expect(pageFile(home).readAsStringSync(), after());
+      });
+    });
+
+    test('File finishes into the target another device recorded meanwhile, not a second one', () async {
+      final entry = await entryOnClosedPage();
+      final page = nb.currentId!;
+      final mine = await note(), theirs = await note();
+      var landed = false;
+      onRead = (id) {
+        if (id != home || landed) return;
+        landed = true;
+        final p = disk(home);
+        final b = p.nodes.whereType<BoxRecord>().singleWhere((b) => b.typeId == stewardInboxTypeId);
+        final codec = nb.modules.codecs.codecFor(stewardInboxTypeId)!;
+        final d = (codec.decode(b.data!.decode(), b.dataVersion)! as StewardInboxData).withFiling(entry, page, theirs);
+        pageFile(home).writeAsStringSync(writePage(p.replaceNode(commitBox(b, codec, d, device: 'other', at: 5))));
+      };
+      await nb.fileStewardEntry(binderPath, entry, page: page, box: mine);
+      expect(landed, isTrue);
+      await nb.flush();
+      String text(String id) => (disk(page).node(id)! as BoxRecord).data!.text;
+      expect((text(mine).contains(entry), text(theirs).contains(entry)), (false, true));
+      final done = (await nb.stewardView(binderPath, settle: false))!.inbox!.data.findEntry(entry)!;
+      expect(done.filed, (page: page, box: theirs));
+    });
+
+    test('an entry another device filed meanwhile is not filed again', () async {
+      final entry = await entryOnClosedPage();
+      final page = nb.currentId!;
+      final box = await note();
+      final before = pageFile(page).readAsStringSync();
+      var landed = false;
+      onRead = (id) {
+        if (id != home || landed) return;
+        landed = true;
+        final p = disk(home);
+        final b = p.nodes.whereType<BoxRecord>().singleWhere((b) => b.typeId == stewardInboxTypeId);
+        final codec = nb.modules.codecs.codecFor(stewardInboxTypeId)!;
+        final d = (codec.decode(b.data!.decode(), b.dataVersion)! as StewardInboxData).finishFiled(entry, page, null);
+        pageFile(home).writeAsStringSync(writePage(p.replaceNode(commitBox(b, codec, d, device: 'other', at: 5))));
+      };
+      await expectLater(nb.fileStewardEntry(binderPath, entry, page: page, box: box), throwsA(isA<NotebookException>()));
+      expect(landed, isTrue);
+      await nb.flush();
+      expect(pageFile(page).readAsStringSync(), before);
+    });
+
+    test('a mark landing before the older box is mirrored: its switch is not recorded as written', () async {
+      await olderBox();
+      await nb.prepareStewardSettings(binderPath);
+      await nb.setBinderStewardClosedWrites(binderPath, true);
+      await nb.open(await nb.createPage(binderPath: binderPath));
+      await nb.flush();
+      final b = savedBinder();
+      binderFile().writeAsStringSync(
+        b.withSteward(b.steward!.withRevoked([newAiToken().id]).withClosedWrites(false).json).write(),
+      );
+      await nb.reopenForTest(binderPath);
+      final after = markBeforeRead(stewardBoxTypeId);
+      await nb.stewardView(binderPath);
+      await settleNotebooks(notebooks: [nb]);
+      expect(after(), isNotNull, reason: 'the mark landed');
+      expect(pageFile(home).readAsStringSync(), after());
+      expect(savedBinder().steward!.migratedFrom!.closedWrites, isTrue, reason: '(c) waits for (b)');
     });
   });
 }

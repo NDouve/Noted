@@ -1516,7 +1516,7 @@ extension NotebookSteward on Notebook {
       needed = true;
       return (mirrorRefusedForTest?.call() ?? false) ? null : next;
     });
-    if (needed && !landed) return; // (c) waits for (b)
+    if (landed == null || needed && !landed) return; // (c) waits for (b)
     // (c) The box's switch as written.
     await _stewardSettingsChange(s, (st) {
       final from = st.migratedFrom;
@@ -1529,16 +1529,17 @@ extension NotebookSteward on Notebook {
   // write (0249): the page file is changed and published, then a page on
   // screen takes it in by its three-way merge; never an undo step. [change]
   // gets the box's decoded data and returns the new data, or null for none.
-  Future<bool> _stewardPublishBox(
+  // Whether it changed; null when the box was refused or couldn't be written.
+  Future<bool?> _stewardPublishBox(
     String loc,
     String pageId,
     String boxId,
     Object? Function(Object? data) change,
   ) async {
     if (_current?.page.id == pageId) await flush();
-    var changed = false;
+    bool? changed;
     final published = await _stewardPublishPage(loc, pageId, (p) {
-      changed = false;
+      changed = null;
       final b = p.node(boxId);
       if (b is! BoxRecord || blocksAiWrite(b) || b.isSealed || isEncryptedBox(b)) return null;
       if (!effectiveBoxTypeAllowed(b.typeId, [
@@ -1550,19 +1551,13 @@ extension NotebookSteward on Notebook {
       final r = modules.codecs.resolve(b);
       if (r is! LiveBox) return null;
       final next = change(r.data);
+      changed = next != null;
       if (next == null) return null;
-      changed = true;
       return p.replaceNode(
-        commitBox(
-          b,
-          r.codec,
-          next,
-          device: deviceName,
-          at: now().millisecondsSinceEpoch,
-        ),
+        commitBox(b, r.codec, next, device: deviceName, at: now().millisecondsSinceEpoch),
       );
     });
-    return published != null && changed;
+    return published != null || changed == false ? changed : null;
   }
 
   // The page [pageId] changed by [change] through the publish-first page write
@@ -1895,7 +1890,7 @@ extension NotebookSteward on Notebook {
   }
 
   // A write to the binder's one inbox: [change] on its saved data. Throws when
-  // there is none or it can't be written.
+  // there is none or it can't be written, a refused box included.
   Future<StewardInboxData?> _stewardInboxWrite(
     String binderPath,
     StewardInboxData? Function(StewardInboxData d) change,
@@ -1907,13 +1902,12 @@ extension NotebookSteward on Notebook {
       throw const NotebookException('This binder has no inbox.');
     }
     StewardInboxData? out;
-    final ok = await _stewardPublishBox(binderPath, inbox.page, inbox.box, (
-      live,
-    ) {
-      if (live is! StewardInboxData) return null;
-      return out = change(live);
+    var read = false;
+    final ok = await _stewardPublishBox(binderPath, inbox.page, inbox.box, (live) {
+      read = live is StewardInboxData;
+      return out = live is StewardInboxData ? change(live) : null;
     });
-    if (!ok && out != null) {
+    if (ok == null || !read) {
       throw const NotebookException("The inbox couldn't be changed.");
     }
     await stewardView(binderPath, settle: false);
@@ -2042,14 +2036,17 @@ extension NotebookSteward on Notebook {
       if (!valid) {
         throw const NotebookException("That box can't take the entry.");
       }
-      // (i)
-      await _stewardInboxWrite(
-        binderPath,
-        (d) => d.findEntry(entryId)?.filing == null
-            ? d.withFiling(entryId, page, box)
-            : null,
-      );
-      target = (page: page, box: box);
+      // (i) A target recorded meanwhile stands.
+      var open = false;
+      ({String page, String box})? recorded;
+      await _stewardInboxWrite(binderPath, (d) {
+        final e = d.findEntry(entryId);
+        open = e != null && e.status != 'filed';
+        recorded = e?.filing;
+        return open && recorded == null ? d.withFiling(entryId, page, box) : null;
+      });
+      if (!open) throw const NotebookException('The entry changed meanwhile; try again.');
+      target = recorded ?? (page: page, box: box);
       await fileStepHookForTest?.call('i');
     }
     // (ii) A page that can't be read: wait and retry, never append.
@@ -2128,7 +2125,7 @@ extension NotebookSteward on Notebook {
           'document': doc,
         }, 1);
       });
-      if (!ok) {
+      if (ok != true) {
         if (shapeRefused) {
           await _stewardInboxWrite(
             binderPath,
@@ -2736,7 +2733,7 @@ extension NotebookSteward on Notebook {
           );
           return next == null ? null : codec.withBoxSettings(live, next);
         });
-        if (!ok) continue;
+        if (ok != true) continue;
         changed++;
         try {
           aiAccess?.store.confirmStewardLevelFor(

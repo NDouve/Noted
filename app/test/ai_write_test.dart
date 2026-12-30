@@ -17,6 +17,8 @@ import 'package:noted/src/home.dart' show Home;
 import 'package:noted/src/notebook.dart';
 import 'package:noted/src/recovery_store.dart' show RecoveryAiOrigin, RecoveryStore;
 import 'package:noted/src/save_trouble.dart' show KeepKind, TroubleKind, UserQuestion;
+import 'package:noted_box_ai/noted_box_ai.dart';
+import 'package:noted_box_note/noted_box_note.dart' show NoteModule;
 import 'package:noted_canvas/noted_canvas.dart';
 import 'package:noted_core/noted_core.dart';
 import 'package:noted_core/src/storage/dataless.dart' show debugDatalessPaths, debugMarkDataless, debugUnmarkDataless;
@@ -7940,6 +7942,16 @@ void main() {
       rev: 'r-$id',
     );
 
+    // The real AI codec with what it decoded, in place of the plain one.
+    late _SpyCodec spy;
+    setUp(() {
+      spy = _SpyCodec();
+      modules = ModuleRegistry()
+        ..register(const NoteModule(), alwaysOn: true, isDefault: true)
+        ..register(_SpyAiModule(spy))
+        ..register(const _Module(_Codec('test.ai')));
+    });
+
     String onDisk(String page, String id) =>
         (readPage(File('${pages.path}/$page.canvas').readAsStringSync()).node(id)! as BoxRecord).toRaw().text;
 
@@ -7953,16 +7965,44 @@ void main() {
     AiLinkAccess read(String code) => AiLinkAccess(code: code, session: 's1', app: 'Claude Code', action: AiLinkAction.readBox, target: 'ba');
 
     // What a sync leaves: box `ba` on the open page as it is, with a version from
-    // another device in its conflicts that is marked and revokes the code [id].
-    Future<void> syncMarkedRevocation(Notebook nb, String id, String key) async {
+    // another device in its conflicts: its text is "theirs", it is marked with
+    // [key] unless that is null, and it [revokes] a code or none.
+    Future<void> syncOther(Notebook nb, {String? key, String? revokes}) async {
       final c = nb.current!;
       final mine = c.page.node('ba')! as BoxRecord;
-      final data = jsonDecode(mine.data!.text) as Map<String, dynamic>;
-      final settings = data.putIfAbsent('settings', () => <String, dynamic>{'version': 1}) as Map<String, dynamic>;
-      (settings.putIfAbsent('access', () => <String, dynamic>{}) as Map<String, dynamic>)['revoked'] = [id];
-      final theirs = marked(mine.withContent(data: RawJson.encode(data), dataVersion: 1, snapshotText: 'old', newRev: 'theirs'), key);
-      c.applyExternal(c.page.replaceNode(mine.withConflict(BoxConflict.other(node: theirs.toRaw(), at: 5))));
+      final data = jsonDecode(mine.data!.text.replaceFirst('"insert":"old"', '"insert":"theirs"')) as Map<String, dynamic>;
+      if (revokes != null) {
+        final settings = data.putIfAbsent('settings', () => <String, dynamic>{'v': boxSettingsVersion}) as Map<String, dynamic>;
+        (settings.putIfAbsent('access', () => <String, dynamic>{}) as Map<String, dynamic>)['revoked'] = [revokes];
+        expect(BoxSettings.read(settings)!.access!.revoked, [revokes], reason: 'settings this build reads');
+      }
+      final theirs = mine.withContent(data: RawJson.encode(data), dataVersion: 1, snapshotText: 'old', newRev: 'theirs');
+      c.applyExternal(
+        c.page.replaceNode(mine.withConflict(BoxConflict.other(node: (key == null ? theirs : marked(theirs, key)).toRaw(), at: 5))),
+      );
       await nb.flush();
+    }
+
+    // An AI box on a page, open or [shut], a Writer code for it and the other
+    // version [syncOther] leaves.
+    Future<({Notebook nb, String a, String code})> withOther({
+      required bool older,
+      required bool shut,
+      String? key,
+      bool revokes = false,
+    }) async {
+      final nb = make();
+      await nb.load();
+      final a = nb.currentId!;
+      nb.current!.insertBox(aiRecord('ba'));
+      await nb.flush();
+      final code = older
+          ? await service.issue(const AiCodeTarget.box('ba'), role: AiCodeRole.writer, label: 'Older')
+          : await service.connect('ba', role: AiCodeRole.writer, label: 'Work chat');
+      expect((await nb.handleAiLink(read(code))).ok, isTrue, reason: 'live before the sync');
+      await syncOther(nb, key: key, revokes: revokes ? parseAiToken(code)!.id : null);
+      if (shut) await nb.createPage();
+      return (nb: nb, a: a, code: code);
     }
 
     for (final key in ['encrypted', 'cipher']) {
@@ -7972,26 +8012,21 @@ void main() {
         for (final older in [false, true]) {
           final kind = older ? 'a code in the local store' : 'a code in the box\'s settings';
 
-          test('a revocation held in a marked conflict version stands: $kind neither reads nor writes ($where)', () async {
-            final nb = make();
-            await nb.load();
-            final a = nb.currentId!;
-            nb.current!.insertBox(aiRecord('ba'));
-            await nb.flush();
-            final code = older
-                ? await service.issue(const AiCodeTarget.box('ba'), role: AiCodeRole.writer, label: 'Older')
-                : await service.connect('ba', role: AiCodeRole.writer, label: 'Work chat');
-            expect((await nb.handleAiLink(read(code))).ok, isTrue, reason: 'live before the sync');
-            await syncMarkedRevocation(nb, parseAiToken(code)!.id, key);
-            if (shut) await nb.createPage();
-            final before = onDisk(a, 'ba');
+          for (final revokes in [true, false]) {
+            final what = revokes ? 'a revocation held in a marked conflict version stands' : 'a marked conflict version alone stops a code';
+            test('$what: $kind neither reads nor writes ($where)', () async {
+              final (:nb, :a, :code) = await withOther(older: older, shut: shut, key: key, revokes: revokes);
+              final before = onDisk(a, 'ba');
+              spy.decoded.clear();
 
-            final refused = older ? AiLinkCode.notWritable : AiLinkCode.badCode;
-            expect(await codeOf(nb, read(code)), refused);
-            expect((await nb.handleAiLink(req('ba', code, mode: AiLinkMode.append))).ok, isFalse);
-            await nb.flush();
-            expect(onDisk(a, 'ba'), before);
-          });
+              final refused = older ? AiLinkCode.notWritable : AiLinkCode.badCode;
+              expect(await codeOf(nb, read(code)), refused);
+              expect((await nb.handleAiLink(req('ba', code, mode: AiLinkMode.append))).ok, isFalse);
+              await nb.flush();
+              expect(onDisk(a, 'ba'), before);
+              expect(spy.decoded.where((d) => d.contains('theirs')), isEmpty, reason: 'the marked version is not decoded');
+            });
+          }
         }
 
         test('a code in the box\'s settings is not read ($where)', () async {
@@ -8002,14 +8037,20 @@ void main() {
           await nb.flush();
           final code = await service.connect('ba', role: AiCodeRole.writer, label: 'Work chat');
           await service.setWriterPermission('ba', AiWriterPermission.full);
+          spy.decoded.clear();
+          expect((await nb.handleAiLink(read(code))).ok, isTrue);
+          expect(spy.decoded, isNotEmpty, reason: 'an unmarked box is decoded, and counted');
           await mark(nb, 'ba', key);
           if (shut) await nb.createPage();
           final before = onDisk(a, 'ba');
+          spy.decoded.clear();
 
           // As the closed server answers: it reads no code from such a box.
           expect(await codeOf(nb, req('ba', code, mode: AiLinkMode.append)), AiLinkCode.badCode);
+          expect(await codeOf(nb, read(code)), AiLinkCode.badCode);
           await nb.flush();
           expect(onDisk(a, 'ba'), before);
+          expect(spy.decoded, isEmpty);
         });
 
         for (final type in ['test.ai', aiBoxTypeId]) {
@@ -8019,32 +8060,53 @@ void main() {
             final a = nb.currentId!;
             nb.current!.insertBox(type == aiBoxTypeId ? aiRecord('ba') : box('ba', text: 'old'));
             await nb.flush();
-            await mark(nb, 'ba', key);
+            int decodes() => type == aiBoxTypeId ? spy.decoded.length : _Codec.decodes;
             // Not [issue]: a marked box takes no permission change.
             final code = await service.issue(const AiCodeTarget.box('ba'), role: AiCodeRole.writer, label: 'Work chat');
+            final first = decodes();
+            expect((await nb.handleAiLink(req('ba', code, mode: AiLinkMode.append))).ok, isTrue);
+            expect(decodes(), greaterThan(first), reason: 'an unmarked box is decoded, and counted');
+            await mark(nb, 'ba', key);
             if (shut) await nb.createPage();
             final before = onDisk(a, 'ba');
-            final decodes = _Codec.decodes;
+            final then = decodes();
 
             expect(await codeOf(nb, req('ba', code, mode: AiLinkMode.append)), AiLinkCode.notWritable);
             await nb.flush();
             expect(onDisk(a, 'ba'), before);
-            expect(_Codec.decodes, decodes);
+            expect(decodes(), then);
           });
         }
       }
     }
 
+    for (final older in [false, true]) {
+      for (final shut in [false, true]) {
+        final where = '${older ? 'a code in the local store' : 'a code in the box\'s settings'}, ${shut ? 'closed' : 'open'} page';
+
+        test('an unmarked conflict version is decoded and counts: its revocation ends the code, none leaves it ($where)', () async {
+          for (final revokes in [false, true]) {
+            final t = await withOther(older: older, shut: shut, revokes: revokes);
+            spy.decoded.clear();
+            expect((await t.nb.handleAiLink(read(t.code))).ok, !revokes, reason: 'revokes: $revokes');
+            expect(spy.decoded.where((d) => d.contains('theirs')), isNotEmpty);
+            await settleNotebooks(notebooks: [t.nb]);
+          }
+        });
+      }
+    }
+
     // What another device's sync leaves in the file of page [a]: a newer
     // version of box `ba`, marked with [key]; its data is sealed, or with
-    // [dataKept] as it was, or with [readable] other text that still reads.
-    void markOnDisk(String a, String key, {bool dataKept = false, bool readable = false}) {
+    // [dataKept] as it was, or with [readable] other text that still reads. With
+    // [markOnly] the version there gains the mark and nothing else.
+    void markOnDisk(String a, String key, {bool dataKept = false, bool readable = false, bool markOnly = false}) {
       final file = File('${pages.path}/$a.canvas');
       final page = readPage(file.readAsStringSync());
       final box = page.node('ba')! as BoxRecord;
       var data = dataKept ? box.data! : RawJson.trusted('{"sealed":"x1"}');
       if (readable) data = RawJson.trusted(box.data!.text.replaceFirst('"insert":"old"', '"insert":"theirs"'));
-      final theirs = box.withContent(data: data, dataVersion: 1, snapshotText: 'old', newRev: 'theirs');
+      final theirs = markOnly ? box : box.withContent(data: data, dataVersion: 1, snapshotText: 'old', newRev: 'theirs');
       file.writeAsStringSync(writePage(page.replaceNode(marked(theirs, key))));
     }
 
@@ -8156,16 +8218,24 @@ void main() {
           ]) {
             // A closed page is judged on the file about to be replaced, so the
             // mark alone stops it. An open page takes a synced file in by the
-            // merge, which keeps a version whose content differs.
-            for (final dataKept in [false, if (shut) true]) {
-              test('a mark that lands during $name is not written over${dataKept ? ', its data unchanged' : ''} ($where)', () async {
+            // merge, which keeps a version that differs in content or mark, and
+            // never merges a marked one's text.
+            for (final how in ['', ', its data unchanged', ', nothing else changed', ', its text changed too']) {
+              test('a mark that lands during $name is not written over$how ($where)', () async {
                 final t = await writer(older: older);
                 if (shut) await t.nb.createPage();
                 final revision = named ? revisionOf(t.a) : null;
                 BoxRecord? synced;
                 // Right before the compare-and-swap replace of the file.
                 t.store.beforeWrite = () {
-                  markOnDisk(t.a, key, dataKept: dataKept);
+                  markOnDisk(
+                    t.a,
+                    key,
+                    dataKept: how == ', its data unchanged',
+                    markOnly: how == ', nothing else changed',
+                    readable: how == ', its text changed too',
+                  );
+                  spy.decoded.clear();
                   synced = readPage(File('${pages.path}/${t.a}.canvas').readAsStringSync()).node('ba')! as BoxRecord;
                 };
 
@@ -8181,6 +8251,7 @@ void main() {
                   final kept = [now.toRaw(), for (final c in now.conflictsAtEveryDepth) ?c.node];
                   expect(kept.map((n) => n.text), contains(synced!.toRaw().text));
                 }
+                expect(spy.decoded.where((d) => d.contains('theirs')), isEmpty, reason: 'the marked version is not decoded');
                 // And the code is done with the box.
                 expect((await t.nb.handleAiLink(write(t.code, AiLinkMode.append))).ok, isFalse);
               });
@@ -8212,6 +8283,52 @@ void main() {
 
           expect(file.readAsBytesSync(), synced);
           expect(t.nb.heldAiWrites, hasLength(1));
+        });
+      }
+    }
+
+    for (final key in ['encrypted', 'cipher']) {
+      for (final shut in [false, true]) {
+        final where = '"$key", ${shut ? 'closed' : 'open'} page';
+
+        test('a code that moved into the box is not revoked on this device alone while its settings can\'t be read ($where)', () async {
+          service.dispose();
+          service = AiAccessService(dataFolder: data, aliasFolder: aliasFolderOf(data));
+          final nb = make();
+          await nb.load();
+          final a = nb.currentId!;
+          nb.current!.insertBox(aiRecord('ba'));
+          await nb.flush();
+          // An older build's code, moved into the box when its page opens.
+          final token = await service.issue(AiCodeTarget.box('ba', page: a), role: AiCodeRole.writer, label: 'Older');
+          final id = parseAiToken(token)!.id;
+          expect((await service.aliasOffer(token)!.save('Mine', null)).ok, isTrue);
+          await nb.createPage();
+          await nb.open(a);
+          await until(() => isMovedToDocument(service.store.codes().single));
+          await settleNotebooks(notebooks: [nb]);
+          final unmarked = nb.current!.page.node('ba')! as BoxRecord;
+          await mark(nb, 'ba', key);
+          if (shut) await nb.createPage();
+          final before = onDisk(a, 'ba');
+          final row = File('${data.path}/ai-access.json').readAsStringSync();
+
+          await expectLater(
+            service.revoke(id),
+            throwsA(isA<AiAccessException>().having((e) => e.message, 'message', contains('nothing was changed'))),
+          );
+          expect(File('${data.path}/ai-access.json').readAsStringSync(), row);
+          expect(service.aliases!.read().named('Mine')?.codeId, id);
+          await nb.flush();
+          expect(onDisk(a, 'ba'), before);
+
+          // Once the mark is gone it is revoked in the document.
+          if (shut) await nb.open(a);
+          nb.current!.applyExternal(nb.current!.page.replaceNode(unmarked));
+          await nb.flush();
+          await service.revoke(id);
+          expect(BoxSettings.read(nb.aiOpenBoxSettings('ba')!.settings)!.access!.revoked, contains(id));
+          expect(service.aliases!.read().named('Mine'), isNull);
         });
       }
     }
@@ -8265,6 +8382,63 @@ class _NeverNamesHost implements AiLinkHost {
 // still reads as the type's own.
 BoxRecord marked(BoxRecord b, String key) =>
     readNode(RawJson.trusted(b.toRaw().text.replaceFirst('"noted":{', '"noted":{"$key":true,')), fallbackId: b.id) as BoxRecord;
+
+/// The real AI codec, with the text of all it decoded.
+class _SpyCodec extends BoxCodec<AiBoxData> {
+  static const _real = AiCodec();
+  final decoded = <String>[];
+
+  @override
+  String get typeId => _real.typeId;
+  @override
+  int get dataVersion => _real.dataVersion;
+  @override
+  BoxApiVersion get apiVersion => _real.apiVersion;
+  @override
+  BoxSizing get sizing => _real.sizing;
+  @override
+  AiBoxData create() => _real.create();
+  @override
+  AiBoxData decode(Object? json, int storedVersion) {
+    decoded.add(jsonEncode(json));
+    return _real.decode(json, storedVersion);
+  }
+
+  @override
+  Object? encode(AiBoxData data) => _real.encode(data);
+  @override
+  String snapshotText(AiBoxData data) => _real.snapshotText(data);
+  @override
+  bool isEmpty(AiBoxData data) => _real.isEmpty(data);
+  @override
+  AiExposure aiExposure(AiBoxData data) => _real.aiExposure(data);
+  @override
+  String? aiOwner(AiBoxData data) => _real.aiOwner(data);
+  @override
+  AiBoxData? aiWrite(AiBoxData data, AiWrite write) => _real.aiWrite(data, write);
+  @override
+  Object? boxSettings(AiBoxData data) => _real.boxSettings(data);
+  @override
+  bool get hasBoxSettings => _real.hasBoxSettings;
+  @override
+  AiBoxData? withBoxSettings(AiBoxData data, Object? settings) => _real.withBoxSettings(data, settings);
+  @override
+  MergeResult<AiBoxData> merge(AiBoxData base, AiBoxData mine, AiBoxData theirs) => _real.merge(base, mine, theirs);
+  @override
+  Set<BoxPermission> get permissions => _real.permissions;
+}
+
+class _SpyAiModule extends BoxModule<AiBoxData> {
+  const _SpyAiModule(this.spy);
+
+  final _SpyCodec spy;
+  @override
+  BoxCodec<AiBoxData> get codec => spy;
+  @override
+  Widget buildEditor(BuildContext context, BoxContext<AiBoxData> box) => const SizedBox();
+  @override
+  Widget buildView(BuildContext context, BoxContext<AiBoxData> box) => const SizedBox();
+}
 
 ModuleRegistry _modules() => buildModules()
   ..register(const _Module(_Codec('test.ai')))
