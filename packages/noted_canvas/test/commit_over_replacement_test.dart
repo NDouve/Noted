@@ -13,6 +13,7 @@ import 'package:noted_canvas/noted_canvas.dart';
 import 'package:noted_core/noted_core.dart';
 
 final List<Object?> _decoded = [];
+final List<int> _versions = [];
 
 class _Codec extends BoxCodec<String> {
   const _Codec();
@@ -29,6 +30,7 @@ class _Codec extends BoxCodec<String> {
   @override
   String decode(Object? json, int storedVersion) {
     _decoded.add(json);
+    _versions.add(storedVersion);
     return json! as String;
   }
 
@@ -64,10 +66,18 @@ const _id2 = 'a000000000000002';
 // A recorded version of a newer format, which this build can't read.
 const _unreadable = ',"conflicts":[{"newer":"entry"}]';
 
-BoxRecord _box(String data, String rev, {int version = 1, String type = 'test.note', String id = _id, bool unreadable = false}) => readNode(
+BoxRecord _box(
+  String data,
+  String rev, {
+  int version = 1,
+  String type = 'test.note',
+  String id = _id,
+  bool unreadable = false,
+  String header = '',
+}) => readNode(
   RawJson.trusted(
     '{"id":"$id","type":"text","x":50,"y":50,"width":200,"height":60,"text":"$data","noted":'
-    '{"type":"$type","v":$version,"rev":"$rev","data":"$data"${unreadable ? _unreadable : ''}}}',
+    '{"type":"$type","v":$version,"rev":"$rev","data":"$data"${unreadable ? _unreadable : ''}$header}}',
   ),
   fallbackId: id,
 ) as BoxRecord;
@@ -122,6 +132,7 @@ void main() {
     );
     await t.pumpAndSettle();
     _decoded.clear();
+    _versions.clear();
   }
 
   void replace(BoxRecord theirs) => c.applyExternal(c.page.replaceNode(theirs), save: false);
@@ -135,20 +146,47 @@ void main() {
   for (final (name, theirs) in [
     ('of another type', _box('theirs', 'r2', type: 'test.other')),
     ('at a newer data version', _box('theirs', 'r2', version: 2)),
+    ('at a newer data version with the same data', _box('one', 'r2', version: 2)),
+    ('with only an encryption mark', _box('one', 'r2', header: ',"encrypted":true')),
   ]) {
     testWidgets('a replacement $name is recorded as it is, never decoded', (t) async {
       await open(t);
       replace(theirs);
       _commit('one typed');
       holdsBoth(c.page, 'one typed', theirs);
+      holdsBoth(saved.last, 'one typed', theirs);
       expect(live().typeId, 'test.note');
       expect(live().dataVersion, 1);
       await t.pumpAndSettle();
       holdsBoth(c.page, 'one typed', theirs);
       expect(_decoded, isNot(contains('theirs')));
+      expect(_versions, everyElement(1));
       expect(t.takeException(), isNull);
     });
   }
+
+  testWidgets('a replacement that only seals the box stays as it is, with the edit recorded', (t) async {
+    await open(t);
+    final sealed = _box('one', 'r1', header: ',"seal":{"rev":"r1","at":1,"by":"user"}');
+    expect(sealed.isSealed, isTrue);
+    replace(sealed);
+    _commit('one typed');
+    expect(live().isSealed, isTrue);
+    expect(text(live()), 'one');
+    final kept = readNode(live().conflicts.single.node!, fallbackId: _id) as BoxRecord;
+    expect(text(kept), 'one typed');
+    await t.pumpAndSettle();
+    expect(t.takeException(), isNull);
+  });
+
+  testWidgets('a replacement at a newer data version that shares the raw data is not shown as this build reads it', (t) async {
+    await open(t);
+    replace(live().withContent(data: live().data!, dataVersion: 2, snapshotText: 'one', newRev: 'r2'));
+    _commits.clear();
+    await t.pumpAndSettle();
+    expect(_commits, isEmpty, reason: 'the module gets no box of a version it may not decode');
+    expect(t.takeException(), isNull);
+  });
 
   testWidgets('commits while a frame is building are in the page and the save at once', (t) async {
     await open(t);
