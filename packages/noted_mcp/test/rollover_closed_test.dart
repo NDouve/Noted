@@ -1186,6 +1186,32 @@ void main() {
       await refused(roll(), text: "This box holds another version that can't be read here");
     });
 
+    // Verification 2026-12-30, R-8: the steward's rights come from the box's
+    // settings too.
+    for (final key in ['encrypted', 'cipher']) {
+      test('a live box with a recorded version marked "$key": no rollover, edit, label or move', () async {
+        final box = liveBox();
+        final fields = box.fields.set('noted', box.noted.set(key, RawJson.encode(true)).toRaw());
+        final other = BoxRecord.tryRead(fields, fields.toRaw())!;
+        File(pagePath(livePage)).writeAsStringSync(
+          writePage(read(livePage).replaceNode(box.withConflicts([BoxConflict.other(node: other.toRaw(), at: 1)]))),
+        );
+        await refused(roll(), text: 'conflict');
+        final on = {'page_id': livePage, 'box_id': _log};
+        for (final (op, more) in <(String, Map<String, Object?>)>[
+          ('edit_box', {'mode': 'append', 'content': 'x'}),
+          ('set_box_label', {'label': 'snapshot'}),
+          ('move_box', {'x': 5, 'y': 5}),
+        ]) {
+          await refused(
+            NotedToolbox(data, session: 's', app: 'Test App', greetingTimeout: const Duration(milliseconds: 500), responseTimeout: const Duration(seconds: 5))
+                .steward(op, code: token(_id), args: {...on, ...more}),
+            text: linkErrorOutput(AiLinkError(AiLinkCode.conflict)).text,
+          );
+        }
+      });
+    }
+
     for (final late in [false, true]) {
       test('an archive page with an unreadable recorded version${late ? ', there after the first look' : ''} (area 2 R-6)', () async {
         replaceArchive((p) => p.insertNode(BoxRecord.create(id: 'cbox', typeId: 'noted.note', dataVersion: 1, bounds: const Bounds(0, 0, 10, 10), data: RawJson.encode({'document': {'type': 'page', 'children': <Object?>[]}}), snapshotText: '', rev: 'a')));

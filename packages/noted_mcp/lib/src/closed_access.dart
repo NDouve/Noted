@@ -653,7 +653,7 @@ final class ClosedAccess {
         if (isDocumentCode(code) && page.id != target.page) return null;
         if (!_typeAllowed(library, page, aiBoxTypeId)) return null;
         final box = page.page.node(target.id);
-        if (box is BoxRecord && boxRefusesCode(box, code.id, _settingsOf)) return null;
+        if (box is BoxRecord && (stewardBoxIsEncrypted(box) || boxRefusesCode(box, code.id, _settingsOf))) return null;
         return ProbedCode._(
           page: page,
           writesBox: code.canWriteBox ? target.id : null,
@@ -1392,8 +1392,8 @@ final class ClosedAccess {
 
   // The data of an AI box as a JSON object: the one place this class parses box
   // data, after the gate (the type, the data version this server writes, not
-  // encrypted). Null when the gate refuses or the data isn't an object.
-  Map<String, Object?>? _aiBoxJson(BoxRecord box) => _boxJson(box, aiBoxTypeId, aiWriteVersion);
+  // encrypted, here or in a recorded version, which may revoke a code), else null.
+  Map<String, Object?>? _aiBoxJson(BoxRecord box) => stewardBoxIsEncrypted(box) ? null : _boxJson(box, aiBoxTypeId, aiWriteVersion);
 
   // The data of [box] as a JSON object when it is of [typeId] at [version]
   // and not encrypted; null otherwise. The gate comes before the only decode

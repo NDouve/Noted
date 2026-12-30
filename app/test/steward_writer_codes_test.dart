@@ -336,6 +336,41 @@ void main() {
       expect(spy.decodes, greaterThan(0));
     });
 
+    for (final shut in [false, true]) {
+      test('a box marked encrypted is refused without being decoded (${shut ? 'closed' : 'open'} page; R-2 of 2026-12-29)', () async {
+        final spy = _SpyCodec();
+        await boot(
+          modules: () => ModuleRegistry()
+            ..register(const NoteModule(), alwaysOn: true, isDefault: true)
+            ..register(_SpyAiModule(spy))
+            ..register(StewardBoxModule(codec: const StewardBoxCodec(mergeRules: mergeNoteJson)))
+            ..register(const StewardInboxModule()),
+        );
+        final code = await connected();
+        final page = shut ? p2 : p1;
+        final box = await makeAi(code, page: page);
+        await nb.flush();
+        final file = File('$binderPath/$page.canvas');
+        final p = readPage(file.readAsStringSync());
+        final marked = readNode(
+          RawJson.trusted((p.node(box)! as BoxRecord).toRaw().text.replaceFirst('"noted":{', '"noted":{"encrypted":true,')),
+          fallbackId: box,
+        ) as BoxRecord;
+        if (shut) {
+          file.writeAsStringSync(writePage(p.replaceNode(marked)));
+        } else {
+          nb.current!.applyExternal(nb.current!.page.replaceNode(marked));
+          await nb.flush();
+        }
+        expect(isEncryptedBox(await saved(page, box)), isTrue);
+        final before = file.readAsBytesSync();
+        spy.decodes = 0;
+        await refused(code, one(page, box), AiLinkCode.notWritable);
+        expect(spy.decodes, 0);
+        expect(file.readAsBytesSync(), before);
+      });
+    }
+
     for (final unreadable in [false, true]) {
     test('a box with ${unreadable ? 'an unreadable recorded version (area 2 R-6)' : 'a conflict'}: conflict', () async {
       await boot();

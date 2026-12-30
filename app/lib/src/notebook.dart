@@ -13311,7 +13311,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   }) {
     final refused = _aiRules(page, loc, readOnly, code, req, recheck, snap: snap);
     if (refused != null) return refused;
-    if (against?.node(req.box) case final BoxRecord b when blocksAiWrite(b)) return AiLinkCode.conflict;
+    if (against?.node(req.box) case final BoxRecord b when blocksAiWrite(b) || isEncryptedBox(b)) return isEncryptedBox(b) ? AiLinkCode.notWritable : AiLinkCode.conflict;
     // A write that asks before each write and was not put to the user comes
     // before any `stale` (0264, rule 4): nothing is written, no try is begun.
     if (ask != null && ask.check()) return AiLinkCode.busy;
@@ -13396,9 +13396,9 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   }
 
   // The settings of [box] as stored, decoded only when its type is allowed on
-  // [page] and its module reads it (0166); null otherwise. With a snapshot
-  // [snap] of the page the type check is the snapshot's (saved parents and
-  // binder), refused as well by the page tree.
+  // [page] and its module reads it (0166), and no version of it is marked
+  // encrypted (headers only); null otherwise. With a snapshot [snap] of the
+  // page the type check is the snapshot's, refused as well by the page tree.
   Object? _aiSettingsOn(NotedPage page, BoxRecord box, {_AiSnap? snap}) {
     final chain = [page.meta, ..._metaChain(page.id).skip(1)];
     if (snap != null) {
@@ -13406,7 +13406,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     } else if (!effectiveBoxTypeAllowed(box.typeId, chain, binder: _aiBinderOf(page.id)).allowed) {
       return null;
     }
-    final r = modules.codecs.resolve(box);
+    final r = stewardBoxIsEncrypted(box) ? null : modules.codecs.resolve(box);
     return r is LiveBox ? r.codec.boxSettings(r.data) : null;
   }
 
@@ -14631,8 +14631,8 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
         !effectiveBoxTypeAllowed(aiBoxTypeId, [p.meta, ..._metaChain(p.id).skip(1)], binder: _binderOf(p.id)).allowed) {
       return AiLinkError(AiLinkCode.notWritable);
     }
-    final r = modules.codecs.resolve(b);
-    if (isEncryptedBox(b) || r is! LiveBox || !r.codec.hasBoxSettings) return AiLinkError(AiLinkCode.notWritable);
+    final r = isEncryptedBox(b) ? null : modules.codecs.resolve(b);
+    if (r is! LiveBox || !r.codec.hasBoxSettings) return AiLinkError(AiLinkCode.notWritable);
     final settings = r.codec.boxSettings(r.data);
     if (settings != null && !isKnownBoxSettings(settings)) {
       return AiLinkError(AiLinkCode.notWritable, 'This box was set up by a newer version of Noted, so it can only be read.');
@@ -16592,7 +16592,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     // A box of another type has no AI settings to tombstone anything.
     if (box.typeId != aiBoxTypeId) return null;
     // The gate before any decode: encrypted boxes and the types the page disallows (0111, 0166).
-    if (isEncryptedBox(box)) return AiLinkCode.notWritable;
+    if (stewardBoxIsEncrypted(box)) return AiLinkCode.notWritable;
     final chain = [page.meta, ..._metaChain(page.id).skip(1)];
     if (!effectiveBoxTypeAllowed(box.typeId, chain, binder: _aiBinderOf(page.id)).allowed) return AiLinkCode.notWritable;
     final r = modules.codecs.resolve(box);
@@ -16799,10 +16799,10 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     final c = _current;
     if (c == null) return null;
     final box = c.page.node(boxId);
-    // Only AI boxes keep codes in their settings.
+    // Only AI boxes keep codes in their settings. A marked box is not decoded: it reads as settings this build can't change.
     if (box is! BoxRecord || box.typeId != aiBoxTypeId || c.disallowedTypes.contains(box.typeId)) return null;
-    final r = modules.codecs.resolve(box);
-    if (r is! LiveBox) return null;
+    final r = isEncryptedBox(box) ? null : modules.codecs.resolve(box);
+    if (r is! LiveBox) return r == null ? (page: c.page.id, settings: const <String, Object?>{}) : null;
     // A sealed box's codes grant nothing (task 6).
     return (page: c.page.id, settings: grantingSettings(box, r.codec.boxSettings(r.data)));
   }
@@ -16957,7 +16957,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   AiLinkCode? _aiTargetRefusal(NotedPage page, String loc, String boxId, {_AiSnap? snap}) {
     final box = page.node(boxId);
     if (box is! BoxRecord) return AiLinkCode.noBox;
-    if (sealRefusal(box) != null) return AiLinkCode.notWritable;
+    if (sealRefusal(box) != null || isEncryptedBox(box)) return AiLinkCode.notWritable;
     final chain = [page.meta, ..._metaChain(page.id).skip(1)];
     if (snap != null
         ? !_snapAllows(snap, box.typeId)

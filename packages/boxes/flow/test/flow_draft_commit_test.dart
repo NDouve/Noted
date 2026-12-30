@@ -432,6 +432,10 @@ void main() {
           snapshotText: 'theirs',
           newRev: newId(),
         ),
+        for (final key in ['encrypted', 'cipher'])
+          'marked $key': (box) =>
+              readNode(RawJson.trusted(box.toRaw().text.replaceFirst('"noted":{', '"noted":{"$key":true,')), fallbackId: box.id)
+                  as BoxRecord,
       };
 
       BoxRecord arrive(CanvasController c, String id, BoxRecord Function(BoxRecord) change) {

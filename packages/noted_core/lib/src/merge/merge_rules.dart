@@ -6,6 +6,7 @@
 // replay of a landed page (recordLostEdits). Not exported.
 
 import '../json/raw_json.dart';
+import '../model/box_types.dart';
 import '../model/page.dart';
 
 /// Per field: theirs if mine is unchanged from base, else mine.
@@ -51,9 +52,14 @@ bool reciprocalBases(BoxRecord a, BoxRecord b) =>
 
 /// Whether [child] was edited directly from [parent], by their revisions.
 /// Never for a box based on its own revision ([BoxRecord.ancestorRev]), nor for
-/// two that name each other ([reciprocalBases]).
+/// two that name each other ([reciprocalBases]), nor for an unmarked [child] of
+/// a [parent] marked encrypted: a mark leaves the revision as it is, so the
+/// child may come from before it, and may not replace the marked version.
 bool directlyDescends(BoxRecord child, BoxRecord parent) =>
-    parent.rev != null && child.ancestorRev == parent.rev && !reciprocalBases(child, parent);
+    parent.rev != null &&
+    child.ancestorRev == parent.rev &&
+    !reciprocalBases(child, parent) &&
+    !(hasEncryptionMark(parent) && !hasEncryptionMark(child));
 
 /// The sealed keep rule (task 6), for two versions of one box of which
 /// either is sealed: the version to keep is the one whose `rev` is its seal's
