@@ -313,7 +313,8 @@ void main() {
               n.syncHook = (p, _) => at(p);
               n.recoveryStoreForTest!.hook = (p) => at('rec $p');
             };
-            final nb = await over(start(id), paced: true);
+            // Not at a stop inside recovery: that has 10 s of the clock in all.
+            final nb = await over(start(id), paced: !step.startsWith('rec '));
             w.onMake = null;
             await until(nb, () => stopped, 'the replay to stop there');
 

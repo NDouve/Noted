@@ -97,7 +97,7 @@ void main() {
     while (next == null || next!.inFlightForTest != null) {
       if (!inTime()) fail('timed out waiting for the next start');
       await realIoPause(10);
-      await clock.forward(const Duration(milliseconds: 10), () async {});
+      await clock.forward(Duration(milliseconds: 10 * realIoScale), () async {});
     }
     return next!;
   }

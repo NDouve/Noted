@@ -134,7 +134,7 @@ Future<T> over<T>(Future<T> work, {Notebook? on, bool paced = false}) async {
   final inTime = inRealTime();
   for (var i = 0; !done; i++) {
     if (paced ? !inTime() : i == 1000) fail('timed out waiting for the work to end');
-    final step = Duration(milliseconds: paced ? 10 : 200);
+    final step = Duration(milliseconds: paced ? 10 * realIoScale : 200);
     await (on == null ? clock.forward(step, () => realIoPause(5)) : forward(on, step));
     await realIoPause(5);
   }
