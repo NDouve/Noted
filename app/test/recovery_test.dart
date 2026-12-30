@@ -1534,6 +1534,26 @@ void main() {
         holdsNested(disk(x), base);
         await expectClean(nb);
       });
+
+      // Codex 2026-12-29 discovery-2 R-5.
+      test('a recorded version that records a deletion, shown in the file with mine recorded: the entry goes', () async {
+        BoxRecord version(NotedPage base, String text) => edited(first(base), text);
+        final (nb, x, base) = await parkedEntry(
+          null,
+          mineOf: (b) => b.replaceNode(
+            version(b, 'mine').withConflict(
+              BoxConflict.other(node: version(b, 'theirs B').withConflict(BoxConflict.deleted(at: 1)).toRaw(), at: 2),
+            ),
+          ),
+          beforeLoad: (f, b) => f.writeAsStringSync(
+            writePage(b.replaceNode(version(b, 'theirs B').withConflict(BoxConflict.other(node: version(b, 'mine').toRaw(), at: 3)))),
+          ),
+        );
+        await nb.load();
+        expect(first(disk(x)).rev, version(base, 'theirs B').rev);
+        expect(first(disk(x)).conflicts.map((k) => k.node), [version(base, 'mine').toRaw()]);
+        await expectClean(nb);
+      });
     });
 
     // 9

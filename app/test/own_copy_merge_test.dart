@@ -645,8 +645,96 @@ void main() {
         place();
         await nb.flush(); // A no longer records B in the file
         nb.current!.delete(baseBox.id);
-        expect(survives(await putBack(preMerge), bV), isTrue);
+        final disk = await putBack(preMerge);
+        expect(survives(disk, bV), isTrue);
+        final showsA = disk.nodes.whereType<BoxRecord>().any((x) => x.rev == baseBox.rev || (x.noted['conflicts']?.text.contains(baseBox.rev!) ?? false));
+        expect(showsA, isFalse, reason: 'the user deleted A: no box shows it, and none records it');
       });
+
+      // Codex 2026-12-29 discovery-2 R-1: the older page has X and lacks A.
+      for (final move in [false, true]) {
+        test('discovery-2 R-1: B is in X, A and C are on neither page nor box${move ? ', after a move' : ''}: A and C are back', () async {
+          device = 'This PC';
+          await start();
+          final bV = version('theirs B', 900), cV = version('theirs C', 1000);
+          final preMerge = await mergedWith([record(bV), record(cV, 2)], bare: false);
+          final x = place(bV);
+          await leave();
+          var path = originalPath();
+          if (move) {
+            final extraDir = await Directory('${dir.path}-extra').create();
+            addTearDown(() => deleteTestFolder(extraDir));
+            expect(await nb.moveToFolder(id, extraDir.path), isTrue);
+            path = '${extraDir.path}$sep$id.canvas';
+          }
+          File(path).writeAsStringSync(writePage(readPage(preMerge).insertNode(x)));
+          await nb.recheckConsumedCopiesForTest();
+          final disk = read(path);
+          expect(disk.node(baseBox.id), isNotNull);
+          expect(survives(disk, baseBox), isTrue);
+          expect(survives(disk, cV), isTrue);
+          await nb.recheckConsumedCopiesForTest();
+          expect(await entries(), isEmpty);
+        });
+      }
+
+      test('discovery-2 R-1: Place both B, A still records C, the page unchanged: the entry goes, nothing is asked', () async {
+        device = 'This PC';
+        await start();
+        final bV = version('theirs B', 900), cV = version('theirs C', 1000);
+        await mergedWith([record(bV), record(cV, 2)]);
+        place(bV);
+        await leave();
+        final before = File(originalPath()).readAsStringSync();
+        await nb.recheckConsumedCopiesForTest();
+        expect(File(originalPath()).readAsStringSync(), before);
+        expect(await entries(), isEmpty);
+      });
+
+      test('discovery-2 R-3: Place both B, A deleted, then X deleted${again ? ' after the restart' : ''}, put back: nothing returns', () async {
+        device = 'This PC';
+        await start();
+        final bV = version('theirs B', 900);
+        final preMerge = await mergedWith([record(bV)], bare: false);
+        final x = place();
+        nb.current!.delete(baseBox.id);
+        await nb.flush();
+        if (again) {
+          await startAgain();
+          if (nb.currentId != id) await nb.open(id);
+        }
+        nb.current!.delete(x.id);
+        final disk = await putBack(preMerge);
+        expect(disk.node(baseBox.id), isNull);
+        expect(survives(disk, bV), isFalse);
+        expect(await entries(), isEmpty);
+      });
+
+      // Codex 2026-12-29 discovery-2 R-4: the copy brings D in whole.
+      for (final kind in ['noted.drawing', 'noted.note']) {
+        test('discovery-2 R-4: an unrelated note deleted${again ? ' after the restart' : ''}, then the older page without D ($kind): D is back', () async {
+          device = 'This PC';
+          await start();
+          final d = createBox(modules.codecs.codecFor(kind)!, const Bounds(10, 900, 200, 100));
+          File(copyPath()).writeAsStringSync(writePage(read(copyPath()).insertNode(d)));
+          await nb.checkFile(copyPath()).timeout(within);
+          final a = noteBox('only in the original', at: const Bounds(400, 10, 200, 40));
+          final preMerge = writePage(read(copyPath()).removeNode(d.id).insertNode(a));
+          File(originalPath()).writeAsStringSync(preMerge);
+          await nb.checkFile(copyPath()).timeout(within);
+          expect(await entries(), contains(id));
+          final x = type('unrelated');
+          await nb.flush();
+          if (again) {
+            await startAgain();
+            if (nb.currentId != id) await nb.open(id);
+          }
+          nb.current!.delete(x.id);
+          final disk = await putBack(preMerge);
+          expect(waits(), isFalse, reason: nb.stuckStateForTest(id));
+          expect(disk.node(d.id), isNotNull);
+        });
+      }
 
       test('rule 9: Place both B, delete A, one save: B is on the page or recorded', () async {
         await start();
@@ -877,6 +965,24 @@ void main() {
         edit(x, 'X 2');
         return nb.current!.page.node(x.id)! as BoxRecord;
       }
+
+      test('discovery-2 R-1: Place both B, edited twice, A gone from the page by another PC: A is back${again ? ', the entry waits' : ''}', () async {
+        device = 'This PC';
+        await start();
+        final b = version('theirs B', 900);
+        await mergedWith([record(b)]);
+        final x = editedTwice(place());
+        await leave();
+        File(originalPath()).writeAsStringSync(writePage(read(originalPath()).removeNode(baseBox.id)));
+        await nb.recheckConsumedCopiesForTest();
+        final disk = read(originalPath());
+        expect(disk.node(baseBox.id), isNotNull);
+        expect(disk.node(x.id)?.toRaw(), x.toRaw());
+        expect(survives(disk, b), isFalse, reason: 'X holds it');
+        await nb.recheckConsumedCopiesForTest();
+        expect(waits(), again, reason: nb.stuckStateForTest(id));
+        expect((await entries()).contains(id), again);
+      });
 
       test('the older page put back twice: B is there each time', () async {
         device = 'This PC';

@@ -346,6 +346,10 @@ Set<String> _entriesOf(BoxRecord b) {
   return raw == null ? const {} : _recordTexts(raw) ?? const {};
 }
 
+// Whether [entry], recorded by a version that a box now shows, goes with that: a
+// deletion this build can read (0320). One recorded on the box itself stays.
+bool _goesWhenShown(RawJson entry) => conflictEntryReadable(entry) && BoxConflict.tryRead(entry)!.node == null;
+
 // Whether [d] holds [entry] as written or, for a readable one that has only the
 // known fields, as an equal record or as its own version.
 bool _holdsEntry(BoxRecord d, String entry) {
@@ -358,10 +362,11 @@ bool _holdsEntry(BoxRecord d, String entry) {
   if (c.deleted) return d.conflicts.any((k) => k.deleted && k.node == null);
   if (d.conflicts.any((k) => k.node == c.node)) return true;
   if (!_nodeIsVersion(c.node!, d)) return false;
-  // [d] is the version itself: it must hold what that version recorded too.
+  // [d] is the version itself: it must hold what that version recorded too,
+  // without what goes when it is shown.
   final inside = _versionIn(c)!.noted['conflicts'];
   if (inside == null || inside.text == d.noted['conflicts']?.text) return true;
-  return _recordTexts(inside)?.every((e) => _holdsEntry(d, e)) ?? false;
+  return _recordTexts(inside)?.every((e) => _goesWhenShown(RawJson.trusted(e)) || _holdsEntry(d, e)) ?? false;
 }
 
 /// Returns [b] without the entries of its `conflicts` written as one of
@@ -803,7 +808,7 @@ List<BoxConflict> _missingRecords(BoxRecord x, BoxRecord m) {
       return;
     }
     for (final k in shown.conflicts) {
-      if (k.node != null) add(k);
+      if (!_goesWhenShown(k.raw)) add(k);
     }
   }
 

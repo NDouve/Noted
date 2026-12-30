@@ -157,4 +157,189 @@ void main() {
     expect(asksFor(page([sealedA])), isTrue);
     expect(asksFor(page([a])), isTrue);
   });
+
+  // Codex 2026-12-29 discovery-2, R-1, R-2 and R-4: what each version of the
+  // copy still needs, by its own evidence.
+  group('after a restart, each version by its own evidence', () {
+    final c = box('c', 'test.plain', 'C');
+    final other = box('o', 'test.plain', 'O');
+    BoxConflict record(BoxRecord v) => BoxConflict.other(node: v.toRaw(), at: 1);
+
+    // [v] in a box of its own, [id].
+    BoxRecord placed(BoxRecord v, [String id = 'x']) => BoxRecord.unsealedCopy(v, newId: id);
+
+    // What the re-check asks of [disk] for the box [id] of [of], and whether it
+    // is unsure.
+    (BoxRecord?, bool) need(NotedPage of, NotedPage disk, {String id = 'a', bool strict = false, ConsumedCopy? mark}) {
+      final m = mark ?? (ConsumedCopy('g', of, 0, merged, merged)..takeOwn(RecoveryConsumed(copyTime: 0)));
+      var unsure = false;
+      final n = m.required(of.node(id)!, disk, CodecRegistry(), strict: strict, unsure: () => unsure = true);
+      return (n as BoxRecord?, unsure);
+    }
+
+    List<RawJson?> records(BoxRecord? n) => [for (final k in n?.conflicts ?? const <BoxConflict>[]) k.node];
+
+    test('R-1: B is in X, A is gone and nobody deleted it here: A is asked for, with C', () {
+      final both = page([a.withConflicts([record(b), record(c)])]);
+      final (n, unsure) = need(both, page([other, placed(b)]));
+      expect(n?.snapshotText, 'A');
+      expect(records(n), [c.toRaw()]);
+      expect(unsure, isFalse);
+      final (alone, _) = need(copy, page([other, placed(b)]));
+      expect(alone?.snapshotText, 'A');
+      expect(records(alone), isEmpty);
+    });
+
+    test('R-1: the same after a move, and in the session that merged it', () {
+      final both = page([a.withConflicts([record(b), record(c)])]);
+      final here = ConsumedCopy('g', both, 0, merged, merged)
+        ..noteEdits(both, page([a.withConflicts([record(c)]), placed(b)]));
+      final moved = ConsumedCopy('h', both, 0, merged, merged)
+        ..takeOwn(here.record)
+        ..carryFrom(here);
+      for (final mark in [here, moved]) {
+        final (n, _) = need(both, page([other, placed(b)]), mark: mark);
+        expect(n?.snapshotText, 'A');
+        expect(records(n), [c.toRaw()]);
+      }
+    });
+
+    test('R-2: a box with B\'s revision and other content is not B', () {
+      final x = placed(b).withContent(
+        data: RawJson.encode({'text': 'changed outside'}),
+        dataVersion: 1,
+        snapshotText: 'changed outside',
+        newRev: b.rev!,
+        device: 'PC',
+        at: before,
+      );
+      expect(x.rev, b.rev);
+      final (n, unsure) = need(copy, page([a, x]));
+      expect(records(n), [b.toRaw()]);
+      expect(unsure, isFalse);
+    });
+
+    test('R-2: a box that names B as its base, and that B names as its own, is not B\'s next edit', () {
+      BoxRecord on(String id, String rev, String base, String text) => BoxRecord.create(
+        id: id,
+        typeId: 'test.plain',
+        dataVersion: 1,
+        bounds: const Bounds(0, 0, 100, 40),
+        data: RawJson.encode({'text': text}),
+        snapshotText: text,
+        rev: base,
+      ).withContent(data: RawJson.encode({'text': text}), dataVersion: 1, snapshotText: text, newRev: rev, device: 'PC', at: before);
+      final loop = on('b', 'r1', 'r2', 'B');
+      final of = page([a.withConflicts([record(loop)])]);
+      final (n, _) = need(of, page([a, on('x', 'r2', 'r1', 'X')]));
+      expect(records(n), [loop.toRaw()]);
+    });
+
+    test('R-2: an edit of a revision that two versions share holds neither for certain', () {
+      final twin = b.withContent(
+        data: RawJson.encode({'text': 'twin'}),
+        dataVersion: 1,
+        snapshotText: 'twin',
+        newRev: b.rev!,
+        device: 'PC',
+        at: before,
+      );
+      final of = page([a.withConflicts([record(b), record(twin)])]);
+      final x = placed(b).withContent(
+        data: RawJson.encode({'text': 'X'}),
+        dataVersion: 1,
+        snapshotText: 'X',
+        newRev: 'rev-X',
+        device: 'PC',
+        at: after,
+      );
+      expect(need(of, page([a, x])).$2, isTrue);
+      expect(records(need(of, page([a, x]), strict: true).$1), [b.toRaw(), twin.toRaw()]);
+      expect(need(copy, page([a, x])).$2, isFalse, reason: 'B alone has that revision');
+    });
+
+    test('R-3: A deleted with B in X: the saved mark settles A and still owes B', () {
+      final mark = ConsumedCopy('g', copy, 0, merged, merged)..noteEdits(copy, page([placed(b)]));
+      final read = ConsumedCopy('g', copy, 0, merged, merged)..takeOwn(mark.record);
+      expect(need(copy, page([placed(b)]), mark: read).$1, isNull);
+      final (n, unsure) = need(copy, page([other]), mark: read);
+      expect(n?.snapshotText, 'B');
+      expect(records(n), isEmpty);
+      expect(unsure, isFalse);
+    });
+
+    test('R-3: then X deleted after the restart: nothing is owed, also once the entry is read again', () {
+      final mark = ConsumedCopy('g', copy, 0, merged, merged)..noteEdits(copy, page([placed(b)]));
+      final read = ConsumedCopy('g', copy, 0, merged, merged)..takeOwn(mark.record);
+      read.noteEdits(page([other, placed(b)]), page([other]));
+      expect(need(copy, page([other]), mark: read), (null, false));
+      final again = ConsumedCopy('g', copy, 0, merged, merged)..takeOwn(read.record);
+      expect(need(copy, page([other]), mark: again), (null, false));
+    });
+
+    test('R-3: A shows another version, the copy\'s is in X, edited twice; A deleted: A is not asked for', () {
+      final of = page([a]);
+      final shown = box('a', 'test.plain', 'A in the original');
+      final x = box('x', 'test.plain', 'X 2', at: after);
+      final mark = ConsumedCopy('g', of, 0, merged, merged)
+        ..noteEdits(page([shown.withConflicts([record(a)])]), page([shown, x]))
+        ..noteEdits(page([shown, x]), page([x]));
+      final read = ConsumedCopy('g', of, 0, merged, merged)..takeOwn(mark.record);
+      expect(need(of, page([x]), mark: read), (null, true));
+      expect(need(of, page([shown, other]), mark: read).$1?.snapshotText, 'A', reason: 'X is gone: it is owed');
+    });
+
+    test('R-3: A back on the page the user changes is no longer deleted', () {
+      final mark = ConsumedCopy('g', copy, 0, merged, merged)..noteEdits(copy, page([placed(b)]));
+      final read = ConsumedCopy('g', copy, 0, merged, merged)..takeOwn(mark.record);
+      read.noteEdits(page([a, placed(b)]), page([a, placed(b), other]));
+      expect(need(copy, page([other, placed(b)]), mark: read).$1?.snapshotText, 'A');
+    });
+
+    group('R-4: a box the copy brought in whole', () {
+      final note = box('n', 'test.note', 'N');
+      for (final type in ['test.drawing', 'test.note']) {
+        final d = box('d', type, 'D');
+        final of = page([note, d]);
+        final x = box('x', 'test.note', 'X', at: after);
+        test('$type, missing: an unrelated test.note deleted, edited or there says nothing about it', () {
+          final mark = ConsumedCopy('g', of, 0, merged, merged)
+            ..takeOwn(RecoveryConsumed(copyTime: 0))
+            ..noteEdits(page([note, d, x]), page([note, d]));
+          final again = ConsumedCopy('g', of, 0, merged, merged)..takeOwn(mark.record);
+          final older = ConsumedCopy('g', of, 0, merged, merged)..takeOwn(RecoveryConsumed(copyTime: 0, deleted: {'x'}));
+          for (final m in [mark, again, older]) {
+            final (n, unsure) = need(of, page([note]), id: 'd', mark: m);
+            expect(n?.snapshotText, 'D');
+            expect(unsure, isFalse);
+          }
+          expect(need(of, page([note, x]), id: 'd').$1?.snapshotText, 'D');
+          expect(mark.record.deleted, isEmpty, reason: 'nothing was missing when X was deleted');
+        });
+      }
+    });
+
+    test('R-4: a box deleted while B is on A says nothing about B', () {
+      final x = box('x', 'test.plain', 'X', at: after);
+      final mark = ConsumedCopy('g', copy, 0, merged, merged)
+        ..takeOwn(RecoveryConsumed(copyTime: 0))
+        ..noteEdits(page([copy.node('a')!, x]), page([copy.node('a')!]));
+      final again = ConsumedCopy('g', copy, 0, merged, merged)..takeOwn(mark.record);
+      for (final m in [mark, again]) {
+        final (n, unsure) = need(copy, page([a]), mark: m);
+        expect(records(n), [b.toRaw()]);
+        expect(unsure, isFalse);
+      }
+    });
+
+    // The limit: of a box deleted while B was missing only the id is known.
+    test('R-4: a box of B\'s type deleted while B is missing may have held it: unsure', () {
+      final x = box('x', 'test.plain', 'X', at: after), z = box('z', 'test.other', 'Z', at: after);
+      ConsumedCopy without(BoxRecord gone) => ConsumedCopy('g', copy, 0, merged, merged)
+        ..takeOwn(RecoveryConsumed(copyTime: 0))
+        ..noteEdits(page([a, gone]), page([a]));
+      expect(need(copy, page([a]), mark: without(x)).$2, isTrue);
+      expect(need(copy, page([a]), mark: without(z)).$2, isFalse);
+    });
+  });
 }

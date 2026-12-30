@@ -540,6 +540,33 @@ void main() {
       expect(lost(b.withConflict(BoxConflict.other(node: c.toRaw(), at: 2))), isNull);
       expect(lost(b.withConflict(BoxConflict.other(node: c.toRaw(), at: 9))), isNull, reason: 'an equal record');
     });
+
+    // Codex 2026-12-29 discovery-2 R-5: settling B drops a plain deletion it
+    // records (0320), so the check of the merge doesn't ask for it either.
+    test('the shown version recorded a plain deletion: the merge that leaves it out loses nothing', () {
+      final b = rec('B', rev: 'rB');
+      final nested = b.withConflict(BoxConflict.deleted(at: 2));
+      final mine = pageOf([a1.withConflict(BoxConflict.other(node: nested.toRaw(), at: 3))]);
+      final theirs = pageOf([b.withConflict(BoxConflict.other(node: a1.toRaw(), at: 4))]);
+      final settled = settledInFile(base, mine, theirs);
+      expect(boxOf(settled, 'a').snapshotText, 'snap:B');
+      expect(mergeLosesRecord(base: base, mine: mine, theirs: theirs, merged: settled), isNull);
+    });
+
+    test('a deletion recorded on the box itself, or what the shown version records unreadably, is still a loss', () {
+      final b = rec('B', rev: 'rB');
+      String? lost(BoxRecord mine, BoxRecord merged) =>
+          mergeLosesRecord(base: null, mine: pageOf([mine]), theirs: pageOf([a]), merged: pageOf([merged]));
+      expect(lost(a1.withConflict(BoxConflict.deleted(at: 2)), a1), isNotNull);
+      final c = rec('C', rev: 'rC');
+      final both = b.withConflicts([BoxConflict.deleted(at: 2), BoxConflict.other(node: c.toRaw(), at: 1)]);
+      expect(lost(a1.withConflict(BoxConflict.other(node: both.toRaw(), at: 3)), b), isNotNull, reason: 'C is lost');
+      final opaque = readNode(
+        RawJson.trusted(b.toRaw().text.replaceFirst('"noted":{', '"noted":{"conflicts":[{"future":true}],')),
+        fallbackId: 'a',
+      ) as BoxRecord;
+      expect(lost(a1.withConflict(BoxConflict.other(node: opaque.toRaw(), at: 3)), b), isNotNull, reason: 'unreadable');
+    });
   });
 
   group('recordLostEdits: foreign nodes', () {
