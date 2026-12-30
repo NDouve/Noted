@@ -300,13 +300,37 @@ void main() {
         (AttachmentStorage.embedded, {...folder, 'data': chunks}),
         (AttachmentStorage.folder, {...embedded, 'file': 5}),
       ]) {
-        testWidgets('to ${to.name} that would drop a stored value leaves the $key box as it is and says so', (t) async {
+        testWidgets('to ${to.name} that would drop a stored value leaves the $key box as it is, says so and counts it (2026-12-30 discovery-7 R-6)', (t) async {
           final (r, before, after, store) = await convert(t, recordOf(codec, stored(key, ref)), to);
-          expect((r.changed, r.failed), (0, 0));
+          expect((r.changed, r.failed), (0, 1));
           expect(after.toRaw().text, before.toRaw().text);
           expect(store.notices.single, contains('"red.png" was not'));
         });
       }
+
+      for (final (to, ref) in [
+        (AttachmentStorage.folder, {...embedded, 'data': base64Encode([1, 2])}),
+        (AttachmentStorage.embedded, {...folder, 'data': base64Encode([1, 2])}),
+      ]) {
+        testWidgets('to ${to.name} of a $key box with damaged data in the page leaves it as it is, says so and counts it (R-6)', (t) async {
+          final (r, before, after, store) = await convert(t, recordOf(codec, stored(key, ref)), to);
+          expect((r.changed, r.failed), (0, 1));
+          expect(after.toRaw().text, before.toRaw().text);
+          expect(store.notices.single, contains('the data stored in the page is damaged'));
+        });
+      }
+
+      testWidgets('to the folder of a page with a refused $key box beside a good one counts each (R-6)', (t) async {
+        final refused = recordOf(codec, stored(key, {...embedded, 'file': 5}));
+        final good = recordOf(codec, stored(key, embedded), id: 'good');
+        final store = PageFolderFakeStore();
+        final c = CanvasController(pageOf([refused, good]), attachmentModules());
+        final r = await t.runAsync(
+          () => convertPageAttachments(c, store, AttachmentStorage.folder, failedDestinations: store.failedDestinations),
+        );
+        expect((r!.changed, r.failed), (1, 1));
+        expect(c.page.node('b')!.toRaw().text, refused.toRaw().text);
+      });
 
       for (final (to, ref) in [
         (AttachmentStorage.embedded, {...folder, 'name': 7, 'data': null}),
