@@ -107,6 +107,95 @@ void main() {
     });
   });
 
+  group('a paste that waits for the clipboard', () {
+    final data = boxOf([
+      sheetJson([
+        [10, f('=A1*2')],
+      ]),
+      sheetJson([
+        [1],
+        [2],
+      ], name: 'Other'),
+    ]);
+
+    // Has [what] on the clipboard, and asks for a paste in C1 of the other sheet.
+    Future<SheetWorld> begin(WidgetTester t, String what) async {
+      final w = await open(t, data);
+      switch (what) {
+        case 'text':
+          await w.click('B1');
+          w.clipboard = 'pasted';
+        case 'copied cells':
+          await select(w, 'B1');
+          await w.key(LogicalKeyboardKey.keyC, ctrl: true);
+        case 'cut cells':
+          await cut(w, 'B1');
+      }
+      await w.key(LogicalKeyboardKey.pageDown, ctrl: true);
+      expect(w.state.sheet, 1);
+      w.clipboardReadWait = Completer();
+      await paste(w, 'C1');
+      return w;
+    }
+
+    Future<void> answer(WidgetTester t, SheetWorld w) async {
+      w.clipboardReadWait!.complete();
+      await t.pump();
+      await t.pump();
+    }
+
+    final changes = <String, SheetOutcome Function(SheetData data)>{
+      'the cell': (data) => SheetCommands(data).commitText(at(data, 'Other!C1'), 'theirs'),
+      'its place': (data) => SheetCommands(data).insertRows(1, 0, 1),
+      'its sheet, which went,': (data) => SheetCommands(data).deleteSheet(1),
+    };
+    for (final what in ['text', 'copied cells', 'cut cells']) {
+      for (final MapEntry(key: where, value: change) in {
+        ...changes,
+        if (what == 'cut cells')
+          'the sheet they were cut from': (SheetData data) => SheetCommands(data).insertRows(0, 0, 1),
+      }.entries) {
+        testWidgets('writes no $what when $where changed', (t) async {
+          final w = await begin(t, what);
+          w.outside(changed(change(w.saved)).data);
+          await t.pump();
+          final before = w.json;
+          await answer(t, w);
+          expect(w.json, before);
+          expect(w.state.notice, sheetChangedNotice);
+        });
+      }
+    }
+
+    testWidgets('writes nothing over what the user typed since', (t) async {
+      final w = await begin(t, 'text');
+      await w.type('mine');
+      await w.key(LogicalKeyboardKey.enter);
+      await answer(t, w);
+      expect((w.cell('Other!C1'), w.state.notice), ('mine', sheetChangedNotice));
+    });
+
+    testWidgets('writes where it was asked for, whatever another sheet has by then', (t) async {
+      final w = await begin(t, 'text');
+      w.outside(changed(SheetCommands(w.saved).commitText(at(w.saved, 'A1'), 'theirs')).data);
+      await t.pump();
+      await w.click('A2');
+      await answer(t, w);
+      expect((w.cell('A1'), w.cell('Other!C1'), w.cell('Other!A2')), ('theirs', 'pasted', '2'));
+      expect(w.state.notice, isNull);
+    });
+
+    testWidgets('still moves cut cells after an edit here that leaves them cut', (t) async {
+      final w = await begin(t, 'cut cells');
+      await w.key(LogicalKeyboardKey.pageUp, ctrl: true);
+      await w.click('A3');
+      await w.type('note');
+      await w.key(LogicalKeyboardKey.enter);
+      await answer(t, w);
+      expect((w.cell('A3'), w.cell('Other!C1'), w.state.notice), ('note', '=Main!A1*2', null));
+    });
+  });
+
   testWidgets('a cut formula keeps its references, and its reader follows it', (t) async {
     final w = await open(t, numbers);
     await cut(w, 'B1');
