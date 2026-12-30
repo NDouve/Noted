@@ -31,6 +31,8 @@ class _Placed {
 
   bool get allDeleted => at.length == deleted.length;
 
+  /// Whether the version is still owed when none of [at] is on the page.
+  bool get isOpen => guess || !allDeleted;
 
   bool isOn(NotedPage page) => at.every((id) => deleted.contains(id) || page.node(id) != null);
 }
@@ -96,10 +98,15 @@ class ConsumedCopy {
   // change is compared with the one before, not with the file again.
   NotedPage? _lastBase, _lastMine;
 
-  /// What the entry's `consumed` key holds for this mark.
+  /// What the entry's `consumed` key holds for this mark. A deleted box one of
+  /// whose versions still is in a box of its own isn't named: after a restart
+  /// the entry must still owe that version.
   RecoveryConsumed get record => RecoveryConsumed(
     copyTime: copyTime,
-    deleted: {...touched},
+    deleted: {
+      for (final id in touched)
+        if (!(_placed[id]?.any((p) => p.isOpen && _isOf(id, p.version)) ?? false)) id,
+    },
     hasAiAccess: headerTouched,
     aiAccess: userAi?.text,
     resolved: {
@@ -306,14 +313,15 @@ class ConsumedCopy {
 
   /// The copy's node [n] as a re-check requires it of the page [disk], without
   /// what the user settled or deleted since the merge (0120). A version they
-  /// placed is required while [disk] lacks the box it was put in. Null when nothing of [n] is still open.
+  /// placed is required while [disk] lacks the box it was put in, also when they
+  /// deleted the box it was recorded on. Null when nothing of [n] is still open.
   ///
   /// After a restart a version may be in a box edited since, or not: [strict]
   /// requires it, otherwise it is left out. [unsure] is called for each box with
   /// one left out (with [strict] too, when the user deleted the box).
   CanvasNode? required(CanvasNode n, NotedPage disk, CodecRegistry codecs, {bool strict = false, void Function()? unsure}) {
     final deleted = touched.contains(n.id);
-    if (n is! BoxRecord || deleted) return deleted ? null : n;
+    if (n is! BoxRecord) return deleted ? null : n;
     final on = disk.node(n.id);
     final gone = <BoxConflict>[], unknown = <BoxConflict>[];
     var owed = false, placed = false, guessed = false;
@@ -347,6 +355,7 @@ class ConsumedCopy {
 
   bool _isSettled(String id, BoxConflict k) => resolved[id]?.any((s) => _same(s, k, id)) ?? false;
 
+  bool _isOf(String id, BoxConflict k) => _versions[id]?.any((v) => _same(v, k, id)) ?? false;
 }
 
 // The version [k] holds for box [id], when it is a Noted box.

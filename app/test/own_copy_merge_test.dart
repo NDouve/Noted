@@ -637,6 +637,41 @@ void main() {
         expect(survives(disk, bV), isFalse, reason: 'B was settled');
       });
 
+      // Codex 2026-12-18 design-review-3 R-1.
+      test('design-review-3 R-1: Place both B, save, delete A, save: B is on the page or recorded', () async {
+        await start();
+        final bV = version('theirs B', 900);
+        final preMerge = await mergedWith([record(bV)], bare: false);
+        place();
+        await nb.flush(); // A no longer records B in the file
+        nb.current!.delete(baseBox.id);
+        expect(survives(await putBack(preMerge), bV), isTrue);
+      });
+
+      test('rule 9: Place both B, delete A, one save: B is on the page or recorded', () async {
+        await start();
+        final bV = version('theirs B', 900);
+        final preMerge = await mergedWith([record(bV)]);
+        place();
+        nb.current!.delete(baseBox.id);
+        expect(survives(await putBack(preMerge), bV), isTrue);
+      });
+
+      test('RB-1: Place both B, delete A, save, Undo of the delete, save: A and B are on the page or recorded', () async {
+        await start();
+        final bV = version('theirs B', 900);
+        final preMerge = await mergedWith([record(bV)], bare: false);
+        final c = nb.current!;
+        place();
+        c.delete(baseBox.id);
+        await nb.flush();
+        c.undo();
+        expect(c.page.node(baseBox.id), isNotNull);
+        final disk = await putBack(preMerge);
+        expect(disk.node(baseBox.id), isNotNull, reason: 'A is back');
+        expect(survives(disk, bV), isTrue, reason: 'B too');
+      });
+
       test('R-4: Keep mine against B with an unrelated unsaved note: B stays settled and the entry goes', () async {
         await start();
         final bV = version('theirs B', 900);
@@ -729,6 +764,33 @@ void main() {
           same: 'there, retired',
           reverted: 'there, retired',
         ),
+        'Place both, A deleted': (
+          act: (_) async {
+            place();
+            nb.current!.delete(baseBox.id);
+          },
+          same: 'there, retired',
+          reverted: 'there, retired',
+        ),
+        'Place both, edited twice, A deleted': (
+          act: (_) async {
+            final x = place();
+            edit(x, 'X 1');
+            edit(x, 'X 2');
+            nb.current!.delete(baseBox.id);
+          },
+          same: 'gone, retired',
+          reverted: 'there, retired',
+        ),
+        'Place both, A and X deleted': (
+          act: (_) async {
+            final x = place();
+            nb.current!.delete(baseBox.id);
+            nb.current!.delete(x.id);
+          },
+          same: 'gone, retired',
+          reverted: 'gone, retired',
+        ),
         'A deleted': (act: (_) async => nb.current!.delete(baseBox.id), same: 'gone, retired', reverted: 'gone, retired'),
         'A deleted, saved, Undo': (
           act: (_) async {
@@ -773,7 +835,7 @@ void main() {
         ),
       };
       // After a restart the page alone can't say whether X came from B.
-      const undecided = {'Place both, edited twice'};
+      const undecided = {'Place both, edited twice', 'Place both, edited twice, A deleted'};
       // The re-check asks these again though nothing changed (as before this task).
       const askedAgain = {'Keep theirs', 'a merged result'};
       actions.forEach((name, row) {
@@ -878,7 +940,7 @@ void main() {
           expect(nb.consumedCopiesForTest, isEmpty);
         });
       }
-      for (final what in ['X']) {
+      for (final what in ['A', 'X']) {
         for (final reverted in [false, true]) {
           test('Place both, edited twice, a restart, $what deleted, ${reverted ? 'put back' : 'the page unchanged'}: ${reverted && what == 'A' ? 'B is there' : 'the entry waits'}', () async {
             device = 'This PC';
@@ -974,6 +1036,23 @@ void main() {
         } else {
           expect(survives(read(originalPath()), b), isTrue);
         }
+      });
+
+      test('moved to another folder after Place both, edited twice, A deleted; put back there: B is there', () async {
+        device = 'This PC';
+        await start();
+        final b = version('theirs B', 900);
+        final preMerge = await mergedWith([record(b)]);
+        editedTwice(place());
+        nb.current!.delete(baseBox.id);
+        await leave();
+        final extraDir = await Directory('${dir.path}-extra').create();
+        addTearDown(() => deleteTestFolder(extraDir));
+        expect(await nb.moveToFolder(id, extraDir.path), isTrue);
+        expect(nb.consumedCopiesForTest, hasLength(1), reason: 'the mark moved with the entry');
+        final moved = File('${extraDir.path}$sep$id.canvas')..writeAsStringSync(preMerge);
+        await nb.recheckConsumedCopiesForTest();
+        expect(survives(read(moved.path), b), isTrue);
       });
 
       test('the page deleted and brought back after Place both, edited twice; put back: B is there', () async {
