@@ -48,6 +48,14 @@ abstract class TextInputService {
   /// For more information, please check [TextEditingDelta].
   Future<bool> apply(List<TextEditingDelta> deltas);
 
+  /// Noted patch: takes the input that waits to be applied (on mobile it is
+  /// debounced), as [onInsert] and the like would get it. The service holds it
+  /// no more and won't apply it.
+  List<TextEditingDelta> takeWaitingInput() => const [];
+
+  /// Noted patch: forgets the input that waits to be applied.
+  void dropWaitingInput() {}
+
   /// Closes the editing state of the text currently being edited.
   void close();
 }

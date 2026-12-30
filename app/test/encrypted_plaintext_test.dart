@@ -18,6 +18,7 @@ import 'package:noted/src/app_settings.dart';
 import 'package:noted/src/encrypted_access_service.dart';
 import 'package:noted/src/export/export_flow.dart';
 import 'package:noted/src/notebook.dart';
+import 'package:noted/src/save_trouble.dart' show TroubleKind;
 import 'package:noted/src/secure_clipboard.dart';
 import 'package:noted_box_encrypted/noted_box_encrypted.dart';
 import 'package:noted_canvas/noted_canvas.dart';
@@ -26,6 +27,8 @@ import 'package:noted_mcp/noted_mcp.dart';
 
 import 'support/notebook_folder.dart';
 import 'support/settle_saves.dart';
+import 'support/shell_world.dart' show shellNote;
+import 'support/trouble_world.dart' show FailStore, accessDenied;
 
 const _marker = 'NOTED-PLAINTEXT-7f3a';
 const _passphrase = 'marker test passphrase';
@@ -249,4 +252,167 @@ void main() {
       await deleteTestFolder(dir);
     });
   });
+  // Focus view on another box seals and closes the encrypted one. What was
+  // typed is then only ciphertext, whatever becomes of the save.
+  for (final trouble in ['a failed save', 'a failed save and recovery', 'another device\'s version of the box']) {
+    testWidgets('hidden by Focus view, the typed text is kept as ciphertext only: $trouble', (t) async {
+      t.view.physicalSize = const Size(1280, 800);
+      t.view.devicePixelRatio = 1;
+      addTearDown(t.view.reset);
+      FlutterSecureStorage.setMockInitialValues({});
+      final printed = <String>[];
+      final previousPrint = debugPrint;
+      debugPrint = (String? message, {int? wrapWidth}) => printed.add(message ?? '');
+      addTearDown(() => debugPrint = previousPrint);
+
+      late Directory dir;
+      late Notebook nb;
+      late FailStore store;
+      late EncryptedAccessService access;
+      await t.runAsync(() async {
+        dir = await Directory.systemTemp.createTemp('noted_marker_focus');
+        access = EncryptedAccessService(
+          currentPageId: () => nb.currentId,
+          binderIdOfPage: (_) => null,
+          binderTitle: (_) => null,
+          searchScope: () => nb.searchScope(),
+          disallowedBoxTypes: (id) => nb.disallowedBoxTypesFor(id),
+          setCaptureExcluded: (_) async {},
+          clipboard: SecureClipboard(platform: ClipboardPlatform.linux),
+          platform: TargetPlatform.windows,
+          web: false,
+        );
+        store = FailStore(Directory('${dir.path}/pages')..createSync());
+        nb = Notebook(
+          store,
+          buildModules(encryptedAccess: access, encryptedDerive: _derive),
+          saveDelay: const Duration(milliseconds: 100),
+          bindersFile: File('${dir.path}/binders.json'),
+          templatesDirectory: Directory('${dir.path}/templates'),
+          recoveryDirectory: Directory('${dir.path}/recovery'),
+          folderCheckInterval: Duration.zero,
+          backoffFirst: const Duration(hours: 1),
+          backoffMax: const Duration(hours: 1),
+        );
+        await nb.loadChecked();
+      });
+      appEncryptedAccess = access;
+      addTearDown(() => appEncryptedAccess = null);
+      final settings = AppSettings(File('${dir.path}/settings.json'), profileMarker: File('${dir.path}/binders.json'));
+      await t.pumpWidget(NotedApp(notebook: nb, settings: settings));
+      Future<void> settle([int n = 10]) async {
+        for (var i = 0; i < n; i++) {
+          await t.pump(const Duration(milliseconds: 50));
+          await t.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 20)));
+        }
+      }
+
+      await settle(4);
+      final c = nb.current!;
+      c.insertBox(shellNote('n', 'beside', at: const Bounds(700, 400, 300, 40)));
+      final canvas = t.state<PageCanvasState>(find.byType(PageCanvas));
+      unawaited(canvas.commands[EncryptedCommands.insert]!.run());
+      final dialog = find.byKey(const ValueKey('enc-passphrase-dialog'));
+      for (var i = 0; i < 100 && dialog.evaluate().isEmpty; i++) {
+        await settle(1);
+      }
+      await t.pumpAndSettle();
+      await t.enterText(find.byKey(const ValueKey('enc-passphrase')), _passphrase);
+      await t.enterText(find.byKey(const ValueKey('enc-passphrase-confirm')), _passphrase);
+      await t.tap(find.byKey(const ValueKey('enc-ok')));
+      await t.pumpAndSettle();
+      final id = c.page.nodes.whereType<BoxRecord>().singleWhere((b) => b.typeId == encryptedBoxTypeId).id;
+      BoxRecord box() => nb.current!.page.node(id)! as BoxRecord;
+      await t.pump(const Duration(milliseconds: 50));
+      t.testTextInput.enterText(' first');
+      await t.pump(const Duration(milliseconds: 50));
+      await settleSaves(t, nb);
+      final created = box();
+      final file = File(store.pathFor(c.page.id));
+      expect(file.readAsStringSync(), contains(_bodySlice(created)), reason: 'saved before the trouble');
+
+      switch (trouble) {
+        case 'a failed save':
+          store.failWith = accessDenied();
+        case 'a failed save and recovery':
+          store.failWith = accessDenied();
+          // A file where the recovery folder should be.
+          await t.runAsync(() async {
+            final rec = Directory('${dir.path}/recovery');
+            if (rec.existsSync()) await rec.delete(recursive: true);
+            File(rec.path).writeAsStringSync('');
+          });
+        default:
+          // Its body is changed there while this device types.
+          const codec = EncryptedCodec();
+          final other = codec.decode({...codec.decode(created.data!.decode(), 1).json, 'later': 1}, 1);
+          file.writeAsStringSync(
+            writePage(readPage(file.readAsStringSync()).replaceNode(commitBox(created, codec, other))),
+          );
+      }
+      await t.pump(const Duration(milliseconds: 50));
+      expect(t.testTextInput.hasAnyClients, isTrue);
+      t.testTextInput.updateEditingValue(
+        const TextEditingValue(text: ' first$_marker', selection: TextSelection.collapsed(offset: 6 + _marker.length)),
+      );
+      await t.pump();
+      await t.pump(); // the input message arrives, then its frame
+      expect(find.textContaining(_marker, findRichText: true), findsOneWidget);
+      expect(c.enterFocusView('n'), isTrue);
+      await t.pump();
+      expect(find.textContaining(_marker, findRichText: true, skipOffstage: false), findsNothing);
+      final sealed = _bodySlice(box());
+      expect(sealed, isNot(_bodySlice(created)), reason: 'the typed text was sealed');
+
+      final leaks = <String>[];
+      final holding = <String>[];
+      Future<void> scan() => t.runAsync(() async {
+        for (final e in dir.listSync(recursive: true)) {
+          if (e is! File) continue;
+          final text = latin1.decode(await e.readAsBytes(), allowInvalid: true);
+          if (text.contains(_marker)) leaks.add(e.path);
+          if (text.contains(sealed)) holding.add(e.path);
+        }
+      });
+      if (trouble.startsWith('a failed save')) {
+        for (var i = 0; i < 100 && !nb.trouble.isTrouble; i++) {
+          await settle(1);
+        }
+        await settle();
+        await scan();
+        expect(_bodySlice(box()), sealed, reason: 'the page holds it');
+        expect(file.readAsStringSync(), isNot(contains(sealed)));
+        if (trouble == 'a failed save') {
+          expect(nb.trouble.kind, TroubleKind.failing);
+          expect(holding.where((p) => p.contains('recovery')), isNotEmpty, reason: 'kept in recovery');
+        } else {
+          expect(nb.trouble.kind, TroubleKind.recoveryFailing, reason: 'the user is warned');
+          await t.runAsync(() => File('${dir.path}/recovery').delete());
+        }
+        // The next save that works stores it.
+        store.failWith = null;
+        c.insertBox(shellNote('n2', 'again', at: const Bounds(700, 600, 300, 40)));
+      }
+      await settleSaves(t, nb);
+      await scan();
+      final saved = file.readAsStringSync();
+      expect(saved, contains(sealed));
+      if (trouble.startsWith('another')) {
+        expect(box().isConflicted, isTrue);
+        expect(saved, contains(r'later'), reason: 'the other version is kept beside it');
+      }
+      expect(leaks, isEmpty);
+      expect(printed.join('\n'), isNot(contains(_marker)));
+      expect(writePage(nb.current!.page), isNot(contains(_marker)));
+
+      debugPrint = previousPrint;
+      await t.pumpWidget(const SizedBox());
+      access.dispose();
+      await settleNotebooks(tester: t, under: dir);
+      await t.runAsync(() async {
+        nb.dispose();
+        await deleteTestFolder(dir);
+      });
+    });
+  }
 }
