@@ -160,7 +160,7 @@ void main() {
 
     w.onMake = (n) => n.recoveryStoreForTest!.hook = first == First.hangs ? hook : neverHangs(hook);
     final at = clock.now;
-    final nb = await over(start(id));
+    final nb = await over(start(id), paced: first != First.hangs);
     w.onMake = null;
     if (first == First.hangs) {
       expect(
@@ -313,9 +313,9 @@ void main() {
               n.syncHook = (p, _) => at(p);
               n.recoveryStoreForTest!.hook = (p) => at('rec $p');
             };
-            final nb = await over(start(id));
+            final nb = await over(start(id), paced: true);
             w.onMake = null;
-            await realIoUntil(() => stopped, 'the replay to stop there');
+            await until(nb, () => stopped, 'the replay to stop there');
 
             void expectPreview() {
               expect(words(nb.current!.page), ['note 0.', 'word 0.', 'word 99.']);
