@@ -139,6 +139,17 @@ class ConsumedCopy {
     _fromEntry = true;
   }
 
+  /// Takes the state of [source], the mark of the entry this one is a copy of
+  /// (a move). Its own changes come with the entry ([takeOwn]), called first.
+  void carryFrom(ConsumedCopy source) {
+    rounds = source.rounds;
+    parked = source.parked && !source.waiting; // looked at again where it is now
+    unparked = source.unparked;
+    failed = source.failed;
+    decideNow = source.decideNow;
+    settledOn.addAll(source.settledOn);
+  }
+
   /// The user changed the page from [base] to [mine]. [live]: [mine] is the page
   /// on the screen, not an older one that was saved.
   void noteEdits(NotedPage base, NotedPage mine, {bool live = false}) {

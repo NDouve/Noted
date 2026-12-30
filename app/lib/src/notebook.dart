@@ -6836,14 +6836,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       ..deleting = source?.deleting ?? false
       ..takeOwn(rec)
       ..changedHere = source?.changedHere ?? false;
-    if (source != null) {
-      c
-        ..rounds = source.rounds
-        ..parked = source.parked && !source.waiting // looked at again where it is now
-        ..unparked = source.unparked
-        ..failed = source.failed
-        ..decideNow = source.decideNow;
-    }
+    if (source != null) c.carryFrom(source);
     _consumedCopies[gen] = c;
     _armConsumed(c);
   }

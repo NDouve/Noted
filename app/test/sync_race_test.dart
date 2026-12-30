@@ -2977,6 +2977,34 @@ void main() {
       await closedServerRefuses();
     });
 
+    test('(f) the same, the page moved to another folder and put back there: it stays revoked', () async {
+      await start();
+      await withCopy(
+        originalAi: AiAccess.open,
+        shape: (p) => p.insertNode(aiVersion('B', 'r-b').withConflict(BoxConflict.other(node: aiVersion('C', 'r-c').toRaw(), at: 2))),
+      );
+      final old = readPage(before);
+      final mine = aiVersion('mine', 'r-mine', revoked: true).withConflict(BoxConflict.other(node: aiVersion('C', 'r-c').toRaw(), at: 1));
+      File(pathOf(id)).writeAsStringSync(writePage(old.insertNode(mine)));
+      await nb.checkFile(pathOf(id));
+      await nb.checkFile(copy);
+      final away = nb.currentId!;
+      await nb.open(id);
+      nb.current!.resolveKeepMine('ai', conflict: diskBox('ai').conflicts.firstWhere((k) => k.inner.isEmpty));
+      await nb.flush();
+      await nb.open(away);
+      final extraDir = await Directory('${root.path}${sep}extra').create();
+      expect(await nb.moveToFolder(id, extraDir.path), isTrue);
+      expect(await entries(), hasLength(1), reason: 'the mark moved with the entry');
+
+      final moved = File('${extraDir.path}$sep$id.canvas')..writeAsStringSync(writePage(old.insertNode(aiVersion('B', 'r-b'))));
+      await recheck();
+      await recheck();
+      final ai = readPage(moved.readAsStringSync()).node('ai')! as BoxRecord;
+      expect([for (final k in ai.conflicts) (readNode(k.node!, fallbackId: '') as BoxRecord).rev], ['r-mine']);
+      expect(await entries(), isEmpty);
+    });
+
     // The guard of the ones above: what the box holds isn't asked about again.
     for (final revoked in [true, false]) {
       test('(f) Keep mine against a version that revokes ${revoked ? 'what the box revokes' : 'nothing'}, no revert: the entry goes, the page as it was', () async {
