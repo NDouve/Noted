@@ -6,7 +6,9 @@
 // replay of a landed page (recordLostEdits). Not exported.
 
 import '../json/raw_json.dart';
+import '../model/ids.dart';
 import '../model/page.dart';
+import 'conflict_copy.dart' show withConflictRecords;
 
 /// Per field: theirs if mine is unchanged from base, else mine.
 RawObject mergeFields(
@@ -67,6 +69,92 @@ BoxRecord sealedKeep(BoxRecord mine, BoxRecord other) =>
 /// seal, else [other]'s, byte for byte.
 BoxRecord withStickySeal(BoxRecord kept, BoxRecord other) =>
     kept.isSealed || !other.isSealed ? kept : kept.withSealOf(other);
+
+/// Whether [x] and [y] hold the same content: type, data version, the raw text
+/// of `data` and the snapshot text. A merge helper shared with [mergePage], not
+/// part of the Box API.
+bool sameBoxContent(BoxRecord x, BoxRecord y) =>
+    x.typeId == y.typeId &&
+    x.dataVersion == y.dataVersion &&
+    x.data == y.data &&
+    x.snapshotText == y.snapshotText;
+
+/// Whether [a] and [b] are the same version of a box: both revs present and
+/// equal and the content equal too (another editor may change a box and keep
+/// its `rev`), or a rev missing on either side and the same content. It says
+/// nothing of a seal: whether a version is held is [holdsBoxVersion]. A merge
+/// helper, not part of the Box API.
+bool sameBoxVersion(BoxRecord a, BoxRecord b) =>
+    a.rev != null && b.rev != null ? a.rev == b.rev && sameBoxContent(a, b) : sameBoxContent(a, b);
+
+/// Whether [b] is a version its seal vouches for, or may: a certified sealed
+/// record, or one whose seal can't be read here (kept as it is, 0128). Not one
+/// changed after sealing.
+bool isSealedVersion(BoxRecord b) => b.isSealed && (b.seal?.rev == null || b.seal!.rev == b.rev);
+
+/// Whether [holder] stands for the version [wanted], so [wanted] may be let go.
+/// A sealed version ([isSealedVersion]) is held only by a sealed box with its
+/// revision, content and seal, the seal as written; any other by the same
+/// version ([sameBoxVersion]).
+bool holdsBoxVersion(BoxRecord holder, BoxRecord wanted) => !isSealedVersion(wanted)
+    ? sameBoxVersion(holder, wanted)
+    : holder.isSealed &&
+          holder.rev == wanted.rev &&
+          sameBoxContent(holder, wanted) &&
+          holder.noted['seal']?.text == wanted.noted['seal']?.text;
+
+/// The box [c] records; null when it records none that reads here.
+BoxRecord? recordedBox(BoxConflict c) {
+  final node = c.node;
+  if (node == null || !node.isObject) return null;
+  try {
+    return BoxRecord.tryRead(RawObject.parse(node.text), node);
+  } on FormatException {
+    return null;
+  }
+}
+
+/// Whether [box] records the sealed version [wanted] in its `conflicts`. False
+/// for any other version: those are looked for by the node as written.
+bool recordsVersion(BoxRecord box, BoxRecord wanted) =>
+    isSealedVersion(wanted) &&
+    box.conflicts.any((k) {
+      final v = recordedBox(k);
+      return v != null && holdsBoxVersion(v, wanted);
+    });
+
+/// Whether [k] records only the sealed version that [box] is itself: nothing
+/// is lost with it. An entry with a field this build doesn't know, or with
+/// versions recorded inside it, is more than that.
+bool recordsOwnVersion(BoxRecord box, BoxConflict k) {
+  final v = recordedBox(k);
+  if (v == null || k.deleted || !isSealedVersion(v) || v.hasRecordedConflicts) return false;
+  const known = {'node', 'at', 'device', 'deleted'};
+  if (RawObject.parse(k.raw.text).entries.any((e) => !known.contains(e.$1))) return false;
+  return holdsBoxVersion(box, v);
+}
+
+/// The node to record for the sealed version [b], whose own records are combined
+/// into the box that records it: without them, so two devices that record each
+/// other never nest. With them while one can't be read here.
+RawJson sealedNode(BoxRecord b) =>
+    b.hasRecordedConflicts && conflictsAllReadable(b) ? b.withoutConflicts().toRaw() : b.toRaw();
+
+/// Whether [box] still has to record [other], as [node].
+bool lacksRecord(BoxRecord box, BoxRecord other, RawJson node) =>
+    !box.conflicts.any((k) => k.node == node) && !(conflictsAllReadable(other) && recordsVersion(box, other));
+
+/// [c] under a new id, where a node that isn't a box has its own. A seal that
+/// names the old id no longer certifies the box, and is never rewritten: the box
+/// then records the sealed version as it was (saved at [at]).
+BoxRecord underNewId(BoxRecord c, {required int at}) {
+  final moved = c.withId(newId());
+  if (holdsBoxVersion(moved, c)) return moved;
+  BoxConflict record(RawJson node) => BoxConflict.other(node: node, at: at, device: c.device);
+  final out = withConflictRecords(moved, [record(c.withoutConflicts().toRaw())]);
+  // A `conflicts` that isn't a list takes no entry: it stays inside the record.
+  return identical(out, moved) ? moved.withoutConflicts().withConflict(record(c.toRaw())) : out;
+}
 
 /// The stored label a three-way merge keeps, like `fixedHeight`: theirs if
 /// mine is unchanged from [base] (null: no base), else mine.

@@ -20353,7 +20353,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     if (n is! BoxRecord) return n;
     final b = m.dismissed.contains(n.id) && n.landed != null ? n.withoutLanded() : n;
     final r = m.resolved[n.id];
-    if (r == null) return b;
+    if (r == null) return underSettledId(b, m.resolved, disk);
     final on = disk.node(n.id);
     return withoutSettledRecords(b, r, disk, codec: codecs.codecFor(on is BoxRecord ? on.typeId : n.typeId), kept: m.settledOn[n.id]);
   }

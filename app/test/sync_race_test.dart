@@ -2524,7 +2524,86 @@ void main() {
       expect((onDisk(id).node(box.id)! as BoxRecord).conflicts, isEmpty);
     });
 
-    test('(d5) the same put-back, the app closed before the re-check: the next start keeps the entry until the file records it', () async {
+    BoxRecord sealed(BoxRecord b) => b.withSeal(BoxSeal(rev: b.rev, at: 1, by: 'steward'));
+    String? sealOf(CanvasNode? b) => (b! as BoxRecord).noted['seal']?.text;
+
+    test('(d4s) a sealed box of the copy put back without its seal: the redo puts the sealed one back', () async {
+      await start();
+      await withCopy(shape: (c) => c.replaceNode(sealed(extra)));
+      await nb.checkFile(copy);
+      final merged = onDisk(id);
+      expect(sealOf(merged.node(extra.id)), isNotNull);
+      File(pathOf(id)).writeAsStringSync(writePage(merged.replaceNode(extra)));
+      await recheck();
+      expect(await entries(), hasLength(1), reason: 'the unsealed box does not hold the sealed version');
+      expect(sealOf(onDisk(id).node(extra.id)), sealOf(sealed(extra)));
+      expect(diskBox(extra.id).conflicts, isEmpty, reason: 'nothing new is asked');
+      await recheck();
+      expect(await entries(), isEmpty);
+      expect(nb.consumedCopiesForTest, isEmpty);
+    });
+
+    // The copy's sealed box where the original has a node that isn't a box: it
+    // took a new id, which its seal doesn't name.
+    Future<BoxRecord> sealedBesideForeign() async {
+      await withCopy(shape: (c) => c.replaceNode(sealed(extra)));
+      final node = readNode(
+        RawJson.trusted('{"id":"${extra.id}","type":"text","x":900,"y":900,"width":5,"height":5,"text":"F"}'),
+        fallbackId: extra.id,
+      );
+      before = writePage(readPage(before).insertNode(node));
+      revert();
+      await nb.checkFile(pathOf(id));
+      await nb.checkFile(copy);
+      final z = onDisk(id).nodes.whereType<BoxRecord>().singleWhere((b) => b.id != box.id);
+      expect(z.id, isNot(extra.id));
+      expect(z.conflicts.single.node, sealed(extra).toRaw());
+      return z;
+    }
+
+    test('(d7) a sealed box that took a new id: put back after a revert, no second one, then retired', () async {
+      await start();
+      await sealedBesideForeign();
+      revert();
+      for (var i = 0; i < 2; i++) {
+        await recheck();
+        expect(onDisk(id).nodes, hasLength(3));
+      }
+      expect(await entries(), isEmpty);
+      expect(nb.consumedCopiesForTest, isEmpty);
+    });
+
+    test('(d7k) Keep mine on that box settles its seal: no box is added, and it is not asked again', () async {
+      await start();
+      final z = await sealedBesideForeign();
+      await settleIssue('conflict', z.id);
+      await recheck();
+      expect(await entries(), isEmpty);
+      expect(nb.consumedCopiesForTest, isEmpty, reason: 'not parked');
+      expect(onDisk(id).nodes, hasLength(3));
+      expect(diskBox(z.id).conflicts, isEmpty);
+    });
+
+    test('(d8) Keep mine between two seals of one version settles the other: the entry retires', () async {
+      await start();
+      await withCopy();
+      final ours = sealed(box);
+      final theirs = box.withSeal(BoxSeal(rev: box.rev, at: 2, by: 'user'));
+      before = writePage(readPage(before).replaceNode(ours));
+      revert();
+      await nb.checkFile(pathOf(id));
+      File(copy).writeAsStringSync(writePage(readPage(File(copy).readAsStringSync()).replaceNode(theirs)));
+      await nb.checkFile(copy);
+      expect(diskBox(box.id).conflicts.single.node, theirs.toRaw());
+      await settleIssue('conflict', box.id);
+      await recheck();
+      expect(await entries(), isEmpty);
+      expect(nb.consumedCopiesForTest, isEmpty, reason: 'not parked');
+      expect(sealOf(onDisk(id).node(box.id)), sealOf(ours));
+      expect(diskBox(box.id).conflicts, isEmpty);
+    });
+
+    test('(d5) the same put-back, the app closed before the re-check:the next start keeps the entry until the file records it', () async {
       await start();
       await withCopy();
       await nb.checkFile(copy);

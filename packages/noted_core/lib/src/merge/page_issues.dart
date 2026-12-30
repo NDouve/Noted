@@ -12,7 +12,8 @@ import '../model/ids.dart';
 import '../model/page.dart';
 import '../steward/steward_rules.dart' show stewardBoxTypeId;
 import '../steward/steward_settings.dart' show stewardBoxIsEncrypted;
-import 'conflict_copy.dart' show sameBoxVersion, withConflictRecords, withoutConflictRecords;
+import 'conflict_copy.dart' show withConflictRecords, withoutConflictRecords;
+import 'merge_rules.dart';
 
 /// Whether [a] and [b] share a rectangle of positive area. Edges that only
 /// touch don't overlap.
@@ -311,11 +312,18 @@ List<BoxConflict> recordsSettledBetween(BoxRecord base, BoxRecord mine, Iterable
 
 /// Those of [records] that [box] still records, at any depth, or that are the
 /// version of one of [boxes]. A deletion is open while [box] itself records it.
+/// For another box than [box] the same content is enough: Place both puts a
+/// sealed version there without its seal, which settles nothing.
 List<BoxConflict> recordsStillOpen(Iterable<BoxConflict> records, BoxRecord box, Iterable<BoxRecord> boxes) {
   final on = _everyRecord(box);
+  bool placed(BoxConflict k) {
+    final v = recordedBox(k);
+    return v != null && boxes.any((n) => n.id != box.id && sameBoxVersion(v, n));
+  }
+
   return [
     for (final k in records)
-      if (k.node == null ? box.conflicts.contains(k) : _isThere(k.node!, box.id, boxes, on)) k,
+      if (k.node == null ? box.conflicts.contains(k) : _isThere(k.node!, box.id, boxes, on) || placed(k)) k,
   ];
 }
 
@@ -377,6 +385,21 @@ BoxRecord? withoutSettledRecords(
     owed.add(k.inner.isEmpty ? k : _withInner(k, const []));
   }
   return owed.isEmpty ? open : withConflictRecords(open ?? onto.withoutConflicts(), owed);
+}
+
+/// The box [box] of a merged conflict copy, as the page must still hold it: under
+/// the id it took when [settled] (the records the user settled, by box id) has
+/// it on another box. A sealed version merged beside a node that isn't a box
+/// takes a new id and records itself there; settled, only that box is asked
+/// for. Else [box] itself.
+BoxRecord underSettledId(BoxRecord box, Map<String, Set<BoxConflict>> settled, NotedPage disk) {
+  if (!isSealedVersion(box) || disk.node(box.id) is BoxRecord) return box;
+  for (final MapEntry(key: id, value: records) in settled.entries) {
+    if (id == box.id) continue;
+    final here = records.map(recordedBox).any((v) => v != null && v.id == box.id && holdsBoxVersion(v, box));
+    if (here) return box.withId(id);
+  }
+  return box;
 }
 
 // [withoutSettledRecords] by content alone: what is still open of [box].
@@ -462,7 +485,8 @@ RawJson _withoutRecords(RawJson node) {
 
 // Whether the version [node], recorded for box [boxId], is one of [nodes]
 // (live or placed) or [records] already: the same version for a Noted box
-// ([sameBoxVersion]: `rev` and content, 0199), the same bytes for any other.
+// ([holdsBoxVersion]: `rev` and content, 0199, and the seal of a sealed
+// version), the same bytes for any other.
 // Neither counts the versions recorded inside it: settling one of those takes
 // it out of there and changes the bytes.
 bool _isThere(RawJson node, String boxId, Iterable<CanvasNode> nodes, Iterable<BoxConflict> records) {
@@ -471,7 +495,7 @@ bool _isThere(RawJson node, String boxId, Iterable<CanvasNode> nodes, Iterable<B
   bool same(CanvasNode n) =>
       n.toRaw() == node ||
       (version is BoxRecord
-          ? n is BoxRecord && sameBoxVersion(version, n)
+          ? n is BoxRecord && holdsBoxVersion(n, version)
           : n is! BoxRecord && _withoutRecords(n.toRaw()) == bytes);
   return nodes.any(same) ||
       records.any((k) => k.node != null && same(readNode(k.node!, fallbackId: boxId)));

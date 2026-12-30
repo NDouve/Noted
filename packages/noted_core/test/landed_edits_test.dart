@@ -475,15 +475,31 @@ void main() {
 
   group('recordLostEdits: a version recorded inside another', () {
     // A version of box 'a' as stored.
-    BoxRecord rec(String data, {required String rev}) =>
-        readNode(
-              RawJson.trusted(
-                '{"id":"a","type":"text","x":0,"y":0,"width":100,"height":50,"text":"snap:$data",'
-                '"noted":{"type":"test.plain","v":1,"rev":"$rev","data":"$data"}}',
-              ),
-              fallbackId: 'a',
-            )
-            as BoxRecord;
+    BoxRecord rec(String data, {required String? rev, bool sealed = false}) {
+      final seal = sealed ? ',"seal":{"box":"a","rev":"$rev","at":1000,"by":"steward"}' : '';
+      final revision = rev == null ? '' : '"rev":"$rev",';
+      return readNode(
+            RawJson.trusted(
+              '{"id":"a","type":"text","x":0,"y":0,"width":100,"height":50,"text":"snap:$data",'
+              '"noted":{"type":"test.plain","v":1,$revision"data":"$data"$seal}}',
+            ),
+            fallbackId: 'a',
+          )
+          as BoxRecord;
+    }
+
+    // Codex 2026-12-17 run-diff-2 R-1: the certified one stays recorded.
+    for (final (name, rev) in [('seal', 'rB'), ('seal and revision', null)]) {
+      test('the file shows a recorded certified version without its $name: it stays recorded, once', () {
+        final certified = rec('B', rev: 'rB', sealed: true);
+        final mine = pageOf([a1.withConflict(BoxConflict.other(node: certified.toRaw(), at: 3))]);
+        final first = readPage(writePage(fix(base, mine, mine, pageOf([rec('B', rev: rev)]))));
+        expect(boxOf(first, 'a').conflicts.map((k) => k.node), contains(certified.toRaw()));
+        expect(identical(fix(base, mine, mine, first), first), isTrue);
+        final shown = boxOf(fix(base, mine, mine, pageOf([certified])), 'a');
+        expect(shown.conflicts.map((k) => k.node), [a1.toRaw()], reason: 'the certified one itself holds it');
+      });
+    }
 
     // Codex 2026-12-17 design-review-3 R-2: A records B, which records others,
     // and the file shows B without them. What B records goes on the file's box

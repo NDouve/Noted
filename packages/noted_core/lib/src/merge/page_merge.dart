@@ -7,7 +7,6 @@ import '../box_api/codec_registry.dart';
 import '../model/ids.dart';
 import '../model/managed_layout.dart';
 import '../model/page.dart';
-import 'conflict_copy.dart' show sameBoxContent;
 import 'merge_rules.dart';
 import 'page_issues.dart';
 
@@ -35,8 +34,10 @@ final class PageMerge {
 ///   recorded in its `conflicts`.
 /// - A box sealed on either side: the result is sealed and never
 ///   codec-merged; the side whose `rev` is its seal's is kept (mine if both or
-///   neither), and the other, when its content differs, is recorded in its
-///   `conflicts` ([sealedKeep]).
+///   neither), and the other, when its content differs or it is a sealed version
+///   with another seal, is recorded in its `conflicts` ([sealedKeep]). Of two
+///   sealed versions the one [theirs] shows is taken when mine is unchanged and
+///   [theirs] records or settled it, so two devices end up with one page.
 /// - Geometry, fixed height and the label: last write wins. Theirs is taken
 ///   when mine is unchanged; if both changed, mine is kept (the next save is
 ///   the later write). A sealed result keeps its own label.
@@ -112,8 +113,8 @@ PageMerge mergePage(
       out.add(switch (t) {
         ForeignNode() => t.copyWithId(newId()) ?? t,
         BoxRecord() => markLanded
-            ? markLandedIfOverlapping(t.withId(newId()), [m], mergeTime: theirsTime)
-            : t.withId(newId()),
+            ? markLandedIfOverlapping(underNewId(t, at: theirsTime), [m], mergeTime: theirsTime)
+            : underNewId(t, at: theirsTime),
       });
     }
   }
@@ -226,10 +227,18 @@ bool _unchanged(CanvasNode a, CanvasNode b) => _same(a, b) || onlyReflowMoved(a,
   final sealed = m.isSealed || t.isSealed;
   BoxRecord? recordOther;
   if (sealed) {
-    final keep = sealedKeep(m, t);
+    // Two sealed versions of one box (sealed on two devices). A side that is
+    // still the base's while the other records it, or settled it, is taken
+    // from; the reverse is what this device recorded and settled.
+    final two = b != null && isSealedVersion(m) && isSealedVersion(t) && !holdsBoxVersion(m, t);
+    final settledThere = two && holdsBoxVersion(b, m) && (recordsVersion(t, m) || recordsVersion(b, t));
+    final settledHere = two && !settledThere && holdsBoxVersion(b, t) && recordsVersion(b, m);
+    final keep = settledThere ? t : sealedKeep(m, t);
     final other = identical(keep, m) ? t : m;
     r = withStickySeal(keep, other);
-    if (contentDiffers(keep, other)) {
+    // The same content under another seal, or none, isn't the sealed version.
+    final sealLost = isSealedVersion(other) && !holdsBoxVersion(r, other);
+    if (!settledThere && !settledHere && (contentDiffers(keep, other) || sealLost)) {
       isConflict = true;
       recordOther = other;
     }
@@ -291,7 +300,7 @@ bool _unchanged(CanvasNode a, CanvasNode b) => _same(a, b) || onlyReflowMoved(a,
   final mc = m.conflicts;
   final tc = t.conflicts;
   final bc = b?.conflicts ?? const <BoxConflict>[];
-  final List<BoxConflict> want;
+  List<BoxConflict> want;
   if (_sameList(mc, bc)) {
     want = tc;
   } else if (_sameList(tc, bc)) {
@@ -303,6 +312,8 @@ bool _unchanged(CanvasNode a, CanvasNode b) => _same(a, b) || onlyReflowMoved(a,
         if (!mc.contains(c)) c,
     ];
   }
+  // One that records the sealed version the result is itself says nothing.
+  if (sealed) want = [for (final c in want) if (!recordsOwnVersion(r, c)) c];
   if (!_sameList(want, r.conflicts)) r = r.withConflicts(want);
 
   // The landed marker is core-owned too, a three-way choice: theirs if mine
@@ -318,8 +329,8 @@ bool _unchanged(CanvasNode a, CanvasNode b) => _same(a, b) || onlyReflowMoved(a,
 
   if (isConflict) {
     final o = recordOther ?? t;
-    final other = BoxConflict.other(node: o.toRaw(), at: theirsTime, device: o.device);
-    if (!r.conflicts.any((c) => c.node == other.node)) r = r.withConflict(other);
+    final node = isSealedVersion(o) ? sealedNode(o) : o.toRaw();
+    if (lacksRecord(r, o, node)) r = r.withConflict(BoxConflict.other(node: node, at: theirsTime, device: o.device));
   }
   return (r, isConflict);
 }
