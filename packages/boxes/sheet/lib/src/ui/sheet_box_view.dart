@@ -102,6 +102,9 @@ class SheetBoxViewState extends State<SheetBoxView> with SingleTickerProviderSta
   bool _active = false;
   bool _barShown = false;
   bool _writing = false;
+
+  // [_data] was changed elsewhere and isn't drawn yet, so no command is for it.
+  bool _unseen = false;
   String? _notice;
   String? _focusView;
 
@@ -243,27 +246,6 @@ class SheetBoxViewState extends State<SheetBoxView> with SingleTickerProviderSta
     super.dispose();
   }
 
-  void _writeLeft(
-    CanvasController canvas,
-    String id,
-    SheetData data,
-    SheetOutcome Function(SheetCommands commands) change, {
-    required String typed,
-  }) {
-    final now = switch (_live.check(canvas, id, data)) {
-      LiveState.blocked => null,
-      LiveState.changed => _live.outside!,
-      LiveState.same => data,
-    };
-    if (now == null) {
-      if (typed.isNotEmpty) _keepBeside(canvas, id, typed);
-      return;
-    }
-    if (change(SheetCommands(now)) case SheetChanged(:final data, :final undo)) {
-      canvas.editBox(id, data, undo: undo);
-    }
-  }
-
   void _afterFrame(VoidCallback run) {
     SchedulerBinding.instance.addPostFrameCallback((_) {
       if (mounted) run();
@@ -381,6 +363,7 @@ class SheetBoxViewState extends State<SheetBoxView> with SingleTickerProviderSta
   // selection stays on its cell.
   void _load(SheetData data) {
     _data = data;
+    _unseen = true;
     _resizing = null;
     _afterData();
     if (_draft?.locate(data) case final at? when at.sheet == _sheet) _selection = SheetSelection(at.row, at.column);
@@ -416,9 +399,9 @@ class SheetBoxViewState extends State<SheetBoxView> with SingleTickerProviderSta
   }
 
   /// Runs [change] on the page's data and writes what comes of it. When the
-  /// page has other data than the grid, that is shown first, and only a change
-  /// to [oneCell] or to a sheet's name goes on. Null when nothing could be
-  /// written.
+  /// page has other data than the grid, that is shown first, and until it is
+  /// drawn only a change to [oneCell] or to a sheet's name goes on. Null when
+  /// nothing could be written.
   SheetOutcome? _write(SheetOutcome Function(SheetCommands commands) change, {bool oneCell = false}) {
     final canvas = _canvas;
     if (canvas == null || _writing) return null;
@@ -430,12 +413,12 @@ class SheetBoxViewState extends State<SheetBoxView> with SingleTickerProviderSta
           return null;
         case LiveState.changed:
           _load(_live.outside!);
-          if (!oneCell) {
-            _notice = sheetChangedNotice;
-            return null;
-          }
         case LiveState.same:
           break;
+      }
+      if (_unseen && !oneCell) {
+        _notice = sheetChangedNotice;
+        return null;
       }
       final outcome = change(SheetCommands(_data));
       switch (outcome) {
@@ -525,6 +508,10 @@ class SheetBoxViewState extends State<SheetBoxView> with SingleTickerProviderSta
     if (!_canEdit) return;
     _name.end();
     if (_draft == null) {
+      if (_unseen) {
+        _syncText();
+        return _refuseUnseen();
+      }
       _typing = text != null;
       _draft = SheetDraft.begin(
         _data,
@@ -625,6 +612,7 @@ class SheetBoxViewState extends State<SheetBoxView> with SingleTickerProviderSta
 
   KeyEventResult _onKey(FocusNode node, KeyEvent event) {
     if (event is KeyUpEvent || !widget.editable) return KeyEventResult.ignored;
+    if (_name.shut) return KeyEventResult.handled;
     final keys = HardwareKeyboard.instance;
     final command = _mac ? keys.isMetaPressed : keys.isControlPressed;
     if (_cellField.hasPrimaryFocus || _barField.hasPrimaryFocus) return _draftKey(event, keys);
@@ -896,7 +884,7 @@ class SheetBoxViewState extends State<SheetBoxView> with SingleTickerProviderSta
   @override
   void run(SheetTool tool) {
     if (!canRun(tool)) return;
-    final shown = _sheetId;
+    final shown = _sheetId, unseen = _unseen;
     // A draft whose cell was gone is shown on another sheet, which the command
     // isn't for.
     if (!_commitDraft() || _sheetId != shown) return;
@@ -958,7 +946,8 @@ class SheetBoxViewState extends State<SheetBoxView> with SingleTickerProviderSta
         final outcome = _write((commands) => commands.addSheet(at: sheet + 1));
         if (outcome case SheetChanged(at: final at?)) _showSheet(at.sheet);
       case SheetTool.renameSheet:
-        _name.begin(sheet);
+        // What sync brought may show another sheet in its place.
+        unseen ? _refuseUnseen() : _name.begin(_sheetId);
       case SheetTool.moveSheetLeft:
         set((commands) => commands.moveSheet(sheet, sheet - 1));
       case SheetTool.moveSheetRight:
@@ -972,7 +961,11 @@ class SheetBoxViewState extends State<SheetBoxView> with SingleTickerProviderSta
     }
   }
 
+  void _refuseUnseen() => _update(() => _notice = sheetChangedNotice);
+
   void _inTurn(Future<void> Function(ClipboardTurn turn) step) {
+    if (_unseen) return _refuseUnseen();
+    if (_name.shut) return;
     final module = widget.module, isCut = module.clip?.movesIn(_data) ?? false;
     unawaited(module.turns.add(_id, _shownSheet, _selection, isCut: isCut, step: step));
   }
@@ -1012,7 +1005,7 @@ class SheetBoxViewState extends State<SheetBoxView> with SingleTickerProviderSta
   // press and no draft is open. Else null, and the notice says so.
   int? _unchanged(ClipboardTurn turn) {
     final sheet = _draft == null ? turn.placeIn(_data) : null;
-    if (sheet == null) _update(() => _notice = sheetChangedNotice);
+    if (sheet == null) _refuseUnseen();
     return sheet;
   }
 
@@ -1025,7 +1018,7 @@ class SheetBoxViewState extends State<SheetBoxView> with SingleTickerProviderSta
     if (sheet == null) return;
     final at = CellAddress(sheet, turn.selection.top, turn.selection.left), clip = widget.module.clip;
     final isClip = clip != null && clip.matches(text);
-    if (!turn.mayPaste(isClip ? clip : null, _data)) return _update(() => _notice = sheetChangedNotice);
+    if (!turn.mayPaste(isClip ? clip : null, _data)) return _refuseUnseen();
     _writeInTurn((commands) => isClip ? commands.pasteClip(clip, at) : commands.pasteText(text, at), endsCut: isClip);
     // The cells are moved now, so another paste copies them, until undo takes
     // this one back.
@@ -1276,6 +1269,7 @@ class SheetBoxViewState extends State<SheetBoxView> with SingleTickerProviderSta
 
   @override
   Widget build(BuildContext context) {
+    _unseen = _name.shut = false;
     final scheme = Theme.of(context).colorScheme;
     final sheets = _data.sheets;
     final notice = _notice ?? ((_calculator?.overLimit ?? false) ? sheetOverLimitNotice : null);
@@ -1315,7 +1309,7 @@ class SheetBoxViewState extends State<SheetBoxView> with SingleTickerProviderSta
                 renaming: _name.sheet,
                 name: _name.text,
                 nameRegion: _name.region,
-                onRename: working ? _name.begin : null,
+                onRename: working ? (sheet) => _name.begin(sheets[sheet].id) : null,
                 onRenamed: working ? _name.done : null,
                 onNameFocused: () => _name.coming = false,
                 onMove: working ? (sheet, to) => _write((commands) => commands.moveSheet(sheet, to)) : null,

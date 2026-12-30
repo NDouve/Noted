@@ -57,6 +57,7 @@ Future<SheetWorld> naming(WidgetTester t, {String? text = 'Costs', SheetData? da
 extension on SheetWorld {
   TextField get nameField => t.widget<TextField>(field);
   String get typed => nameField.controller!.text;
+  SheetTabs get tabs => t.widget<SheetTabs>(find.byType(SheetTabs));
 
   /// The page of another device that made [change] to [base].
   NotedPage theirs(NotedPage base, Change change) {
@@ -698,4 +699,254 @@ void main() {
       expect(w.record.conflicts, isEmpty);
     });
   }
+  // a command that was refused for it.
+  group('a change from sync that isn\'t drawn yet:', () {
+    /// `A`, `B` and `C`, `B` shown with A2:B3 selected.
+    Future<SheetWorld> three(WidgetTester t, {SheetTool? format = SheetTool.formatDollar, bool down = false}) async {
+      final rows = [
+        ['1', '2', '3'],
+        if (!down) ['4', '5', '6'],
+        ['7', '8', '9'],
+        if (down) ['4', '5', '6'],
+      ];
+      var data = boxOf([
+        for (final name in ['A', 'B', 'C']) sheetJson(rows, name: name),
+      ]);
+      if (format != null) data = edited(data, (c) => c.setFormat(const CellRange(1, 1, 0, 2, 1), format.format));
+      final w = SheetWorld(t, data);
+      await w.pump();
+      await w.click('A1');
+      w.tabs.onShow(1);
+      await w.settle();
+      await w.click('B!A2');
+      await w.key(LogicalKeyboardKey.arrowRight, shift: true);
+      await w.key(LogicalKeyboardKey.arrowDown, shift: true);
+      expect((w.state.sheet, w.selected), (1, 'A2:B3'));
+      return w;
+    }
+
+    SheetOutcome theirs(SheetCommands c) => c.commitText(const CellAddress(1, 6, 0), 'theirs');
+
+    // Refused: the page has what sync brought and nothing else.
+    Future<void> stopped(SheetWorld w, void Function() act) async {
+      final page = w.c.page;
+      act();
+      await w.settle();
+      expect([w.c.page, w.c.canUndo, w.state.draft], [same(page), false, isNull]);
+      expect(find.text(sheetChangedNotice), findsOneWidget);
+    }
+
+    for (final tool in SheetTool.values.toSet().difference({
+      SheetTool.cut,
+      SheetTool.copyCells,
+      SheetTool.paste,
+      SheetTool.renameSheet,
+      SheetTool.recalculate,
+    })) {
+      testWidgets('${tool.label} stops, and works once it is', (t) async {
+        final w = await three(
+          t,
+          format: tool == SheetTool.formatDollar ? null : SheetTool.formatDollar,
+          down: tool == SheetTool.sortAscending,
+        );
+        await w.run(SheetTool.renameSheet.id);
+        w.outsideChange(theirs);
+        await stopped(w, () => w.state.run(tool));
+        w.state.run(tool);
+        expect(w.c.canUndo, isTrue);
+        await w.settle();
+      });
+    }
+
+    testWidgets('Delete sheet, its sheet deleted, leaves the next one', (t) async {
+      final w = await three(t);
+      await w.run(SheetTool.renameSheet.id);
+      w.outsideChange((c) => c.deleteSheet(1));
+      await stopped(w, () => w.state.run(SheetTool.deleteSheet));
+      expect(names(w.saved), ['A', 'C']);
+    });
+
+    testWidgets('Rename sheet, its sheet deleted, names no other', (t) async {
+      final w = await three(t);
+      await w.run(SheetTool.renameSheet.id);
+      w.outsideChange((c) => c.deleteSheet(1));
+      await stopped(w, () => w.state.run(SheetTool.renameSheet));
+      expect(field, findsNothing);
+    });
+
+    for (final (what, act) in <(String, void Function(SheetTabs tabs))>[
+      ('moved', (tabs) => tabs.onMove!(2, 0)),
+      ('added', (tabs) => tabs.onAdd!()),
+    ]) {
+      testWidgets('no tab is $what', (t) async {
+        final w = await three(t);
+        await w.run(SheetTool.renameSheet.id);
+        w.outsideChange((c) => c.moveSheet(2, 0));
+        await stopped(w, () => act(w.tabs));
+        expect(names(w.saved), ['C', 'A', 'B']);
+      });
+    }
+
+    testWidgets('a tab\'s Rename is for the sheet it showed', (t) async {
+      final w = await three(t);
+      w.outsideChange((c) => c.moveSheet(2, 0));
+      w.state.run(SheetTool.bold);
+      w.tabs.onRename!(0);
+      await w.settle();
+      expect(w.typed, 'A');
+      await w.key(LogicalKeyboardKey.escape);
+    });
+
+    for (final (what, act) in <(String, Future<void> Function(SheetWorld w))>[
+      ('Delete', (w) => w.t.sendKeyEvent(LogicalKeyboardKey.delete)),
+      ('Backspace', (w) => w.t.sendKeyEvent(LogicalKeyboardKey.backspace)),
+      ('a character', (w) => w.t.sendKeyEvent(LogicalKeyboardKey.keyA, character: 'x')),
+      ('F2', (w) => w.t.sendKeyEvent(LogicalKeyboardKey.f2)),
+      ('Cut', (w) async => w.state.run(SheetTool.cut)),
+      ('Copy', (w) async => w.state.run(SheetTool.copyCells)),
+      ('Paste', (w) async => w.state.run(SheetTool.paste)),
+      ('a double click', (w) async {
+        for (var i = 0; i < 2; i++) {
+          await w.t.tapAt(w.place('B!B2'), kind: PointerDeviceKind.mouse);
+        }
+      }),
+      ('the formula bar', (w) => w.t.tap(find.byKey(sheetFormulaFieldKey))),
+    ]) {
+      testWidgets('$what after a refused command stops too', (t) async {
+        final w = await three(t);
+        w.clipboard = 'mine';
+        w.outsideChange(theirs);
+        final page = w.c.page;
+        w.state.run(SheetTool.bold);
+        await act(w);
+        await w.settle();
+        await w.settle();
+        expect([w.c.page, w.c.canUndo, w.state.draft, w.clipboard], [same(page), false, isNull, 'mine']);
+        expect(find.text(sheetChangedNotice), findsOneWidget);
+      });
+    }
+
+    testWidgets('a column that is dragged keeps its width', (t) async {
+      final w = await three(t);
+      final geometry = w.state.window.geometry;
+      final drag = await t.startGesture(
+        w.local(w.state.window.heading + geometry.width(0), 8),
+        kind: PointerDeviceKind.mouse,
+      );
+      await drag.moveBy(const Offset(20, 0));
+      await t.pump();
+      w.outsideChange(theirs);
+      final page = w.c.page;
+      w.state.run(SheetTool.bold);
+      await drag.moveBy(const Offset(20, 0));
+      await drag.up();
+      await w.settle();
+      expect([w.c.page, w.c.canUndo], [same(page), false]);
+    });
+
+    testWidgets('a cell and a name that are typed go on', (t) async {
+      final w = await three(t, format: null);
+      await w.type('5');
+      w.outsideChange(theirs);
+      w.state.run(SheetTool.bold);
+      expect(w.cell('B!A2'), '5', reason: 'the draft is for its own cell');
+      expect(w.saved.sheets[1].cellAt(1, 0)?.style?.bold, isNot(true));
+      await w.settle();
+      w.outsideChange((c) => c.moveSheet(2, 0));
+      w.commands[SheetTool.renameSheet.id]!.run();
+      await w.settle();
+      await t.enterText(field, 'Costs');
+      w.outsideChange(theirs);
+      await w.enter();
+      expect(names(w.saved), ['C', 'A', 'Costs']);
+    });
+  });
+
+  group('keys for a name that was just closed', () {
+    for (final (closed, name, close) in <(String, String, void Function(SheetWorld w))>[
+      ('with a conflict', 'Co', (w) => w.outsideChange(toBudget)),
+      ('and kept in a box', 'Other', (w) => w.outsideChange(toBudget)),
+      ('and kept beside a newer box', 'Co', (w) => w.replacedBy(99, {'v': 99})),
+      ('since sync gave its sheet that name', 'Costs', (w) => w.outsideChange(toCosts)),
+      ('with its sheet, untouched', '', (w) => w.outsideChange(deleteMain)),
+    ]) {
+      for (final focused in [false, true]) {
+        testWidgets('$closed ${focused ? 'in the field' : 'before it has the keyboard'} don\'t reach the cells', (
+          t,
+        ) async {
+          final w = SheetWorld(t, start)..clipboard = 'mine';
+          await w.pump();
+          await w.click('A1');
+          w.commands[SheetTool.renameSheet.id]!.run();
+          if (focused) await w.settle();
+          if (focused && name.isNotEmpty) await t.enterText(field, name);
+          if (!focused) {
+            for (final k in name.split('')) {
+              await t.sendKeyEvent(LogicalKeyboardKey.keyA, character: k);
+            }
+          }
+          close(w);
+          await t.idle();
+          final page = w.c.page;
+          Future<void> ctrl(LogicalKeyboardKey key) async {
+            await t.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
+            await t.sendKeyEvent(key);
+            await t.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
+          }
+
+          await t.sendKeyEvent(LogicalKeyboardKey.backspace);
+          await t.sendKeyEvent(LogicalKeyboardKey.delete);
+          await t.sendKeyEvent(LogicalKeyboardKey.keyA, character: 's');
+          await t.sendKeyEvent(LogicalKeyboardKey.enter);
+          await ctrl(LogicalKeyboardKey.keyX);
+          await ctrl(LogicalKeyboardKey.keyV);
+          await t.idle();
+          expect([w.c.page, w.state.draft, w.selected, w.clipboard], [same(page), isNull, 'A1', 'mine']);
+          await w.settle();
+          await w.settle();
+          expect([w.c.page, field.evaluate().isEmpty], [same(page), true]);
+          if (w.record.dataVersion != 1) return;
+          await w.key(LogicalKeyboardKey.arrowDown);
+          expect(w.selected, 'A2', reason: 'drawn: they work as usual');
+          await w.type('5');
+          await w.key(LogicalKeyboardKey.enter);
+          expect(w.cell('${w.saved.sheets[w.state.sheet].name}!A2'), '5');
+        });
+      }
+    }
+
+    for (final (what, press) in <(String, Future<void> Function(WidgetTester t))>[
+      ('Backspace', (t) => t.sendKeyEvent(LogicalKeyboardKey.backspace)),
+      ('Delete', (t) => t.sendKeyEvent(LogicalKeyboardKey.delete)),
+      ('a character', (t) => t.sendKeyEvent(LogicalKeyboardKey.keyA, character: 's')),
+      ('Enter', (t) => t.sendKeyEvent(LogicalKeyboardKey.enter)),
+    ]) {
+      testWidgets('$what alone leaves A1', (t) async {
+        final w = SheetWorld(t, start);
+        await w.pump();
+        await w.click('A1');
+        w.commands[SheetTool.renameSheet.id]!.run();
+        for (final k in ['C', 'o']) {
+          await t.sendKeyEvent(LogicalKeyboardKey.keyA, character: k);
+        }
+        w.outsideChange(toBudget);
+        await press(t);
+        await w.settle();
+        expect([w.cell('A1'), w.state.draft, w.selected], ["'1", isNull, 'A1']);
+      });
+    }
+
+    testWidgets('Cut and Paste from a menu don\'t either', (t) async {
+      for (final tool in [SheetTool.cut, SheetTool.paste]) {
+        final w = await naming(t);
+        w.clipboard = 'mine';
+        w.outsideChange(toBudget);
+        w.state.run(tool);
+        await w.settle();
+        await w.settle();
+        expect((w.cell('A1'), w.clipboard), ("'1", 'mine'));
+        await t.pumpWidget(const SizedBox());
+      }
+    });
+  });
 }

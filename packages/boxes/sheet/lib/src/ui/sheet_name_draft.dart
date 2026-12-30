@@ -21,6 +21,10 @@ final class _SheetNameDraft {
   /// its.
   bool coming = false;
 
+  /// Whether sync closed the field and that isn't drawn yet: the keys the user
+  /// presses are for the name, so the cells don't get them.
+  bool shut = false;
+
   // Which rename waits for the keyboard.
   int _renames = 0;
 
@@ -29,9 +33,8 @@ final class _SheetNameDraft {
 
   bool get _untouched => text.text == _was;
 
-  void begin(int at) {
-    if (!_view._canEdit || at >= _view._data.sheets.length) return;
-    final id = _view._data.sheets[at].id;
+  void begin(String id) {
+    if (!_view._canEdit) return;
     end();
     // The page can have another version that isn't shown yet: its name is the
     // one to change.
@@ -41,6 +44,7 @@ final class _SheetNameDraft {
     _view._showSheet(now);
     if (_view._draft != null) return;
     sheet = id;
+    shut = false;
     _take(_view._shownSheet.name);
     _view._canvas!.addEditorCommit(end, boxId: _view._id, beforeExternal: _beforeExternal);
     coming = true;
@@ -115,6 +119,12 @@ final class _SheetNameDraft {
     if (_view._root.hasFocus) _view._grid.requestFocus();
   }
 
+  // Not by the user.
+  void _shutNow() {
+    shut = true;
+    _left();
+  }
+
   // Sync -------------------------------------------------------------------
 
   // The typed name goes in the page before a version without its sheet, or
@@ -139,7 +149,7 @@ final class _SheetNameDraft {
   void _force() {
     if (sheet == null) return;
     if (_rename()) {
-      _left();
+      _shutNow();
     } else {
       _aside();
     }
@@ -148,7 +158,7 @@ final class _SheetNameDraft {
   // The name can't be used: its text is kept, as it was typed, in a new box.
   void _aside() {
     if (sheet == null) return;
-    if (text.text.isEmpty || _view._keepBeside(_view._canvas!, _view._id, text.text)) _left();
+    if (text.text.isEmpty || _view._keepBeside(_view._canvas!, _view._id, text.text)) _shutNow();
   }
 
   /// Shows what the page has for the box at once: after sync, a key can come
@@ -169,13 +179,16 @@ final class _SheetNameDraft {
     final id = sheet;
     if (id == null) return;
     final at = _view._data.indexOf(id);
-    if (at < 0) return _close();
+    if (at < 0) {
+      shut = true;
+      return _close();
+    }
     final name = _view._data.sheets[at].name;
     if (name == _was) return;
     if (_untouched) {
       _take(name);
     } else if (name == text.text && !_view._writing) {
-      _left();
+      _shutNow();
     }
   }
 
@@ -202,6 +215,28 @@ final class _SheetNameDraft {
 
 /// The text of an open editor whose box can't take it.
 extension _KeptText on SheetBoxViewState {
+  // Writes a draft or a name whose view is gone.
+  void _writeLeft(
+    CanvasController canvas,
+    String id,
+    SheetData data,
+    SheetOutcome Function(SheetCommands commands) change, {
+    required String typed,
+  }) {
+    final now = switch (_live.check(canvas, id, data)) {
+      LiveState.blocked => null,
+      LiveState.changed => _live.outside!,
+      LiveState.same => data,
+    };
+    if (now == null) {
+      if (typed.isNotEmpty) _keepBeside(canvas, id, typed);
+      return;
+    }
+    if (change(SheetCommands(now)) case SheetChanged(:final data, :final undo)) {
+      canvas.editBox(id, data, undo: undo);
+    }
+  }
+
   // Sync brought a box this version can't read, or not write, over the one with
   // the open text, or a sheet's typed name can't be used: that box stays as it
   // is, and the text goes to a new one below it. A text over a cell's limit
