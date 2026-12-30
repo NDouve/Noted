@@ -224,6 +224,7 @@ final class BoxBinding {
     this.insertFilesBeside,
     this.offscreen = false,
     this.focusView = false,
+    this.hidden = false,
   });
 
   final String boxId;
@@ -251,6 +252,19 @@ final class BoxBinding {
   /// The box is in Focus view: the module's [BoxModule.buildFocusEditor] is
   /// used.
   final bool focusView;
+
+  /// Focus view shows another box, so this one isn't drawn (Box API 0.30). Its
+  /// widget stays in the tree; a module reads it as `box.hidden`.
+  final bool hidden;
+}
+
+/// Whether Focus view hides a box (Box API 0.30). An extension, so that code
+/// that implements [BoxContext] needs no change.
+extension BoxVisibility<D> on BoxContext<D> {
+  bool get hidden => switch (this) {
+    final _TypedBoxContext<D> box => box._b.hidden,
+    _ => false,
+  };
 }
 
 final class _TypedBoxContext<D> implements BoxContext<D> {
