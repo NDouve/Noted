@@ -1,3 +1,6 @@
+import 'dart:async';
+import 'dart:math';
+
 import 'package:appflowy_editor/appflowy_editor.dart';
 import 'package:appflowy_editor/src/editor/editor_component/service/ime/delta_input_on_floating_cursor_update.dart';
 import 'package:appflowy_editor/src/editor/util/platform_extension.dart';
@@ -74,6 +77,8 @@ class KeyboardServiceWidgetState extends State<KeyboardServiceWidget>
         .registerGestureInterceptor(interceptor);
 
     textInputService = buildTextInputService();
+    // Noted patch: input still waiting doesn't outlive the editor state.
+    editorState.onDispose.addListener(textInputService.dropWaitingInput);
 
     focusNode = widget.focusNode ?? FocusNode(debugLabel: 'keyboard service');
     focusNode.addListener(_onFocusChanged);
@@ -83,7 +88,11 @@ class KeyboardServiceWidgetState extends State<KeyboardServiceWidget>
 
   @override
   void dispose() {
-    textInputService.close();
+    // Noted patch: nor this widget. The editor state may be shown again by
+    // another one, where the timer would type the input at the new caret, and
+    // nothing may be applied while the tree is taken down.
+    editorState.onDispose.removeListener(textInputService.dropWaitingInput);
+    dropInput();
     editorState.selectionNotifier.removeListener(_onSelectionChanged);
     editorState.service.selectionService.unregisterGestureInterceptor(
       'keyboard',
@@ -130,6 +139,143 @@ class KeyboardServiceWidgetState extends State<KeyboardServiceWidget>
   void enableKeyBoard(Selection selection) {
     _attachTextInputService(selection);
   }
+
+  // Noted patch.
+  @override
+  void dropInput() {
+    textInputService.dropWaitingInput();
+    textInputService.close();
+  }
+
+  // Noted patch: as onInsert, onReplace and onDelete, without the waits.
+  // EditorState.apply and deleteSelection change the document before they
+  // return their future.
+  @override
+  void applyWaitingInput() {
+    for (final delta in textInputService.takeWaitingInput()) {
+      final selection = editorState.selection;
+      if (selection == null || delta is TextEditingDeltaNonTextUpdate) {
+        continue;
+      }
+      if (!selection.isSingle) {
+        _replaceNodesNow(selection.normalized, delta);
+      } else if (delta is TextEditingDeltaDeletion) {
+        unawaited(onDelete(delta, editorState));
+      } else if (delta is TextEditingDeltaInsertion) {
+        _insertNow(selection, delta);
+      } else if (delta is TextEditingDeltaReplacement) {
+        _replaceNow(selection, delta);
+      }
+    }
+  }
+
+  void _replaceNow(
+    Selection selection,
+    TextEditingDeltaReplacement replacement,
+  ) {
+    final node = editorState.getNodeAtPath(selection.start.path);
+    if (node?.delta == null) {
+      return;
+    }
+    var text = replacement.replacementText;
+    if (PlatformExtension.isIOS && text.endsWith('\n')) {
+      text = text.substring(0, text.length - 1);
+    }
+    final range = replacement.replacedRange;
+    unawaited(
+      editorState.apply(
+        editorState.transaction
+          ..replaceText(node!, range.start, range.end - range.start, text)
+          ..afterSelection = _selectionIn(node, replacement.selection),
+      ),
+    );
+  }
+
+  // The delta is the whole change to the node's text, so a selection isn't
+  // deleted: typing "alphabet" over "alpha" inserts "bet" after it.
+  void _insertNow(Selection selection, TextEditingDeltaInsertion insertion) {
+    final node = editorState.getNodeAtPath(selection.start.path);
+    final length = node?.delta?.length;
+    if (length == null) {
+      return;
+    }
+    _insertTextNow(
+      node!,
+      min(insertion.insertionOffset, length),
+      insertion.textInserted,
+      _selectionIn(node, insertion.selection),
+    );
+  }
+
+  // The platform has the nodes' texts joined, and as its selection the two
+  // offsets, each counted in its own node. What stands at that selection now is
+  // what was typed over the nodes.
+  void _replaceNodesNow(Selection selection, TextEditingDelta delta) {
+    final (range, text) = switch (delta) {
+      TextEditingDeltaInsertion() => (
+          TextRange.collapsed(delta.insertionOffset),
+          delta.textInserted,
+        ),
+      TextEditingDeltaReplacement() => (
+          delta.replacedRange,
+          delta.replacementText,
+        ),
+      TextEditingDeltaDeletion() => (delta.deletedRange, ''),
+      _ => (TextRange.empty, ''),
+    };
+    if (!range.isValid) {
+      return;
+    }
+    final old = delta.oldText;
+    final now = old.replaceRange(range.start, range.end, text);
+    final (a, b) = (selection.start.offset, selection.end.offset);
+    final from = min(min(a, b), old.length);
+    final tail = old.substring(min(max(a, b), old.length));
+    final typed = now.length >= from + tail.length &&
+            now.startsWith(old.substring(0, from)) &&
+            now.endsWith(tail)
+        ? now.substring(from, now.length - tail.length)
+        : text;
+
+    unawaited(editorState.deleteSelection(selection));
+    final caret = editorState.selection;
+    if (typed.isEmpty || caret == null || !caret.isCollapsed) {
+      return;
+    }
+    final node = editorState.getNodeAtPath(caret.start.path);
+    if (node?.delta == null) {
+      return;
+    }
+    _insertTextNow(
+      node!,
+      caret.startIndex,
+      typed,
+      Selection.collapsed(
+        Position(path: node.path, offset: caret.startIndex + typed.length),
+      ),
+    );
+  }
+
+  void _insertTextNow(Node node, int offset, String text, Selection after) {
+    unawaited(
+      editorState.apply(
+        editorState.transaction
+          ..insertText(
+            node,
+            offset,
+            text,
+            toggledAttributes: editorState.toggledStyle,
+            sliceAttributes: editorState.sliceUpcomingAttributes,
+          )
+          ..afterSelection = after,
+      ),
+    );
+  }
+
+  Selection _selectionIn(Node node, TextSelection selection) => Selection(
+        start: Position(path: node.path, offset: selection.baseOffset),
+        end: Position(path: node.path, offset: selection.extentOffset),
+      );
 
   @override
   Widget build(BuildContext context) {

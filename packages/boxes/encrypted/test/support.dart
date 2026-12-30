@@ -57,6 +57,13 @@ class FakeEncryptedAccess implements EncryptedBoxAccess {
 
   /// When set, [writeKek] stores the key, then waits for it.
   Completer<void>? writeGate;
+
+  /// When set, [readKek] and [authenticate] wait for theirs before answering.
+  Completer<void>? readGate;
+  Completer<void>? authGate;
+
+  /// The list the last [readKek] gave out: a copy, as the app's is.
+  List<int>? lastRead;
   int forgets = 0;
   final LockPulse pulse = LockPulse();
 
@@ -87,7 +94,11 @@ class FakeEncryptedAccess implements EncryptedBoxAccess {
   bool get canOpen => openAvailable;
 
   @override
-  Future<List<int>?> readKek(String name) async => stored[name];
+  Future<List<int>?> readKek(String name) async {
+    await readGate?.future;
+    final kek = stored[name];
+    return kek == null ? null : lastRead = List<int>.of(kek);
+  }
 
   @override
   Future<void> writeKek(String name, List<int> kek) async {
@@ -104,6 +115,7 @@ class FakeEncryptedAccess implements EncryptedBoxAccess {
   @override
   Future<bool> authenticate(String reason) async {
     authentications++;
+    await authGate?.future;
     return authResult;
   }
 
