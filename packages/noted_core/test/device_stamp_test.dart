@@ -58,6 +58,28 @@ void main() {
     expect(plain.editedAt, isNull);
   });
 
+  test('a commit with a time but no device has neither field', () {
+    final b = createBox(_codec, const Bounds(0, 0, 100, 40), device: 'PC', at: 5);
+    final c = commitBox(b, _codec, 'x', at: 6);
+    expect((c.device, c.editedAt), (null, null));
+    final text = spliceBoxContent(
+      writePage(_page([b])),
+      b.id,
+      data: const RawJson.trusted('"x"'),
+      dataVersion: 1,
+      snapshotText: 'x',
+      newRev: 'r2',
+      at: 6,
+    )!;
+    final s = readPage(text).node(b.id)! as BoxRecord;
+    expect((s.rev, s.device, s.editedAt), ('r2', null, null));
+  });
+
+  test('a new box with a time but no device has neither field', () {
+    final b = createBox(_codec, const Bounds(0, 0, 100, 40), at: 6);
+    expect((b.device, b.editedAt), (null, null));
+  });
+
   test('the stamp survives a write and read, and nothing else changes', () {
     final b = commitBox(
       createBox(_codec, const Bounds(0, 0, 100, 40), device: 'Ünï "PC"', at: 7),
@@ -150,6 +172,17 @@ void main() {
 
     test('has no stamp when the local edit has none', () {
       final r = merged(commitBox(a, codec, 'mine'));
+      expect(r.data!.decode(), 'mine+theirs');
+      expect((r.device, r.editedAt), (null, null));
+    });
+
+    test('has neither field when the local edit has a time but no device', () {
+      final node = RawObject.parse(commitBox(a, codec, 'mine', device: 'PC-1', at: 2).toRaw().text);
+      final noted = RawObject.parse(node['noted']!.text).remove('device');
+      final fields = node.set('noted', noted.toRaw());
+      final mine = BoxRecord.tryRead(fields, fields.toRaw())!;
+      expect((mine.device, mine.editedAt), (null, 2));
+      final r = merged(mine);
       expect(r.data!.decode(), 'mine+theirs');
       expect((r.device, r.editedAt), (null, null));
     });

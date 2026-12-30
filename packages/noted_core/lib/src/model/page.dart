@@ -59,7 +59,7 @@ final class BoxRecord extends CanvasNode {
     this._source,
   });
 
-  /// Creates a new box record.
+  /// Creates a new box record. [at] is written only with a [device] (0052).
   factory BoxRecord.create({
     required String id,
     required String typeId,
@@ -78,7 +78,7 @@ final class BoxRecord extends CanvasNode {
       ('rev', RawJson.encode(rev)),
       ('data', data),
       if (device != null) ('device', RawJson.encode(device)),
-      if (at != null) ('at', RawJson.encode(at)),
+      if (device != null && at != null) ('at', RawJson.encode(at)),
     ]);
     final fields = RawObject([
       ('id', RawJson.encode(id)),
@@ -461,7 +461,8 @@ final class BoxRecord extends CanvasNode {
   /// becomes the base revision and [newRev] the current one.
   ///
   /// [device] and [at] stamp who wrote the content and when; a stamp left
-  /// null is removed, so the header never describes older content.
+  /// null is removed, so the header never describes older content. Without a
+  /// [device] neither is written (0052).
   ///
   /// Throws a [SealedBoxError] on a sealed record ([isSealed]).
   BoxRecord withContent({
@@ -478,7 +479,7 @@ final class BoxRecord extends CanvasNode {
         .set('rev', RawJson.encode(newRev))
         .set('data', data);
     n = device == null ? n.remove('device') : n.set('device', RawJson.encode(device));
-    n = at == null ? n.remove('at') : n.set('at', RawJson.encode(at));
+    n = device == null || at == null ? n.remove('at') : n.set('at', RawJson.encode(at));
     n = rev == null ? n.remove('baseRev') : n.set('baseRev', RawJson.encode(rev));
     final f = fields
         .set('text', RawJson.encode(snapshotText))
