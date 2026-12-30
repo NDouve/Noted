@@ -1208,7 +1208,7 @@ void main() {
             final shows = edits == 0 && name != 'X encrypted' || askedAgain; // X, as it was placed, or A's record
             final want = reverted || shows
                 ? 'there, retired'
-                : again
+                : again || name == 'X encrypted' // changed outside: X only may hold B
                 ? 'gone, waits'
                 : 'gone, retired';
             test('Place both${edits == 0 ? '' : ', edited twice'}, $name, ${reverted ? 'put back' : 'the page unchanged'}: B is $want', () async {
@@ -1240,7 +1240,222 @@ void main() {
           }
         }
       });
+
+      // Codex 2026-12-29 verification-4. [x] as another PC wrote it, or as a
+      // file that doesn't fit its revision ([rev]) has it.
+      BoxRecord changedOutside(BoxRecord x, {String? rev, int? at}) {
+        final codec = modules.codecs.codecFor('noted.note')!;
+        final time = at ?? DateTime.now().millisecondsSinceEpoch;
+        final next = commitBox(x, codec, codec.decode(doc('changed outside'), 1), device: 'Another PC', at: time);
+        return rev == null
+            ? next
+            : x.withContent(
+                data: next.data!,
+                dataVersion: 1,
+                snapshotText: next.snapshotText,
+                newRev: rev,
+                device: 'Another PC',
+                at: time,
+              );
+      }
+
+      // Leaves the page, and has a change of it that says nothing about B seen
+      // with X there first, in this process and, with [move], in another folder.
+      // Returns the page's file.
+      Future<File> leaveKnown({bool move = false}) async {
+        if (again) await restartAndOpen();
+        type('unrelated');
+        await nb.flush();
+        await nb.createPage();
+        if (!move) return File(originalPath());
+        final extraDir = await Directory('${dir.path}-extra').create();
+        addTearDown(() => deleteTestFolder(extraDir));
+        expect(await nb.moveToFolder(id, extraDir.path), isTrue);
+        await nb.open(id);
+        type('unrelated 2');
+        await nb.flush();
+        await nb.createPage();
+        return File('${extraDir.path}$sep$id.canvas');
+      }
+
+      for (final move in [false, true]) {
+        final where = move ? ', after a move' : '';
+        for (final what in ['the same revision', 'another revision', 'another type']) {
+          test('verification R-1: Place both B, an unrelated edit, then X replaced ($what)$where: B is there', () async {
+            device = 'This PC';
+            await start();
+            final b = version('theirs B', 900);
+            await mergedWith([record(b)]);
+            final x = place();
+            final file = await leaveKnown(move: move);
+            final page = read(file.path);
+            final on = page.node(x.id)! as BoxRecord;
+            final old = DateTime.utc(2026).millisecondsSinceEpoch;
+            final to = switch (what) {
+              'the same revision' => changedOutside(on, rev: on.rev, at: old),
+              'another type' => createBox(modules.codecs.codecFor('noted.drawing')!, on.bounds).withId(on.id),
+              _ => changedOutside(changedOutside(on, at: old), at: old),
+            };
+            file.writeAsStringSync(writePage(page.replaceNode(to)));
+            await nb.recheckConsumedCopiesForTest();
+            expect(survives(read(file.path), b), isTrue);
+          });
+        }
+
+        test('verification R-1: Place both B, an unrelated edit, then X edited once by another PC$where: the entry goes, nothing is asked', () async {
+          device = 'This PC';
+          await start();
+          final b = version('theirs B', 900);
+          await mergedWith([record(b)]);
+          final x = place();
+          final file = await leaveKnown(move: move);
+          final page = read(file.path);
+          file.writeAsStringSync(writePage(page.replaceNode(changedOutside(page.node(x.id)! as BoxRecord))));
+          final before = file.readAsStringSync();
+          await nb.recheckConsumedCopiesForTest();
+          expect(file.readAsStringSync(), before);
+          expect(await entries(), isEmpty);
+        });
+
+        test('verification R-1: Place both B, edited here, then X replaced by another PC$where: the entry waits', () async {
+          device = 'This PC';
+          await start();
+          final b = version('theirs B', 900);
+          await mergedWith([record(b)]);
+          final x = place();
+          if (again) await restartAndOpen();
+          editedTwice(x);
+          await nb.flush();
+          await nb.createPage();
+          var file = File(originalPath());
+          if (move) {
+            final extraDir = await Directory('${dir.path}-extra').create();
+            addTearDown(() => deleteTestFolder(extraDir));
+            expect(await nb.moveToFolder(id, extraDir.path), isTrue);
+            file = File('${extraDir.path}$sep$id.canvas');
+          }
+          final page = read(file.path);
+          file.writeAsStringSync(writePage(page.replaceNode(changedOutside(page.node(x.id)! as BoxRecord))));
+          final before = file.readAsStringSync();
+          await nb.recheckConsumedCopiesForTest();
+          expect(waits(), isTrue, reason: nb.stuckStateForTest(id));
+          expect((await nb.recoveryStoreForTest!.list()).entries.single.pageText, contains('theirs B'));
+          expect(file.readAsStringSync(), before);
+        });
+      }
+
+      test('verification R-1: X replaced under the open page (another type), then deleted here: B is there', () async {
+        device = 'This PC';
+        await start();
+        final b = version('theirs B', 900);
+        await mergedWith([record(b)]);
+        final x = place();
+        await nb.flush();
+        if (again) await restartAndOpen();
+        type('unrelated');
+        await nb.flush();
+        final page = read(originalPath());
+        final to = createBox(modules.codecs.codecFor('noted.drawing')!, x.bounds).withId(x.id);
+        File(originalPath()).writeAsStringSync(writePage(page.replaceNode(to)));
+        await nb.checkFile(originalPath());
+        expect((nb.current!.page.node(x.id)! as BoxRecord).typeId, 'noted.drawing');
+        nb.current!.delete(x.id);
+        await nb.flush();
+        await nb.createPage();
+        await nb.recheckConsumedCopiesForTest();
+        expect(survives(read(originalPath()), b), isTrue);
+      });
+
+      for (final chosen in [true, false]) {
+        for (final edits in [0, 2]) {
+          for (final reverted in [true, false]) {
+            test('verification R-2: Place both B${edits == 0 ? '' : ', edited twice'}, then ${chosen ? 'Delete it' : 'A deleted'}, ${reverted ? 'put back' : 'the page unchanged'}: A stays deleted', () async {
+              device = 'This PC';
+              await start();
+              final b = version('theirs B', 900);
+              final deletion = BoxConflict.deleted(at: 5);
+              final preMerge = await mergedWith([record(b), deletion], bare: false);
+              final x = place(b);
+              if (edits > 0) editedTwice(x);
+              await nb.flush();
+              expect(onScreen().conflicts, [deletion]);
+              chosen ? nb.current!.resolveDelete(baseBox.id) : nb.current!.delete(baseBox.id);
+              expect(nb.current!.page.node(baseBox.id), isNull);
+              await leave();
+              if (reverted) File(originalPath()).writeAsStringSync(preMerge);
+              await nb.recheckConsumedCopiesForTest();
+              final disk = read(originalPath());
+              expect(disk.nodes.whereType<BoxRecord>().any((n) => n.snapshotText == 'base'), isFalse, reason: 'A is back');
+              expect(disk.nodes.whereType<BoxRecord>().any((n) => n.isConflicted), isFalse);
+              expect(survives(disk, b), reverted || edits == 0);
+            });
+          }
+        }
+      }
+
+      test('verification R-2: Place both B, Delete it, saved, Undo, put back: A is back with its deletion, and B', () async {
+        device = 'This PC';
+        await start();
+        final b = version('theirs B', 900);
+        final deletion = BoxConflict.deleted(at: 5);
+        final preMerge = await mergedWith([record(b), deletion], bare: false);
+        place(b);
+        await nb.flush();
+        nb.current!.resolveDelete(baseBox.id);
+        await nb.flush();
+        nb.current!.undo();
+        final disk = await putBack(preMerge);
+        expect((disk.node(baseBox.id) as BoxRecord?)?.conflicts, contains(deletion));
+        expect(survives(disk, b), isTrue);
+      });
       if (!again) return;
+
+      // Note A records B, drawing D records E; B is placed in X and edited twice,
+      // then X deleted, each before a start of Noted.
+      for (final read1 in [true, false]) {
+        test('verification R-3: X deleted, D on the older page without E, ${read1 ? 'after a look at the page as it was: E is there' : 'before Noted started again: E is kept in the entry until a page has it'}', () async {
+          device = 'This PC';
+          await start();
+          final codec = modules.codecs.codecFor('noted.drawing')!;
+          final d = createBox(codec, const Bounds(10, 700, 200, 100));
+          final e = createBox(codec, const Bounds(10, 800, 222, 111));
+          final b = version('theirs B', 900);
+          final recording = read(copyPath()).replaceNode(baseBox.withConflicts([record(b)]));
+          File(copyPath()).writeAsStringSync(writePage(recording.insertNode(d.withConflicts([record(e)]))));
+          await nb.checkFile(copyPath()).timeout(within);
+          final a = noteBox('only in the original', at: const Bounds(400, 10, 200, 40));
+          File(originalPath()).writeAsStringSync(writePage(read(copyPath()).replaceNode(d).insertNode(a)));
+          await nb.checkFile(copyPath()).timeout(within);
+          final older = read(originalPath()).replaceNode(baseBox.withConflicts([record(b)])).replaceNode(d);
+          final x = editedTwice(place());
+          await nb.flush();
+          await restartAndOpen();
+          nb.current!.delete(x.id);
+          await nb.flush();
+          await nb.createPage();
+          final asItWas = File(originalPath()).readAsStringSync();
+          await startAgain();
+          if (nb.currentId == id) await nb.createPage();
+          bool hasE() => (read(originalPath()).node(d.id)! as BoxRecord).conflicts.any((k) => k.node == e.toRaw());
+          if (read1) await nb.recheckConsumedCopiesForTest();
+          expect(await entries(), contains(id), reason: 'before the older page');
+          File(originalPath()).writeAsStringSync(writePage(older));
+          await nb.recheckConsumedCopiesForTest();
+          if (read1) {
+            expect(hasE(), isTrue, reason: nb.stuckStateForTest(id));
+            return;
+          }
+          expect(waits(), isTrue, reason: nb.stuckStateForTest(id));
+          expect(hasE(), isFalse);
+          expect((await nb.recoveryStoreForTest!.list()).entries.single.pageText, contains(e.toRaw().text));
+          expect(nb.recoveryProblems, isEmpty);
+          // The page with E comes: looked at again, by a change of its file.
+          File(originalPath()).writeAsStringSync(asItWas);
+          await nb.checkFile(originalPath());
+          await nb.recheckConsumedCopiesForTest();
+          expect(hasE(), isTrue);
+        });
+      }
 
       // What this app sees the user do after the restart says nothing about B:
       // only a box that was there before, or comes from outside, may hold it.

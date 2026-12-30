@@ -342,4 +342,257 @@ void main() {
       expect(need(copy, page([a]), mark: without(z)).$2, isFalse);
     });
   });
+
+  // Codex 2026-12-29 verification-4: a box is believed for what it is on the
+  // page now, not for its id; and what else a mark knows after a restart.
+  group('verification-4', () {
+    final other = box('o', 'test.plain', 'O');
+    final now = DateTime.now().millisecondsSinceEpoch;
+    BoxRecord placed(BoxRecord v, [String id = 'x']) => BoxRecord.unsealedCopy(v, newId: id);
+    // [x] with other content: revision [rev], made at [at].
+    BoxRecord changed(BoxRecord x, String text, {String? rev, required int at}) => x.withContent(
+      data: RawJson.encode({'text': text}),
+      dataVersion: 1,
+      snapshotText: text,
+      newRev: rev ?? 'rev-$text',
+      device: 'PC',
+      at: at,
+    );
+    BoxConflict record(BoxRecord v) => BoxConflict.other(node: v.toRaw(), at: 1);
+
+    // What is asked of [disk] for box [id]: strictly, and whether that is unsure.
+    String asked(ConsumedCopy m, NotedPage disk, {NotedPage? of, String id = 'a'}) {
+      var unsure = false;
+      final from = (of ?? copy).node(id)!;
+      final strict = m.required(from, disk, CodecRegistry(), strict: true, unsure: () => unsure = true) as BoxRecord?;
+      final asks = strict == null ? 'nothing' : [strict.snapshotText, for (final k in strict.conflicts) k.node == null ? 'deleted' : (readNode(k.node!, fallbackId: '') as BoxRecord).snapshotText].join('+');
+      m.required(from, disk, CodecRegistry(), unsure: () => unsure = true);
+      return '$asks${unsure ? ', unsure' : ''}';
+    }
+
+    ConsumedCopy fresh() => ConsumedCopy('g', copy, 0, merged, merged);
+    // B is in X, and the user made an unrelated change with X there.
+    ConsumedCopy known(String when) {
+      final x = placed(b);
+      final here = fresh()..noteEdits(copy, page([a, x]));
+      if (when == 'same session') return here..noteEdits(page([a, x]), page([a, x, other]));
+      final m = fresh()..takeOwn(here.record);
+      if (when == 'after a move') m.carryFrom(here);
+      return m..noteEdits(page([a, x]), page([a, x, other]));
+    }
+
+    for (final when in ['same session', 'after a restart', 'after a move']) {
+      group('R-1, $when: B is in X, a known box;', () {
+        final x = placed(b);
+        test('X as it was placed: nothing is asked', () {
+          expect(asked(known(when), page([a, x])), 'A');
+        });
+        test('X gone, with other content or of another type: B is asked for', () {
+          for (final to in [
+            changed(x, 'outside', rev: x.rev, at: before),
+            changed(changed(x, 'one', at: before), 'outside', at: before),
+            box('x', 'test.other', 'outside', at: after),
+          ]) {
+            expect(asked(known(when), page([a, to])), 'A+B');
+          }
+          expect(asked(known(when), page([a])), 'A+B');
+        });
+        test('X replaced by what may be a later edit: unsure', () {
+          for (final to in [
+            changed(x, 'outside', rev: x.rev, at: after),
+            changed(changed(x, 'one', at: after), 'outside', at: after),
+            box('x', 'noted.encrypted', 'outside', at: after),
+          ]) {
+            expect(asked(known(when), page([a, to])), 'A+B, unsure');
+          }
+        });
+        test('X edited once elsewhere: nothing is asked', () {
+          expect(asked(known(when), page([a, changed(x, 'elsewhere', at: after)])), 'A');
+        });
+        test('X edited twice here: nothing is asked, until it is replaced', () {
+          final one = changed(x, 'one', at: after), two = changed(one, 'two', at: after);
+          final m = known(when)
+            ..noteEdits(page([a, x]), page([a, one]))
+            ..noteEdits(page([a, one]), page([a, two]));
+          expect(asked(m, page([a, two])), 'A');
+          expect(asked(m, page([a, changed(two, 'outside', rev: two.rev, at: before)])), 'A+B');
+          expect(asked(m, page([a, changed(two, 'outside', at: after)])), 'A+B, unsure');
+        });
+        test('X replaced, then edited here: it holds B no more than before', () {
+          final not = changed(changed(x, 'one', at: before), 'outside', at: before);
+          final m = known(when)..noteEdits(page([a, not]), page([a, changed(not, 'here', at: now + 3600000)]));
+          expect(asked(m, page([a, changed(not, 'here', at: now + 3600000)])), 'A+B');
+          final maybe = changed(changed(x, 'one', at: after), 'outside', at: after);
+          final k = known(when)..noteEdits(page([a, maybe]), page([a, changed(maybe, 'here', at: now + 3600000)]));
+          expect(asked(k, page([a, changed(maybe, 'here', at: now + 3600000)])), 'A+B, unsure');
+        });
+        test('X replaced, then deleted here: that settles nothing', () {
+          final not = box('x', 'test.other', 'outside', at: after);
+          final m = known(when)..noteEdits(page([a, not]), page([a]));
+          expect(asked(m, page([a])), 'A+B');
+          expect(m.record.resolved, isEmpty);
+          final maybe = changed(changed(x, 'one', at: after), 'outside', at: after);
+          final k = known(when)..noteEdits(page([a, maybe]), page([a]));
+          expect(asked(k, page([a])), 'A+B, unsure');
+          expect(k.record.resolved, isEmpty);
+          expect(asked(fresh()..takeOwn(k.record), page([a])), 'A+B, unsure');
+        });
+        test('X deleted here as it was placed: B is settled, until Undo', () {
+          final m = known(when)..noteEdits(page([a, x]), page([a]));
+          expect(asked(m, page([a])), 'A');
+          expect(asked(fresh()..takeOwn(m.record), page([a])), 'A');
+          m.noteEdits(page([a]), page([a, x]));
+          expect(asked(m, page([a])), 'A+B');
+        });
+      });
+    }
+
+    test('R-1: between two saves X follows each change on the screen', () {
+      final x = placed(b);
+      final one = changed(x, 'one', at: after), two = changed(one, 'two', at: after), three = changed(two, 'three', at: after);
+      final saved = page([a, x]);
+      final m = known('after a restart')
+        ..noteEdits(saved, page([a, one]), live: true)
+        ..noteEdits(saved, page([a, two]), live: true)
+        ..noteEdits(saved, page([a, three]), live: true);
+      for (final on in [x, one, two, three]) {
+        expect(asked(m, page([a, on])), 'A', reason: on.snapshotText);
+      }
+    });
+
+    test('R-1: between two saves X is known as the file has it and as it is shown', () {
+      final x = placed(b);
+      final one = changed(x, 'one', at: after), two = changed(one, 'two', at: after), three = changed(two, 'three', at: after);
+      final m = known('after a restart')
+        ..noteEdits(page([a, x]), page([a, one]), live: true)
+        ..noteEdits(page([a, one]), page([a, two]), live: true)
+        ..noteEdits(page([a, two]), page([a, three]), live: true);
+      expect(asked(m, page([a, two])), 'A');
+      expect(asked(m, page([a, three])), 'A');
+      final four = changed(three, 'four', at: after);
+      m.noteEdits(page([a, three]), page([a, four]), live: true);
+      expect(asked(m, page([a, three])), 'A');
+      expect(asked(m, page([a, two])), 'A+B, unsure', reason: 'older than the one the file had last');
+    });
+
+    test('R-1: X as it was placed, back after it may have been edited: it holds B', () {
+      final x = placed(b), y = box('y', 'test.plain', 'Y', at: after);
+      final maybe = changed(changed(x, 'one', at: after), 'two', at: after);
+      final m = fresh()
+        ..takeOwn(RecoveryConsumed(copyTime: 0))
+        ..noteEdits(page([a, maybe, y]), page([a, maybe, y, other]));
+      expect(asked(m, page([a, maybe, y])), 'A+B, unsure');
+      expect(asked(m, page([a, x, y])), 'A');
+    });
+
+    test('R-1: the page put back with B on A, X replaced, and Keep mine: B is settled', () {
+      final not = box('x', 'test.other', 'outside', at: after);
+      final m = known('same session')..noteEdits(page([copy.node('a')!, not]), page([a, not]));
+      expect(asked(m, page([a, not])), 'A');
+    });
+
+    group('R-2: the deletion recorded on A', () {
+      final deletion = BoxConflict.deleted(at: 5);
+      final of = page([a.withConflicts([record(b), deletion])]);
+      final left = a.withConflicts([deletion]);
+      ConsumedCopy deletedA() => ConsumedCopy('g', of, 0, merged, merged)
+        ..noteEdits(of, page([left, placed(b)]))
+        ..noteEdits(page([left, placed(b)]), page([placed(b)]));
+      ConsumedCopy read(ConsumedCopy m) => ConsumedCopy('g', of, 0, merged, merged)..takeOwn(m.record);
+
+      test('goes with A while B is in X, also after a restart', () {
+        for (final m in [deletedA(), read(deletedA())]) {
+          expect(asked(m, page([placed(b)]), of: of), 'nothing');
+          expect(asked(m, page([other]), of: of), 'B');
+        }
+      });
+
+      test('is open again with A back', () {
+        final m = deletedA()..noteEdits(page([placed(b)]), page([left, placed(b)]));
+        final after = read(deletedA())..noteEdits(page([left, placed(b)]), page([left, placed(b), other]));
+        for (final k in [m, read(m), after, read(after)]) {
+          expect(asked(k, page([other, placed(b)]), of: of), 'A+deleted');
+        }
+      });
+
+      test('recorded on a version settled before, goes too', () {
+        final c = box('c', 'test.plain', 'C').withConflicts([deletion]);
+        final deep = page([a.withConflicts([record(b), record(c)])]);
+        final m = ConsumedCopy('g', deep, 0, merged, merged)
+          ..noteEdits(deep, page([a.withConflicts([record(c)]), placed(b)]))
+          ..noteEdits(page([a.withConflicts([record(c)]), placed(b)]), page([a, placed(b)]))
+          ..noteEdits(page([a, placed(b)]), page([placed(b)]));
+        final again = ConsumedCopy('g', deep, 0, merged, merged)..takeOwn(m.record);
+        for (final k in [m, again]) {
+          expect(asked(k, page([placed(b)]), of: deep), 'nothing');
+          expect(asked(k, page([other]), of: deep), 'B');
+        }
+      });
+
+      test('settled with Keep mine says nothing about A: A is asked for when it is missing', () {
+        final m = ConsumedCopy('g', of, 0, merged, merged)
+          ..noteEdits(of, page([left, placed(b)]))
+          ..noteEdits(page([left, placed(b)]), page([a, placed(b)]));
+        expect(asked(read(m), page([other, placed(b)]), of: of), 'A');
+        final y = box('y', 'test.plain', 'Y', at: after);
+        expect(asked(read(m), page([y, placed(b)]), of: of), 'A', reason: 'Y says nothing about it');
+      });
+    });
+
+    group('R-3: X deleted before a restart, D records E', () {
+      final d = box('d', 'test.drawing', 'D'), e = box('e', 'test.drawing', 'E');
+      final of = page([a.withConflicts([record(b)]), d.withConflicts([record(e)])]);
+      final asItWas = page([a, d.withConflicts([record(e)])]);
+      final older = page([a.withConflicts([record(b)]), d]);
+      ConsumedCopy read() => ConsumedCopy('g', of, 0, merged, merged)..takeOwn(RecoveryConsumed(copyTime: 0, deleted: {'x'}));
+
+      test('E on the first page read: X did not hold it, then or later, also after a move', () {
+        final checked = read();
+        expect(asked(checked, asItWas, of: of, id: 'd'), 'D+E');
+        final noted = read()..noteEdits(asItWas, page([a, d.withConflicts([record(e)]), other]));
+        final inBox = read()..noteEdits(page([a, d, placed(e, 'y')]), page([a, d, placed(e, 'y'), other]));
+        for (final m in [checked, noted]) {
+          final moved = ConsumedCopy('h', of, 0, merged, merged)
+            ..takeOwn(m.record)
+            ..carryFrom(m);
+          for (final k in [m, moved]) {
+            expect(asked(k, older, of: of, id: 'd'), 'D+E');
+            expect(asked(k, page([a, d]), of: of), 'A+B, unsure', reason: 'X may have held B');
+          }
+        }
+        expect(asked(inBox, older, of: of, id: 'd'), 'D+E');
+        final looked = read();
+        expect(asked(looked, page([a, d, placed(e, 'y')]), of: of, id: 'd'), 'D');
+        expect(asked(looked, older, of: of, id: 'd'), 'D+E');
+      });
+
+      test('B on the first page read, then in X, which was replaced and deleted here: X may have held it, also after a move', () {
+        final x = placed(b);
+        final maybe = changed(changed(x, 'one', at: after), 'outside', at: after);
+        final m = read()
+          ..noteEdits(older, page([a, d, x]))
+          ..noteEdits(page([a, d, maybe]), page([a, d]));
+        final moved = ConsumedCopy('h', of, 0, merged, merged)
+          ..takeOwn(m.record)
+          ..carryFrom(m);
+        for (final k in [m, moved]) {
+          expect(asked(k, page([a, d]), of: of), 'A+B, unsure');
+        }
+      });
+
+      test('E gone before the first page read, or the entry read again: unsure', () {
+        final m = read();
+        expect(asked(m, older, of: of, id: 'd'), 'D+E, unsure');
+        expect(asked(m, asItWas, of: of, id: 'd'), 'D+E');
+        expect(asked(m, older, of: of, id: 'd'), 'D+E, unsure', reason: 'E may have come back from outside');
+        final again = read();
+        asked(again, asItWas, of: of, id: 'd');
+        again.takeOwn(RecoveryConsumed(copyTime: 0, deleted: {'x'}));
+        expect(asked(again, older, of: of, id: 'd'), 'D+E, unsure');
+        again.takeOwn(RecoveryConsumed(copyTime: 0, deleted: {'x'}));
+        asked(again, asItWas, of: of, id: 'd');
+        expect(asked(again, older, of: of, id: 'd'), 'D+E', reason: 'read again, and looked at again');
+      });
+    });
+  });
 }
