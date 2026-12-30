@@ -320,6 +320,22 @@ void main() {
       await w.enter();
       expect((w.saved.sheets.first.name, w.c.canUndo), ('Budget', false));
     });
+
+    testWidgets('a rename command right after sync deleted the sheet opens none', (t) async {
+      final w = SheetWorld(t, start);
+      await w.pump();
+      await w.click('A1');
+      w.outsideChange(deleteMain);
+      w.commands[SheetTool.renameSheet.id]!.run();
+      expect(w.c.hasOpenEditorCommits, isFalse);
+      await w.settle();
+      expect(field, findsNothing);
+      expect(names(w.saved), ['Other']);
+      // The keys are the grid's again.
+      await w.type('5');
+      expect(w.draftText, '5');
+      await w.key(LogicalKeyboardKey.escape);
+    });
   });
 
   group('a change that leaves the name alone keeps the field, its text, selection and keyboard:', () {
