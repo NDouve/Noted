@@ -395,6 +395,29 @@ void main() {
     expect(nb.unreadable, isEmpty);
   });
 
+  test('a draft that collides with the original\'s version of its box is saved with it, both kept', () async {
+    await start();
+    final codec = modules.codecs.codecFor('noted.note')!;
+    final theirs = commitBox(baseBox, codec, codec.decode(doc('theirs'), 1), device: 'other');
+    File(originalPath()).writeAsStringSync(writePage(read(copyPath()).replaceNode(theirs)));
+    final c = nb.current!;
+    var commits = 0;
+    void commit() {
+      commits++;
+      c.commit(baseBox.id, codec.decode(doc('mine'), 1));
+    }
+
+    c.addEditorCommit(commit, boxId: baseBox.id, beforeExternal: (_, _) => commits == 0 ? commit : null);
+    await nb.checkFile(copyPath()).timeout(within);
+    await nb.flush();
+    expect((commits, File(copyPath()).existsSync(), nb.pageFileForTest(id)), (1, false, originalPath()));
+    for (final page in [c.page, read(originalPath())]) {
+      final box = page.node(baseBox.id)! as BoxRecord;
+      expect((box.snapshotText, box.conflicts.length), ('mine', 1));
+      expect(box.conflicts.single.node, theirs.toRaw());
+    }
+  });
+
   group('the retired copy (codex t8 pre-merge R-1)', () {
     test('a box deleted before the merge is not brought back by the copy\'s re-check', () async {
       await start();

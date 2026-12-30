@@ -7,6 +7,7 @@
 // holds something else, and Discard doesn't bring it back.
 
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
@@ -22,6 +23,7 @@ import 'package:noted_canvas/noted_canvas.dart' show CanvasController;
 import 'package:noted_core/noted_core.dart';
 
 import 'support/notebook_folder.dart';
+import 'support/raw_fields.dart';
 import 'support/real_io.dart';
 import 'support/trouble_world.dart';
 
@@ -179,6 +181,179 @@ void main() {
         expect((saved.node(box)! as BoxRecord).conflicts.single.node, theirs.toRaw());
       });
     }
+
+    // A draft in the box that says it collides with any other version of it.
+    group('a file has another version of the box a draft collides with:', () {
+      var commits = 0;
+      late NotedPage before;
+
+      void collide() {
+        final c = nb.current!;
+        late final VoidCallback commit;
+        commit = () {
+          commits++;
+          c.removeEditorCommit(commit);
+          write('mine', column: 1);
+        };
+        c.addEditorCommit(commit, boxId: box, beforeExternal: (_, _) => commit);
+      }
+
+      // The page on disk with another device's edit of the box.
+      NotedPage theirs([String text = 'theirs']) {
+        final record = before.node(box)! as BoxRecord;
+        final data = const SheetCodec().decode(record.data!.decode(), 1);
+        final other = SheetCommands(data).commitText(const CellAddress(0, 1, 0), text) as SheetChanged;
+        return before.replaceNode(
+          commitBox(record, const SheetCodec(), other.data, device: 'other', at: 1900000000000),
+        );
+      }
+
+      NotedPage onDisk() => readPage(pageFile().readAsStringSync());
+      List<BoxConflict> recorded(NotedPage page) => (page.node(box)! as BoxRecord).conflicts;
+      File copyFile() => File('${folder.path}$sep$page-DESKTOP-4QK2N8L.canvas');
+
+      // Puts a recorded version this build can't read in the box, everywhere.
+      Future<void> withNewerRecord() async {
+        pageFile().writeAsStringSync(
+          writePage(before.replaceNode(withRawRecords(before.node(box)! as BoxRecord, '[$newerRecord]'))),
+        );
+        await nb.checkFile(pageFile().path);
+        before = nb.current!.page;
+        expect(rawRecordsOf(before, box), '[$newerRecord]');
+      }
+
+      setUp(() async {
+        await nb.flush();
+        before = onDisk();
+        commits = 0;
+      });
+
+      // Both versions, on screen and in the page file.
+      void expectBoth(NotedPage other) {
+        for (final page in [nb.current!.page, onDisk()]) {
+          expect(holds(page, 'mine'), isTrue);
+          expect([for (final x in recorded(page)) x.node], [other.node(box)!.toRaw()]);
+        }
+        expect(commits, 1);
+      }
+
+      // The draft is in the page, and what the merge would lose is in both.
+      void expectRefused() {
+        expect((commits, holds(nb.current!.page, 'mine')), (1, true));
+        expect(rawRecordsOf(nb.current!.page, box), '[$newerRecord]');
+      }
+
+      Future<RemoteMergeResult> merge(NotedPage other) => nb.mergeRemote(
+        pageFile().path,
+        utf8.encode(writePage(before)),
+        utf8.encode(writePage(other)),
+      );
+
+      test('the page file: both are saved, once, also when it is read again first', () async {
+        collide();
+        final other = theirs();
+        pageFile().writeAsStringSync(writePage(other));
+        for (var i = 0; i < 3; i++) {
+          await nb.checkFile(pageFile().path);
+        }
+        await nb.flush();
+        expectBoth(other);
+        await nb.checkFile(pageFile().path);
+        await nb.flush();
+        expectBoth(other);
+      });
+
+      test('the page file, and the merge would lose a recorded version: it is not taken in', () async {
+        await withNewerRecord();
+        collide();
+        final other = writePage(theirs());
+        pageFile().writeAsStringSync(other);
+        await nb.checkFile(pageFile().path);
+        expectRefused();
+        await nb.flush();
+        expect(pageFile().readAsStringSync(), other, reason: 'theirs is the only copy of it');
+        expect(keptWith('mine'), greaterThan(0));
+      });
+
+      test('a file changed during a save: both are saved', () async {
+        collide();
+        final other = theirs();
+        final added = createBox(const SheetCodec(), const Bounds(0, 400, 400, 200));
+        nb.current!.insertBox(added);
+        pageFile().writeAsStringSync(writePage(other));
+        await nb.flush();
+        expect(onDisk().node(added.id), isNotNull);
+        expectBoth(other);
+      });
+
+      test('a remote version: both are saved, once, also when it is sent again', () async {
+        collide();
+        final other = theirs();
+        for (var i = 0; i < 2; i++) {
+          final r = await merge(other);
+          expect(r.outcome, RemoteMergeOutcome.merged, reason: '$r');
+          expectBoth(other);
+        }
+      });
+
+      test('a remote version, and the merge would lose a recorded version: it is refused', () async {
+        await withNewerRecord();
+        collide();
+        final r = await merge(theirs());
+        expect(r.outcome, RemoteMergeOutcome.refused, reason: '$r');
+        expectRefused();
+        await nb.flush();
+        expect(rawRecordsOf(onDisk(), box), '[$newerRecord]');
+        expect(holds(onDisk(), 'mine'), isTrue);
+      });
+
+      test('a conflict copy: both are saved and the copy retires', () async {
+        collide();
+        final other = theirs();
+        copyFile().writeAsStringSync(writePage(other));
+        await nb.checkFile(copyFile().path);
+        expect(copyFile().existsSync(), isFalse);
+        expectBoth(other);
+        await nb.flush();
+        expectBoth(other);
+        // The same copy comes back.
+        copyFile().writeAsStringSync(writePage(other));
+        await nb.checkFile(copyFile().path);
+        await nb.flush();
+        expect(copyFile().existsSync(), isFalse);
+        expectBoth(other);
+      });
+
+      test('a conflict copy, and the merge would lose a recorded version: the copy stays', () async {
+        await withNewerRecord();
+        collide();
+        final other = writePage(theirs());
+        copyFile().writeAsStringSync(other);
+        await nb.checkFile(copyFile().path);
+        expectRefused();
+        expect(copyFile().readAsStringSync(), other);
+        await nb.flush();
+        expect(rawRecordsOf(onDisk(), box), '[$newerRecord]');
+        expect(copyFile().readAsStringSync(), other);
+      });
+
+      test('while the page file is away, then lands once: the kept version is replayed with no second conflict', () async {
+        collide();
+        final other = theirs();
+        pageFile().writeAsStringSync(writePage(other));
+        await nb.checkFile(pageFile().path);
+        folder.renameSync('${folder.path}-away');
+        await nb.checkFolders();
+        expect(keptWith('mine'), greaterThan(0));
+        Directory('${folder.path}-away').renameSync(folder.path);
+        for (var i = 0; i < 2; i++) {
+          await nb.checkFolders();
+          await nb.recoverNowForTest();
+          await nb.flush();
+          expectBoth(other);
+        }
+      });
+    });
 
     // Each way the open page locks, by the check that finds it.
     Future<void> lock(String how) async {
