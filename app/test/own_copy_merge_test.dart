@@ -15,6 +15,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:noted/main.dart';
 import 'package:noted/src/notebook.dart';
 import 'package:noted/src/save_trouble.dart';
+import 'package:noted_box_ai/noted_box_ai.dart' show AiBoxData;
 import 'package:noted_canvas/noted_canvas.dart';
 import 'package:noted_core/noted_core.dart';
 import 'package:noted_core/src/storage/dataless.dart'
@@ -91,6 +92,7 @@ void main() {
   late Notebook nb;
   late PageStore st;
   late BoxRecord baseBox;
+  String? device;
 
   String originalPath() => '${dir.path}$sep$id.canvas';
   String copyPath() => '${dir.path}$sep$id-NOTED-MCP-0123456789abcdef.canvas';
@@ -112,12 +114,14 @@ void main() {
     modules,
     saveDelay: const Duration(hours: 1),
     recoveryDirectory: recDir,
+    deviceName: device,
     copyRetireAfter: const Duration(hours: 1),
     leaveSaveLimit: leaveSaveLimit,
   );
 
   // The page exists only as its copy-named file, and is open from it.
   Future<void> start({
+    BoxRecord Function()? makeBase,
     bool armed = false,
     PageStore Function(Directory)? store,
     Duration leaveSaveLimit = const Duration(seconds: 5),
@@ -126,7 +130,7 @@ void main() {
     recDir = Directory('${dir.path}-rec');
     modules = buildModules();
     if (armed) modules.register(ArmedModule(modules.moduleFor('noted.note')!));
-    baseBox = noteBox('base');
+    baseBox = makeBase?.call() ?? noteBox('base');
     final page = NotedPage.create(
       PageMeta.create(id: id, title: 'Page', order: 0),
     ).insertNode(baseBox);
@@ -140,6 +144,7 @@ void main() {
 
   tearDown(() async {
     ArmedCodec.armed = false;
+    device = null;
     nb.dispose();
     await deleteTestFolder(dir);
     if (recDir.existsSync()) {
@@ -491,6 +496,574 @@ void main() {
       expect(await entries(), isEmpty);
     });
   });
+
+  // The user's own changes between the merge and the re-check, when sync then
+  // puts the pre-merge page back: what they placed, or what is recorded inside a
+  // version they settled, is still owed (run 2026-12-29-03, task 2). A is the
+  // box, B, C and D are versions recorded on it, X is the box Place both makes.
+  // Each runs in one session, and with Noted started again before the revert.
+  for (final again in [false, true]) {
+    group('owed after a revert${again ? ', Noted started again' : ''}', () {
+      // [version] is on the page: shown by a box, or recorded on one at any depth.
+      bool survives(NotedPage p, BoxRecord version) => p.nodes.whereType<BoxRecord>().any(
+        (b) => b.snapshotText == version.snapshotText || (b.noted['conflicts']?.text.contains(version.toRaw().text) ?? false),
+      );
+
+      BoxRecord onScreen() => nb.current!.page.node(baseBox.id)! as BoxRecord;
+
+      // The record of [version] on A, which may have lost a record inside it since.
+      BoxConflict recorded(BoxRecord version) =>
+          onScreen().conflicts.firstWhere((k) => (readNode(k.node!, fallbackId: '') as BoxRecord).rev == version.rev);
+
+      // Place both of [version] (the only one when null): the box it makes.
+      BoxRecord place([BoxRecord? version]) {
+        final before = ids(nb.current!.page);
+        nb.current!.resolveKeepBoth(baseBox.id, conflict: version == null ? null : recorded(version));
+        return nb.current!.page.nodes.whereType<BoxRecord>().singleWhere((b) => !before.contains(b.id));
+      }
+
+      void edit(BoxRecord x, String text) =>
+          nb.current!.commit(x.id, modules.codecs.codecFor('noted.note')!.decode(doc(text), 1));
+
+      // The copy holds A recording [records] and the page takes them in; the
+      // original arrives without them (and without A, when [bare] is false) and
+      // is merged, so the mark exists. Returns the original as it was.
+      Future<String> mergedWith(List<BoxConflict> records, {bool bare = true}) async {
+        File(copyPath()).writeAsStringSync(writePage(read(copyPath()).replaceNode(baseBox.withConflicts(records))));
+        await nb.checkFile(copyPath()).timeout(within);
+        final a = noteBox('only in the original', at: const Bounds(400, 10, 200, 40));
+        final page = bare ? read(copyPath()).replaceNode(baseBox) : read(copyPath()).removeNode(baseBox.id);
+        final preMerge = writePage(page.insertNode(a));
+        File(originalPath()).writeAsStringSync(preMerge);
+        await nb.checkFile(copyPath()).timeout(within);
+        expect(nb.pageFileForTest(id), originalPath());
+        expect(await entries(), contains(id), reason: 'the copy is kept in recovery, with its mark');
+        return preMerge;
+      }
+
+      Future<void> startAgain() async {
+        await nb.flush();
+        await nb.prepareToExit();
+        nb.dispose();
+        nb = make(PageStore(dir));
+        await nb.load();
+      }
+
+      // Saves and leaves the page, and starts Noted again when this group does.
+      Future<void> leave() async {
+        await nb.flush();
+        await nb.createPage();
+        if (!again) return;
+        await startAgain();
+        if (nb.currentId == id) await nb.createPage();
+      }
+
+      // [leave], then puts [preMerge] back; then two re-checks. Returns the page
+      // file.
+      Future<NotedPage> putBack(String preMerge) async {
+        await leave();
+        File(originalPath()).writeAsStringSync(preMerge);
+        await nb.recheckConsumedCopiesForTest();
+        await nb.recheckConsumedCopiesForTest();
+        return read(originalPath());
+      }
+
+      // The entry stays, parked without a timer until something changes.
+      bool waits() => nb.stuckStateForTest(id).contains('parked=true unparked=false waiting=true');
+
+      BoxRecord version(String text, double y) => noteBox(text, at: Bounds(10, y, 200, 40));
+      BoxConflict record(BoxRecord v, [int at = 1]) => BoxConflict.other(node: v.toRaw(), at: at);
+
+      // Codex 2026-12-17 run-diff-2 R-2: Place both strips the box's codes, and
+      // that is a new version, as an edit before the first save is.
+      test('Place both of an AI box with a code, edited once before the save: B is on the page or recorded', () async {
+        late AiBoxData Function(BoxRecord) dataOf;
+        AiBoxData withText(AiBoxData d, String text) => AiBoxData({...d.json, 'document': doc(text)['document']});
+        await start(
+          makeBase: () {
+            final codec = modules.codecs.codecFor(aiBoxTypeId)!;
+            dataOf = (b) => codec.decode(b.data!.decode(), 1) as AiBoxData;
+            final settings = {
+              'v': 1,
+              'access': {
+                'codes': [
+                  BoxSettingsCode.entry(
+                    id: 'code1',
+                    role: AiCodeRole.writer,
+                    label: 'L',
+                    hash: aiKeyHash('key-1'),
+                    created: DateTime.utc(2026, 12, 1),
+                    box: 'placeholder',
+                    page: 'p',
+                  ),
+                ],
+              },
+            };
+            final empty = createBox(codec, const Bounds(10, 10, 200, 40));
+            return commitBox(empty, codec, withText(AiBoxData(dataWithSettings(dataOf(empty).json, settings)), 'base'));
+          },
+        );
+        final codec = modules.codecs.codecFor(aiBoxTypeId)!;
+        final b = commitBox(baseBox, codec, withText(dataOf(baseBox), 'theirs'));
+        final preMerge = await mergedWith([record(b)]);
+        final c = nb.current!;
+        final x = place();
+        expect(c.editBox(x.id, withText(dataOf(x), 'placed, edited once')), isNotNull);
+        expect(survives(await putBack(preMerge), b), isTrue);
+      });
+
+      test('Place both B, edited once before the save: B is on the page or recorded', () async {
+        await start();
+        final b = version('theirs B', 900);
+        final preMerge = await mergedWith([record(b)]);
+        edit(place(), 'placed, edited once');
+        expect(survives(await putBack(preMerge), b), isTrue);
+      });
+
+      test('B1b: Place both C, edited twice, deleted, Undo, then Keep mine against B: C is owed, B is settled', () async {
+        await start();
+        final cV = version('theirs C', 900), bV = version('theirs B', 1000);
+        final preMerge = await mergedWith([record(cV), record(bV, 2)]);
+        final c = nb.current!;
+        final x = place(cV);
+        edit(x, 'X edit 1');
+        edit(x, 'X edit 2');
+        c.delete(x.id);
+        c.undo();
+        expect(c.page.node(x.id), isNotNull);
+        c.resolveKeepMine(baseBox.id, conflict: recorded(bV));
+        final disk = await putBack(preMerge);
+        expect(survives(disk, cV), isTrue, reason: 'the placed C is gone with the revert');
+        expect(survives(disk, bV), isFalse, reason: 'B was settled');
+      });
+
+      test('R-4: Keep mine against B with an unrelated unsaved note: B stays settled and the entry goes', () async {
+        await start();
+        final bV = version('theirs B', 900);
+        final preMerge = await mergedWith([record(bV)]);
+        type('unrelated');
+        nb.current!.resolveKeepMine(baseBox.id);
+        final disk = await putBack(preMerge);
+        expect(survives(disk, bV), isFalse);
+        expect(await entries(), isEmpty);
+      });
+
+      // Codex 2026-12-18 design-review-2 R-2: two settled versions above D.
+      test('DR2 R-2: Place both D, Keep mine against C and B, which record it: D is owed, C and B are settled', () async {
+        await start();
+        final dV = version('theirs D', 900);
+        final cV = version('theirs C', 950).withConflicts([record(dV)]);
+        final bV = version('theirs B', 1000).withConflicts([record(cV)]);
+        final preMerge = await mergedWith([record(dV), record(cV, 2), record(bV, 3)]);
+        final c = nb.current!;
+        place(dV);
+        await nb.flush();
+        c.resolveKeepMine(baseBox.id, conflict: recorded(cV));
+        await nb.flush();
+        c.resolveKeepMine(baseBox.id, conflict: onScreen().conflicts.single);
+        await nb.flush();
+        expect(onScreen().conflicts, isEmpty);
+        final disk = await putBack(preMerge);
+        expect(survives(disk, dV), isTrue);
+        expect((disk.node(baseBox.id)! as BoxRecord).conflicts.map((k) => k.node), isNot(contains(cV.toRaw())));
+        expect((disk.node(baseBox.id)! as BoxRecord).conflicts.map((k) => k.node), isNot(contains(bV.toRaw())));
+      });
+
+      // Codex 2026-12-17 run-diff-7 R-1: the settled B records C, which was placed.
+      test('run-diff-7 R-1: Place both C, save, Keep mine against B, which records it: C is owed', () async {
+        late BoxRecord cV;
+        await start(
+          makeBase: () {
+            cV = version('theirs C', 900);
+            return noteBox('theirs B').withConflicts([record(cV)]);
+          },
+        );
+        final a = noteBox('only in the original', at: const Bounds(400, 10, 200, 40));
+        final preMerge = writePage(read(copyPath()).replaceNode(noteBox('A').withId(baseBox.id)).insertNode(a));
+        File(originalPath()).writeAsStringSync(preMerge);
+        await nb.checkFile(copyPath()).timeout(within);
+        expect(await entries(), contains(id));
+        final c = nb.current!;
+        final b = onScreen().conflicts.firstWhere((k) => k.node != cV.toRaw());
+        place(cV);
+        await nb.flush();
+        c.resolveKeepMine(baseBox.id, conflict: b);
+        expect(survives(await putBack(preMerge), cV), isTrue);
+      });
+
+      // What the re-check makes of each thing the user can do with A and its
+      // recorded B, with the page as this app saved it, and with the page from
+      // before the merge put back by sync. 'there' and 'gone' are about B;
+      // 'waits': the entry stays and is looked at again at the next change.
+      final actions = <String, ({Future<void> Function(BoxRecord b) act, String same, String reverted})>{
+        'nothing': (act: (_) async {}, same: 'there, retired', reverted: 'there, retired'),
+        'Place both': (act: (_) async => place(), same: 'there, retired', reverted: 'there, retired'),
+        'Place both, edited once': (act: (_) async => edit(place(), 'X 1'), same: 'gone, retired', reverted: 'there, retired'),
+        'Place both, edited twice': (
+          act: (_) async {
+            final x = place();
+            edit(x, 'X 1');
+            edit(x, 'X 2');
+          },
+          same: 'gone, retired',
+          reverted: 'there, retired',
+        ),
+        'Place both, X deleted before the save': (act: (_) async => nb.current!.delete(place().id), same: 'gone, retired', reverted: 'gone, retired'),
+        'Place both, edited twice, saved, X deleted': (
+          act: (_) async {
+            final x = place();
+            edit(x, 'X 1');
+            edit(x, 'X 2');
+            await nb.flush();
+            nb.current!.delete(x.id);
+          },
+          same: 'gone, retired',
+          reverted: 'gone, retired',
+        ),
+        'Place both, X deleted, saved, Undo': (
+          act: (_) async {
+            nb.current!.delete(place().id);
+            await nb.flush();
+            nb.current!.undo();
+          },
+          same: 'there, retired',
+          reverted: 'there, retired',
+        ),
+        'A deleted': (act: (_) async => nb.current!.delete(baseBox.id), same: 'gone, retired', reverted: 'gone, retired'),
+        'A deleted, saved, Undo': (
+          act: (_) async {
+            nb.current!.delete(baseBox.id);
+            await nb.flush();
+            nb.current!.undo();
+          },
+          same: 'there, retired',
+          reverted: 'there, retired',
+        ),
+        'Keep mine': (act: (_) async => nb.current!.resolveKeepMine(baseBox.id), same: 'gone, retired', reverted: 'gone, retired'),
+        'Keep theirs': (act: (_) async => nb.current!.resolveKeepTheirs(baseBox.id), same: 'there, retired', reverted: 'there, retired'),
+        'a merged result': (
+          act: (_) async => expect(
+            nb.current!.resolveWithData(
+              baseBox.id,
+              modules.codecs.codecFor('noted.note')!.decode(doc('both, merged'), 1),
+              source: MergeSource.ofConflicted(onScreen()),
+            ),
+            isTrue,
+          ),
+          same: 'there, retired',
+          reverted: 'there, retired',
+        ),
+        'Place both, Undo': (
+          act: (_) async {
+            place();
+            nb.current!.undo();
+          },
+          same: 'there, retired',
+          reverted: 'there, retired',
+        ),
+        'A edited': (act: (_) async => edit(onScreen(), 'A 1'), same: 'there, retired', reverted: 'there, retired'),
+        'a new note': (act: (_) async => type('unrelated'), same: 'there, retired', reverted: 'there, retired'),
+        'A deleted, a new note': (
+          act: (_) async {
+            nb.current!.delete(baseBox.id);
+            type('unrelated');
+          },
+          same: 'gone, retired',
+          reverted: 'gone, retired',
+        ),
+      };
+      // After a restart the page alone can't say whether X came from B.
+      const undecided = {'Place both, edited twice'};
+      // The re-check asks these again though nothing changed (as before this task).
+      const askedAgain = {'Keep theirs', 'a merged result'};
+      actions.forEach((name, row) {
+        for (final reverted in [false, true]) {
+          final want = reverted
+              ? row.reverted
+              : again && undecided.contains(name)
+              ? 'gone, waits'
+              : row.same;
+          test('$name, ${reverted ? 'put back' : 'the page unchanged'}: B is $want', () async {
+            device = 'This PC'; // as the app, so an edit stamps its time
+            await start();
+            final b = version('theirs B', 900);
+            final preMerge = await mergedWith([record(b)]);
+            await row.act(b);
+            await leave();
+            if (reverted) File(originalPath()).writeAsStringSync(preMerge);
+            final before = File(originalPath()).readAsStringSync();
+            await nb.recheckConsumedCopiesForTest();
+            await nb.recheckConsumedCopiesForTest();
+            final after = File(originalPath()).readAsStringSync();
+            final kept = (await entries()).contains(id);
+            final got = '${survives(readPage(after), b) ? 'there' : 'gone'}, ${waits() ? 'waits' : kept ? 'kept' : 'retired'}';
+            expect(got, want);
+            if (!reverted && !askedAgain.contains(name)) expect(after, before, reason: 'nothing is added or asked');
+            expect(nb.recoveryProblems, isEmpty, reason: 'nothing is listed');
+          });
+        }
+      });
+
+      // The page open again, after a restart in the middle of what the user does.
+      Future<void> restartAndOpen() async {
+        await startAgain();
+        if (nb.currentId != id) await nb.open(id);
+      }
+
+      BoxRecord editedTwice(BoxRecord x) {
+        edit(x, 'X 1');
+        edit(x, 'X 2');
+        return nb.current!.page.node(x.id)! as BoxRecord;
+      }
+
+      test('the older page put back twice: B is there each time', () async {
+        device = 'This PC';
+        await start();
+        final b = version('theirs B', 900);
+        final preMerge = await mergedWith([record(b)]);
+        editedTwice(place());
+        await leave();
+        for (var round = 0; round < 2; round++) {
+          File(originalPath()).writeAsStringSync(preMerge);
+          await nb.recheckConsumedCopiesForTest();
+          expect(survives(read(originalPath()), b), isTrue, reason: 'round $round');
+        }
+        await nb.recheckConsumedCopiesForTest();
+        expect(await entries(), isEmpty);
+      });
+
+      // Lane ready-13, B1a and B1c.
+      test('B1a: Place both C, edited twice, before the original arrives: C is owed', () async {
+        device = 'This PC';
+        await start();
+        final cV = version('theirs C', 900);
+        File(copyPath()).writeAsStringSync(writePage(read(copyPath()).replaceNode(baseBox.withConflicts([record(cV)]))));
+        await nb.checkFile(copyPath()).timeout(within);
+        editedTwice(place());
+        final a = noteBox('only in the original', at: const Bounds(400, 10, 200, 40));
+        final preMerge = writePage(read(copyPath()).replaceNode(baseBox).insertNode(a));
+        File(originalPath()).writeAsStringSync(preMerge);
+        await nb.checkFile(copyPath()).timeout(within);
+        expect(await entries(), contains(id));
+        expect(survives(await putBack(preMerge), cV), isTrue);
+      });
+
+      test('B1c: Place both C, edited twice, a restart, Keep mine against B: C is owed, B is settled', () async {
+        device = 'This PC';
+        await start();
+        final cV = version('theirs C', 900), bV = version('theirs B', 1000);
+        final preMerge = await mergedWith([record(cV), record(bV, 2)]);
+        editedTwice(place(cV));
+        await restartAndOpen();
+        nb.current!.resolveKeepMine(baseBox.id, conflict: recorded(bV));
+        final disk = await putBack(preMerge);
+        expect(survives(disk, cV), isTrue);
+        expect(survives(disk, bV), isFalse);
+      });
+
+      // Lane ready-13, N3: here the merge itself is refused, so no mark can owe it.
+      if (!again) {
+        test('N3: a copy whose A records a version this build can not read is not merged, and stays', () async {
+          await start();
+          final b = withRawRecords(noteBox('theirs B').withId(baseBox.id), '[$newerRecord]');
+          File(copyPath()).writeAsStringSync(writePage(read(copyPath()).replaceNode(b)));
+          await nb.checkFile(copyPath()).timeout(within);
+          final a = noteBox('only in the original', at: const Bounds(400, 10, 200, 40));
+          final original = writePage(read(copyPath()).replaceNode(baseBox).insertNode(a));
+          File(originalPath()).writeAsStringSync(original);
+          await nb.checkFile(copyPath()).timeout(within);
+          expectNotMerged(a);
+          expect(File(originalPath()).readAsStringSync(), original);
+          expect(rawRecords(File(copyPath()), baseBox.id), contains(newerRecord));
+          expect(nb.consumedCopiesForTest, isEmpty);
+        });
+      }
+      for (final what in ['X']) {
+        for (final reverted in [false, true]) {
+          test('Place both, edited twice, a restart, $what deleted, ${reverted ? 'put back' : 'the page unchanged'}: ${reverted && what == 'A' ? 'B is there' : 'the entry waits'}', () async {
+            device = 'This PC';
+            await start();
+            final b = version('theirs B', 900);
+            final preMerge = await mergedWith([record(b)]);
+            final x = editedTwice(place());
+            await restartAndOpen();
+            nb.current!.delete(what == 'A' ? baseBox.id : x.id);
+            await leave();
+            if (reverted) File(originalPath()).writeAsStringSync(preMerge);
+            final before = File(originalPath()).readAsStringSync();
+            await nb.recheckConsumedCopiesForTest();
+            if (reverted && what == 'A') {
+              expect(survives(read(originalPath()), b), isTrue);
+            } else {
+              expect(waits(), isTrue, reason: nb.stuckStateForTest(id));
+              expect(await entries(), contains(id));
+              expect(File(originalPath()).readAsStringSync(), before);
+            }
+            expect(nb.recoveryProblems, isEmpty);
+          });
+        }
+      }
+
+      test('the copy\'s own version of A, recorded by the merge and placed: it is owed', () async {
+        device = 'This PC';
+        await start();
+        final codec = modules.codecs.codecFor('noted.note')!;
+        final inCopy = commitBox(baseBox, codec, codec.decode(doc('A in the copy'), 1));
+        final other = commitBox(baseBox, codec, codec.decode(doc('A in the original'), 1));
+        File(copyPath()).writeAsStringSync(writePage(read(copyPath()).replaceNode(inCopy)));
+        await nb.checkFile(copyPath()).timeout(within);
+        final a = noteBox('only in the original', at: const Bounds(400, 10, 200, 40));
+        final preMerge = writePage(read(copyPath()).replaceNode(other).insertNode(a));
+        File(originalPath()).writeAsStringSync(preMerge);
+        await nb.checkFile(copyPath()).timeout(within);
+        expect(onScreen().conflicts, hasLength(1));
+        final placed = place();
+        expect({onScreen().snapshotText, placed.snapshotText}, {'A in the copy', 'A in the original'});
+        editedTwice(placed);
+        final disk = await putBack(preMerge);
+        bool holds(String text) => disk.nodes.whereType<BoxRecord>().any(
+          (b) => b.snapshotText == text || (b.noted['conflicts']?.text.contains(text) ?? false),
+        );
+        expect(holds('A in the copy'), isTrue);
+        expect(holds('A in the original'), isTrue);
+      });
+
+      // Only a note edited since the merge may be the box B was placed in.
+      test('nothing settled, a note this PC made before the merge, put back: B is there', () async {
+        device = 'This PC';
+        await start();
+        final b = version('theirs B', 900);
+        File(copyPath()).writeAsStringSync(writePage(read(copyPath()).replaceNode(baseBox.withConflicts([record(b)]))));
+        await nb.checkFile(copyPath()).timeout(within);
+        final codec = modules.codecs.codecFor('noted.note')!;
+        final mine = commitBox(
+          createBox(codec, const Bounds(400, 10, 200, 40)),
+          codec,
+          codec.decode(doc('made after the copy, before the merge'), 1),
+          device: device,
+          at: DateTime.now().millisecondsSinceEpoch,
+        );
+        final preMerge = writePage(read(copyPath()).replaceNode(baseBox).insertNode(mine));
+        File(copyPath()).setLastModifiedSync(DateTime.now().subtract(const Duration(minutes: 5)));
+        await Future<void>.delayed(const Duration(milliseconds: 5)); // the merge is later than that edit
+        File(originalPath()).writeAsStringSync(preMerge);
+        await nb.checkFile(copyPath()).timeout(within);
+        expect(await entries(), contains(id));
+        expect(survives(await putBack(preMerge), b), isTrue);
+      });
+
+      test('put back, then another note made there before the re-check: B is ${again ? 'kept in the entry, which waits' : 'there'}', () async {
+        device = 'This PC';
+        await start();
+        final b = version('theirs B', 900);
+        final preMerge = await mergedWith([record(b)]);
+        await leave();
+        final codec = modules.codecs.codecFor('noted.note')!;
+        final later = commitBox(
+          createBox(codec, const Bounds(800, 10, 200, 40)),
+          codec,
+          codec.decode(doc('made on the older page'), 1),
+          device: 'Another PC',
+          at: DateTime.now().millisecondsSinceEpoch,
+        );
+        File(originalPath()).writeAsStringSync(writePage(readPage(preMerge).insertNode(later)));
+        await nb.recheckConsumedCopiesForTest();
+        if (again) {
+          expect(waits(), isTrue);
+          expect((await nb.recoveryStoreForTest!.list()).entries.single.pageText, contains('theirs B'));
+        } else {
+          expect(survives(read(originalPath()), b), isTrue);
+        }
+      });
+
+      test('the page deleted and brought back after Place both, edited twice; put back: B is there', () async {
+        device = 'This PC';
+        await start();
+        final b = version('theirs B', 900);
+        final preMerge = await mergedWith([record(b)]);
+        editedTwice(place());
+        await leave();
+        await nb.undoDelete(await nb.delete(id));
+        if (nb.currentId == id) await nb.createPage();
+        File(originalPath()).writeAsStringSync(preMerge);
+        await nb.recheckConsumedCopiesForTest();
+        expect(survives(read(originalPath()), b), isTrue);
+      });
+
+      if (!again) return;
+
+      // A waiting entry: what has it looked at again, and what ends it.
+      Future<(BoxRecord, String)> waiting() async {
+        device = 'This PC';
+        await start();
+        final b = version('theirs B', 900);
+        final preMerge = await mergedWith([record(b)]);
+        editedTwice(place());
+        await leave();
+        await nb.recheckConsumedCopiesForTest();
+        expect(waits(), isTrue, reason: nb.stuckStateForTest(id));
+        return (b, preMerge);
+      }
+
+      test('waiting: a change of the file, any number of times, has it looked at again; put back, B is there', () async {
+        final (b, preMerge) = await waiting();
+        for (var i = 0; i < 3; i++) {
+          final page = read(originalPath()).insertNode(noteBox('from elsewhere $i', at: Bounds(900, 100.0 * i, 200, 40)));
+          File(originalPath()).writeAsStringSync(writePage(page));
+          await nb.checkFile(originalPath());
+          expect(waits(), isFalse, reason: 'change $i');
+          await nb.recheckConsumedCopiesForTest();
+          expect(waits(), isTrue, reason: 'still can not tell');
+        }
+        File(originalPath()).writeAsStringSync(preMerge);
+        await nb.checkFile(originalPath());
+        expect(waits(), isFalse);
+        await nb.recheckConsumedCopiesForTest();
+        expect(survives(read(originalPath()), b), isTrue);
+        await nb.recheckConsumedCopiesForTest();
+        expect(await entries(), isEmpty, reason: 'the page holds it: the entry goes');
+      });
+
+      test('waiting: the user\'s next change of the page has it looked at again', () async {
+        await waiting();
+        await nb.open(id);
+        type('typed later');
+        await nb.flush();
+        expect(waits(), isFalse);
+      });
+
+      test('waiting: a restart has it looked at again, and it waits again', () async {
+        await waiting();
+        await startAgain();
+        if (nb.currentId == id) await nb.createPage();
+        await nb.recoveryStoreForTest!.list();
+        expect(waits(), isFalse);
+        await nb.recheckConsumedCopiesForTest();
+        expect(waits(), isTrue);
+        expect(await entries(), contains(id));
+      });
+
+      test('waiting: moved to another folder, it is looked at again there', () async {
+        final (b, preMerge) = await waiting();
+        final extraDir = await Directory('${dir.path}-extra').create();
+        addTearDown(() => deleteTestFolder(extraDir));
+        expect(await nb.moveToFolder(id, extraDir.path), isTrue);
+        expect(nb.consumedCopiesForTest.values, [false], reason: 'not parked');
+        final moved = File('${extraDir.path}$sep$id.canvas')..writeAsStringSync(preMerge);
+        await nb.recheckConsumedCopiesForTest();
+        expect(survives(read(moved.path), b), isTrue);
+      });
+
+      test('waiting: the page deleted for good ends it', () async {
+        await waiting();
+        await nb.delete(id);
+        expect(await entries(), contains(id), reason: 'Undo can still bring the page back');
+        await startAgain();
+        await nb.recheckConsumedCopiesForTest();
+        expect(await entries(), isNot(contains(id)));
+      });
+    });
+  }
 
   group('seams', () {
     test('an edit typed between the read-back and the re-point is kept and saved into the original', () async {

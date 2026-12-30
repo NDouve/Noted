@@ -1,0 +1,379 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+// The mark of a conflict copy that a merge consumed, and what it makes of the
+// user's own changes since: pure, apart from the timer it holds for `Notebook`.
+
+import 'dart:async';
+
+import 'package:noted_core/noted_core.dart';
+
+import 'recovery_store.dart';
+
+/// A recorded version that *Place both* put in a box of its own (decided from
+/// the pages: it left its box in a change that added a box of its type).
+class _Placed {
+  _Placed(this.version, this.at, {this.guess = false});
+
+  final BoxConflict version;
+
+  /// The boxes it may have been put in, by id: more than one only when none of
+  /// them can be shown to come from it.
+  final Set<String> at;
+
+  /// Those of [at] the user deleted since.
+  final Set<String> deleted = {};
+
+  /// Whether [at] was read from a page after a restart and only might hold it:
+  /// it then neither holds nor settles the version.
+  final bool guess;
+
+  bool get allDeleted => at.length == deleted.length;
+
+
+  bool isOn(NotedPage page) => at.every((id) => deleted.contains(id) || page.node(id) != null);
+}
+
+/// A conflict copy that a merge consumed and that is kept as recovery entry
+/// [gen] until a read of its page file shows the merge holds (copy retire).
+class ConsumedCopy {
+  ConsumedCopy(this.gen, NotedPage copy, this.copyTime, this.mergedAt, this.since)
+    : pageId = copy.id,
+      copyAi = copy.meta.rawAiAccess,
+      _copyIds = {for (final n in copy.nodes) n.id},
+      _versions = {
+        for (final n in copy.nodes)
+          if (n is BoxRecord) n.id: _versionsOf(n),
+      };
+
+  String gen; // moves with the entry when a move re-keys it
+  final String pageId;
+  final RawJson? copyAi; // the copy's own `ai` field, as written
+  final int copyTime; // the copy's time, for the conflicts a redo records
+  final DateTime mergedAt; // when the copy was merged: the entry's time
+  DateTime since; // the merge or the last redo: due [copyRetireAfter] after
+  int rounds = 0; // redos made
+  bool parked = false; // no timer: sync kept putting an older file back, or [waiting]
+  bool unparked = false; // a change of the file took it out of parked once
+  // Parked because the entry and the page can't tell whether a version was
+  // placed and edited, or lost (only after a restart). Nothing is merged, asked
+  // or listed; any change of the page's file, and any own change of the page,
+  // has it looked at again.
+  bool waiting = false;
+  bool deleting = true; // the copy file is still to be deleted
+  bool failed = false; // the last redo or read failed: retried at the backoff
+  bool decideNow = false; // due at once: a delete of the page was let go, or confirmed
+  // This app's own changes of the page since the merge: the ids of nodes it
+  // deleted, and the AI access the user chose ([userAi], raw; null: none, the
+  // page follows its parent). A redo leaves them as they are.
+  final Set<String> touched = {};
+  bool headerTouched = false;
+  RawJson? userAi;
+  // The issues the user settled since the merge (0120), by box id: recorded
+  // versions they resolved away, and landed markers they dismissed. A redo
+  // and "held" leave them out, as for [touched].
+  final Map<String, Set<BoxConflict>> resolved = {};
+  final Set<String> dismissed = {};
+  // The box each of [resolved] was settled on, as this app last had it: its own
+  // restrictions must outlive a revert too. Not saved with the entry: unknown
+  // after a restart, when the settled versions alone say what must hold.
+  final Map<String, BoxRecord> settledOn = {};
+  Timer? timer;
+  // This process changed [touched] and the rest itself (a process without the
+  // recovery lock then keeps them when it reads the entry again).
+  bool changedHere = false;
+
+  final Set<String> _copyIds;
+  // Every version of the copy's boxes, by box id: its own, and those recorded on
+  // it at any depth.
+  final Map<String, List<BoxConflict>> _versions;
+  // The versions placed since the merge, by the box they left. Memory only:
+  // after a restart ([_fromEntry]) the page's boxes are asked instead.
+  final Map<String, List<_Placed>> _placed = {};
+  bool _fromEntry = false;
+  // The last page noted from the screen, and its base: between two saves each
+  // change is compared with the one before, not with the file again.
+  NotedPage? _lastBase, _lastMine;
+
+  /// What the entry's `consumed` key holds for this mark.
+  RecoveryConsumed get record => RecoveryConsumed(
+    copyTime: copyTime,
+    deleted: {...touched},
+    hasAiAccess: headerTouched,
+    aiAccess: userAi?.text,
+    resolved: {
+      for (final e in resolved.entries) e.key: {for (final k in e.value) k.raw.text},
+    },
+    dismissed: dismissed,
+  );
+
+  /// Takes the own changes of a `consumed` key (a raw value that doesn't read is
+  /// left out; the key's reader has checked them already).
+  void takeOwn(RecoveryConsumed c) {
+    touched
+      ..clear()
+      ..addAll(c.deleted);
+    headerTouched = c.hasAiAccess;
+    userAi = c.aiAccess == null ? null : RawJson.parse(c.aiAccess!);
+    resolved.clear();
+    settledOn.clear();
+    for (final e in c.resolved.entries) {
+      final set = <BoxConflict>{
+        for (final text in e.value) ?BoxConflict.tryRead(RawJson.parse(text)),
+      };
+      if (set.isNotEmpty) resolved[e.key] = set;
+    }
+    dismissed
+      ..clear()
+      ..addAll(c.dismissed);
+    _placed.clear();
+    _lastBase = _lastMine = null;
+    _fromEntry = true;
+  }
+
+  /// The user changed the page from [base] to [mine]. [live]: [mine] is the page
+  /// on the screen, not an older one that was saved.
+  void noteEdits(NotedPage base, NotedPage mine, {bool live = false}) {
+    if (_fromEntry) _placeFromPage(base);
+    final now = {for (final n in mine.nodes) n.id};
+    final deleted = {
+      for (final n in base.nodes)
+        if (!now.contains(n.id)) n.id,
+    };
+    final before = live && identical(base, _lastBase) ? _lastMine! : base;
+    _notePlaced(before, mine, now, {
+      ...deleted,
+      for (final n in before.nodes)
+        if (!now.contains(n.id)) n.id,
+    }, live);
+    if (live) {
+      _lastBase = base;
+      _lastMine = mine;
+    }
+    // Of the boxes the copy doesn't have, only one that may have held a version
+    // says anything, and only after a restart ([_evidence]).
+    touched
+      ..removeAll(now)
+      ..addAll(deleted.where((id) => _copyIds.contains(id) || _fromEntry && _mayHoldAny(base.node(id))));
+    _noteSettled(base, mine);
+    final ai = mine.meta.rawAiAccess;
+    if (base.meta.rawAiAccess == ai) return;
+    headerTouched = ai != copyAi;
+    userAi = headerTouched ? ai : null;
+  }
+
+  // Which recorded versions left their box for one of their own between [base]
+  // and [mine], and which of those the user deleted ([gone]) or put back.
+  void _notePlaced(NotedPage base, NotedPage mine, Set<String> now, Set<String> gone, bool live) {
+    for (final list in _placed.values) {
+      for (final p in list) {
+        p.deleted
+          ..removeAll(now)
+          ..addAll(p.at.where(gone.contains));
+      }
+    }
+    if (live) {
+      // An Undo put it back on its box: it is there to be settled again.
+      for (final MapEntry(key: id, value: list) in _placed.entries) {
+        final on = mine.node(id);
+        if (on is BoxRecord) list.removeWhere((p) => recordsStillOpen([p.version], on, [on]).isNotEmpty);
+      }
+    }
+    final added = [
+      for (final n in mine.nodes)
+        if (n is BoxRecord && base.node(n.id) == null) n,
+    ];
+    for (final b in base.nodes) {
+      if (b is! BoxRecord || b.conflicts.isEmpty) continue;
+      final n = mine.node(b.id);
+      if (n != null && n is! BoxRecord) continue;
+      final left = [
+        for (final k in n is BoxRecord ? recordsSettledBetween(b, n, [n]) : _versionsOf(b).skip(1))
+          if (_boxOf(k, b.id) != null) k,
+      ];
+      if (left.isEmpty) continue;
+      final list = _placed[b.id] ??= [];
+      final open = <BoxConflict>[];
+      for (final k in left) {
+        final had = list.where((p) => _same(p.version, k, b.id)).firstOrNull;
+        if (had != null && (had.allDeleted || had.at.any(now.contains))) continue;
+        if (had != null) list.remove(had);
+        final from = {for (final x in added) if (_comesFrom(x, _boxOf(k, b.id)!)) x.id};
+        from.isEmpty ? open.add(k) : list.add(_Placed(k, from));
+      }
+      // A merged result or Keep theirs may hold it: it stays required, as is.
+      if (n is BoxRecord && !sameBoxVersion(n, b)) continue;
+      // Edited more than once since: any new box of its type that isn't known
+      // to come from another version. None: the user settled it.
+      final taken = {for (final p in list) ...p.at};
+      for (final k in open) {
+        if (_isSettled(b.id, k)) continue;
+        final type = _boxOf(k, b.id)!.typeId;
+        final maybe = {
+          for (final x in added)
+            if (x.typeId == type && !taken.contains(x.id)) x.id,
+        };
+        if (maybe.isNotEmpty) list.add(_Placed(k, maybe));
+      }
+    }
+    _placed.removeWhere((_, list) => list.isEmpty);
+  }
+
+  // Issues the user settled (0120): a recorded version in base's box and not in
+  // mine's, unless mine's box is that version (the user took it), and a landed
+  // marker base's box has and mine's doesn't. Back in mine: no longer settled.
+  void _noteSettled(NotedPage base, NotedPage mine) {
+    final boxes = [for (final n in mine.nodes) if (n is BoxRecord) n];
+    for (final n in boxes) {
+      final r = resolved[n.id];
+      final b = base.node(n.id), held = settledOn[n.id];
+      // Followed only from the version it is, so never to a file put back.
+      final follows = r == null || b is BoxRecord && held != null && sameBoxVersion(b, held);
+      if (r != null) r.removeAll(recordsStillOpen(r, n, boxes));
+      final placed = _placed[n.id] ?? const <_Placed>[];
+      final add = <BoxConflict>[
+        // Only a plain "keep mine" settles a record: the box is still base's
+        // version, which records the other one no more, at any depth, and no box
+        // of mine holds it (Place both, a merged result or Keep theirs carry it
+        // forward, so it stays required: after a revert it may be recorded
+        // again, but it is never lost).
+        if (b is BoxRecord && sameBoxVersion(n, b))
+          for (final k in recordsSettledBetween(b, n, boxes))
+            if (!placed.any((p) => _same(p.version, k, n.id))) k,
+      ];
+      for (final p in placed) {
+        if (p.guess) continue;
+        if (p.allDeleted) {
+          add.add(p.version); // the user deleted the box it was put in
+        } else {
+          r?.removeWhere((k) => _same(k, p.version, n.id));
+        }
+      }
+      if (add.isNotEmpty) (resolved[n.id] ??= {}).addAll(add);
+      if (resolved[n.id]?.isEmpty ?? false) resolved.remove(n.id);
+      if (!resolved.containsKey(n.id)) {
+        settledOn.remove(n.id);
+      } else if (follows) {
+        settledOn[n.id] = n;
+      }
+      if (n.landed != null) {
+        dismissed.remove(n.id);
+      } else if (b is BoxRecord && b.landed != null) {
+        dismissed.add(n.id);
+      }
+    }
+  }
+
+  // After a restart, before the user's next change: the boxes of [base] that a
+  // version of the copy, which its box neither shows nor records, was put in.
+  void _placeFromPage(NotedPage base) {
+    for (final MapEntry(key: id, value: versions) in _versions.entries) {
+      if (touched.contains(id)) continue;
+      final on = base.node(id);
+      for (final k in versions) {
+        if (_isSettled(id, k) || (_placed[id]?.any((p) => _same(p.version, k, id)) ?? false)) continue;
+        if (on is BoxRecord && (recordsStillOpen([k], on, [on]).isNotEmpty || _comesFrom(on, _boxOf(k, id) ?? on))) continue;
+        final p = _evidence(base, k, id);
+        if (p != null) (_placed[id] ??= []).add(p);
+      }
+    }
+  }
+
+  // Where the version [k] of the copy's box [id] may have been put, by the boxes
+  // of [page] the copy doesn't have: one that comes from it, else any edited
+  // since the merge that is of its type (or encrypted since), and one
+  // deleted after a restart. Null when there is none.
+  _Placed? _evidence(NotedPage page, BoxConflict k, String id) {
+    final v = _boxOf(k, id);
+    if (v == null) return null;
+    final others = [for (final n in page.nodes) if (n is BoxRecord && !_copyIds.contains(n.id)) n];
+    final from = {for (final x in others) if (_comesFrom(x, v)) x.id};
+    if (from.isNotEmpty) return _Placed(k, from);
+    final gone = touched.difference(_copyIds);
+    final maybe = {
+      ...gone,
+      for (final x in others)
+        if (_mayHold(x, v.typeId)) x.id,
+    };
+    return maybe.isEmpty ? null : (_Placed(k, maybe, guess: true)..deleted.addAll(gone));
+  }
+
+  bool _mayHold(BoxRecord x, String type) => (x.typeId == type || isEncryptedBox(x)) && (x.editedAt ?? 0) >= mergedAt.millisecondsSinceEpoch;
+
+  bool _mayHoldAny(CanvasNode? x) =>
+      x is BoxRecord && _versions.entries.any((e) => e.value.any((k) => _mayHold(x, _boxOf(k, e.key)?.typeId ?? '')));
+
+  /// The copy's node [n] as a re-check requires it of the page [disk], without
+  /// what the user settled or deleted since the merge (0120). A version they
+  /// placed is required while [disk] lacks the box it was put in. Null when nothing of [n] is still open.
+  ///
+  /// After a restart a version may be in a box edited since, or not: [strict]
+  /// requires it, otherwise it is left out. [unsure] is called for each box with
+  /// one left out (with [strict] too, when the user deleted the box).
+  CanvasNode? required(CanvasNode n, NotedPage disk, CodecRegistry codecs, {bool strict = false, void Function()? unsure}) {
+    final deleted = touched.contains(n.id);
+    if (n is! BoxRecord || deleted) return deleted ? null : n;
+    final on = disk.node(n.id);
+    final gone = <BoxConflict>[], unknown = <BoxConflict>[];
+    var owed = false, placed = false, guessed = false;
+    for (final k in _versions[n.id]!) {
+      if (_isSettled(n.id, k)) continue;
+      final known = _placed[n.id]?.where((p) => _same(p.version, k, n.id)).firstOrNull;
+      final p = known ?? (_fromEntry && !deleted ? _evidence(disk, k, n.id) : null);
+      if (p == null || strict && p.guess && !deleted) {
+        unknown.add(k);
+      } else if (on is BoxRecord && recordsStillOpen([k], on, [on]).isNotEmpty) {
+        continue; // there as it was
+      } else if (!p.isOn(disk)) {
+        owed = true;
+      } else {
+        gone.add(k);
+        p.guess ? guessed = true : placed = true;
+      }
+    }
+    // A deleted box goes with what it still showed and recorded. So does one the
+    // page lacks after a restart, when a version of it is in a box of its own.
+    final without = deleted || _fromEntry && on == null && !owed && (placed || guessed);
+    if (without) gone.addAll(unknown);
+    if (guessed) unsure?.call();
+    if (without && !owed) return null;
+    final b = dismissed.contains(n.id) && n.landed != null ? n.withoutLanded() : n;
+    final settled = {...?resolved[n.id], ...gone};
+    if (settled.isEmpty) return b;
+    final codec = codecs.codecFor(on is BoxRecord ? on.typeId : n.typeId);
+    return withoutSettledRecords(b, settled, disk, codec: codec, kept: settledOn[n.id]);
+  }
+
+  bool _isSettled(String id, BoxConflict k) => resolved[id]?.any((s) => _same(s, k, id)) ?? false;
+
+}
+
+// The version [k] holds for box [id], when it is a Noted box.
+BoxRecord? _boxOf(BoxConflict k, String id) {
+  final node = k.node;
+  final box = node == null ? null : readNode(node, fallbackId: id);
+  return box is BoxRecord ? box : null;
+}
+
+bool _same(BoxConflict a, BoxConflict b, String id) {
+  final x = _boxOf(a, id), y = _boxOf(b, id);
+  return x == null || y == null ? a == b : sameBoxVersion(x, y);
+}
+
+// Whether box [x] is the version [v] in a box of its own, or its first edit.
+bool _comesFrom(BoxRecord x, BoxRecord v) =>
+    x.typeId == v.typeId && (sameBoxVersion(x, v) || v.rev != null && (x.rev == v.rev || x.ancestorRev == v.rev));
+
+// The version of [box] itself, then those it records at any depth (only its own
+// records while one of them doesn't read here).
+List<BoxConflict> _versionsOf(BoxRecord box) {
+  final all = <BoxConflict>{};
+  final deep = conflictsAllReadable(box);
+  void add(BoxConflict k) {
+    if (k.node != null && all.add(k) && deep) k.inner.forEach(add);
+  }
+
+  box.conflicts.forEach(add);
+  return [BoxConflict.other(node: box.toRaw(), at: 0), ...all];
+}
