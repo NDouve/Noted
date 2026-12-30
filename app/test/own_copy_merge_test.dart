@@ -1133,6 +1133,38 @@ void main() {
         expect(survives(read(moved.path), b), isTrue);
       });
 
+      test('waiting: moved to another folder, it waits there too, also after a restart; the folder away and back has it looked at again', () async {
+        await waiting();
+        final extraDir = await Directory('${dir.path}-extra').create();
+        addTearDown(() => deleteTestFolder(extraDir));
+        expect(await nb.moveToFolder(id, extraDir.path), isTrue);
+        final before = File('${extraDir.path}$sep$id.canvas').readAsStringSync();
+        await startAgain();
+        await nb.addStandaloneFolder(extraDir.path);
+        if (nb.currentId == id) await nb.createPage();
+        await nb.recheckConsumedCopiesForTest();
+        expect(waits(), isTrue, reason: 'the time of the merge moved with the entry');
+        expect(File('${extraDir.path}$sep$id.canvas').readAsStringSync(), before, reason: 'nothing is asked');
+        final away = await extraDir.rename('${extraDir.path}-away');
+        await nb.checkFolders();
+        await away.rename(extraDir.path);
+        await nb.checkFolders();
+        expect(waits(), isFalse);
+        await nb.recheckConsumedCopiesForTest();
+        expect(waits(), isTrue);
+      });
+
+      test('waiting: a delete Undo can no longer reach ends it without a restart', () async {
+        await waiting();
+        final d = await nb.delete(id);
+        expect(await entries(), contains(id));
+        nb.discardDeleted(d);
+        for (var i = 0; i < 100 && (await entries()).contains(id); i++) {
+          await pumpEventQueue();
+        }
+        expect(await entries(), isNot(contains(id)));
+      });
+
       test('waiting: the page deleted for good ends it', () async {
         await waiting();
         await nb.delete(id);
