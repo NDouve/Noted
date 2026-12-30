@@ -8,6 +8,16 @@ version.
 
 Versions are listed newest first.
 
+## 0.31 — 2026-12-30
+- `CanvasController.addEditorCommit({beforeExternal})` in noted_canvas (run 2026-12-30-01, task 3 a): an open editor is asked before the page takes in another version of its box (`BeforeExternal`, given the box as it is and the incoming one). It answers null to stay open, or an action that puts what it holds in the page, in the form the box is saved in; that page is then merged with the incoming one, so both versions are kept (0020). It needs `boxId`.
+- Behaviour note: the incoming box is null when the editor has to close: the box goes away, or the page is left or turns read-only, or the box's type gets disallowed (by sync or on this device). The action runs then, and also keeps what the ordinary commit would refuse (0322); the ordinary commit runs when the answer is null or the callback throws. Leaving the editor and Undo don't ask. Asking must change nothing: the page may be asked about twice, or not be taken in.
+- Additive: an optional parameter; without it a commit is called when it was before. Under 0.x `canHost` matches the exact version, so every 0.30 module must be rebuilt for 0.31. `BoxCodec` is unchanged. Decided by the PM under delegated authority.
+
+## 0.30 — 2026-12-30
+- `BoxBinding.hidden` in noted_canvas (run 2026-12-30-01, task 1, invariants R-1), false by default: Focus view shows another box, so this one stays in the tree but isn't drawn. A module reads it as `box.hidden`, an extension (`BoxVisibility`) on `BoxContext`, so classes that implement `BoxContext` need no change.
+- Behaviour note: a hidden box doesn't become the box being edited, and a click on it that was still waiting for its frames doesn't select it. A module that must end something the moment its box is hidden also listens to `CanvasController.focusViewId`: `hidden` comes with the next build.
+- Additive: a constructor parameter with a default, none for a module to implement. Under 0.x `canHost` matches the exact version, so every 0.29 module must be rebuilt for 0.30. `BoxCodec` is unchanged. Decided by the PM under delegated authority.
+
 ## 0.29 — 2026-12-24
 - `NotedLinkResult.cancelled` in noted_canvas (lane plan, task 3c): the user was asked about unsaved changes on leaving and stayed on the page. Nothing is shown for it. A `switch` over the enum needs the new case.
 - Additive: a new enum value, none for a module to implement. Under 0.x `canHost` matches the exact version, so every 0.28 module must be rebuilt for 0.29. `BoxCodec` is unchanged. Decided by the PM under delegated authority.

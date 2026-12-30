@@ -13,6 +13,7 @@ import 'closed_access.dart';
 import 'closed_writer.dart' show ClosedWriter;
 import 'library.dart';
 import 'link_client.dart';
+import 'local_view.dart';
 import 'running_probe.dart';
 import 'tools.dart';
 
@@ -104,10 +105,17 @@ ToolOutput linkErrorOutput(AiLinkError e) {
     // only when it is a content revision (16 hex characters).
     AiLinkCode.stale => aiStaleText(aiStaleRevisionIn(e.message)),
     AiLinkCode.notSupported when e.message == aiEntryNotSupportedText => aiEntryNotSupportedText,
+    AiLinkCode.notSupported when e.message == localGrantsNotSupportedText => localGrantsNotSupportedText,
     AiLinkCode.notSupported => AiLinkCode.notSupported.defaultMessage,
     AiLinkCode.busy when e.message == notedBusyText => notedBusyText,
+    AiLinkCode.busy when e.message == localGrantsChangedText => localGrantsChangedText,
     AiLinkCode.busy when e.message == aiEntryLogText => aiEntryLogText,
     AiLinkCode.busy when e.message == aiEntryOpenNotedText => aiEntryOpenNotedText,
+    // Ask before each write: a retry the app can't settle is not asked about,
+    // and the AI is told the first try may have landed.
+    AiLinkCode.busy when e.message == aiEntryUnsureText => aiEntryUnsureText,
+    AiLinkCode.busy when e.message == aiAskChangedText => aiAskChangedText,
+    AiLinkCode.busy when e.message == aiPageAboveUnreadableText => aiPageAboveUnreadableText,
     AiLinkCode.busy when e.message == storeUnreadableText => storeUnreadableText,
     AiLinkCode.busy when e.message == lockUnusableText => lockUnusableText,
     AiLinkCode.busy when e.message == openNotedOnceText => openNotedOnceText,
@@ -222,6 +230,9 @@ final class NotedToolbox {
   /// Only then is the link used; otherwise the server works closed.
   Future<bool> _running() async => await isNotedRunning(dataDir) || await _client.greets();
 
+  /// The saved codes, looked at without a call: nothing is logged or written.
+  ClosedAccess get quietAccess => ClosedAccess(dataDir, clock: closedClock, decode: boxDecode, quiet: true);
+
   ClosedAccess get _closed => ClosedAccess(
     dataDir,
     app: app,
@@ -233,6 +244,7 @@ final class NotedToolbox {
     holdLimit: closedHoldLimit ?? defaultClosedHoldLimit,
     greets: () => _client.greets(),
     decode: boxDecode,
+    grantsStand: LocalCall.current?.grantsStandNow,
   )..rolloverSeam = closedRolloverSeam;
 
   // Why Noted counts as running for a write: its lock is held (or can't be used), or
@@ -282,7 +294,93 @@ final class NotedToolbox {
     return c == null || c.isEmpty ? null : c;
   }
 
-  Future<NotedLibrary> _load() => NotedLibrary.load(dataDir);
+  // The saved pages, without the binders that don't exist for this call.
+  Future<NotedLibrary> _load() async {
+    final library = await NotedLibrary.load(dataDir);
+    return await LocalCall.current?.visible(library) ?? library;
+  }
+
+  // What the app or the saved files say when a Reader code isn't good (any more).
+  static const Set<AiLinkCode> _refusals = {
+    AiLinkCode.badCode,
+    AiLinkCode.expired,
+    AiLinkCode.notApproved,
+    AiLinkCode.wrongRole,
+    AiLinkCode.noBox,
+  };
+
+  // The tools of a read without a code: the Open pages, and the Privileged pages
+  // of the binders the user chose that [wanted] asks for. Behind each such binder
+  // is a Reader code that setup made, checked and logged as one the AI gives. A
+  // refused one leaves the Open pages; a running Noted that doesn't answer gives
+  // the error a call with a code gets. That is the [ToolOutput].
+  Future<Object> _uncoded(AiLinkAction action, String? target, [bool Function(LibraryPage p)? wanted]) async {
+    var library = await _load();
+    final call = LocalCall.current;
+    if (call == null || call.view.chosen.isEmpty) return NotedTools(library, decode: boxDecode);
+    final chosen = (await call.view.foldersOf(library)).chosen;
+    final asked = {
+      for (final p in library.pages)
+        if (chosen.containsKey(p.location.path) && p.access == AiAccess.privileged && !p.locked && (wanted == null || wanted(p)))
+          p.location.path,
+    };
+    for (final path in asked) {
+      final e = await _askReader(call, path, chosen[path]!, action, target);
+      if (e != null) return linkErrorOutput(e);
+    }
+    // The pages as they are after the answer, which may have waited for the user.
+    if (asked.isNotEmpty) library = await _load();
+    return NotedTools(library, granted: call.granted(library), decode: boxDecode);
+  }
+
+  // Asks for the pages of the chosen folder [path] with the Reader code of its
+  // [grant]. Not null: a running Noted that didn't answer.
+  Future<AiLinkError?> _askReader(LocalCall call, String path, LocalGrant grant, AiLinkAction action, String? target) async {
+    final code = await call.readerOf(grant);
+    if (code == null) return null;
+    final (response, byApp) = await _ask(code, action, target);
+    switch (response) {
+      case AiLinkGranted(grant: AiLinkPagesGrant(:final pages)):
+        call.given[path] = pages.toSet();
+        call.readers[grant.readerAlias] = (code: code, byApp: byApp);
+      case AiLinkError() when byApp && !_refusals.contains(response.code):
+        return response;
+      default:
+    }
+    return null;
+  }
+
+  // The answer of [run] to a read without a code ([_uncoded]). What it links to
+  // follows the same grants: where a link led to a Privileged page of a chosen
+  // binder that wasn't asked for, that one is asked for too, and it is run again.
+  Future<ToolOutput> _withoutCode(
+    AiLinkAction action,
+    String? target,
+    bool Function(LibraryPage p)? wanted,
+    ToolOutput Function(NotedTools tools) run,
+  ) async {
+    final tools = await _uncoded(action, target, wanted);
+    if (tools is! NotedTools) return tools as ToolOutput;
+    final out = run(tools);
+    final call = LocalCall.current;
+    if (call == null || call.view.chosen.isEmpty || tools.hiddenLinks.isEmpty) return out;
+    final chosen = (await call.view.foldersOf(tools.library)).chosen;
+    final before = call.given.length;
+    for (final pages in tools.hiddenLinks) {
+      if (!pages.every((p) => chosen.containsKey(p.location.path))) continue;
+      for (final p in pages) {
+        final path = p.location.path;
+        if (call.given.containsKey(path)) continue;
+        // A refused code leaves the link out. No answer is told, as in [_uncoded]:
+        // an answer without the link would look complete.
+        final e = await _askReader(call, path, chosen[path]!, AiLinkAction.readPage, p.id);
+        if (e != null) return linkErrorOutput(e);
+      }
+    }
+    if (call.given.length == before) return out;
+    final library = await _load();
+    return run(NotedTools(library, granted: call.granted(library), decode: boxDecode));
+  }
 
   // ---------------------------------------------------------------------------
   // reads
@@ -304,7 +402,15 @@ final class NotedToolbox {
   /// unique per page); a box code ignores it. [range] is a part of a Sheet box.
   Future<ToolOutput> readBox(String boxId, {String? code, String? pageId, String? range}) async {
     final c = _clean(code);
-    if (c == null) return NotedTools(await _load(), decode: boxDecode).readBox(boxId, pageId: pageId, range: range);
+    if (c == null) {
+      final onPage = pageId == null || pageId.isEmpty ? null : pageId;
+      return _withoutCode(
+        AiLinkAction.readBox,
+        boxId,
+        (p) => (onPage == null || p.id == onPage) && p.page.node(boxId) != null,
+        (tools) => tools.readBox(boxId, pageId: pageId, range: range),
+      );
+    }
     final grant = await _grant(c, AiLinkAction.readBox, boxId);
     if (grant is ToolOutput) return grant;
     switch (grant) {
@@ -326,32 +432,27 @@ final class NotedToolbox {
     ToolOutput Function(NotedTools tools) run,
   ) async {
     final c = _clean(code);
-    var granted = <String>{};
-    if (c != null) {
-      final grant = await _grant(c, action, target);
-      if (grant is ToolOutput) return grant;
-      switch (grant) {
-        case AiLinkPagesGrant():
-          granted = grant.pages.toSet();
-        case AiLinkBoxGrant():
-          // A box code is for one box, not pages.
-          return linkErrorOutput(AiLinkError(AiLinkCode.wrongRole));
-        default:
-          return _error("Noted's answer wasn't understood.");
-      }
+    if (c == null) {
+      return _withoutCode(action, target, action == AiLinkAction.readPage ? (p) => p.id == target : null, run);
     }
-    return run(NotedTools(await _load(), granted: granted, decode: boxDecode));
+    final grant = await _grant(c, action, target);
+    if (grant is ToolOutput) return grant;
+    switch (grant) {
+      case AiLinkPagesGrant():
+        return run(NotedTools(await _load(), granted: grant.pages.toSet(), decode: boxDecode));
+      case AiLinkBoxGrant():
+        // A box code is for one box, not pages.
+        return linkErrorOutput(AiLinkError(AiLinkCode.wrongRole));
+      default:
+        return _error("Noted's answer wasn't understood.");
+    }
   }
 
   /// Asks the app for a grant: an [AiLinkGrant], or the [ToolOutput] error to
   /// return (a malformed code never reaches the app).
   Future<Object> _grant(String code, AiLinkAction action, String? target) async {
     if (parseAiToken(code) == null) return _badCode;
-    final response = await _running()
-        ? _ifNoAnswer(
-            await _client.send(AiLinkAccess(code: code, session: session, app: app, action: action, target: target)),
-          )
-        : await _closed.grant(code, action, target: target);
+    final (response, _) = await _ask(code, action, target);
     return switch (response) {
       AiLinkGranted(:final grant) => grant,
       AiLinkError() => linkErrorOutput(response),
@@ -359,13 +460,83 @@ final class NotedToolbox {
     };
   }
 
+  // The running app's answer, or with Noted closed the saved files'.
+  Future<(AiLinkResponse, bool byApp)> _ask(String code, AiLinkAction action, String? target) async => await _running()
+      ? (
+          _ifNoAnswer(
+            await _client.send(AiLinkAccess(code: code, session: session, app: app, action: action, target: target)),
+          ),
+          true,
+        )
+      : (await _closed.grant(code, action, target: target), false);
+
+  // ---------------------------------------------------------------------------
+  // arguments
+
+  /// What a call of [tool] with a good code answers when [args] can't be used
+  /// whatever is saved, or null.
+  static ToolOutput? refusedArguments(String tool, Map<String, Object?> args) {
+    String text(String name) => args[name] is String ? args[name]! as String : '';
+    String? optional(String name) => args[name] is String ? args[name]! as String : null;
+    switch (tool) {
+      case 'search':
+        final refusal = NotedTools.parseSearch(text('query')).$2;
+        return refusal == null ? null : _error(refusal);
+      case 'write_box':
+        return _writeRefused(text('box_id'), text('mode'), optional('expect_revision'), optional('entry_id'));
+      case 'propose_merge':
+        return _mergeRefused(text('request_id'));
+      default:
+        return _stewardRefused(tool, args);
+    }
+  }
+
+  static ToolOutput? _writeRefused(String boxId, String mode, String? expectRevision, String? entryId) {
+    final m = AiLinkMode.fromWire(mode);
+    if (m == null) return _error('mode must be "append", "replace_ai" or "replace".');
+    if (boxId.isEmpty) return _error('box_id is required.');
+    if (expectRevision != null && !RegExp(r'^[0-9a-f]{16}$').hasMatch(expectRevision.trim())) {
+      return _error('expect_revision must be a revision from a read (16 hex characters).');
+    }
+    if (entryId != null) {
+      if (!isAiEntryId(entryId)) return _error(aiEntryIdText);
+      if (m != AiLinkMode.append) return _error(aiEntryAppendOnlyText);
+    }
+    return null;
+  }
+
+  static ToolOutput? _mergeRefused(String requestId) =>
+      requestId.trim().isEmpty ? _error('request_id is required (from merge_requests).') : null;
+
+  static ToolOutput? _stewardRefused(String op, Map<String, Object?> args) {
+    if (op == 'create_box') {
+      final type = args['type'];
+      // An AI box starts empty and is never written by a steward.
+      if (type == 'ai' && (args['content'] != null || args['ops'] != null || args['view'] != null)) {
+        return linkErrorOutput(AiLinkError(AiLinkCode.badRequest, stewardAiStartsEmptyText));
+      }
+      if (type != null && type != 'note' && type != 'flow' && type != 'ai') return _error('type must be "note", "flow" or "ai".');
+    }
+    if (args['label'] != null && _labelOps.contains(op) && !stewardLabelArg(args['label']).ok) return _error(stewardLabelArgText);
+    if (op == 'edit_box') {
+      final expect = args[stewardExpectRevisionKey];
+      final replace = args['mode'] == 'replace' && !args.containsKey('ops');
+      if (expect != null && (expect is! String || replace && !RegExp(r'^[0-9a-f]{16}$').hasMatch(expect.trim()))) {
+        return _error('expect_revision must be a revision from a read (16 hex characters).');
+      }
+      if (expect != null && args['label'] != null) return _error(stewardLabelWithRevisionText);
+      if (replace && args['content'] is! String) return _error(stewardReplaceNeedsContentText);
+    }
+    return null;
+  }
+
   // ---------------------------------------------------------------------------
   // write_box and describe_code
 
   /// Asks the app to write [content] (markdown) to the AI box [boxId] with
   /// the Writer [code]. [expectRevision] (a `revision` from a read) makes a
-  /// replace refuse as `stale` when the box has changed since; an append
-  /// ignores it. [entryId] (an append only) is the AI's own id for the entry:
+  /// write, an append too, refuse as `stale` when the box has changed since.
+  /// [entryId] (an append only) is the AI's own id for the entry:
   /// sent again, it is not written twice.
   Future<ToolOutput> writeBox({
     required String boxId,
@@ -382,22 +553,15 @@ final class NotedToolbox {
       );
     }
     if (parseAiToken(c) == null) return _badCode;
-    final m = AiLinkMode.fromWire(mode);
-    if (m == null) return _error('mode must be "append", "replace_ai" or "replace".');
-    if (boxId.isEmpty) return _error('box_id is required.');
-    // An append never loses anything, so it is not made conditional.
-    final expect = m == AiLinkMode.append ? null : expectRevision?.trim();
-    if (expect != null && !RegExp(r'^[0-9a-f]{16}$').hasMatch(expect)) {
-      return _error('expect_revision must be a revision from a read (16 hex characters).');
-    }
-    if (entryId != null) {
-      if (!isAiEntryId(entryId)) return _error(aiEntryIdText);
-      if (m != AiLinkMode.append) return _error(aiEntryAppendOnlyText);
-    }
+    if (_writeRefused(boxId, mode, expectRevision, entryId) case final refused?) return refused;
+    final m = AiLinkMode.fromWire(mode)!;
+    final expect = expectRevision?.trim();
     final request = AiLinkWriteBox(
       code: c,
       session: session,
       app: app,
+      grants: LocalCall.current?.grantsRevision,
+      grantsFolder: LocalCall.current?.grantsFolder,
       box: boxId,
       mode: m,
       content: content,
@@ -448,33 +612,31 @@ final class NotedToolbox {
   /// of the running lock (0241).
   Future<ToolOutput> steward(String op, {required String? code, Map<String, Object?> args = const {}}) async {
     final c = _clean(code);
-    if (c == null) return _error(noCodeText('The steward tools'));
+    if (c == null) return op == 'list_binder' ? _listChosen() : _error(noCodeText('The steward tools'));
     if (parseAiToken(c) == null) return _badCode;
     if (!aiLinkStewardOps.contains(op)) return _error('Unknown steward tool.');
+    if (_stewardRefused(op, args) case final refused?) return refused;
+    // Only a note box's replace is made over a revision; elsewhere the key says
+    // nothing and isn't sent on (unlike write_box, a steward's append is not conditional).
+    if (args.containsKey(stewardExpectRevisionKey)) {
+      final expect = args[stewardExpectRevisionKey];
+      args = {...args}..remove(stewardExpectRevisionKey);
+      if (op == 'edit_box' && args['mode'] == 'replace' && !args.containsKey('ops') && expect is String) {
+        args[stewardExpectRevisionKey] = expect.trim();
+      }
+    }
     // A flow box's create and edit go as their own link ops, so an older app
     // refuses them instead of making or writing a note box.
     if (op == 'create_box' && args['type'] == 'flow') op = 'create_flow_box';
-    // An AI box starts empty and is never written by a steward; its create is
-    // its own op too.
-    if (op == 'create_box' && args['type'] == 'ai') {
-      if (args['content'] != null || args['ops'] != null || args['view'] != null) {
-        return linkErrorOutput(AiLinkError(AiLinkCode.badRequest, stewardAiStartsEmptyText));
-      }
-      op = 'create_ai_box';
-    }
+    // An AI box's create is its own op too.
+    if (op == 'create_box' && args['type'] == 'ai') op = 'create_ai_box';
     if (op == 'edit_box' && args.containsKey('ops')) op = 'edit_flow_box';
-    if (op == 'create_box' && args['type'] != null && args['type'] != 'note') {
-      return _error('type must be "note", "flow" or "ai".');
-    }
     // A label (task 6) goes with create_box, edit_box and edit_flow_box, and
     // needs Organize in the box. An edit_box with a label and nothing to write
     // only labels. (request_writer_code's `label` is the code's, not a box
     // label.)
     final hasLabel = args['label'] != null && _labelOps.contains(op);
-    if (hasLabel) {
-      if (!stewardLabelArg(args['label']).ok) return _error(stewardLabelArgText);
-      if (op == 'edit_box' && !args.containsKey('content') && !args.containsKey('mode')) op = 'set_box_label';
-    }
+    if (hasLabel && op == 'edit_box' && !args.containsKey('content') && !args.containsKey('mode')) op = 'set_box_label';
     final running = await _runningClass();
     // Codes are issued by the app, after the user allows it there: with Noted
     // closed nothing is read, logged or written, and the closed path is never
@@ -561,6 +723,16 @@ final class NotedToolbox {
     };
   }
 
+  // `list_binder` without a code: the visible pages of the chosen binders.
+  Future<ToolOutput> _listChosen() async {
+    final view = LocalCall.current?.view;
+    if (view == null || view.chosen.isEmpty) return _error(noCodeText('The steward tools'));
+    final tools = await _uncoded(AiLinkAction.listPages, null);
+    if (tools is! NotedTools) return tools as ToolOutput;
+    final chosen = (await view.foldersOf(tools.library)).chosen;
+    return chosen.isEmpty ? _error(noCodeText('The steward tools')) : tools.listBinders(chosen.keys.toSet());
+  }
+
   // A call that came with an alias never says "expired": that read the same
   // as a revoked or unknown alias (0272). A code used directly keeps it.
   static AiLinkResponse _unexpire(AiLinkResponse r) =>
@@ -601,15 +773,21 @@ final class NotedToolbox {
     LockClass? running,
   ) async {
     final appArgs = !_labelOps.contains(op) ? args : {for (final e in args.entries) if (e.key != 'label') e.key: e.value};
-    final request = AiLinkSteward(code: code, session: session, app: app, stewardOp: op, args: appArgs);
+    AiLinkSteward asked(String op, Map<String, Object?> args) => AiLinkSteward(
+      code: code,
+      session: session,
+      app: app,
+      grants: LocalCall.current?.grantsRevision,
+      grantsFolder: LocalCall.current?.grantsFolder,
+      stewardOp: op,
+      args: args,
+    );
+    final request = asked(op, appArgs);
     final labelFirst = args['label'] != null && (op == 'edit_box' || op == 'edit_flow_box');
     Future<({AiLinkResponse response, bool viaApp, bool labelRefused, bool labelledFirst})> toApp(LockClass r) async {
       if (labelFirst) {
         final labelArgs = {'page_id': args['page_id'], 'box_id': args['box_id'], 'label': args['label']};
-        final first = await _sendWrite(
-          AiLinkSteward(code: code, session: session, app: app, stewardOp: 'set_box_label', args: labelArgs),
-          r,
-        );
+        final first = await _sendWrite(asked('set_box_label', labelArgs), r);
         if (first is AiLinkError) return (response: first, viaApp: true, labelRefused: true, labelledFirst: false);
       }
       return (response: await _sendWrite(request, r), viaApp: true, labelRefused: false, labelledFirst: labelFirst);
@@ -618,7 +796,22 @@ final class NotedToolbox {
     if (running != null) return toApp(running);
     final r = await _closed.steward(code, op, args);
     if (r.runningNow != null) return toApp(r.runningNow!);
-    return (response: r.response!, viaApp: false, labelRefused: false, labelledFirst: false);
+    final response = r.response!;
+    return (
+      response: r.copyMade && response is AiLinkError ? _withCopy(response) : response,
+      viaApp: false,
+      labelRefused: false,
+      labelledFirst: false,
+    );
+  }
+
+  // The refusal [e] of a rollover whose archive copy was made or found, in the
+  // words of [aiRolloverStoppedText]. As `busy`, whose own message is told
+  // whatever [e]'s code was; an expired code reads as [_unexpire] has it.
+  static AiLinkError _withCopy(AiLinkError e) {
+    final told = _unexpire(e) as AiLinkError;
+    final own = told.message != told.code.defaultMessage && told.code != AiLinkCode.notApproved;
+    return AiLinkError(AiLinkCode.busy, aiRolloverStoppedText(own ? told.message : linkErrorOutput(told).text));
   }
 
   // ---------------------------------------------------------------------------
@@ -681,11 +874,19 @@ final class NotedToolbox {
   }) async {
     final c = _clean(code);
     if (c == null || parseAiToken(c) == null) return _badCode;
-    if (requestId.trim().isEmpty) return _error('request_id is required (from merge_requests).');
+    if (_mergeRefused(requestId) case final refused?) return refused;
     if (!await _running()) return linkErrorOutput(AiLinkClient.notRunning);
     final response = _ifNoAnswer(
       await _client.send(
-        AiLinkProposeMerge(code: c, session: session, app: app, request: requestId.trim(), content: content),
+        AiLinkProposeMerge(
+          code: c,
+          session: session,
+          app: app,
+          grants: LocalCall.current?.grantsRevision,
+          grantsFolder: LocalCall.current?.grantsFolder,
+          request: requestId.trim(),
+          content: content,
+        ),
       ),
     );
     return switch (response) {

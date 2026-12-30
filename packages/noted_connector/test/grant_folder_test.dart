@@ -62,6 +62,11 @@ void main() {
 
   Future<String> read(Client c, String page) async => (await c.call('read_page', {'page_id': page})).$1;
 
+  // The consent page a new connection would show.
+  Future<String> consent() async => (await owner.browser.get(Client(bench).target())).body;
+
+  const kept = ' Filing to its inbox stays allowed in Trips: it works again when the binder is back in a folder of that name.';
+
   group('a binder moves from Trips to Moved', () {
     late Client first;
 
@@ -158,7 +163,7 @@ void main() {
       File('${bench.root}/Trips/$binderFileName').renameSync('${bench.root}/Trips/.$binderFileName.icloud');
       expect((await file(second, 'Trips'))[0], 'filed');
       final body = (await owner.page()).body;
-      expect(body, allOf(contains('<h3>Trips</h3>'), contains('<li>First: nothing now. Allowed in Trips.</li>'), contains(own)));
+      expect(body, allOf(contains('<h3>Trips</h3>'), contains('<li>First: nothing now. Allowed in Trips: read and file to its inbox.</li>'), contains(own)));
       expect((await owner.act('default', {'binder': 'b1', 'permission': 'read'})).status, 400);
       await done('bind', {'binder': 'b1', 'phrase': 'a phrase', 'fallback': 'nothing'});
       expect(await file(second, 'Trips'), [isNot('filed'), nowhere]);
@@ -177,18 +182,123 @@ void main() {
 
     test('the setup page says at the default and at each connection where it was allowed and where it is', () async {
       const moved = 'Allowed in Trips. Now in Moved. Reading only here.';
-      expect(moved.allMatches((await owner.page()).body), hasLength(2));
+      expect('$moved$kept'.allMatches((await owner.page()).body), hasLength(2));
       await done('grant', {'connection': first.connectionId, 'binder': 'b1', 'permission': 'read'});
       expect(moved.allMatches((await owner.page()).body), hasLength(1));
       await done('default', {'binder': 'b1', 'permission': 'readAndFile'});
       expect((await owner.page()).body, isNot(contains(moved)));
     });
 
-    test('the consent page says so too, and what it gives is for the first folder', () async {
-      final page = await owner.browser.get(Client(bench).target());
-      expect(page.body, contains('<li>Trips: read. Allowed in Trips. Now in Moved. Reading only here.</li>'));
-      expect(page.body, isNot(contains('file to its inbox')));
-      expect(await file(await connected(), 'Trips'), ['not_filed', nowhere]);
+    test('the consent page says what a new connection keeps for the first folder, and it files there when the binder is back', () async {
+      expect(await consent(), contains('<li>Trips: read. Allowed in Trips. Now in Moved. Reading only here.$kept</li>'));
+      final second = await connected();
+      for (var i = 0; i < 2; i++) {
+        expect(await file(second, 'Trips'), ['not_filed', nowhere]);
+        await restart();
+      }
+      move('b1', 'Moved', 'Trips');
+      expect(await consent(), contains('<li>Trips: read and file to its inbox</li>'));
+      for (var i = 0; i < 2; i++) {
+        expect(await file(second, 'Trips'), ['filed', ['b1/Trips']]);
+        await restart();
+      }
+    });
+
+    test('back in a new folder of that name counts too: here a folder is its name', () async {
+      expect(await file(first, 'Trips'), ['not_filed', nowhere], reason: 'the server saw that Trips was gone');
+      bench.binderFolder('Moved').deleteSync(recursive: true);
+      bench.putBinder('b1', 'Trips', pages: [note(lisbon, 'Lisbon', 'x')]);
+      expect(await file(first, 'Trips'), ['filed', ['b1/Trips']]);
+    });
+
+    // What both pages say of the default, and the setup page of the connection too, for a
+    // permission of Trips. Consent has its own first words.
+    const moved = 'Allowed in Trips. Now in Moved. Reading only here.';
+    const all = 'read and file to its inbox', cannot = ' This server can&#39;t file now.', inChats = ', only in chats with your project phrase';
+    String back({String phrase = '', String more = ''}) =>
+        ' Filing to its inbox stays allowed in Trips$phrase: it works again when the binder is back in a folder of that name$more.';
+    void nothing() {}
+    void unread() => File('${bench.root}/Trips/$binderFileName').renameSync('${bench.root}/Trips/.$binderFileName.icloud');
+    for (final (what, permission, fallback, canFile, arrange, consents, setup) in <(String, String, String?, bool, void Function(), String, String)>[
+      ('moved, read', 'read', null, true, nothing, 'read. $moved<', '$moved<'),
+      ('moved, read, a phrase', 'read', 'nothing', false, nothing, 'read$inChats. $moved<', '$moved<'),
+      ('moved', 'readAndFile', null, true, nothing, 'read. $moved${back()}<', '$moved${back()}<'),
+      ('moved, no filing', 'readAndFile', null, false, nothing, 'read. $moved${back(more: ' and this server can file')}<', '$moved${back(more: ' and this server can file')}<'),
+      ('moved, a phrase or nothing', 'readAndFile', 'nothing', true, nothing, 'read$inChats. $moved${back(phrase: inChats)}<', '$moved${back(phrase: inChats)}<'),
+      ('moved, a phrase or only read', 'readAndFile', 'readOnly', true, nothing, 'read. $moved${back(phrase: inChats)}<', '$moved${back(phrase: inChats)}<'),
+      (
+        'moved, a phrase or only read, no filing', 'readAndFile', 'readOnly', false, nothing, //
+        'read. $moved${back(phrase: inChats, more: ' and this server can file')}<', '$moved${back(phrase: inChats, more: ' and this server can file')}<',
+      ),
+      ('moved, not settled', 'readAndFile', null, true, () => bench.storage.settled = false, 'read. Allowed in Trips. Last seen in Moved. Reading only there.${back()}<', 'Allowed in Trips. Last seen in Moved. Reading only there.${back()}<'),
+      (
+        'its first folder can\'t be read', 'readAndFile', null, true, () {
+          bench.putBinder('b1', 'Trips');
+          unread();
+        }, //
+        '$all. Allowed in Trips. Nothing is given while the binder can&#39;t be read.<', 'nothing now. Allowed in Trips: $all.<',
+      ),
+      ('in no folder', 'readAndFile', 'readOnly', true, () => bench.binderFolder('Moved').deleteSync(recursive: true),
+        '$all, without your project phrase only read. Allowed in Trips. Nothing is given while the binder can&#39;t be read.<',
+        'nothing now. Allowed in Trips: $all, without your project phrase only read.<',
+      ),
+      ('in no folder, no filing', 'readAndFile', 'readOnly', false, () => bench.binderFolder('Moved').deleteSync(recursive: true),
+        'read. Filing to its inbox is allowed too$inChats, but this server can&#39;t do that now. Allowed in Trips. Nothing is given while the binder can&#39;t be read.<',
+        'nothing now. Allowed in Trips: $all, without your project phrase only read.$cannot<',
+      ),
+      ('in no folder that is known, not settled', 'readAndFile', null, true, () {
+          bench.binderFolder('Moved').deleteSync(recursive: true);
+          bench.storage.settled = false;
+        },
+        '$all. Allowed in Trips. Where the binder is now can&#39;t be checked.<', 'can&#39;t be checked now. Allowed in Trips: $all.<',
+      ),
+      ('in two others', 'read', 'nothing', true, () => bench.putBinder('b1', 'Trips', folder: 'Third'), 'Two folders hold this binder, so it can&#39;t be given: Moved, Third.', 'nothing now. Allowed in Trips: read$inChats.<'),
+      ('in two others, no filing', 'readAndFile', 'nothing', false, () => bench.putBinder('b1', 'Trips', folder: 'Third'), 'Two folders hold this binder, so it can&#39;t be given: Moved, Third.', 'nothing now. Allowed in Trips: $all$inChats.$cannot<'),
+    ]) {
+      test('both pages say what holds now and what is kept: $what', () async {
+        move('b1', 'Moved', 'Trips');
+        await done('default', {'binder': 'b1', 'permission': permission});
+        await done('grant', {'connection': first.connectionId, 'binder': 'b1', 'permission': permission});
+        if (fallback != null) await done('bind', {'binder': 'b1', 'phrase': 'a phrase', 'fallback': fallback});
+        move('b1', 'Trips', 'Moved');
+        bench.storage.canFile = canFile;
+        arrange();
+        expect(await consent(), contains(consents));
+        final body = (await owner.page()).body;
+        final [binders, connections] = body.split('<h2>Connections</h2>');
+        expect(binders, contains(setup));
+        expect(connections, contains(setup));
+        if (permission == 'read') expect(await consent(), isNot(contains('iling to its inbox')));
+        if (what.contains('not settled')) expect(body, isNot(contains('nothing now')));
+      });
+    }
+
+    test('a phrase counts for filing that this server can\'t do now, also where the binder was allowed', () async {
+      move('b1', 'Moved', 'Trips');
+      await done('bind', {'binder': 'b1', 'phrase': 'a phrase', 'fallback': 'readOnly'});
+      bench.storage.canFile = false;
+      expect(await consent(), contains('<li>Trips: read. Filing to its inbox is allowed too$inChats, but this server can&#39;t do that now.</li>'));
+    });
+
+    test('the list of connections says what each keeps for its own folder', () async {
+      final second = await connected();
+      await done('grant', {'connection': second.connectionId, 'binder': 'b1', 'permission': 'readAndFile'});
+      await done('label', {'connection': second.connectionId, 'label': 'Second'});
+      await done('default', {'binder': 'b1', 'permission': 'readAndFile'});
+      await done('label', {'connection': first.connectionId, 'label': 'First'});
+      // The folder of the default and of Second can't be read; First's isn't there.
+      bench.putBinder('b1', 'Trips', folder: 'Third');
+      File('${bench.root}/Moved/$binderFileName').renameSync('${bench.root}/Moved/.$binderFileName.icloud');
+      expect((await owner.page()).body, allOf(contains('<li>First: Third, reading only.${back()}</li>'), contains('<li>Second: nothing now. Allowed in Moved: $all.</li>')));
+      bench.storage.settled = false;
+      expect(
+        (await owner.page()).body,
+        allOf(
+          contains('<li>First: last seen in Third, reading only there.${back()}</li>'),
+          contains('<li>Second: can&#39;t be checked now. Allowed in Moved: $all.</li>'),
+          isNot(contains('nothing now')),
+        ),
+      );
     });
   });
 
@@ -236,7 +346,7 @@ void main() {
   // Random orders of what the owner, a sync and the AIs do, with a stop now and then,
   // against a model with nothing in it but the folders and each connection's own last
   // permission.
-  for (final (seed, always) in [(1, false), (2, false), (3, false), (4, true), (Random().nextInt(1 << 30), false)]) {
+  for (final (seed, always) in [(1, false), (2, false), (3, false), (4, true), (123552630, false), (Random().nextInt(1 << 30), false)]) {
     test('seed $seed${always ? ', a restart after every step' : ''}: no connection has more, or less, than its own permission', () async {
       final random = Random(seed);
       T any<T>(Iterable<T> of) => of.elementAt(random.nextInt(of.length));
@@ -292,6 +402,12 @@ void main() {
           for (final b in names.keys)
             if (may(c, b)) (c, b),
       ];
+      // Who has a permission for a folder that is there.
+      List<(Client, String)> there() => [
+        for (final MapEntry(key: c, value: has) in live.entries)
+          for (final MapEntry(key: b, value: (_, folder)) in has.entries)
+            if (holding(b).contains(folder)) (c, b),
+      ];
       List<String> foldersWith(String text) => [
         for (final f in bench.inbox.files.entries)
           for (final _ in text.allMatches(utf8.decode(f.value.bytes))) f.key,
@@ -331,7 +447,7 @@ void main() {
         final permission = any(['none', 'read', 'readAndFile', 'readAndFile']);
         final free = folders.where((f) => !disk.containsKey(f)), stop = random.nextInt(4) == 0 ? random.nextInt(4) : null;
         final stopped = stop == null ? '' : ', stopped at $stop';
-        switch (random.nextInt(always ? 20 : 21)) {
+        switch (random.nextInt(always ? 22 : 23)) {
           case 0 || 1 || 2 || 3:
             did.add('grant $who $binder $permission$stopped');
             final to = meant(binder, c);
@@ -347,7 +463,7 @@ void main() {
             await press('default', {'binder': binder, 'permission': permission}, permission == 'none' || to != null, () {
               permission == 'none' ? defaults.remove(binder) : defaults[binder] = (permission, to!);
             }, isNothing ? null : stop);
-          case 6 || 7:
+          case 6 || 7 when free.isNotEmpty:
             final from = any(holding(binder)), to = any(free);
             did.add('move $binder from $from to $to');
             move(binder, from, to);
@@ -395,6 +511,45 @@ void main() {
               expect(await read(c, p), isNot('ok'), reason: why());
             }
             await done('unbind', {'binder': binder});
+          case 20 when there().isNotEmpty:
+            // The granted folder's binder file can't be read for a while: a copy of
+            // the folder is not read in its place.
+            final (by, b) = any(there());
+            final folder = live[by]![b]!.$2, at = '${bench.root}/$folder';
+            did.add('the binder file of $folder can\'t be read for ${live.keys.toList().indexOf(by)}');
+            // Beside one whole copy, which would be the only folder left to read.
+            for (final other in holding(b).where((f) => f != folder).toList()) {
+              bench.binderFolder(other).deleteSync(recursive: true);
+              disk.remove(other);
+            }
+            // One is free: all six are in use only after this step, by two folders of one
+            // binder and four of the other, and the others of [b] have just gone.
+            final copy = any(folders.where((f) => !disk.containsKey(f)));
+            did.add('beside one copy in $copy');
+            put(b, copy, {...pages[b]!});
+            final real = '$at/$binderFileName', hidden = '$at/.$binderFileName.icloud';
+            File(real).renameSync(hidden);
+            for (final p in pages[b]!) {
+              expect(await read(by, p), isNot('ok'), reason: why());
+            }
+            final [status, landed] = await file(by, names[b]!);
+            expect([status == 'filed', landed], [false, nowhere], reason: why());
+            File(hidden).renameSync(real);
+          case 21 when permission != 'none' && live[c] != null && free.isNotEmpty:
+            // A form of a page shown before the binder's folder moved.
+            final shown = meant(binder, c);
+            if (shown == null) break;
+            final page = await owner.page();
+            final to = any(free);
+            did.add('a form for $who $binder $permission after $shown moved to $to');
+            move(binder, shown, to);
+            disk[to] = disk.remove(shown)!;
+            final a = await owner.browser.post('/setup', {
+              'csrf': page.field('csrf'), 'revision': page.field('revision'), 'action': 'grant', //
+              'connection': c.connectionId, 'folder': '$binder/$shown', 'permission': permission,
+            });
+            // Nothing is saved: another folder is meant now, or none is.
+            expect(a.status, meant(binder, c) == null ? 400 : 409, reason: why());
           case _:
             did.add('restart');
             await restart();

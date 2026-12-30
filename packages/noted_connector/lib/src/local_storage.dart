@@ -58,9 +58,9 @@ final class LocalStorage implements ConnectorStorage {
   Future<FoundBinders> discover() async {
     try {
       final (:all, :settled) = await _readAll();
-      return foundBinders(all ?? const [], settled: settled);
+      return foundBinders(all ?? const [], settled: settled, areNames: true);
     } on StorageUnavailable catch (e) {
-      return FoundBinders(const [], settled: false, note: e.message);
+      return FoundBinders(const [], settled: false, note: e.message, areNames: true);
     }
   }
 

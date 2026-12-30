@@ -55,8 +55,9 @@ class SheetTabs extends StatelessWidget {
   /// A sheet's name is to be changed. This and the next ones are null in a view.
   final ValueChanged<int>? onRename;
 
-  /// The renaming ended, with [name] to be written or not.
-  final void Function({required bool write})? onRenamed;
+  /// The renaming is to end, with [name] to be written or not. It returns false
+  /// when the field stays: `entered` with Enter, and the name isn't taken.
+  final bool Function({required bool write, bool entered})? onRenamed;
 
   /// The field of the name got the keyboard.
   final VoidCallback? onNameFocused;
@@ -86,6 +87,11 @@ class SheetTabs extends StatelessWidget {
               // there to get the keyboard and be scrolled to.
               scrollCacheExtent: renaming == null ? null : const ScrollCacheExtent.pixels(1e9),
               itemCount: sheets.length,
+              // The field stays the same one when its sheet is moved.
+              findChildIndexCallback: (key) {
+                final at = sheets.indexWhere((sheet) => ValueKey(sheet.id) == key);
+                return at < 0 ? null : at;
+              },
               itemBuilder: (context, i) {
                 final sheet = sheets[i];
                 if (renaming == sheet.id && onRenamed != null) {
@@ -193,7 +199,7 @@ class _NameField extends StatefulWidget {
   final TextEditingController text;
   final Object region;
   final VoidCallback? onFocused;
-  final void Function({required bool write}) onDone;
+  final bool Function({required bool write, bool entered}) onDone;
 
   @override
   State<_NameField> createState() => _NameFieldState();
@@ -228,10 +234,10 @@ class _NameFieldState extends State<_NameField> {
     }
   }
 
-  void _end({required bool write}) {
+  void _end({required bool write, bool entered = false}) {
     if (_done) return;
     _done = true;
-    widget.onDone(write: write);
+    _done = widget.onDone(write: write, entered: entered);
   }
 
   @override
@@ -260,7 +266,7 @@ class _NameFieldState extends State<_NameField> {
         selectAllOnFocus: false,
         style: NotedTypography.of(context).small.copyWith(color: Theme.of(context).colorScheme.onSurface),
         decoration: const InputDecoration(isCollapsed: true, contentPadding: EdgeInsets.all(6)),
-        onEditingComplete: () => _end(write: true),
+        onEditingComplete: () => _end(write: true, entered: true),
       ),
     ),
   );

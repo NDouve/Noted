@@ -249,6 +249,7 @@ class _NoteEditorState extends State<_NoteEditor>
     final lock = widget.options.lockSignal;
     if (lock != null) _forgetLock = registerLinkLockSignal(lock);
     lock?.addListener(_lockFired);
+    widget.options.flushSignal?.addListener(_flushInput);
     // A view drawn only to be rasterised for an export is not a box the user
     // works in (Box API 0.18).
     if (!widget.box.offscreen) (_live[widget.box.boxId] ??= []).add(this);
@@ -395,7 +396,15 @@ class _NoteEditorState extends State<_NoteEditor>
   // with Open, Copy and Remove, closed by the box's lock like the Ctrl+K one.
   Future<void> _linkClicked(BuildContext _, Node node, int index, int length) async {
     final editor = _editor;
-    if (!mounted || !widget.editable || editor == null || editor.isDisposed) return;
+    if (!mounted || editor == null || editor.isDisposed) return;
+    if (!widget.editable) {
+      final href = linkOfSelection(
+        editor,
+        Selection.single(path: node.path, startOffset: index, endOffset: index + length),
+      );
+      if (href != null) await _viewLink(href);
+      return;
+    }
     final boxId = widget.box.boxId;
     final canvas = _canvasOf(this);
     await editLinkIn(
@@ -408,6 +417,15 @@ class _NoteEditorState extends State<_NoteEditor>
       linkActions: true,
     );
   }
+
+  // The dialog of a link in a note that can't be edited.
+  Future<void> _viewLink(String href) => viewLink(
+    context,
+    href,
+    copyHandler: widget.options.copyHandler,
+    lockSignal: widget.options.lockSignal,
+    privateInput: widget.options.privateInput,
+  );
 
   @override
   bool get canInsert =>
@@ -509,10 +527,15 @@ class _NoteEditorState extends State<_NoteEditor>
     _applyTheme(_scheme!, renderer: false);
   }
 
+  // The commit is the transaction's own ([_onTransaction]).
+  void _flushInput() => _editor?.service.keyboardService?.applyWaitingInput();
+
   // The box locked (an encrypted box): the history keeps the text of every
   // step, so it goes now, without waiting for the frame that removes the
   // editor. Every edit was sealed when it was made, so nothing is lost.
   void _lockFired() {
+    // A click on a link in the light view waits with the address.
+    cancelReadLinkClick(this);
     final editor = _editor;
     if (editor == null || editor.isDisposed) return;
     // A Cut still waiting for its copy deletes nothing (R1): nothing may be
@@ -520,6 +543,9 @@ class _NoteEditorState extends State<_NoteEditor>
     editor.revokeCuts();
     // A click on a link that still waits for its menu holds the editor.
     cancelLinkClick(editor);
+    // Input still held back would be typed into the editor, and its history,
+    // before that frame. What could be sealed was applied by the flush signal.
+    editor.service.keyboardService?.dropInput();
     editor.undoManager.undoStack.clear();
     editor.undoManager.redoStack.clear();
   }
@@ -686,6 +712,10 @@ class _NoteEditorState extends State<_NoteEditor>
       if (lock != null) _forgetLock = registerLinkLockSignal(lock);
       lock?.addListener(_lockFired);
     }
+    if (oldWidget.options.flushSignal != widget.options.flushSignal) {
+      oldWidget.options.flushSignal?.removeListener(_flushInput);
+      widget.options.flushSignal?.addListener(_flushInput);
+    }
 
     if (oldWidget.box.find != widget.box.find) {
       oldWidget.box.find.removeListener(_findChanged);
@@ -723,7 +753,9 @@ class _NoteEditorState extends State<_NoteEditor>
   @override
   void dispose() {
     _forgetLock?.call();
+    cancelReadLinkClick(this);
     widget.options.lockSignal?.removeListener(_lockFired);
+    widget.options.flushSignal?.removeListener(_flushInput);
     NoteCommandFocus.release(this);
     final live = _live[widget.box.boxId];
     if (live != null && (live..remove(this)).isEmpty) _live.remove(widget.box.boxId);
@@ -760,11 +792,17 @@ class _NoteEditorState extends State<_NoteEditor>
       _activate(selection: Selection.collapsed(Position(path: [0])));
       return;
     }
+    // A click on a link does what it does in the editor (0267).
     final href = hit.href;
+    if (href != null && !widget.editable) {
+      readLinkClick(this, '${hit.node.path}:${hit.linkStart}', href, onMenu: () {
+        if (mounted) unawaited(_viewLink(href));
+      });
+      return;
+    }
     if (href != null &&
-        (!widget.editable ||
-            HardwareKeyboard.instance.isControlPressed ||
-            HardwareKeyboard.instance.isMetaPressed)) {
+        !HardwareKeyboard.instance.isShiftPressed &&
+        (HardwareKeyboard.instance.isControlPressed || HardwareKeyboard.instance.isMetaPressed)) {
       editorLaunchUrl(href);
       return;
     }
@@ -777,6 +815,21 @@ class _NoteEditorState extends State<_NoteEditor>
         Position(path: hit.node.path, offset: hit.offset),
       ),
     );
+    if (href != null) _clickEnteredLink(hit);
+  }
+
+  // The click that entered the note was on a link: the editor counts it.
+  void _clickEnteredLink(LightHit hit) {
+    final editor = _editor!;
+    final node = editor.getNodeAtPath(hit.node.path);
+    var index = 0;
+    for (final op in node?.delta?.whereType<TextInsert>() ?? const <TextInsert>[]) {
+      if (hit.linkStart == index) {
+        clickLink(context, editor, node!, index, op, onMenu: _linkClicked);
+        return;
+      }
+      index += op.length;
+    }
   }
 
   void _lightEditMathBlock(Node lightNode) {

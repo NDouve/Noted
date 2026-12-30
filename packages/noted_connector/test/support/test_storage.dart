@@ -52,7 +52,15 @@ final class TestStorage implements ConnectorStorage {
   @override
   Future<FoundBinders> discover() async {
     final found = await _local.discover();
-    return FoundBinders(found.all, unreadable: found.unreadable, settled: found.settled && settled, note: found.note, labels: found.labels);
+    return FoundBinders(
+      found.all,
+      unreadable: found.unreadable,
+      settled: found.settled && settled,
+      note: found.note,
+      areNames: found.areNames,
+      labels: found.labels,
+      removedLabels: found.removedLabels,
+    );
   }
 
   @override

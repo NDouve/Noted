@@ -73,7 +73,8 @@ final class MergeSource {
 }
 
 /// What makes one saved version of a box that version (0199, 0203): its type,
-/// data version, revision, raw data and snapshot text.
+/// data version, revision, raw data, snapshot text and encryption mark (a mark
+/// leaves the revision as it is).
 final class BoxIdentity {
   const BoxIdentity({
     required this.type,
@@ -81,6 +82,7 @@ final class BoxIdentity {
     required this.rev,
     required this.data,
     required this.snapshot,
+    this.mark = (null, null),
   });
 
   factory BoxIdentity.of(BoxRecord box) => BoxIdentity(
@@ -89,6 +91,7 @@ final class BoxIdentity {
     rev: box.rev,
     data: box.data?.text,
     snapshot: box.snapshotText,
+    mark: _markOf(box),
   );
 
   final String type;
@@ -97,10 +100,16 @@ final class BoxIdentity {
   final String? data;
   final String snapshot;
 
+  /// The header's `encrypted` and `cipher`, as written.
+  final (String?, String?) mark;
+
+  static (String?, String?) _markOf(BoxRecord box) => (box.noted['encrypted']?.text, box.noted['cipher']?.text);
+
   bool matches(BoxRecord box) =>
       box.typeId == type &&
       box.dataVersion == dataVersion &&
       box.rev == rev &&
       box.data?.text == data &&
-      box.snapshotText == snapshot;
+      box.snapshotText == snapshot &&
+      _markOf(box) == mark;
 }

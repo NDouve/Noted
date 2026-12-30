@@ -35,6 +35,13 @@ void main() {
     expect(f[1].label, contains('lossy'));
   });
 
+  // 0245: the export dialog lists the columns the CSV carries.
+  test('the CSV label names every column the CSV carries', () {
+    final listed = RegExp(r'Columns: ([^.]*)\.').firstMatch(flowCsvExportFormat.label)?.group(1)?.split(', ');
+    expect(listed?.map((c) => c.toLowerCase().replaceAll(' ', '_')), flowCsvColumns);
+    expect(flowCsvExportFormat.label, contains('No notes, colours, shapes or layout'));
+  });
+
   test('CSV, JSON and text contents', () async {
     final d = sampleFlow();
     final csv = utf8.decode((await module.export(d, flowCsvExportFormat, ctx))!.bytes);

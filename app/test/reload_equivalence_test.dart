@@ -5647,7 +5647,31 @@ const _aiEditsKind = 'ai:replaceExpectRevisionWithEdits';
 // The kind of the AI sequences with a retried append.
 const _aiRetryKind = 'ai:appendRetriedAfterSaveFail';
 
+// The kind of the AI sequences with a conditional append whose folder goes (0264).
+const _aiGoneKind = 'ai:conditionalAppendFolderGone';
+
+// The kind of the AI sequences with the one-snapshot conditional append (0264, rev 5).
+const _aiSnapKind = 'ai:conditionalOneSnapshot';
+
 String _xName(String path) => path.split(RegExp(r'[\\/]')).last;
+
+/// Every file under [dir], listed a folder at a time: the app may be deleting
+/// there (the expiry of a set-aside), and what goes away meanwhile counts as
+/// gone. [listed] runs after a folder's listing, before its subfolders'.
+List<File> _filesStillThere(Directory dir, {void Function(Directory)? listed}) {
+  final List<FileSystemEntity> entries;
+  try {
+    entries = dir.listSync();
+  } on FileSystemException {
+    if (dir.existsSync()) rethrow;
+    return const [];
+  }
+  listed?.call(dir);
+  return [
+    for (final e in entries)
+      if (e is File) e else if (e is Directory) ..._filesStillThere(e, listed: listed),
+  ];
+}
 
 /// The folder at [path] holds exactly [files] (name to bytes).
 void _expectFolderFiles(String where, String path, Map<String, List<int>> files) {
@@ -5758,6 +5782,10 @@ extension _XSteps on _Run {
         return _xAiReplaceExpect(kind);
       case _aiEditsKind:
         return _xAiReplaceWithEdits(kind);
+      case _aiGoneKind:
+        return _xAiConditionalGone(kind);
+      case _aiSnapKind:
+        return _xAiOneSnapshot(kind);
       case _aiRetryKind:
         return _xAiAppendRetried(kind);
       case 'delete:inPlaceRenamed':
@@ -6759,14 +6787,10 @@ extension _XSteps on _Run {
     ];
   }
 
-  List<File> _xTrash(String id) {
-    final d = Directory('${root.path}${sep}app${sep}deleted-attachments');
-    if (!d.existsSync()) return const [];
-    return [
-      for (final e in d.listSync(recursive: true))
-        if (e is File && e.path.contains(id)) e,
-    ];
-  }
+  List<File> _xTrash(String id) => [
+    for (final f in _filesStillThere(Directory('${root.path}${sep}app${sep}deleted-attachments')))
+      if (f.path.contains(id)) f,
+  ];
 
   /// The files of page [id] kept in its set-aside, in place or in the trash.
   int _xKept(String id, String loc, {required bool inPlace}) => inPlace
@@ -7342,6 +7366,165 @@ extension _XSteps on _Run {
     return kind;
   }
 
+  // `ai:conditionalAppendFolderGone` (0264, rule 5a, Codex R-10): an AI append
+  // that names `expect_revision` on a closed page whose folder goes away at the
+  // publish is refused as `save_failed` and not kept: a replay would drop its
+  // condition. The folder comes back with an independent addition (the box at
+  // another revision); nothing replays, and the box holds only that text.
+  // Guard: an append without a revision is kept and replayed once.
+  Future<String?> _xAiConditionalGone(String kind) async {
+    await _removeDups();
+    final candidates = [for (final e in model.entries) if (e.value.loc == 'x' || e.value.loc == 'a') e.key];
+    if (candidates.isEmpty) return null;
+    final id = candidates[rng.nextInt(candidates.length)];
+    final m = model[id]!;
+    final others = [for (final e in model.entries) if (e.value.loc != m.loc) e.key];
+    if (others.isEmpty) return null;
+    final (:boxId, :code) = await _xAiBox(id);
+    BoxRecord aiOnDisk() => _disk(id).node(boxId)! as BoxRecord;
+    final read = boxContentRevision(aiOnDisk().data!.decode());
+    await nb.open(others[rng.nextInt(others.length)]); // `id` is closed now
+    final dir = dirs[m.loc]!;
+    final awayDir = '${dir.path}-away';
+    // The folder goes as the store is about to publish (after every check).
+    void goAtPublish() => storeOf(m.loc).beforeWrite = () => _busySync(() => dir.renameSync(awayDir));
+
+    goAtPublish();
+    final r = await nb.handleAiLink(
+      AiLinkWriteBox(
+        code: code,
+        session: 'reload',
+        box: boxId,
+        mode: AiLinkMode.append,
+        content: 'with revision $seed',
+        entryId: 'c-$seed',
+        expectRevision: read,
+      ),
+    );
+    storeOf(m.loc).beforeWrite = null;
+    expect(Directory(awayDir).existsSync(), isTrue, reason: 'seed $seed: $kind: the folder went at the publish');
+    expect(r, isA<AiLinkError>(), reason: 'seed $seed: $kind');
+    expect((r as AiLinkError).code, AiLinkCode.saveFailed, reason: 'seed $seed: $kind: ${r.message}');
+    expect(r.message, isNot(aiKeptText), reason: 'seed $seed: $kind: it is not kept');
+    await nb.checkFolders();
+    expect((await nb.pendingRecovery()).entries, isEmpty, reason: 'seed $seed: $kind: nothing kept for recovery');
+    // An independent addition arrives while the folder is away; then it is back.
+    final y = _newBox(_text('sync'));
+    final f = File('$awayDir$sep$id.canvas');
+    await _busyRetry(() => PageStore(Directory(awayDir)).save(readPage(f.readAsStringSync()).insertNode(y)));
+    m.boxes[y.id] = _val(y);
+    await _busyRetry(() async => Directory(awayDir).renameSync(dir.path));
+    await nb.checkFolders();
+    await _replayAll();
+    expect(aiOnDisk().snapshotText, isNot(contains('with revision')), reason: 'seed $seed: $kind: nothing replayed');
+
+    // Guard: without a revision the append is still kept, and replayed once.
+    goAtPublish();
+    final u = await nb.handleAiLink(
+      AiLinkWriteBox(code: code, session: 'reload', box: boxId, mode: AiLinkMode.append, content: 'no revision $seed'),
+    );
+    storeOf(m.loc).beforeWrite = null;
+    expect(u, isA<AiLinkError>(), reason: 'seed $seed: $kind');
+    expect((u as AiLinkError).message, aiKeptText, reason: 'seed $seed: $kind: an append without a revision is kept');
+    await nb.checkFolders();
+    await _busyRetry(() async => Directory(awayDir).renameSync(dir.path));
+    await nb.checkFolders();
+    await _replayAll();
+    expect('no revision $seed'.allMatches(aiOnDisk().snapshotText), hasLength(1), reason: 'seed $seed: $kind: replayed once');
+    expect(aiOnDisk().snapshotText, isNot(contains('with revision')), reason: 'seed $seed: $kind: the condition was not replayed');
+
+    m.boxes[boxId] = _val(aiOnDisk());
+    await _settle();
+    await verify(kind, fresh: true);
+    await nb.open(id);
+    nb.current!.delete(boxId);
+    m.boxes.remove(boxId);
+    await nb.flush();
+    return kind;
+  }
+
+  // `ai:conditionalOneSnapshot` (0264, design 2026-12-17-01, test 12): a
+  // conditional append on a closed page (1) whose box began to ask before each
+  // write after the authority decided, and (2) whose save fails before the last
+  // check. Neither writes anything and neither leaves an unfinished try; the
+  // retry with the same `entry_id` lands once. The files and a fresh notebook
+  // hold the same box bytes and revision as the model every time.
+  Future<String?> _xAiOneSnapshot(String kind) async {
+    await _removeDups();
+    final id = model.keys.elementAt(rng.nextInt(model.length));
+    final m = model[id]!;
+    final others = [for (final e in model.entries) if (e.key != id) e.key];
+    if (others.isEmpty) return null;
+    final (:boxId, :code) = await _xAiBox(id);
+    BoxRecord aiOnDisk() => _disk(id).node(boxId)! as BoxRecord;
+    String revision() => boxContentRevision(aiOnDisk().data!.decode());
+    final away = others[rng.nextInt(others.length)];
+    await nb.open(away); // `id` is closed now
+    var read = revision();
+    var bytes = File(_pathOf(id)).readAsBytesSync();
+    // The code is a document code: Ask is in the box's own settings.
+    Future<void> setAsk(bool on) async {
+      await nb.open(id); // the box's settings are committed on the open page
+      expect(
+        await nb.aiCommitBoxSettings(boxId, (cur) => boxSettingsWith(cur, (s) => (s['access']! as Map)['askBeforeWrite'] = on)),
+        isTrue,
+        reason: 'seed $seed: $kind: Ask is set in the box',
+      );
+      await nb.flush();
+      await nb.open(away); // closed again
+      read = revision();
+      bytes = File(_pathOf(id)).readAsBytesSync();
+    }
+
+    AiLinkWriteBox append() => AiLinkWriteBox(
+      code: code,
+      session: 'reload',
+      box: boxId,
+      mode: AiLinkMode.append,
+      content: ' one snapshot $seed',
+      entryId: 'o-$seed',
+      expectRevision: read,
+    );
+
+    // 1b: Ask turned on after the authority decided.
+    nb.aiLookupHook = (_) async {
+      nb.aiLookupHook = null;
+      await setAsk(true);
+    };
+    final asked = await nb.handleAiLink(append());
+    nb.aiLookupHook = null;
+    expect(File(_pathOf(id)).readAsBytesSync(), bytes, reason: 'seed $seed: $kind: nothing written');
+    expect(asked, isA<AiLinkError>(), reason: 'seed $seed: $kind: asks now');
+    expect((asked as AiLinkError).wireCode, 'busy', reason: 'seed $seed: $kind');
+    expect(asked.message, aiAskChangedText, reason: 'seed $seed: $kind');
+    expect(File(_pathOf(id)).readAsBytesSync(), bytes, reason: 'seed $seed: $kind: nothing written');
+    await setAsk(false);
+    m.boxes[boxId] = _val(aiOnDisk());
+    await verify('$kind (ask changed)', fresh: true);
+
+    // 2: the save fails before the last check.
+    storeOf(m.loc).beforeWrite = () => throw const FileSystemException('disk error before the replace');
+    final failed = await nb.handleAiLink(append());
+    storeOf(m.loc).beforeWrite = null;
+    expect(failed, isA<AiLinkError>(), reason: 'seed $seed: $kind: the save failed');
+    expect(File(_pathOf(id)).readAsBytesSync(), bytes, reason: 'seed $seed: $kind: nothing written');
+    await verify('$kind (save failed)', fresh: true);
+
+    // The retry with the same entry lands once, with the revision it answers.
+    final landed = await nb.handleAiLink(append());
+    expect(landed, isA<AiLinkWritten>(), reason: 'seed $seed: $kind: ${landed is AiLinkError ? landed.message : ''}');
+    expect((landed as AiLinkWritten).revision, revision(), reason: 'seed $seed: $kind: the answer names the saved revision');
+    expect(' one snapshot $seed'.allMatches(aiOnDisk().snapshotText), hasLength(1), reason: 'seed $seed: $kind: one copy');
+    m.boxes[boxId] = _val(aiOnDisk());
+    await _settle();
+    await verify(kind, fresh: true);
+    await nb.open(id);
+    nb.current!.delete(boxId);
+    m.boxes.remove(boxId);
+    await nb.flush();
+    return kind;
+  }
+
   // A listing of the page's folder that fails counts as the page: kept.
   Future<String?> _xListingFails(String kind) async {
     final d = await _xDeleted(1, inPlace: false, locs: {'pages'});
@@ -7502,7 +7685,7 @@ const _expectedKinds = {
   'delete:restoredBeforeWatcherQuit', 'delete:trashRestoredBeforeWatcherExpiry', //
   'delete:trashRestoredBeforeWatcherQuit', 'delete:restoredMidExpiry', 'delete:expiryKeptThenRestored', //
   'delete:expiryHeld', 'delete:expiryListingFails', 'delete:subpageOtherFolder', 'kept:replaceTarget', //
-  'ai:replaceExpectRevisionDuringPublish', 'ai:replaceExpectRevisionWithEdits', 'ai:appendRetriedAfterSaveFail', //
+  'ai:replaceExpectRevisionDuringPublish', 'ai:replaceExpectRevisionWithEdits', 'ai:appendRetriedAfterSaveFail', 'ai:conditionalAppendFolderGone', 'ai:conditionalOneSnapshot', //
   'drop:sameLengthRewrite', //
   'merge:originalHoldsOtherPage', //
 };
@@ -7973,6 +8156,40 @@ void main() {
     test(
       'AI sequence with a retried append, seed $seed: the files and a fresh notebook equal the model',
       () => sequence(seed, ai: true, aiKind: _aiRetryKind),
+      timeout: const Timeout(Duration(minutes: 3)),
+    );
+  }
+
+  test('the listing of the trash counts a folder deleted while it runs as gone', () {
+    final d = Directory.systemTemp.createTempSync('noted_walk');
+    addTearDown(() => d.deleteSync(recursive: true));
+    final going = Directory('${d.path}${Platform.pathSeparator}a')..createSync();
+    File('${going.path}${Platform.pathSeparator}f').createSync();
+    final staying = Directory('${d.path}${Platform.pathSeparator}b')..createSync();
+    File('${staying.path}${Platform.pathSeparator}g').createSync();
+    var deleted = false;
+    final found = _filesStillThere(d, listed: (_) {
+      if (deleted) return;
+      deleted = true;
+      going.deleteSync(recursive: true);
+    });
+    expect([for (final f in found) _xName(f.path)], ['g']);
+  });
+
+  // A conditional append whose folder goes at the publish is not kept (0264).
+  for (final seed in [7301, 7302]) {
+    test(
+      'AI sequence with a conditional append and a vanishing folder, seed $seed: the files and a fresh notebook equal the model',
+      () => sequence(seed, ai: true, aiKind: _aiGoneKind),
+      timeout: const Timeout(Duration(minutes: 3)),
+    );
+  }
+
+  // The one-snapshot conditional append (0264, design 2026-12-17-01, test 12).
+  for (final seed in [7401, 7402]) {
+    test(
+      'AI sequence with a one-snapshot conditional append, seed $seed: the files and a fresh notebook equal the model',
+      () => sequence(seed, ai: true, aiKind: _aiSnapKind),
       timeout: const Timeout(Duration(minutes: 3)),
     );
   }

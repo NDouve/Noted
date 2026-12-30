@@ -45,6 +45,7 @@ import 'src/microsoft_account.dart';
 import 'src/notebook.dart';
 import 'src/onedrive_sync.dart';
 import 'src/open_files.dart';
+import 'src/previous_versions_dialog.dart';
 import 'src/recovery_lock.dart';
 import 'src/recovery_notice.dart';
 import 'src/recovery_store.dart';
@@ -717,6 +718,8 @@ class _NotedAppState extends State<NotedApp> {
     widget.notebook.aiApprover = (request) => showAiApprovalDialog(_navigatorKey, request);
     // Questions about changes that couldn't be saved (R-1 v5) are asked here too.
     widget.notebook.questioner = (q, title) => showTroubleQuestion(_navigatorKey, q, title);
+    // So is Previous versions, opened from the box menu.
+    previousVersionsContextOf = () => _navigatorKey.currentContext;
     // Encrypted boxes: their dialogs are asked in this window; relock on
     // timeout and when the app leaves the screen.
     final encrypted = appEncryptedAccess;

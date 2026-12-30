@@ -3,8 +3,6 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 import 'dart:convert';
-import 'dart:isolate';
-import 'dart:typed_data';
 
 import 'package:dart_mcp/server.dart' show Schema, SchemaValidation, Tool, ToolAnnotations;
 import 'package:noted_core/noted_core_read.dart';
@@ -12,18 +10,9 @@ import 'package:noted_core/noted_core_read.dart';
 import 'connection.dart';
 import 'inbox_append.dart';
 import 'library.dart';
+import 'project_keys.dart';
 import 'server.dart' show NotedMcpServer;
 import 'tools.dart';
-
-/// Derives a project phrase with a grant store's salt ([deriveProjectKey]).
-typedef DeriveProjectKey = Future<Uint8List> Function(String phrase, String salt);
-
-/// As [DeriveProjectKey], for a server that gives connections turns: [connectionId] is
-/// whose call waits for it.
-typedef DeriveForConnection = Future<Uint8List> Function(String connectionId, String phrase, String salt);
-
-/// Compares a derived key with one binding ([projectKeyMatches]).
-typedef MatchProjectKey = bool Function(Uint8List key, {required String salt, required String hash});
 
 /// The answer of a remote tool. [boxes] is where each box of a `read_page` ends in
 /// `data`, for a server that has to cut it; empty for every other tool.
@@ -54,26 +43,15 @@ final class RemoteTools {
     DeriveForConnection? deriveFor,
     MatchProjectKey? matchKey,
     DateTime Function()? clock,
-  }) : _derive = deriveFor ?? ((_, phrase, salt) => (deriveKey ?? _deriveInIsolate)(phrase, salt)),
-       _match = matchKey ?? projectKeyMatches,
+  }) : _keys = ProjectKeys(deriveKey: deriveKey, deriveFor: deriveFor, matchKey: matchKey),
        _clock = clock ?? DateTime.now;
 
   final GrantStore grants;
   final FolderSource folders;
   final InboxStore inbox;
   final AuditSink audit;
-  final DeriveForConnection _derive;
-  final MatchProjectKey _match;
+  final ProjectKeys _keys;
   final DateTime Function() _clock;
-
-  /// How many derived keys are kept, of every connection together and of right and
-  /// wrong phrases alike.
-  static const int keptKeys = 64;
-
-  // The derived keys by [projectCacheId], the least recently used first. Never
-  // a phrase. What a key opens is still checked against the grants every call.
-  final Map<String, Future<Uint8List>> _keys = {};
-  final Uint8List _secret = newProjectCacheSecret();
 
   /// What a server says about these tools when a client connects.
   static final String instructions = instructionsFor(canFile: true);
@@ -88,14 +66,10 @@ final class RemoteTools {
 
   static const String _noFiling = 'This server can\'t file to an inbox now: file_to_inbox answers not_filed.';
 
-  static final Schema _projectKey = Schema.string(
-    description: 'The Noted project key, only if your project instructions give one. Never ask the user for it.',
-  );
-
   static Tool _tool(String name, String description, Map<String, Schema> arguments, List<String> required, {bool readOnly = true}) => Tool(
     name: name,
     description: description,
-    inputSchema: Schema.object(properties: {...arguments, 'project_key': _projectKey}, required: required, additionalProperties: false),
+    inputSchema: Schema.object(properties: {...arguments, 'project_key': NotedMcpServer.projectKeyProperty}, required: required, additionalProperties: false),
     annotations: readOnly ? ToolAnnotations(readOnlyHint: true) : ToolAnnotations(readOnlyHint: false, destructiveHint: false),
   );
 
@@ -165,9 +139,6 @@ final class RemoteTools {
     ),
   ]);
 
-  // An isolate of its own, so one call's derivation never blocks another call.
-  static Future<Uint8List> _deriveInIsolate(String phrase, String salt) => Isolate.run(() => deriveProjectKey(phrase, salt));
-
   /// Runs [tool] for the connection the transport has authenticated as
   /// [connectionId]. Never throws, and an answer names no cause that could hold
   /// a saved text or a key. Every call is logged, one that is refused too: its
@@ -198,7 +169,7 @@ final class RemoteTools {
     if (definition == null) return _refused(connectionId, tool, 'no_such_tool');
     final key = arguments['project_key'];
     final args = {...arguments}..remove('project_key');
-    var problem = _argumentProblem(definition, key, args, snapshot.connection.label);
+    var problem = argumentProblem(definition, key, args, snapshot.connection.label);
     SearchQuery? query;
     if (problem == null && tool == 'search') (query, problem) = NotedTools.parseSearch(args['query']! as String);
     if (problem != null) return _refused(connectionId, tool, 'invalid_arguments', problem);
@@ -234,7 +205,8 @@ final class RemoteTools {
     // What can't be logged isn't answered, except the outcome of a filing that
     // was sent.
     if (!logged && !result.sent) return _answer('unavailable');
-    return _answer(result.status, result.data, result.boxes, tool == 'file_to_inbox' ? null : warning);
+    // [_staleCopy] says it itself.
+    return _answer(result.status, result.data, result.boxes, identical(result.data, _staleCopy) ? null : warning);
   }
 
   Future<GrantSnapshot?> _grantsOf(String connectionId) async {
@@ -245,7 +217,10 @@ final class RemoteTools {
   // Revoked or changed since [before] was read: its answer isn't given out.
   Future<bool> _stillGranted(GrantSnapshot before) async => (await _grantsOf(before.connection.id))?.revision == before.revision;
 
-  static String? _argumentProblem(Tool tool, Object? key, Map<String, Object?> args, String label) {
+  /// Why a call of [tool] with [args] and the project key [key] can't be, as a
+  /// fixed text that repeats nothing of them, or null. [label] is what an entry's
+  /// heading would name.
+  static String? argumentProblem(Tool tool, Object? key, Map<String, Object?> args, String label) {
     if (key != null && key is! String) return 'project_key must be text.';
     // Neither the value nor an unknown name is repeated: either may be a key.
     if (tool.inputSchema.validate(args).isNotEmpty) return 'The arguments don\'t fit the tool. See its schema.';
@@ -254,29 +229,12 @@ final class RemoteTools {
     return inboxTextProblem(args['text']! as String, args['title'] as String?, label: label);
   }
 
-  // The derived key of [phrase] for one connection, from [_keys] or worked out
-  // now. Its equal calls at once share one derivation; a failed one isn't kept.
-  Future<Uint8List> _keyOf(String connectionId, String phrase, String salt) {
-    final id = projectCacheId(_secret, connectionId: connectionId, phrase: phrase, salt: salt);
-    final kept = _keys.remove(id);
-    if (kept != null) return _keys[id] = kept; // now the last used
-    final made = _keys[id] = Future.sync(() => _derive(connectionId, phrase, salt));
-    if (_keys.length > keptKeys) _keys.remove(_keys.keys.first);
-    made.then<void>(
-      (_) {},
-      onError: (Object _) {
-        if (identical(_keys[id], made)) _keys.remove(id);
-      },
-    );
-    return made;
-  }
-
   // What the call may do in each binder. Without a key nothing is worked out:
   // each binding gives its fallback. With one the work is the same whether it is
   // right or not, and with no binder bound: one derivation the first
   // time this connection sends it, and one comparison for each binding every time.
   Future<Map<String, Permission>> _permissions(GrantSnapshot snapshot, String? key) async {
-    final derived = key == null || key.isEmpty ? null : await _keyOf(snapshot.connection.id, key, snapshot.salt);
+    final opens = await _keys.opener(snapshot.connection.id, key, snapshot.salt);
     final out = <String, Permission>{};
     for (final g in snapshot.grants) {
       final b = g.binding;
@@ -284,8 +242,7 @@ final class RemoteTools {
         out[g.binderId] = g.permission;
         continue;
       }
-      final right = derived != null && _match(derived, salt: b.salt, hash: b.hash);
-      if (right) {
+      if (opens(salt: b.salt, hash: b.hash)) {
         out[g.binderId] = g.permission;
       } else if (b.fallback == Fallback.readOnly) {
         out[g.binderId] = Permission.read;

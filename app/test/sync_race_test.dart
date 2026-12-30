@@ -2258,8 +2258,22 @@ void main() {
 
     test('(e) sync replaces the file and a closed-page update reads it first: the later event does not lose the round', () async {
       final writes = await park();
+      // The update's read arms the round's timer (250 ms at least): on a slow
+      // machine the round could put the old file back between the update's
+      // publish and its confirmation, which is then refused, as it should be.
+      // The round waits until the update has ended.
+      final updated = Completer<void>();
+      final hook = nb.syncHook;
+      nb.syncHook = (p, path) async {
+        if (p == 'copy-recheck') await updated.future;
+        await hook?.call(p, path);
+      };
       revert(); // sync's replacement, before the watcher's check
-      await nb.setAiAccess(id, AiAccess.open); // a closed page: _updateClosedPageNow
+      try {
+        await nb.setAiAccess(id, AiAccess.open); // a closed page: _updateClosedPageNow
+      } finally {
+        updated.complete();
+      }
       await nb.checkFile(pathOf(id));
       await recheck();
       await Future<void>.delayed(const Duration(milliseconds: 500));

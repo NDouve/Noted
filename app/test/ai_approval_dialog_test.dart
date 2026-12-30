@@ -263,6 +263,99 @@ void main() {
     expired.complete();
   });
 
+  AiApprovalRequest question(String kind, Future<void> expired) => AiApprovalRequest(
+    app: 'Claude Code',
+    write: true,
+    label: 'Research notes of the whole team',
+    perWrite: kind == 'write',
+    expired: expired,
+    reach: 'the page and its subpages',
+    reachName: 'Work',
+    preview: kind == 'write' ? List.generate(6, (i) => 'preview line $i of the text').join('\n') : null,
+    stewardBinder: kind == 'codes' ? 'Work' : null,
+    autoCommitName: kind == 'replace' ? 'Travel plan: train at 9, hotel near the old harbour, tickets...' : null,
+    replaceOthers: kind == 'replace',
+    writerCodes: kind != 'codes'
+        ? null
+        : [
+            for (var i = 0; i < 3; i++)
+              AiWriterCodeRow(
+                box: 'Notes $i',
+                page: 'Plan',
+                label: 'L',
+                permission: AiWriterPermission.append,
+                closedWrites: false,
+                alias: 'alias',
+                replacesWriter: i == 2,
+              ),
+          ],
+  );
+
+  // The part of each question that comes last.
+  final last = {
+    'connection': find.byKey(const ValueKey('ai-approval-reach')),
+    'write': find.byKey(const ValueKey('ai-approval-preview')),
+    'replace': find.byKey(const ValueKey('ai-approval-reach')),
+    'codes': find.text('Replaces its current Writer code'),
+  };
+
+  for (final kind in ['connection', 'write', 'replace', 'codes']) {
+    for (final scale in [1.0, 2.0]) {
+      testWidgets('the $kind question at ${(scale * 100).round()}% text in 1000x500: nothing overflows, all of it is read, both answers stay', (t) async {
+        t.view.physicalSize = const Size(1000, 500);
+        t.view.devicePixelRatio = 1;
+        addTearDown(t.view.reset);
+        final key = GlobalKey<NavigatorState>();
+        await t.pumpWidget(
+          MaterialApp(
+            navigatorKey: key,
+            theme: buildNotedTheme(Brightness.light, touch: false),
+            builder: (c, child) => MediaQuery(data: MediaQuery.of(c).copyWith(textScaler: TextScaler.linear(scale)), child: child!),
+            home: const SizedBox(),
+          ),
+        );
+        final expired = Completer<void>();
+        var answered = false;
+        final answer = showAiApprovalDialog(key, question(kind, expired.future));
+        unawaited(answer.then((_) => answered = true));
+        await t.pumpAndSettle();
+        expect(t.takeException(), isNull);
+
+        final deny = find.byKey(const ValueKey('ai-approval-deny'));
+        final allow = find.byKey(const ValueKey('ai-approval-allow'));
+        const screen = Rect.fromLTWH(0, 0, 1000, 500);
+        bool onDeny() => Focus.of(t.element(find.text('Deny'))).hasPrimaryFocus;
+        void answersShown() {
+          for (final button in [deny, allow]) {
+            expect(screen.contains(t.getRect(button).topLeft) && screen.contains(t.getRect(button).bottomRight), isTrue);
+          }
+        }
+
+        answersShown();
+        expect(onDeny(), isTrue);
+        // The keyboard reads to the end, with focus still on Deny.
+        for (var i = 0; i < 20; i++) {
+          await t.sendKeyEvent(LogicalKeyboardKey.pageDown);
+          await t.pumpAndSettle();
+        }
+        expect(onDeny(), isTrue);
+        answersShown();
+        expect(t.getRect(last[kind]!).bottom, lessThanOrEqualTo(t.getRect(deny).top));
+
+        await t.sendKeyEvent(LogicalKeyboardKey.escape);
+        await t.tapAt(const Offset(5, 5));
+        await t.pumpAndSettle();
+        expect(find.byType(AiApprovalDialog), findsOneWidget);
+        expect(answered, isFalse);
+        await t.sendKeyEvent(LogicalKeyboardKey.enter);
+        await t.pumpAndSettle();
+        expect(await answer, isFalse);
+        expect(t.takeException(), isNull);
+        expired.complete();
+      });
+    }
+  }
+
   testWidgets('a long name the user consents to is shown whole, wrapped', (t) async {
     final name = List.generate(64, (i) => String.fromCharCode(97 + i % 26)).join();
     final key = GlobalKey<NavigatorState>();

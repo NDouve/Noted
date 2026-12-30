@@ -214,7 +214,7 @@ class RecoveryLanded {
 /// amended). Not part of the generation hash. A missing key is no origin; an entry
 /// whose key is there but can't be read is held as a [DamagedAiWrite].
 class RecoveryAiOrigin {
-  const RecoveryAiOrigin({required this.code, required this.hash, required this.box, required this.mode});
+  const RecoveryAiOrigin({required this.code, required this.hash, required this.box, required this.mode, this.grants, this.folder});
 
   /// The code's id.
   final String code;
@@ -228,7 +228,13 @@ class RecoveryAiOrigin {
   /// The write's mode: `append`, `replaceAi` or `replace`.
   final String mode;
 
-  Map<String, Object?> toJson() => {'code': code, 'hash': hash, 'box': box, 'mode': mode};
+  /// The revision of this computer's grants the write was made under, and the
+  /// identity of the folder that was chosen; null for a write that names none
+  /// (its key is then left out, as in every older entry). Text that is no
+  /// revision or identity, empty for a key that can't be read, matches none.
+  final String? grants, folder;
+
+  Map<String, Object?> toJson() => {'code': code, 'hash': hash, 'box': box, 'mode': mode, 'grants': ?grants, 'folder': ?folder};
 
   /// Reads the value of an `ai` key; null if it is not an origin (never throws).
   static RecoveryAiOrigin? fromJson(Object? raw) {
@@ -237,15 +243,25 @@ class RecoveryAiOrigin {
     if (code is! String || hash is! String || box is! String || mode is! String) return null;
     if (code.isEmpty || hash.isEmpty || box.isEmpty) return null;
     if (mode != 'append' && mode != 'replaceAi' && mode != 'replace') return null;
-    return RecoveryAiOrigin(code: code, hash: hash, box: box, mode: mode);
+    String? basis(String key) => switch (raw[key]) {
+      final String s => s,
+      _ => raw.containsKey(key) ? '' : null,
+    };
+    return RecoveryAiOrigin(code: code, hash: hash, box: box, mode: mode, grants: basis('grants'), folder: basis('folder'));
   }
 
   @override
   bool operator ==(Object other) =>
-      other is RecoveryAiOrigin && other.code == code && other.hash == hash && other.box == box && other.mode == mode;
+      other is RecoveryAiOrigin &&
+      other.code == code &&
+      other.hash == hash &&
+      other.box == box &&
+      other.mode == mode &&
+      other.grants == grants &&
+      other.folder == folder;
 
   @override
-  int get hashCode => Object.hash(code, hash, box, mode);
+  int get hashCode => Object.hash(code, hash, box, mode, grants, folder);
 }
 
 /// The `consumed` key of an entry file (an optional key of format 2, the

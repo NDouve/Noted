@@ -12,6 +12,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:noted_box_sheet/noted_box_sheet.dart';
+import 'package:noted_core/noted_core.dart' show Bounds, commitBox, createBox;
 
 import 'model_test_support.dart';
 import 'sheet_ui_support.dart';
@@ -105,6 +106,324 @@ void main() {
       await w.key(LogicalKeyboardKey.keyV, ctrl: true);
       expect(w.cell('B2'), 'a');
     });
+  });
+
+  group('a paste that waits for the clipboard', () {
+    final data = boxOf([
+      sheetJson([
+        [10, f('=A1*2')],
+      ]),
+      sheetJson([
+        [1],
+        [2],
+      ], name: 'Other'),
+    ]);
+
+    // Has [what] on the clipboard, and asks for a paste in C1 of the other sheet.
+    Future<SheetWorld> begin(WidgetTester t, String what) async {
+      final w = await open(t, data);
+      switch (what) {
+        case 'text':
+          await w.click('B1');
+          w.clipboard = 'pasted';
+        case 'copied cells':
+          await select(w, 'B1');
+          await w.key(LogicalKeyboardKey.keyC, ctrl: true);
+        case 'cut cells':
+          await cut(w, 'B1');
+      }
+      await w.key(LogicalKeyboardKey.pageDown, ctrl: true);
+      expect(w.state.sheet, 1);
+      w.clipboardReadWait = Completer();
+      await paste(w, 'C1');
+      return w;
+    }
+
+    Future<void> answer(WidgetTester t, SheetWorld w) async {
+      w.clipboardReadWait!.complete();
+      await t.pump();
+      await t.pump();
+    }
+
+    final changes = <String, SheetOutcome Function(SheetData data)>{
+      'the cell': (data) => SheetCommands(data).commitText(at(data, 'Other!C1'), 'theirs'),
+      'its place': (data) => SheetCommands(data).insertRows(1, 0, 1),
+      'its sheet, which went,': (data) => SheetCommands(data).deleteSheet(1),
+    };
+    for (final what in ['text', 'copied cells', 'cut cells']) {
+      for (final MapEntry(key: where, value: change) in {
+        ...changes,
+        if (what == 'cut cells')
+          'the sheet they were cut from': (SheetData data) => SheetCommands(data).insertRows(0, 0, 1),
+      }.entries) {
+        testWidgets('writes no $what when $where changed', (t) async {
+          final w = await begin(t, what);
+          w.outside(changed(change(w.saved)).data);
+          await t.pump();
+          final before = w.json;
+          await answer(t, w);
+          expect(w.json, before);
+          expect(w.state.notice, sheetChangedNotice);
+        });
+      }
+    }
+
+    testWidgets('writes nothing over what the user typed since', (t) async {
+      final w = await begin(t, 'text');
+      await w.type('mine');
+      await w.key(LogicalKeyboardKey.enter);
+      await answer(t, w);
+      expect((w.cell('Other!C1'), w.state.notice), ('mine', sheetChangedNotice));
+    });
+
+    testWidgets('writes nothing beside a text that is still open', (t) async {
+      final w = await begin(t, 'text');
+      final before = w.json;
+      await w.type('mine');
+      await answer(t, w);
+      expect((w.draftText, w.json == before, w.state.notice), ('mine', true, sheetChangedNotice));
+    });
+
+    testWidgets('writes where it was asked for, whatever another sheet has by then', (t) async {
+      final w = await begin(t, 'text');
+      w.outside(changed(SheetCommands(w.saved).commitText(at(w.saved, 'A1'), 'theirs')).data);
+      await t.pump();
+      await w.click('A2');
+      await answer(t, w);
+      expect((w.cell('A1'), w.cell('Other!C1'), w.cell('Other!A2')), ('theirs', 'pasted', '2'));
+      expect(w.state.notice, isNull);
+    });
+
+    testWidgets('still moves cut cells after an edit here that leaves them cut', (t) async {
+      final w = await begin(t, 'cut cells');
+      await w.key(LogicalKeyboardKey.pageUp, ctrl: true);
+      await w.click('A3');
+      await w.type('note');
+      await w.key(LogicalKeyboardKey.enter);
+      await answer(t, w);
+      expect((w.cell('A3'), w.cell('Other!C1'), w.state.notice), ('note', '=Main!A1*2', null));
+    });
+
+    testWidgets('refuses each paste that waits when the cut sheet changed', (t) async {
+      final w = await begin(t, 'cut cells');
+      await w.key(LogicalKeyboardKey.keyV, ctrl: true);
+      await paste(w, 'C5');
+      w.outside(changed(SheetCommands(w.saved).insertRows(0, 0, 1)).data);
+      await t.pump();
+      final before = w.json;
+      await answer(t, w);
+      await t.pump();
+      expect((w.json == before, w.state.notice), (true, sheetChangedNotice));
+    });
+
+    testWidgets('moves once, and the next one that waits copies', (t) async {
+      final w = await begin(t, 'cut cells');
+      await paste(w, 'D2');
+      await answer(t, w);
+      await t.pump();
+      expect((w.cell('Other!C1'), w.cell('Other!D2'), w.state.notice), ('=Main!A1*2', '=C2*2', null));
+    });
+  });
+
+  group('while the clipboard is awaited, the next key press waits for its turn:', () {
+    // The write is done before the read, and the page shows what came of each.
+    Future<void> answer(WidgetTester t, SheetWorld w) async {
+      for (final wait in [w.clipboardWait, w.clipboardReadWait]) {
+        wait?.complete();
+        for (var i = 0; i < 4; i++) {
+          await t.pump();
+        }
+      }
+    }
+
+    Future<SheetWorld> held(WidgetTester t, SheetData data) async {
+      final w = await open(t, data);
+      return w
+        ..clipboardWait = Completer()
+        ..clipboardReadWait = Completer();
+    }
+
+    testWidgets('a paste moves what the cut before it took', (t) async {
+      final w = await held(t, numbers);
+      await cut(w, 'B1');
+      await paste(w, 'B3');
+      await w.click('A5');
+      await answer(t, w);
+      expect((w.cell('B1'), w.cell('B3'), w.cell('C1'), w.cell('A5')), ('', '=A1*2', '=B3+1', ''));
+      expect(w.state.notice, isNull);
+      w.c.undo();
+      w.c.undo();
+      await t.pump();
+      expect(w.saved, numbers);
+    });
+
+    testWidgets('two pastes, each in its place', (t) async {
+      final w = await held(t, numbers);
+      w.clipboard = 'x';
+      await paste(w, 'A5');
+      await paste(w, 'B5');
+      await w.key(LogicalKeyboardKey.keyV, ctrl: true);
+      await answer(t, w);
+      expect((w.cell('A5'), w.cell('B5'), w.state.notice), ('x', 'x', null));
+    });
+
+    testWidgets('a cut of what the paste before it wrote', (t) async {
+      final w = await held(t, numbers);
+      w.clipboard = 'x';
+      await paste(w, 'A1');
+      await w.key(LogicalKeyboardKey.keyX, ctrl: true);
+      await answer(t, w);
+      expect((w.cell('A1'), w.clipboard, w.state.notice), ('', 'x\r\n', null));
+    });
+
+    testWidgets('a paste in another box has what was copied', (t) async {
+      final w = await open(t, numbers);
+      final first = w.id;
+      final other = commitBox(createBox(w.codec, const Bounds(700, 20, 400, 300)), w.codec, numbers);
+      w.c.insertBox(other);
+      await t.pump();
+      await t.pump();
+      w
+        ..clipboard = 'old'
+        ..clipboardWait = Completer();
+      await select(w, 'A1');
+      await w.key(LogicalKeyboardKey.keyC, ctrl: true);
+      w.id = other.id;
+      await paste(w, 'A5');
+      await answer(t, w);
+      expect(w.cell('A5'), '10');
+      w.id = first;
+      expect(w.saved, numbers);
+    });
+
+    testWidgets('a paste after a cut or a paste that failed', (t) async {
+      final w = await held(t, numbers);
+      w
+        ..clipboard = 'x'
+        ..clipboardFails = true;
+      await cut(w, 'A1');
+      await paste(w, 'A5');
+      await answer(t, w);
+      expect((w.cell('A1'), w.cell('A5')), ('10', 'x'));
+
+      w
+        ..clipboardReadWait = Completer()
+        ..clipboardReadFails = true;
+      await paste(w, 'B5');
+      await cut(w, 'A2');
+      w.clipboardFails = false;
+      w.clipboardReadWait!.complete();
+      for (var i = 0; i < 4; i++) {
+        await t.pump();
+      }
+      expect(t.takeException(), isNull);
+      expect((w.cell('B5'), w.cell('A2'), w.clipboard), ('', '', '20\r\n'));
+    });
+
+    testWidgets('neither is done over another edit since', (t) async {
+      final w = await held(t, numbers);
+      await cut(w, 'B1');
+      await paste(w, 'B3');
+      w.outside(changed(SheetCommands(w.saved).commitText(at(w.saved, 'B3'), 'theirs')).data);
+      await t.pump();
+      final before = w.json;
+      await answer(t, w);
+      expect((w.json == before, w.state.notice), (true, sheetChangedNotice));
+    });
+
+    final both = boxOf([
+      sheetJson([
+        [10, f('=A1*2')],
+      ]),
+      sheetJson([
+        [1],
+      ], name: 'Other'),
+    ]);
+
+    for (final key in [LogicalKeyboardKey.keyX, LogicalKeyboardKey.keyC]) {
+      final isCut = key == LogicalKeyboardKey.keyX;
+      testWidgets('a paste elsewhere isn\'t done after a ${isCut ? 'cut' : 'copy'} that was refused', (t) async {
+        final w = await held(t, both);
+        w.clipboard = 'old';
+        // The first one is in the way of the second.
+        await select(w, 'A1');
+        await w.key(LogicalKeyboardKey.keyC, ctrl: true);
+        await select(w, 'B1');
+        await w.key(key, ctrl: true);
+        await w.key(LogicalKeyboardKey.pageDown, ctrl: true);
+        await paste(w, 'C1');
+        await w.key(LogicalKeyboardKey.keyV, ctrl: true);
+        w.outside(changed(SheetCommands(w.saved).insertRows(0, 0, 1)).data);
+        await t.pump();
+        final before = w.json;
+        await answer(t, w);
+        expect((w.json == before, w.state.notice), (true, sheetChangedNotice));
+      });
+    }
+
+    testWidgets('a paste elsewhere isn\'t a copy when the cut could only copy', (t) async {
+      final w = await held(t, both);
+      await cut(w, 'B1');
+      await w.key(LogicalKeyboardKey.pageDown, ctrl: true);
+      await paste(w, 'C1');
+      w.outside(changed(SheetCommands(w.saved).insertRows(0, 0, 1)).data);
+      await t.pump();
+      final before = w.json;
+      await answer(t, w);
+      expect((w.json == before, w.state.notice), (true, sheetChangedNotice));
+    });
+
+    testWidgets('a paste has the last of a cut and a copy', (t) async {
+      final w = await held(t, both);
+      await cut(w, 'B1');
+      await select(w, 'A1');
+      await w.key(LogicalKeyboardKey.keyC, ctrl: true);
+      await paste(w, 'A3');
+      await cut(w, 'A1');
+      await paste(w, 'A4');
+      await answer(t, w);
+      await answer(t, w..clipboardWait = null..clipboardReadWait = null);
+      expect((w.cell('A1'), w.cell('B1'), w.cell('A3'), w.cell('A4')), ('', '', '10', '10'));
+      expect(w.state.notice, isNull);
+    });
+
+    testWidgets('a paste after a cut of blank cells', (t) async {
+      final w = await held(t, both);
+      await cut(w, 'D5');
+      await paste(w, 'A1');
+      await answer(t, w);
+      expect((w.cell('A1'), w.state.notice), ('', null));
+    });
+  });
+
+  group('a cut on macOS, where a write that failed says it is done,', () {
+    testWidgets('clears the cells only when the clipboard has them', (t) async {
+      final w = await open(t, numbers);
+      w
+        ..clipboard = 'x'
+        ..clipboardIgnores = true;
+      final before = w.json;
+      Future<void> cutOnce() async {
+        await select(w, 'A1');
+        await w.run(SheetTool.cut.id);
+        await t.pump();
+        await t.pump();
+      }
+
+      await cutOnce();
+      expect(w.clipboardReads, 1);
+      expect((w.json == before, w.module.clip, w.selected), (true, null, 'A1'));
+      expect(w.state.notice, "The clipboard can't be used now. Nothing was copied.");
+      w.clipboardIgnores = false;
+      await cutOnce();
+      expect((w.cell('A1'), w.clipboard, w.state.notice), ('', '10\r\n', null));
+    }, variant: TargetPlatformVariant.only(TargetPlatform.macOS));
+
+    testWidgets('and elsewhere it reads nothing back', (t) async {
+      final w = await open(t, numbers);
+      await cut(w, 'A1');
+      expect((w.cell('A1'), w.clipboardReads), ('', 0));
+    }, variant: const TargetPlatformVariant({TargetPlatform.windows, TargetPlatform.linux}));
   });
 
   testWidgets('a cut formula keeps its references, and its reader follows it', (t) async {

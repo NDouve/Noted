@@ -76,6 +76,7 @@ class PageCanvas extends StatefulWidget {
     this.findRequests,
     this.revealRequests,
     this.extraCommands,
+    this.boxCommands,
     this.attachments,
     this.disallowedTypes = const {},
     this.aiMerge,
@@ -176,6 +177,11 @@ class PageCanvas extends StatefulWidget {
   /// and can be placed on the toolbar (for example "Search all pages"). Called
   /// each time the registry is made; the registry owns and disposes them.
   final List<Command> Function()? extraCommands;
+
+  /// Host only. Commands the app adds to the context menu of a box, made for
+  /// that box each time its menu opens; the menu disposes them. On a read-only
+  /// page only those that work there ([Command.whileReadOnly]) are shown.
+  final List<Command> Function(String boxId)? boxCommands;
 
   /// The toolbar along the top: which commands it shows, where and when
   /// (one of the built-in [ToolbarStyle] layouts; the app passes the one
@@ -1772,8 +1778,17 @@ class PageCanvasState extends State<PageCanvas>
       enabled: () => !_readOnly && widget.attachments != null,
       invoke: () => pasteFilesAt(world),
     );
+    final extra = <Command>[];
+    for (final e in node is! BoxRecord || target.off ? const <Command>[] : widget.boxCommands?.call(node.id) ?? const <Command>[]) {
+      if (_readOnly && !e.whileReadOnly) {
+        e.dispose();
+      } else {
+        extra.add(e);
+      }
+    }
     final spec = node == null || _readOnly
         ? canvasContextSpec(
+            extra: extra,
             registry: _commands,
             paste: paste,
             readOnly: _readOnly,
@@ -1784,6 +1799,7 @@ class PageCanvasState extends State<PageCanvas>
             inFocusView: _focusOn,
           )
         : boxContextSpec(
+            extra: extra,
             registry: _commands,
             boxesHere: boxesHere,
             disallowed: target.off,

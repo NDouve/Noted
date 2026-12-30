@@ -119,6 +119,16 @@ void main() {
     },
   );
 
+  test("a name of the kind Noted makes for its own Readers can't be taken", () async {
+    final offer = service.aliasOffer(issue().code)!;
+    final own = localReaderAlias(newId());
+    for (final name in [own, '  $own ']) {
+      expect((await offer.save(name, null)).message, aliasReservedText);
+    }
+    expect(service.aliases!.read().aliases, isEmpty);
+    expect((await offer.save('Local reader', null)).ok, isTrue);
+  });
+
   test('a store that cannot be read prunes nothing: it may name any revoked record', () {
     final a = issue();
     service.store.revoke(a.id);
