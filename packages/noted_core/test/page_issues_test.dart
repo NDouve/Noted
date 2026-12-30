@@ -1443,4 +1443,39 @@ void main() {
       });
     });
   });
+
+  // A sealed box X of a copy, merged beside a node that isn't a box at its id:
+  // it is on the page under another id Z, where it records itself.
+  group('stillOpenOf', () {
+    final x = box('x', 'X').withSeal(BoxSeal(rev: 'r-x', at: 1, by: 'steward'));
+    final node = readNode(
+      RawJson.trusted('{"id":"x","type":"text","x":0,"y":0,"width":5,"height":5,"text":"F"}'),
+      fallbackId: 'x',
+    );
+    final z = x.withId('z').withConflict(BoxConflict.other(node: x.toRaw(), at: 5));
+    BoxRecord? open(NotedPage disk, {BoxRecord? of, Set<String> deleted = const {}, Set<String> dismissed = const {}}) => stillOpenOf(
+      of ?? x,
+      disk,
+      settled: const {},
+      settledOn: const {},
+      dismissed: dismissed,
+      deleted: deleted,
+      codecFor: registry().codecFor,
+      at: 5,
+    );
+
+    test('the node at its id deleted, and there again: the box is still asked for', () {
+      expect(open(pageOf([node]), deleted: {'x'}), x);
+      expect(open(pageOf([node, z]), deleted: {'x'}), x);
+      // Its own box deleted: it isn't, under either id.
+      expect(open(pageOf([]), deleted: {'x'}), isNull);
+      expect(open(pageOf([node, z]), deleted: {'z'}), isNull);
+    });
+
+    test('a landed marker dismissed on the box that records it, with nothing settled there', () {
+      final landed = x.withLanded(BoxLanded(at: 5));
+      expect(open(pageOf([node, z]), of: landed, dismissed: {'z'})!.landed, isNull);
+      expect(open(pageOf([node, z]), of: landed, dismissed: {'other'})!.landed, isNotNull);
+    });
+  });
 }

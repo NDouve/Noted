@@ -2729,21 +2729,50 @@ void main() {
       expect(nb.consumedCopiesForTest, isEmpty);
     });
 
-    test('(d9) the node that is not a box deleted, then a revert: the sealed box merged beside it is still asked for', () async {
+    test('(d9) the landed marker alone dismissed on a sealed box that took a new id: it stays dismissed, the seal stays open', () async {
       await start();
-      await sealedBesideForeign(recordingC);
-      final away = nb.currentId!;
-      await nb.open(id);
-      nb.current!.delete(extra.id);
-      await nb.flush();
-      await nb.open(away);
-      revert();
-      await recheck();
-      expect(placedX(), hasLength(1));
-      expect(sealOf(placedX().single), sealOf(sealed(extra)));
-      await recheck();
+      final z = await sealedBesideForeign(withMarker);
+      await settleIssue('marker', z.id);
+      final saved = File(pathOf(id)).readAsStringSync();
+      for (var i = 0; i < 2; i++) {
+        await recheck();
+        expect(File(pathOf(id)).readAsStringSync(), saved, reason: 'pass $i');
+      }
+      expect(diskBox(z.id).landed, isNull);
+      expect(askedOf(diskBox(z.id)), {'X'});
       expect(await entries(), isEmpty);
+      expect(nb.consumedCopiesForTest, isEmpty, reason: 'not parked');
     });
+
+    for (final back in [false, true]) {
+      test('(d9) C kept on a sealed box that took a new id, then X settled, ${back ? 'then a revert' : 'no revert'}: X is not asked about, C stays', () async {
+        await start();
+        final z = await sealedBesideForeign(recordingC);
+        final away = nb.currentId!;
+        await nb.open(id);
+        final c = nb.current!;
+        BoxRecord onScreen() => c.page.node(z.id)! as BoxRecord;
+        c.resolveKeepTheirs(z.id, conflict: onScreen().conflicts.firstWhere((k) => !k.node!.text.contains('from the copy')));
+        expect(onScreen().data!.text, contains('"C"'));
+        await nb.flush(); // settled in a save of its own
+        while (onScreen().conflicts.isNotEmpty) {
+          c.resolveKeepMine(z.id);
+        }
+        await nb.flush();
+        await nb.open(away);
+        final saved = File(pathOf(id)).readAsStringSync();
+        if (back) revert();
+        for (var i = 0; i < 3; i++) {
+          await recheck();
+          expect(placedX(), hasLength(1), reason: 'pass $i');
+          expect(placedX().single.data!.text, contains('"C"'), reason: 'pass $i');
+          expect(placedX().single.conflicts, isEmpty, reason: 'pass $i');
+        }
+        if (!back) expect(File(pathOf(id)).readAsStringSync(), saved);
+        expect(await entries(), isEmpty);
+        expect(nb.consumedCopiesForTest, isEmpty, reason: 'not parked');
+      });
+    }
 
     // Two sealed versions of one box in the original and the copy, each with
     // its own content: the merge records the copy's.
