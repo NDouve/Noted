@@ -10,6 +10,7 @@ import 'package:noted/src/notebook.dart';
 import 'package:noted_core/noted_core.dart';
 
 import 'support/alias_world.dart';
+import 'support/busy_retry.dart';
 
 // Every AI action against every state, as Noted decides it while it runs (finish
 // line, check 6). The table is what the decisions say; where the code differs the
@@ -505,12 +506,16 @@ final class _World {
   }
 
   // As a sync client brings a file: written elsewhere, then renamed into place.
-  void _arrive(File to, String text) => (File('${w.root.path}/arriving')..writeAsStringSync(text)).renameSync(to.path);
+  // Windows refuses that while the watching notebook reads the file, so it is tried again.
+  Future<void> _arrive(File to, String text) async {
+    final from = File('${w.root.path}/arriving')..writeAsStringSync(text);
+    await busyRetry(() => from.rename(to.path));
+  }
 
   // Another computer's version of the page comes with a sync.
   Future<void> _synced(NotedPage Function(NotedPage p) change) async {
     await w.nb.flush();
-    _arrive(file, writePage(change(saved)));
+    await _arrive(file, writePage(change(saved)));
     await w.nb.checkFile('${w.binderPath}${Platform.pathSeparator}$p.canvas');
     await w.nb.flush();
   }
@@ -540,7 +545,7 @@ final class _World {
       case Right.organize:
         final f = File('${w.binderPath}${Platform.pathSeparator}$binderFileName');
         final b = Binder.parse(f.readAsStringSync());
-        _arrive(f, b.withSteward(b.steward!.withRevoked([id]).json).write());
+        await _arrive(f, b.withSteward(b.steward!.withRevoked([id]).json).write());
         await w.nb.checkBinderFile(f.path);
       default:
         await _synced((page) {

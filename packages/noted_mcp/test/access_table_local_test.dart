@@ -597,7 +597,10 @@ final class _World {
     return (tool, {...args, if (code != null) 'code': token(code)});
   }
 
-  Map<String, List<int>> files() => filesUnder(b.root, but: const {aiMcpLogFileName});
+  /// Whether the test holds Noted's running lock.
+  bool locked = false;
+
+  Map<String, List<int>> files() => filesUnder(b.root, but: const {aiMcpLogFileName}, held: locked ? '${b.data.path}/$aiRunningLockFileName' : null);
 
   /// Does [a] as [state] has it and checks it against [cell].
   Future<void> check(Act a, Cell cell, {bool choose = true}) async {
@@ -735,6 +738,45 @@ void main() {
     expect(tableGaps(table, State.values, Act.values), isEmpty);
   });
 
+  test('a held running lock hides no change', () async {
+    final b = LocalBench();
+    final path = '${b.data.path}/$aiRunningLockFileName';
+    final lock = await RunningLock.hold(b.data);
+    Map<String, List<int>> now() => filesUnder(b.root, held: path);
+    final before = now();
+    final store = File('${b.data.path}/$aiAccessFileName');
+    final bytes = store.readAsBytesSync();
+    expect(changedBetween(before, now()), isEmpty);
+
+    store.writeAsBytesSync([...bytes]..[bytes.length ~/ 2] ^= 1);
+    expect(changedBetween(before, now()), {'data/$aiAccessFileName'}, reason: 'one byte');
+    store.writeAsBytesSync(bytes);
+    final made = File('${b.data.path}/made')..writeAsStringSync('');
+    expect(changedBetween(before, now()), {'data/made'});
+    made.deleteSync();
+    // The lock file of another folder is a file like any other.
+    final other = File('${b.folder('Trips')}/$aiRunningLockFileName')..writeAsStringSync('a');
+    final then = now();
+    other.writeAsStringSync('b');
+    expect(changedBetween(then, now()), {'Trips/$aiRunningLockFileName'});
+    other.deleteSync();
+
+    await lock.release();
+    File(path).writeAsStringSync('a');
+    expect(changedBetween(before, now()), {'data/$aiRunningLockFileName'}, reason: 'its size');
+    final free = filesUnder(b.root);
+    File(path).writeAsStringSync('b');
+    expect(changedBetween(free, filesUnder(b.root)), {'data/$aiRunningLockFileName'}, reason: 'its bytes, when it is not held');
+    File(path).deleteSync();
+    expect(now, throwsStateError);
+  });
+
+  test('another file that can not be read fails the comparison', () async {
+    final b = LocalBench();
+    await RunningLock.holdFile('${b.data.path}/$aiAccessFileName');
+    expect(() => filesUnder(b.root, held: '${b.data.path}/$aiRunningLockFileName'), throwsA(isA<FileSystemException>()));
+  }, skip: Platform.isWindows ? null : 'a locked file is still read here');
+
   for (final s in State.values) {
     group('${s.name}:', () {
       // What changes nothing is asked of one server; [check] shows that it did not.
@@ -796,6 +838,7 @@ void main() {
         final w = _World(s);
         w._choose(rightOf(s, Act.list));
         final lock = await RunningLock.hold(w.b.data);
+        w.locked = true;
         for (final a in Act.values) {
           if (allowed.contains((s, a))) await w.check(a, const Refused(notedBusyText), choose: false);
         }
@@ -807,6 +850,7 @@ void main() {
         final w = _World(s);
         w._choose(rightOf(s, Act.list));
         await w.b.run((_) => AiLinkResponse.error(AiLinkCode.badCode).encode());
+        w.locked = true;
         for (final a in Act.values) {
           if (!allowed.contains((s, a))) continue;
           final granted = const [Right.grant, Right.fileGrant].contains(rightOf(s, a));
@@ -829,6 +873,7 @@ void main() {
                 : const AiLinkPagesGrant(pages: [_page, _other]),
           ).encode(),
         );
+        w.locked = true;
         for (final a in const [Act.list, Act.readPage, Act.readBox, Act.search]) {
           await w.check(a, table[s]![a]!);
         }
@@ -844,6 +889,7 @@ void main() {
           _ => const AiLinkStewardDone({'page': _page}),
         }.encode(),
       );
+      w.locked = true;
       final before = w.files();
       for (final (a, by) in [
         for (final a in const [Act.append, Act.replace, Act.describe]) (a, Right.writer),
