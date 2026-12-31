@@ -5,6 +5,7 @@
 // Copy and paste of formatted text: inside Noted, from other programs, and of
 // tab-separated cells.
 
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:appflowy_editor/appflowy_editor.dart';
@@ -24,13 +25,22 @@ void main() {
     FileClipboard.read = () async => const [];
   });
 
-  /// The system clipboard: only its text.
+  /// The system clipboard: only its text. While [clipboardBusy], another program
+  /// holds it; it takes a text when [clipboardWait] is done.
   String? clipboard;
+  var clipboardBusy = false;
+  Completer<void>? clipboardWait;
   void useClipboard(WidgetTester t, [String? text]) {
     clipboard = text;
+    clipboardBusy = false;
+    clipboardWait = null;
     final messenger = t.binding.defaultBinaryMessenger;
     messenger.setMockMethodCallHandler(SystemChannels.platform, (call) async {
-      if (call.method == 'Clipboard.setData') clipboard = (call.arguments as Map)['text'] as String?;
+      if (call.method == 'Clipboard.setData') {
+        await clipboardWait?.future;
+        if (clipboardBusy) throw PlatformException(code: 'Clipboard error');
+        clipboard = (call.arguments as Map)['text'] as String?;
+      }
       if (call.method == 'Clipboard.getData') return clipboard == null ? null : {'text': clipboard};
       return null;
     });
@@ -203,6 +213,114 @@ void main() {
       expect(shape(p.blocks), before);
     }, variant: onWindows);
   });
+
+  // The note's own Ctrl+X, and the editor's cut (its context menu).
+  for (final (how, cut) in <(String, Future<void> Function(NotePage))>[
+    ('Ctrl+X', (p) => p.key(LogicalKeyboardKey.keyX, ctrl: true)),
+    (
+      "the editor's cut",
+      (p) async {
+        handleCut(p.editor);
+        await p.frames();
+      },
+    ),
+  ]) {
+    group('$how deletes only what is on the clipboard:', () {
+      Map<String, Object?> image() =>
+          block('image', data: {'url': '', 'width': 40.0, 'height': 20.0, 'align': 'left'});
+
+      Future<NotePage> page(WidgetTester t, List<Object?> blocks, Selection selection) async {
+        useClipboard(t, 'before');
+        final p = NotePage(t);
+        await p.pump(blocks);
+        await p.edit();
+        p.editor.selection = selection;
+        await p.frames();
+        return p;
+      }
+
+      final lines = [
+        block('paragraph', text: 'one'),
+        block('paragraph', text: 'two'),
+        block('paragraph', text: 'three'),
+      ];
+
+      for (final (state, end) in [('selected', 1), ('with the caret on it', 0)]) {
+        testWidgets('an image $state stays', (t) async {
+          final p = await page(t, [
+            block('paragraph', text: 'above'),
+            image(),
+            block('paragraph', text: 'below'),
+          ], Selection.single(path: [1], startOffset: 0, endOffset: end));
+          await cut(p);
+          expect(shape(p.blocks), ['paragraph: above', 'image: ', 'paragraph: below']);
+          expect(clipboard, 'before');
+        }, variant: onWindows);
+      }
+
+      for (final (what, selection) in [
+        ('a selection', Selection(start: at([0], 1), end: at([1], 2))),
+        ('a line', Selection.collapsed(at([1], 1))),
+      ]) {
+        testWidgets('$what that the clipboard did not take stays', (t) async {
+          final p = await page(t, lines, selection);
+          clipboardBusy = true;
+          await cut(p);
+          expect(shape(p.blocks), ['paragraph: one', 'paragraph: two', 'paragraph: three']);
+          expect(clipboard, 'before');
+          expect(t.takeException(), isNull);
+          clipboardBusy = false;
+          await cut(p);
+          expect(p.text, isNot(contains('two')));
+          expect(clipboard, contains('tw'));
+        }, variant: onWindows);
+      }
+
+      testWidgets('text that the clipboard can not hold whole stays', (t) async {
+        final p = await page(t, [
+          block('paragraph', text: 'first\u0000second'),
+          block('paragraph', text: 'below'),
+        ], Selection.single(path: [0], startOffset: 0, endOffset: 12));
+        await cut(p);
+        expect(p.blocks.first.delta!.toPlainText(), 'first\u0000second');
+      }, variant: onWindows);
+
+      testWidgets('text that changed before the clipboard answered stays', (t) async {
+        final p = await page(t, lines, Selection.single(path: [1], startOffset: 0, endOffset: 3));
+        clipboardWait = Completer();
+        await cut(p);
+        final selection = p.editor.selection!;
+        await p.editor.apply(p.editor.transaction..insertText(p.blocks[1], 1, 'NEW'));
+        p.editor.selection = selection;
+        clipboardWait!.complete();
+        await p.frames();
+        expect(shape(p.blocks), ['paragraph: one', 'paragraph: tNEWwo', 'paragraph: three']);
+        expect(clipboard, 'two');
+      }, variant: onWindows);
+
+      testWidgets('a line goes with the lines inside it on the clipboard, and an empty one goes', (t) async {
+        final p = await page(t, [
+          block(
+            'bulleted_list',
+            text: 'one',
+            children: [
+              block('bulleted_list', text: 'inner'),
+              block('bulleted_list', text: 'more'),
+            ],
+          ),
+          block('paragraph', text: ''),
+          block('paragraph', text: 'end'),
+        ], Selection.collapsed(at([0], 1)));
+        await cut(p);
+        expect(clipboard, 'one\ninner\nmore');
+        expect(shape(p.blocks), ['paragraph: ', 'paragraph: end']);
+        p.editor.selection = Selection.collapsed(at([0], 0));
+        await cut(p);
+        expect(shape(p.blocks), ['paragraph: end']);
+        expect(clipboard, 'one\ninner\nmore', reason: 'nothing to copy');
+      }, variant: onWindows);
+    });
+  }
 
   group('from another program', () {
     Future<NotePage> pasted(

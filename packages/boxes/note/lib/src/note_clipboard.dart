@@ -2,6 +2,7 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:appflowy_editor/appflowy_editor.dart';
@@ -36,20 +37,73 @@ abstract final class NoteClipboard {
     return jsonDecode(copied.blocks) as List<Object?>;
   }
 
-  /// Copies [editor]'s selection. False if there is nothing to copy.
-  static bool copySelection(EditorState editor) {
+  /// Copies [editor]'s selection. False if there is nothing to copy, or the
+  /// clipboard didn't take it.
+  static Future<bool> copySelection(EditorState editor) {
     final selection = editor.selection?.normalized;
-    if (selection == null || selection.isCollapsed) return false;
+    if (selection == null || selection.isCollapsed) return Future.value(false);
+    final copy = _read(editor, selection);
+    return copy == null || copy.text.isEmpty ? Future.value(false) : _put(copy);
+  }
+
+  /// Copies [editor]'s selection, or with only a caret the block it is in and
+  /// the blocks inside that, and then deletes it. What the clipboard can't have
+  /// (an image alone) or didn't take stays, and so does what changed meanwhile.
+  static void cutSelection(EditorState editor) {
+    final selection = editor.selection;
+    final range = selection == null || !selection.isCollapsed
+        ? selection?.normalized
+        : _blockAt(editor, selection.end.path);
+    final copy = range == null ? null : _read(editor, range);
+    if (copy == null) return;
+    if (copy.text.isNotEmpty) {
+      unawaited(_deleteOnceCopied(WeakReference(editor), selection!, range!, copy.blocks, _put(copy)));
+    } else if (selection!.isCollapsed) {
+      final node = editor.getNodeAtPath(selection.end.path)!;
+      // An empty line has nothing to copy.
+      if (node.children.isEmpty && (node.delta?.isEmpty ?? false)) unawaited(deleteSelectedContent(editor));
+    }
+  }
+
+  static Future<void> _deleteOnceCopied(
+    WeakReference<EditorState> weak,
+    Selection selection,
+    Selection range,
+    String blocks,
+    Future<bool> copied,
+  ) async {
+    if (!await copied) return;
+    final editor = weak.target;
+    if (editor == null || editor.isDisposed || editor.selection != selection) return;
+    if (_read(editor, range)?.blocks != blocks) return;
+    await deleteSelectedContent(editor);
+  }
+
+  static ({String text, String blocks})? _read(EditorState editor, Selection range) {
     // An encrypted box copies through its own handler and never gets here; if
     // it did, nothing of it may be kept (invariant 3).
     final options = editor is NoteEditorState ? editor.options : null;
-    if (options != null && (options.copyHandler != null || options.privateInput)) return false;
-    final blocks = selectedBlocks(editor, selection);
-    final text = blocksText(blocks);
-    if (text.isEmpty) return false;
-    _copied = (text: text, blocks: jsonEncode(blocks));
-    AppFlowyClipboard.setData(text: text);
-    return true;
+    if (options != null && (options.copyHandler != null || options.privateInput)) return null;
+    final blocks = selectedBlocks(editor, range);
+    return (text: blocksText(blocks), blocks: jsonEncode(blocks));
+  }
+
+  static Future<bool> _put(({String text, String blocks}) copy) {
+    _copied = copy;
+    return AppFlowyClipboard.put(copy.text);
+  }
+
+  /// All of the block at [path], with the blocks inside it.
+  static Selection? _blockAt(EditorState editor, Path path) {
+    var last = editor.getNodeAtPath(path);
+    if (last == null) return null;
+    while (last!.children.isNotEmpty) {
+      last = last.children.last;
+    }
+    return Selection(
+      start: Position(path: path),
+      end: Position(path: last.path, offset: last.delta?.length ?? 1),
+    );
   }
 }
 
@@ -58,19 +112,17 @@ final CommandShortcutEvent noteCopyCommand = copyCommand.copyWith(
   handler: (editor) {
     final selection = editor.selection;
     if (selection == null || selection.isCollapsed) return KeyEventResult.ignored;
-    NoteClipboard.copySelection(editor);
+    unawaited(NoteClipboard.copySelection(editor));
     return KeyEventResult.handled;
   },
 );
 
-/// Ctrl+X: like [noteCopyCommand], then the selection is deleted. Without a
+/// Ctrl+X: like [noteCopyCommand], then what was copied is deleted. Without a
 /// selection it cuts the line, as the editor does.
 final CommandShortcutEvent noteCutCommand = cutCommand.copyWith(
   handler: (editor) {
-    final selection = editor.selection;
-    if (selection == null || selection.isCollapsed) return cutCommand.handler(editor);
-    NoteClipboard.copySelection(editor);
-    deleteSelectedContent(editor);
+    if (editor.selection == null) return KeyEventResult.ignored;
+    NoteClipboard.cutSelection(editor);
     return KeyEventResult.handled;
   },
 );

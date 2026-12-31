@@ -89,7 +89,7 @@ void main() {
       final editor = t.widget<AppFlowyEditor>(find.byType(AppFlowyEditor)).editorState;
       editor.selection = Selection.single(path: [0], startOffset: 0, endOffset: 10);
       // The note's own copy refuses this editor, whoever calls it.
-      expect(NoteClipboard.copySelection(editor), isFalse);
+      expect(await NoteClipboard.copySelection(editor), isFalse);
       await t.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
       await t.sendKeyEvent(key);
       await t.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);

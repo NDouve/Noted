@@ -453,3 +453,15 @@ Upstream main (checked 2026-12-08, `cabdd281`) still builds its own
   inside a paragraph.
 - Tests: `packages/boxes/note/test/note_late_keys_test.dart`,
   `packages/boxes/encrypted/test/focus_hidden_test.dart`.
+
+## 33. A cut deletes only what the clipboard took
+
+- Files: `lib/src/infra/clipboard.dart`,
+  `lib/src/service/internal_key_event_handlers/copy_paste_handler.dart`.
+- What: `AppFlowyClipboard.put` says whether the clipboard has the text whole
+  (`holdsWhole`). `handleCut` waits for it, and deletes only if the selection and
+  its text are still the same. A selection with a block without text in it is
+  refused; a caret's cut copies the blocks inside its block too.
+- Why: an image alone, nested list items, and a selection cut while another
+  program held the clipboard were deleted without being copied.
+- Tests: `packages/boxes/note/test/note_copy_paste_test.dart`.
