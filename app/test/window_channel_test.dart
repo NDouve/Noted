@@ -130,4 +130,15 @@ void main() {
     await window.setCaptionRects();
     expect((await window.refreshState()).maximized, isFalse);
   });
+
+  test('takeClose asks the runner for the close and is called for each one', () async {
+    await fromNative('closeRequested', null);
+    var asked = 0;
+    await window.takeClose(() => asked++);
+    expect(calls.single.method, 'takeClose');
+    expect(asked, 0);
+    await fromNative('closeRequested', null);
+    await fromNative('closeRequested', null);
+    expect(asked, 2);
+  });
 }
