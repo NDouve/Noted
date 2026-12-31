@@ -5,7 +5,7 @@
 // Insert link leaves a trace in the link log (what a release build, which
 // prints nowhere, is traced by). Run from `app/`:
 //
-//     flutter test integration_test/link_log_test.dart -d windows
+//     powershell -File scripts\run-integration-tests.ps1 integration_test\link_log_test.dart
 
 import 'dart:io';
 
@@ -18,9 +18,11 @@ import 'package:noted_box_note/noted_box_note.dart' show linkLog;
 
 import 'support/harness.dart';
 import 'support/note_helpers.dart';
+import 'support/real_profile.dart';
 import 'support/semantics_guard.dart';
 
 void main() {
+  requireScratchProfile();
   IntegrationTestWidgetsFlutterBinding.ensureInitialized();
   ignorePlatformSemantics();
 

@@ -461,6 +461,8 @@ public static class FakeServer {
     # Add-Type -OutputType ConsoleApplication writes a DLL in Windows
     # PowerShell 5.1, so the .NET Framework's own compiler is run.
     $csc = Join-Path ([Runtime.InteropServices.RuntimeEnvironment]::GetRuntimeDirectory()) 'csc.exe'
+    # PowerShell 7 runs on .NET, whose folder has no such compiler.
+    if (-not (Test-Path -LiteralPath $csc)) { $csc = Join-Path $env:SystemRoot 'Microsoft.NET\Framework64\v4.0.30319\csc.exe' }
     $id = [guid]::NewGuid().ToString('N')
     $part = Join-Path $cache "$id.exe"
     $cs = Join-Path $cache "$id.cs"
@@ -595,6 +597,61 @@ function New-FakeClaude([string]$Dir) {
   $cmd = Join-Path $Dir 'claude.cmd'
   [IO.File]::WriteAllText($cmd, "@echo off`r`necho %CLAUDE_CONFIG_DIR%^|%*>>`"%~dp0claude.log`"`r`nexit /b 0`r`n")
   $cmd
+}
+
+# The watcher of run-integration-tests.ps1 (its C# in $Source) with fake reads
+# in place of Windows: Watch is the watcher, Reads the fake. A test sets the
+# fields of Reads.Apps[id] (made with Reads.Add) while the watcher runs.
+function New-FakeAppWatch([string]$Source, [string]$AppDir, [string]$Log, [int[]]$Before = @()) {
+  Assert-ScratchPath $Log 'watcher log'
+  if (-not ('NotedFakeReads' -as [type])) {
+    Add-Type -TypeDefinition ($Source.Replace('NotedAppWatch', 'NotedFakeWatch') + @'
+
+public sealed class NotedFakeReads : NotedFakeWatch.Reads {
+  public sealed class App {
+    public string Path; public volatile bool Ended; public volatile int Code; public long EndTime; public volatile int Window;
+    public volatile bool IsHung, NoExitCode, EndsInWindowRead;
+  }
+  public readonly System.Collections.Concurrent.ConcurrentDictionary<int, App> Apps = new System.Collections.Concurrent.ConcurrentDictionary<int, App>();
+  public volatile int ForegroundWindow = 7;
+  public volatile int Released;
+  public App Add(int id, string path) { App a = new App(); a.Path = path; Apps[id] = a; return a; }
+  public override string RealPath(string dir) { return dir; }
+  public override int[] Ids() {
+    List<int> ids = new List<int>();
+    foreach (KeyValuePair<int, App> p in Apps) { if (!p.Value.Ended) ids.Add(p.Key); }
+    return ids.ToArray();
+  }
+  public override IntPtr Open(int id) { return new IntPtr(id); }
+  public override void Release(IntPtr h) { Released++; }
+  public override string ImagePath(IntPtr h) { return Apps[(int)h].Path; }
+  public override bool HasEnded(IntPtr h, int ms) { return Apps[(int)h].Ended; }
+  public override int ExitCode(IntPtr h) {
+    if (Apps[(int)h].NoExitCode) throw new Win32Exception(5, "no exit code");
+    return Apps[(int)h].Code;
+  }
+  public override void Times(IntPtr h, out long start, out long end) { start = 0; end = Apps[(int)h].EndTime; }
+  public override IntPtr MainWindow(int id) {
+    App a = Apps[id];
+    if (a.EndsInWindowRead) { a.Ended = true; throw new InvalidOperationException("the process has exited"); }
+    return new IntPtr(a.Window);
+  }
+  public override bool Hung(IntPtr window) {
+    foreach (App a in Apps.Values) { if (a.Window == (int)window) return a.IsHung; }
+    return false;
+  }
+  public override IntPtr Foreground(out int owner) {
+    owner = ForegroundWindow;
+    if (owner < 0) throw new InvalidOperationException("no foreground");
+    return new IntPtr(owner);
+  }
+  public override string Name(int id) { return "app" + id; }
+}
+'@)
+  }
+  $reads = New-Object NotedFakeReads
+  foreach ($id in $Before) { [void]$reads.Add($id, "$AppDir\build\windows\noted.exe") }
+  [pscustomobject]@{ Watch = (New-Object NotedFakeWatch $AppDir, $Log, $reads); Reads = $reads }
 }
 
 # The guarded in-process functions: parameter names in order. A call must give
