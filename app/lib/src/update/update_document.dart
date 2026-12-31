@@ -68,7 +68,10 @@ class NotebookDocument implements UpdateDocument {
   @override
   Future<bool> allSaved() async {
     if (notebook.trouble.isTrouble) return false;
-    if (notebook.binders.any((b) => notebook.coverNotSaved(b.path))) return false;
+    // A cover change still being written counts, as much as a stuck one.
+    if (notebook.binders.any((b) => notebook.coverPendingFor(b.path).isNotEmpty || notebook.coverNotSaved(b.path))) {
+      return false;
+    }
     try {
       final kept = await notebook.pendingRecovery().timeout(const Duration(seconds: 3));
       return kept.entries.isEmpty;

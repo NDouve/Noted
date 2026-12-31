@@ -57,8 +57,14 @@ class UpdateOffer {
 }
 
 class UpdateFeed {
-  UpdateFeed({required this.keys, Uri? api, this.loopback = false, this.idle = const Duration(seconds: 30)})
-    : api = api ?? Uri.parse('https://api.github.com');
+  UpdateFeed({
+    required this.keys,
+    Uri? api,
+    this.loopback = false,
+    this.idle = const Duration(seconds: 30),
+    this.deadline = const Duration(seconds: 60),
+    this.setupDeadline = const Duration(minutes: 30),
+  }) : api = api ?? Uri.parse('https://api.github.com');
 
   final List<SimplePublicKey> keys;
   final Uri api;
@@ -68,6 +74,10 @@ class UpdateFeed {
 
   /// How long a request may go without data.
   final Duration idle;
+
+  /// How long the list and each small file may take in all, and the setup.
+  final Duration deadline;
+  final Duration setupDeadline;
 
   /// Whether a request may go to [u].
   bool allows(Uri u) {
@@ -129,7 +139,7 @@ class UpdateFeed {
 
   Future<Uint8List> _fetch(Uri url, int cap) async {
     final out = BytesBuilder(copy: false);
-    await _get(url, (chunk) {
+    await _get(url, deadline, (chunk) {
       if (out.length + chunk.length > cap) throw const UpdateFeedException('too big');
       out.add(chunk);
     });
@@ -146,7 +156,7 @@ class UpdateFeed {
     var shown = -1;
     final out = part.openSync(mode: FileMode.write);
     try {
-      await _get(url, (chunk) {
+      await _get(url, setupDeadline, (chunk) {
         got += chunk.length;
         if (got > file.size) throw const UpdateFeedException('too big');
         hash.add(chunk);
@@ -163,11 +173,17 @@ class UpdateFeed {
   }
 
   // Redirects are followed by hand, so that each host is checked.
-  Future<void> _get(Uri url, void Function(List<int>) chunk) async {
+  Future<void> _get(Uri url, Duration limit, void Function(List<int>) chunk) async {
     final client = HttpClient()
       ..userAgent = 'Noted'
       ..connectionTimeout = idle
       ..findProxy = (u) => u.host == '127.0.0.1' ? 'DIRECT' : HttpClient.findProxyFromEnvironment(u);
+    // Data that keeps trickling in never trips the idle limit.
+    var late = false;
+    final over = Timer(limit, () {
+      late = true;
+      client.close(force: true);
+    });
     try {
       var at = url;
       for (var hop = 0; hop <= _maxRedirects; hop++) {
@@ -185,10 +201,15 @@ class UpdateFeed {
         await for (final data in response.timeout(idle)) {
           chunk(data);
         }
+        if (late) throw const UpdateFeedException('too slow');
         return;
       }
       throw const UpdateFeedException('too many redirects');
+    } on Object {
+      if (late) throw const UpdateFeedException('too slow');
+      rethrow;
     } finally {
+      over.cancel();
       client.close(force: true);
     }
   }

@@ -6,10 +6,13 @@
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:noted/main.dart' show buildModules;
 import 'package:noted/src/app_settings.dart';
+import 'package:noted/src/notebook.dart';
 import 'package:noted/src/update/update_document.dart';
 import 'package:noted_core/noted_core.dart';
 
+import '../support/binder_seams.dart';
 import '../support/trouble_world.dart';
 
 void main() {
@@ -52,6 +55,31 @@ void main() {
     expect((await nb.pendingRecovery()).entries, isNotEmpty);
     expect(nb.trouble.isTrouble, isFalse);
     expect(await document.allSaved(), isFalse);
+  });
+
+  test('a cover change still being written is unsaved, though not stuck', () async {
+    final seams = Seams();
+    final folder = await Directory('${w.root.path}/Work').create();
+    final nb = Notebook(
+      PageStore(w.pages),
+      buildModules(),
+      bindersFile: w.settings,
+      recoveryDirectory: w.rec,
+      folderCheckInterval: Duration.zero,
+      binderStoreFactory: (d) => SeamStore(d, seams),
+    );
+    w.opened.add(nb);
+    await nb.load();
+    final binder = await nb.addBinder(folder.path);
+    final document = NotebookDocument(nb);
+    expect(await document.allSaved(), isTrue);
+    final hung = seams.holdNext();
+    final write = nb.updateBinder(binder.path, title: 'Renamed');
+    expect(nb.coverNotSaved(binder.path), isFalse, reason: 'not stuck');
+    expect(await document.allSaved(), isFalse);
+    hung.complete();
+    await write;
+    expect(await document.allSaved(), isTrue);
   });
 
   test('the page is opened again, and one that is gone is skipped', () async {

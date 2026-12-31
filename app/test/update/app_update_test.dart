@@ -38,6 +38,7 @@ void main() {
   // The exit as main.dart runs it.
   Future<void> exit() async {
     update().exitStarted();
+    expect(update().mayExit(), isTrue);
     await update().beforeExit();
   }
 
@@ -211,6 +212,71 @@ void main() {
     expect(w.inU('cancel'), '');
     expect(w.inU('closing'), isNull);
     expect(w.inR('return.json').existsSync(), isFalse);
+  });
+
+  test('of two exits, one that is cancelled leaves the hand-over to the other', () async {
+    await w.offer();
+    w.onClose = () async {
+      update().exitStarted();
+      update().exitStarted(); // a second close while the question is open
+      update().exitCancelled();
+      expect(w.inU('cancel'), isNull);
+      expect(update().state, UpdateState.restarting);
+      await update().beforeExit();
+    };
+    await update().update();
+    expect(w.inU('closing'), 'install');
+    expect(w.inU('cancel'), isNull);
+  });
+
+  test('two exits that are both cancelled call the update off', () async {
+    await w.offer();
+    w.onClose = () async {
+      update().exitStarted();
+      update().exitStarted();
+      update().exitCancelled();
+      update().exitCancelled();
+    };
+    await update().update();
+    expect((update().state, update().message), (UpdateState.failed, unsaved));
+    expect(w.inU('cancel'), '');
+  });
+
+  test('an exit with no setup waiting is never refused', () async {
+    expect(update().mayExit(), isTrue);
+    await w.offer();
+    expect(update().mayExit(), isTrue);
+    w.document.saved = false;
+    await update().update();
+    expect(update().mayExit(), isTrue);
+  });
+
+  test('when only the last write fails, abort stands', () async {
+    await w.offer();
+    w.onClose = () async {
+      update().exitStarted();
+      expect(update().mayExit(), isTrue);
+      expect(w.inU('closing'), 'abort');
+      Directory(joinPath(w.u, 'closing.tmp')).createSync();
+      await update().beforeExit();
+    };
+    await update().update();
+    expect(w.inU('closing'), 'abort');
+    expect(w.inU('cancel'), isNull);
+  });
+
+  test('a download that takes longer than its limit in all is not downloaded', () async {
+    for (final path in ['/d/v0.1.0-build2/$updateFileName', '/d/v0.1.0-build2/Noted-setup-0.1.0-build2.exe']) {
+      final slow = await UpdateWorld.create(
+        deadline: const Duration(seconds: 1),
+        setupDeadline: const Duration(seconds: 1),
+      );
+      addTearDown(slow.dispose);
+      await slow.offer();
+      slow.github.trickle(path);
+      await slow.update.update();
+      expect(slow.update.message, "Not updated: the update couldn't be downloaded.", reason: path);
+    }
   });
 
   test('something typed since the look tells the setup to abort', () async {
