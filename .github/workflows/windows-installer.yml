@@ -11,6 +11,9 @@ on:
       - app/scripts/package-windows.ps1
       - app/scripts/mcp-install.ps1
       - app/scripts/register-mcp.ps1
+      - app/scripts/old-copies.ps1
+      - app/scripts/test/old-copies.tests.ps1
+      - app/scripts/test/ScratchGuard.ps1
       - app/scripts/test/installer.runner.ps1
       - app/scripts/test/build-installer.smoke.ps1
       - app/pubspec.yaml
@@ -28,6 +31,9 @@ on:
       - app/scripts/package-windows.ps1
       - app/scripts/mcp-install.ps1
       - app/scripts/register-mcp.ps1
+      - app/scripts/old-copies.ps1
+      - app/scripts/test/old-copies.tests.ps1
+      - app/scripts/test/ScratchGuard.ps1
       - app/scripts/test/installer.runner.ps1
       - app/scripts/test/build-installer.smoke.ps1
       - app/pubspec.yaml
@@ -99,6 +105,21 @@ jobs:
       - name: Check the build script (Windows PowerShell)
         shell: powershell
         run: ./app/scripts/test/build-installer.smoke.ps1
+
+      # Scratch folders, a scratch registry key and mutex names of its own.
+      - name: Check the old-copies script (PowerShell 7)
+        shell: pwsh
+        run: |
+          Import-Module Pester -MaximumVersion 3.99 -Force
+          $r = Invoke-Pester app/scripts/test/old-copies.tests.ps1 -PassThru
+          if ($r.FailedCount -gt 0 -or $r.PassedCount -eq 0) { exit 1 }
+
+      - name: Check the old-copies script (Windows PowerShell)
+        shell: powershell
+        run: |
+          Import-Module Pester -MaximumVersion 3.99 -Force
+          $r = Invoke-Pester app/scripts/test/old-copies.tests.ps1 -PassThru
+          if ($r.FailedCount -gt 0 -or $r.PassedCount -eq 0) { exit 1 }
 
       - name: Build and package
         shell: pwsh

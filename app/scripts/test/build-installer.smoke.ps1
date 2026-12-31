@@ -52,7 +52,7 @@ try {
   # The payload.
   $from = Join-Path $root 'from'
   $names = 'noted.exe', 'noted_mcp.exe', 'noted_mcp.version', 'flutter_windows.dll', 'data\app.so', 'data\icudtl.dat', 'msvcp140.dll',
-    'vcruntime140.dll', 'vcruntime140_1.dll', 'register-mcp.ps1', 'mcp-install.ps1', 'install-shortcuts.ps1', 'README.txt', 'data\flutter_assets\README.txt'
+    'vcruntime140.dll', 'vcruntime140_1.dll', 'register-mcp.ps1', 'mcp-install.ps1', 'old-copies.ps1', 'install-shortcuts.ps1', 'README.txt', 'data\flutter_assets\README.txt'
   foreach ($name in $names) {
     $path = Join-Path $from $name
     [void](New-Item -ItemType Directory -Force (Split-Path -Parent $path))
@@ -79,6 +79,9 @@ try {
   [IO.File]::Delete((Join-Path $from 'msvcp140.dll'))
   Expect ((Get-Refusal { New-InstallerPayload $from $to $license '1.0.0.0' }) -match 'lacks msvcp140\.dll$') 'a stage without a runtime DLL is refused by name'
   [IO.File]::WriteAllText((Join-Path $from 'msvcp140.dll'), 'x')
+  [IO.File]::Delete((Join-Path $from 'old-copies.ps1'))
+  Expect ((Get-Refusal { New-InstallerPayload $from $to $license '1.0.0.0' }) -match 'lacks old-copies\.ps1$') 'a stage without the old-copies script is refused by name'
+  [IO.File]::WriteAllText((Join-Path $from 'old-copies.ps1'), 'x')
   foreach ($taken in 'unins000.exe', '.setup-complete', '.update-trial', 'installed-files.txt') {
     [IO.File]::WriteAllText((Join-Path $from $taken), 'x')
     Expect ((Get-Refusal { New-InstallerPayload $from $to $license '1.0.0.0' }) -match 'names Setup uses') "a stage with $taken is refused"

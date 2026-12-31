@@ -28,6 +28,10 @@
   row. A failed row prints its exit codes, the end of its Setup logs and what
   is in the Programs folder. All logs are kept in <Work>\logs.
 
+  Rows O1 and on run the installed old-copies.ps1 as the app does. They change
+  the maintainer's copy, shortcuts and server copy on purpose, so they run last
+  and compare only the user's own files.
+
   Rows 1, 2, 6 and 12 run on the installer that ships; most other rows use it
   as the installed version and -Newer (built with test hooks) as the upgrade.
 
@@ -76,6 +80,7 @@ $ErrorActionPreference = 'Stop'
 $scripts = Split-Path -Parent $PSScriptRoot
 . (Join-Path $scripts 'mcp-install.ps1')                      # Start-CheckedProcess
 . (Join-Path $scripts 'build-installer.ps1') -FunctionsOnly   # Invoke-WithoutDialogs
+. (Join-Path $PSScriptRoot 'ScratchGuard.ps1')                # New-FakeMcpServer
 $appFolder = (Resolve-Path (Join-Path $scripts '..')).Path
 if (-not $StagedFolder) { $StagedFolder = Join-Path $appFolder 'build\package\Noted' }
 if (-not $Work) { $Work = Join-Path $appFolder 'build\installer-test' }
@@ -784,7 +789,7 @@ function New-Foreign {
 
 # ---- Rows ----
 
-function Row([string]$Name, [scriptblock]$Body) {
+function Row([string]$Name, [scriptblock]$Body, [switch]$OldCopies) {
   $script:rowCount++
   $script:rowLogs = @()
   Write-Host ''
@@ -796,7 +801,14 @@ function Row([string]$Name, [scriptblock]$Body) {
     & $Body
   } catch { $failure = "$($_.Exception.Message) [line $($_.InvocationInfo.ScriptLineNumber)]" }
   try {
-    $changes = Compare-Tree $script:marked (Get-MarkerState)
+    $before = $script:marked
+    $after = Get-MarkerState
+    if ($OldCopies) {
+      $before = @{}; $now = @{}
+      foreach ($file in $markedFiles) { $before[$file] = $script:marked[$file]; $now[$file] = $after[$file] }
+      $after = $now
+    }
+    $changes = Compare-Tree $before $after
     if ($changes) { $failure = (@($failure, "THE USER'S FILES CHANGED: $changes") | Where-Object { $_ }) -join '; ' }
   } catch { $failure = (@($failure, "the markers could not be read: $($_.Exception.Message)") | Where-Object { $_ }) -join '; ' }
   if ($failure) {
@@ -1459,6 +1471,239 @@ Row 'A6 a second Noted window at the click' {
     Assert-NotedWindow $other
     Assert-StaysOpen $app 'Not updated: another Noted window is open.' (Get-State)
   } finally { Stop-Feed }
+}
+
+# ---- Old copies and the AI server (old-copies.ps1, as the installed app runs it) ----
+# These rows change the maintainer's copy, its shortcuts and the server copy on
+# purpose, so they run last and compare only the user's own files (-OldCopies).
+
+$mcpDir = Join-Path $localData 'mcp'
+$mcpCopy = Join-Path $mcpDir 'noted_mcp.exe'
+$taskbarLink = Join-Path $env:APPDATA 'Microsoft\Internet Explorer\Quick Launch\User Pinned\TaskBar\Noted (old).lnk'
+$pageCommand = 'Software\Classes\Noted.Page\shell\open\command'
+$withCommand = 'Software\Classes\Applications\noted.exe\shell\open\command'
+
+# Runs the installed script as the app does and returns its JSON.
+function Invoke-OldCopies([string]$Mode) {
+  $system = [Environment]::GetFolderPath('System')
+  $psi = New-Object Diagnostics.ProcessStartInfo
+  $psi.FileName = Join-Path $system 'WindowsPowerShell\v1.0\powershell.exe'
+  $psi.Arguments = "-NoProfile -NonInteractive -ExecutionPolicy Bypass -File `"$(Join-Path $installed 'old-copies.ps1')`" $Mode"
+  $psi.WorkingDirectory = $system
+  $psi.UseShellExecute = $false
+  $psi.CreateNoWindow = $true
+  $psi.RedirectStandardOutput = $true
+  $psi.RedirectStandardError = $true
+  # pwsh's module folders would not load in Windows PowerShell.
+  $psi.EnvironmentVariables.Remove('PSModulePath')
+  $p = Start-CheckedProcess $psi
+  $script:started += $p
+  $errors = $p.StandardError.ReadToEndAsync()
+  $out = New-Object IO.MemoryStream
+  $copy = $p.StandardOutput.BaseStream.CopyToAsync($out)
+  if (-not $p.WaitForExit(180000)) { Stop-Tree $p; throw "old-copies.ps1 $Mode did not end" }
+  [void]$copy.Wait(30000)
+  $bytes = $out.ToArray()
+  $text = [Text.Encoding]::UTF8.GetString($bytes)
+  Write-Host "    $Mode -> $text"
+  Assert ($p.ExitCode -eq 0) "old-copies.ps1 $Mode ends with 0 ($($p.ExitCode): $($errors.Result))"
+  Assert ($bytes.Length -gt 1 -and $bytes[0] -eq 0x7B) 'it writes JSON with no byte order mark'
+  $text | ConvertFrom-Json
+}
+
+function Set-ClassValue([string]$Path, [string]$Value) {
+  $key = [Microsoft.Win32.Registry]::CurrentUser.CreateSubKey($Path)
+  $key.SetValue('', $Value)
+  $key.Close()
+}
+function Get-ClassValue([string]$Path) {
+  $key = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey($Path)
+  if (-not $key) { return '' }
+  try { [string]$key.GetValue('') } finally { $key.Close() }
+}
+function Get-LinkTarget([string]$Lnk) { (New-Object -ComObject WScript.Shell).CreateShortcut($Lnk).TargetPath }
+
+# The maintainer's copy as a package leaves it, with a shortcut in three places
+# and two associations that open it.
+function New-OldSetUp {
+  Install $Shipped
+  Remove-Folder $ownCopy
+  [void](New-Item -ItemType Directory -Force $ownCopy)
+  Copy-Item (Join-Path $StagedFolder '*') $ownCopy -Recurse
+  $shell = New-Object -ComObject WScript.Shell
+  foreach ($path in $ownLinks + $taskbarLink) {
+    [void](New-Item -ItemType Directory -Force (Split-Path -Parent $path))
+    $link = $shell.CreateShortcut($path)
+    $link.TargetPath = Join-Path $ownCopy 'noted.exe'
+    $link.Arguments = '--kept'
+    $link.Save()
+  }
+  foreach ($path in $pageCommand, $withCommand) { Set-ClassValue $path ('"' + (Join-Path $ownCopy 'noted.exe') + '" "%1"') }
+}
+
+function Move-OldCopies {
+  $list = Invoke-OldCopies '-List'
+  Invoke-OldCopies "-Move -Token $($list.token)"
+}
+
+function Get-LeftWhy($Answer, [string]$Path) { @($Answer.left | Where-Object { $_.path -eq $Path } | ForEach-Object { $_.why }) -join ',' }
+
+Row -OldCopies 'O1 the old copy is listed, and removed with its shortcuts and associations moved' {
+  New-OldSetUp
+  $programsBefore = Get-Tree $installed
+  $server = Get-Tree $mcpDir
+  $copy = Get-Tree $ownCopy
+  $list = Invoke-OldCopies '-List'
+  Assert (@($list.copies).Count -eq 1 -and $list.copies[0].path -eq $ownCopy) 'the old copy is listed'
+  $where = (@($list.opens | Where-Object { $_.kind -eq 'shortcut' } | ForEach-Object { $_.where }) | Sort-Object) -join ','
+  Assert ($where -eq 'desktop,startmenu,taskbar') "its three shortcuts are listed, not the installer's ($where)"
+  Assert (@($list.opens | Where-Object { $_.kind -eq 'association' }).Count -eq 2) 'its two associations are listed'
+  Assert-Same $copy $ownCopy 'the listed copy'
+  $answer = Invoke-OldCopies "-Move -Token $($list.token)"
+  Assert ($answer.result -eq 'done' -and @($answer.moved).Count -eq 5 -and @($answer.left).Count -eq 0) 'all of it is moved, nothing left'
+  Assert (-not (Test-Path -LiteralPath $ownCopy)) 'every file of the package is Noted''s own, so the folder is gone'
+  $new = Join-Path $installed 'noted.exe'
+  foreach ($path in $ownLinks + $taskbarLink) {
+    $link = (New-Object -ComObject WScript.Shell).CreateShortcut($path)
+    Assert ($link.TargetPath -eq $new -and $link.Arguments -eq '--kept' -and $link.WorkingDirectory -eq $installed) "$path opens A, its arguments kept"
+  }
+  foreach ($path in $pageCommand, $withCommand) { Assert ((Get-ClassValue $path) -eq ('"' + $new + '" "%1"')) "$path opens A" }
+  Assert-Same $programsBefore $installed 'the installed version'
+  Assert-Same $server $mcpDir 'the server copy'
+  $after = Invoke-OldCopies '-List'
+  Assert (@($after.copies).Count -eq 0 -and @($after.opens).Count -eq 0) 'nothing is found afterwards'
+}
+
+Row -OldCopies 'O2 a running old copy is left whole, and goes once it has ended' {
+  New-OldSetUp
+  $running = Start-Noted $ownCopy
+  Assert-NotedWindow $running
+  $copy = Get-Tree $ownCopy
+  $answer = Move-OldCopies
+  Assert ((Get-LeftWhy $answer $ownCopy) -eq 'open') 'left: is open'
+  Assert-Same $copy $ownCopy 'the running copy'
+  Assert (-not $running.HasExited) 'it still runs'
+  Assert ((Get-LinkTarget $ownLinks[1]) -eq (Join-Path $installed 'noted.exe')) 'its shortcut is moved all the same'
+  Stop-Tree $running
+  $answer = Move-OldCopies
+  Assert (@($answer.removed).Count -eq 1 -and -not (Test-Path -LiteralPath $ownCopy)) 'the rerun removes it'
+}
+
+Row -OldCopies 'O3 a link keeps the copy; a user''s file keeps its folder' {
+  New-OldSetUp
+  $foreign = New-Foreign
+  $outside = Get-Tree $foreign
+  $link = Join-Path $ownCopy 'data\linked'
+  [void](New-Item -ItemType Junction -Path $link -Value $foreign)
+  $mine = Join-Path $ownCopy 'data\mine.txt'
+  [IO.File]::WriteAllText($mine, 'mine')
+  $copy = Get-Tree $ownCopy
+  $answer = Move-OldCopies
+  Assert ((Get-LeftWhy $answer $ownCopy) -eq 'link') 'left: has a link in it'
+  Assert-Same $copy $ownCopy 'the copy with a link'
+  Assert-Same $outside $foreign 'what the link points to'
+  Remove-Link $link
+  $answer = Move-OldCopies
+  Assert ((Get-LeftWhy $answer $ownCopy) -eq 'files') 'left: the user''s files'
+  $left = (@((Get-Tree $ownCopy).Keys) | Sort-Object) -join ','
+  Assert ($left -eq 'data\mine.txt') "only the user's file stays ($left)"
+  # A copy that is itself a link is not listed, though all of a package is
+  # behind it.
+  Remove-Folder $ownCopy
+  $elsewhere = New-Scratch 'elsewhere'
+  Copy-Item (Join-Path $StagedFolder '*') $elsewhere -Recurse
+  $package = Get-Tree $elsewhere
+  [void](New-Item -ItemType Junction -Path $ownCopy -Value $elsewhere)
+  try {
+    Assert (@((Invoke-OldCopies '-List').copies).Count -eq 0) 'a linked folder is not a copy'
+    Assert-Same $package $elsewhere 'what it points to'
+  } finally { Remove-Link $ownCopy }
+}
+
+Row -OldCopies 'O4 a removal stopped at noted.exe is found again and finished' {
+  New-OldSetUp
+  # A view of noted.exe as data, with no handle left open: it can be opened for
+  # writing, so it passes for not running, but it can't be deleted.
+  $map = [IO.MemoryMappedFiles.MemoryMappedFile]::CreateFromFile((Join-Path $ownCopy 'noted.exe'), [IO.FileMode]::Open, $null, 0, [IO.MemoryMappedFiles.MemoryMappedFileAccess]::Read)
+  $view = $map.CreateViewAccessor(0, 0, [IO.MemoryMappedFiles.MemoryMappedFileAccess]::Read)
+  $map.Dispose()
+  try {
+    $answer = Move-OldCopies
+    Assert (@('open', 'failed') -contains (Get-LeftWhy $answer $ownCopy)) 'the removal stops'
+    Assert (Test-Path -LiteralPath (Join-Path $ownCopy 'noted.exe')) 'noted.exe is still there'
+    Assert (-not (Test-Path -LiteralPath (Join-Path $ownCopy 'flutter_windows.dll'))) 'flutter_windows.dll is gone'
+    Assert (@((Invoke-OldCopies '-List').copies).Count -eq 1) 'what is left is found again'
+  } finally { $view.Dispose() }
+  $answer = Move-OldCopies
+  Assert (@($answer.removed).Count -eq 1 -and -not (Test-Path -LiteralPath $ownCopy)) 'the rerun finishes it'
+}
+
+Row -OldCopies 'O5 the server is updated while a session runs the old one; none, newer and silent are left' {
+  Install $Shipped
+  $fakes = Join-Path ([IO.Path]::GetTempPath()) ('noted-old-' + [guid]::NewGuid().ToString('N'))
+  try {
+    function Set-Server([string]$Version, [string]$Mode = 'answer') {
+      Remove-Folder $mcpDir
+      [void](New-Item -ItemType Directory -Force $mcpDir)
+      $fake = Join-Path $fakes "$Version-$Mode.exe"
+      New-FakeMcpServer $fake $Version 'runner' $Mode
+      Copy-Item -LiteralPath $fake $mcpCopy
+    }
+    Remove-Folder $mcpDir
+    Assert ((Invoke-OldCopies '-RefreshServer').result -eq 'none') 'none is installed'
+    Assert (-not (Test-Path -LiteralPath $mcpDir)) 'and none was made'
+
+    Set-Server '0.0.1'
+    $psi = New-Object Diagnostics.ProcessStartInfo
+    $psi.FileName = $mcpCopy
+    $psi.Arguments = '--no-isolation-check'
+    $psi.UseShellExecute = $false
+    $psi.CreateNoWindow = $true
+    $psi.RedirectStandardInput = $true
+    $psi.RedirectStandardOutput = $true
+    $session = Start-CheckedProcess $psi
+    $script:started += $session
+    $session.StandardInput.WriteLine('{"jsonrpc":"2.0","id":1,"method":"initialize"}')
+    Assert ($session.StandardOutput.ReadLineAsync().Wait(10000)) 'a session runs the old server'
+    Assert ((Invoke-OldCopies '-RefreshServer').result -eq 'updated') 'it is updated'
+    Assert ((Get-FileHash -LiteralPath $mcpCopy).Hash -eq (Get-FileHash -LiteralPath (Join-Path $installed 'noted_mcp.exe')).Hash) 'with the installed server'
+    Assert (-not $session.HasExited) 'the session still runs'
+    Assert ((Invoke-OldCopies '-RefreshServer').result -eq 'current') 'and is current now'
+    Stop-Tree $session
+
+    foreach ($case in @(@('99.0.0', 'answer', 'current'), @('0.0.1', 'silent', 'left'))) {
+      Set-Server $case[0] $case[1]
+      $before = Get-Tree $mcpDir
+      Assert ((Invoke-OldCopies '-RefreshServer').result -eq $case[2]) "version $($case[0]) that would $($case[1]) is $($case[2])"
+      Assert-Same $before $mcpDir 'the server copy'
+    }
+  } finally {
+    Remove-Item -LiteralPath $fakes -Recurse -Force -ErrorAction SilentlyContinue
+    foreach ($p in $script:started) { try { if (-not $p.HasExited) { Stop-Tree $p } } catch { } }
+    Remove-Folder $mcpDir
+    [void](New-Item -ItemType Directory -Force $mcpDir)
+    Copy-Item (Join-Path $StagedFolder 'noted_mcp.exe') $mcpDir
+  }
+}
+
+Row -OldCopies 'O6 a copy whose server an AI app has registered in place stays' {
+  New-OldSetUp
+  $registration = @{ mcpServers = @{ noted = @{ command = (Join-Path $ownCopy 'noted_mcp.exe'); args = @() } } } | ConvertTo-Json -Depth 4
+  foreach ($config in (Join-Path $env:APPDATA 'Claude\claude_desktop_config.json'), (Join-Path $env:USERPROFILE '.claude.json')) {
+    $saved = if (Test-Path -LiteralPath $config) { , [IO.File]::ReadAllBytes($config) }
+    try {
+      [void](New-Item -ItemType Directory -Force (Split-Path -Parent $config))
+      [IO.File]::WriteAllText($config, $registration)
+      $copy = Get-Tree $ownCopy
+      $answer = Move-OldCopies
+      Assert ((Get-LeftWhy $answer $ownCopy) -eq 'opened') "registered in $(Split-Path -Leaf $config): left, still opened"
+      Assert-Same $copy $ownCopy 'the registered copy'
+    } finally {
+      if ($saved) { [IO.File]::WriteAllBytes($config, $saved) } else { Remove-Item -LiteralPath $config -Force -ErrorAction SilentlyContinue }
+    }
+  }
+  $answer = Move-OldCopies
+  Assert (@($answer.removed).Count -eq 1) 'without the registration it goes'
 }
 
 try { Reset-Machine } catch { Write-Host "Clean-up after the last row failed: $($_.Exception.Message)" }
