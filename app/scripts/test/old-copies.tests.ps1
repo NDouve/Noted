@@ -457,7 +457,10 @@ Describe 'what is removed from an old copy' {
       $token = (Invoke-OldList $script:w.Roots).token
       $before = Get-Snapshot $script:d
       $script:held = New-Object IO.FileStream($script:w.Configs[$i], [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::None)
-      Get-Why (Invoke-OldMove $script:w.Roots $token) $script:d | Should Be 'opened'
+      Test-OldRegistered $script:d $script:w.Roots | Should Be $true
+      $a = Invoke-OldMove $script:w.Roots $token
+      ConvertTo-Json -InputObject $a -Depth 5 -Compress | Should Match '"why":"opened"'
+      Get-Why $a $script:d | Should Be 'opened'
       Get-Snapshot $script:d | Should Be $before
     }
   }

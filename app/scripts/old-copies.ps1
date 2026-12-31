@@ -528,9 +528,11 @@ function Test-OldRegistered([string]$Copy, $Roots) {
     try {
       $stream = [IO.File]::Open($config, [IO.FileMode]::Open, [IO.FileAccess]::Read, ([IO.FileShare]'ReadWrite, Delete'))
       try { $text = (New-Object IO.StreamReader($stream)).ReadToEnd() } finally { $stream.Dispose() }
-    } catch [IO.FileNotFoundException] { continue }
-    catch [IO.DirectoryNotFoundException] { continue }
-    catch { return $true }
+    } catch {
+      $e = $_.Exception.GetBaseException()
+      if ($e -is [IO.FileNotFoundException] -or $e -is [IO.DirectoryNotFoundException]) { continue }
+      return $true
+    }
     # As it is, and with JSON's \uXXXX escapes read.
     $read = [regex]::Replace($text, '\\u([0-9a-fA-F]{4})', { param($m) [string][char][Convert]::ToInt32($m.Groups[1].Value, 16) })
     foreach ($t in $text, $read) {
