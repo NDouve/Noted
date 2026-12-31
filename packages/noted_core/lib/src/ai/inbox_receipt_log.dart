@@ -8,11 +8,17 @@ import 'ai_code.dart';
 import 'ai_mcp_log.dart';
 
 // The receipts of the entries this computer's MCP servers file to a binder's
-// `Inbox.md`: extra keys on lines of the access log. Pure functions: no file
-// access, no clock.
+// `Inbox.md`: extra keys on lines of the access log, and while Noted shortens the
+// log also in a file beside it. Pure functions: no file access, no clock.
 
 /// The `op` of an access-log line that is an [InboxReceiptRow].
 const String inboxReceiptOp = 'inbox_receipt';
+
+/// What the path of the access log ends with for the file of its receipts: the
+/// lines Noted keeps there, in the log's form, before it writes over the log.
+/// Only Noted writes and deletes it, while it holds the log's lock; the server
+/// reads it.
+const String inboxReceiptsFileSuffix = '.receipts';
 
 /// How long a finished receipt is kept, from its time. Later the same
 /// `entry_id` counts as new. An unfinished one is kept for good.
@@ -126,22 +132,18 @@ final class InboxReceiptRow {
 }
 
 /// The receipts in the text of the access log, by connection and entry id: the
-/// last row of each. [unreadable] are the entries with a row this build can't
+/// newest row of each. [unreadable] are the entries with a row this build can't
 /// read (a newer format, say): what became of them can't be told.
 typedef InboxReceiptRows = ({Map<(String, String), InboxReceiptRow> rows, Set<(String, String)> unreadable});
 
-InboxReceiptRows parseInboxReceipts(String text) {
-  final InboxReceiptRows out = (rows: {}, unreadable: {});
-  for (final line in const LineSplitter().convert(text)) {
-    if (_read(line) case (final key, final row)?) {
-      if (row == null) {
-        out.unreadable.add(key);
-      } else {
-        out.rows[key] = row;
-      }
-    }
-  }
-  return out;
+/// The receipts in [text], the log's, and in [beside], that of the file of its
+/// receipts ([inboxReceiptsFileSuffix]).
+InboxReceiptRows parseInboxReceipts(String text, {String beside = ''}) {
+  final found = _newest(const LineSplitter().convert(text), const LineSplitter().convert(beside));
+  return (
+    rows: {for (final MapEntry(:key, :value) in found.rows.entries) key: value.row},
+    unreadable: {for (final (:key, line: _, isBeside: _) in found.unreadable) key},
+  );
 }
 
 /// Whether a line of the access log is a receipt, one this build can't read
@@ -149,21 +151,52 @@ InboxReceiptRows parseInboxReceipts(String text) {
 bool isInboxReceiptLine(String line) => _read(line) != null;
 
 /// Which of the access log's [lines] (by index) must outlast a trim at [now]:
-/// the last receipt of each entry while it counts, and every receipt this build
+/// the newest receipt of each entry while it counts, and every receipt this build
 /// can't read.
-Set<int> inboxReceiptLinesToKeep(List<String> lines, DateTime now) {
-  final last = <(String, String), int>{}, keep = <int>{};
-  final rows = <int, InboxReceiptRow>{};
-  for (var i = 0; i < lines.length; i++) {
-    if (_read(lines[i]) case (final key, final row)?) {
-      if (row == null) {
-        keep.add(i);
-      } else {
-        rows[last[key] = i] = row;
+Set<int> inboxReceiptLinesToKeep(List<String> lines, DateTime now) => mergeInboxReceiptLines(lines, const [], now).log;
+
+/// Which lines, by index, are the receipts that count at [now]: of [log], the
+/// access log's, and of [beside], those of the file of its receipts
+/// ([inboxReceiptsFileSuffix]). Of each entry that is the newest by its time; of
+/// two with one time the later one in the log, then the later one beside it.
+/// Every receipt this build can't read counts too. No receipt is in both sets:
+/// those of `beside` are missing from the log.
+({Set<int> log, Set<int> beside}) mergeInboxReceiptLines(List<String> log, List<String> beside, DateTime now) {
+  final found = _newest(log, beside);
+  final ({Set<int> log, Set<int> beside}) out = (log: {}, beside: {});
+  void add(int line, bool isBeside) => (isBeside ? out.beside : out.log).add(line);
+  for (final (:row, :line, :isBeside) in found.rows.values) {
+    if (row.counts(now)) add(line, isBeside);
+  }
+  final inLog = {for (final r in found.unreadable) if (!r.isBeside) log[r.line]};
+  for (final r in found.unreadable) {
+    if (!r.isBeside || inLog.add(beside[r.line])) add(r.line, r.isBeside);
+  }
+  return out;
+}
+
+typedef _Placed = ({InboxReceiptRow row, int line, bool isBeside});
+
+// The newest row of each entry in both files, not by place: an overwrite of the
+// log that stopped part way leaves older rows after newer ones.
+({Map<(String, String), _Placed> rows, List<({(String, String) key, int line, bool isBeside})> unreadable}) _newest(
+  List<String> log,
+  List<String> beside,
+) {
+  final rows = <(String, String), _Placed>{};
+  final unreadable = <({(String, String) key, int line, bool isBeside})>[];
+  for (final (lines, isBeside) in [(beside, true), (log, false)]) {
+    for (var i = 0; i < lines.length; i++) {
+      if (_read(lines[i]) case (final key, final row)?) {
+        if (row == null) {
+          unreadable.add((key: key, line: i, isBeside: isBeside));
+        } else if (!(rows[key]?.row.time.isAfter(row.time) ?? false)) {
+          rows[key] = (row: row, line: i, isBeside: isBeside);
+        }
       }
     }
   }
-  return keep..addAll([for (final i in last.values) if (rows[i]!.counts(now)) i]);
+  return (rows: rows, unreadable: unreadable);
 }
 
 // The entry a line is a receipt of, with the receipt (null: it can't be read), or
