@@ -113,18 +113,31 @@ abstract final class SheetClipboard {
   /// The clipboard's HTML, or null. The app sets it.
   static Future<String?> Function() readHtml = () async => null;
 
+  // Whether the clipboard had the last copy after the write, and its number then.
+  static bool _isKept = false;
   static int? _taken;
 
   static Future<bool> _isUnchanged() async =>
-      changeCount == null ? !await _hasHtml() : _taken != null && await _count() == _taken;
+      _isKept && (changeCount == null ? !await _hasHtml() : await _count() == _taken);
 
-  // The number can be that of a copy another program made since: with HTML it
-  // surely is. False if a paste can't have the cells themselves.
-  static Future<bool> _took() async {
-    if (changeCount == null) return true;
-    final count = await _count();
-    _taken = count == null || await _hasHtml() ? null : count;
-    return _taken != null;
+  // Whether a paste can have the cells of [clip] themselves: the clipboard has
+  // its text as Noted wrote it, without HTML, under one number, which can be that
+  // of a copy another program made since the write. Only one of the same text
+  // without HTML isn't told apart.
+  static Future<bool> _took(SheetClip clip) async {
+    _isKept = false;
+    final count = _taken = await _count();
+    return _isKept =
+        (changeCount == null || count != null) && await _has(clip) && (changeCount == null || await _count() == count);
+  }
+
+  static Future<bool> _has(SheetClip clip) async {
+    try {
+      final text = (await Clipboard.getData(Clipboard.kTextPlain))?.text;
+      return text != null && clip.matches(text) && (await readHtml() ?? '').trim().isEmpty;
+    } on Object {
+      return false;
+    }
   }
 
   static Future<bool> _hasHtml() async {
@@ -166,7 +179,7 @@ Future<SheetClip?> copyToClipboard(
   if (await _put(clip, isCut: isCut)) {
     // A paste of cells that aren't kept has the text alone: a cut that would
     // lose more is none.
-    if (!await SheetClipboard._took() && isCut && !clip.textHasAll) {
+    if (!await SheetClipboard._took(clip) && isCut && !clip.textHasAll) {
       return refuse("The clipboard can't be used now. Nothing was cut.");
     }
     return clip;

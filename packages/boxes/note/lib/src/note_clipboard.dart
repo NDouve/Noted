@@ -141,6 +141,20 @@ abstract final class NoteClipboard {
         _hasMoreThanText(block['children'] as List? ?? const []);
   });
 
+  // Whether the clipboard has [text] as Noted wrote it, without HTML, and [change]
+  // is still its number: that can be the number of a copy another program made
+  // since the write. Only one of the same text without HTML isn't told apart.
+  static Future<bool> _has(String text, int? change) async {
+    if (changeCount != null && change == null) return false;
+    try {
+      if ((await AppFlowyClipboard.getData()).text != text) return false;
+      if ((await readHtml() ?? '').trim().isNotEmpty) return false;
+    } on Object {
+      return false;
+    }
+    return changeCount == null || await _changeCount() == change;
+  }
+
   // Puts [copy] on the clipboard, and keeps its blocks for a paste. Says whether
   // the clipboard took the text, and whether the blocks were kept.
   static Future<({bool text, bool blocks})> _put(({String text, String blocks}) copy) {
@@ -148,16 +162,14 @@ abstract final class NoteClipboard {
     Future<({bool text, bool blocks})> put() async {
       final isTaken = await AppFlowyClipboard.put(copy.text);
       final change = isTaken ? await _changeCount() : null;
-      // The number can be that of a copy another program made since: with HTML
-      // it surely is.
-      final isOurs = changeCount == null || (change != null && await html() == null);
+      final isOurs = isTaken && await _has(copy.text, change);
       // A later copy says itself what is kept.
       if (!identical(_copying?.done, copying)) return (text: isTaken, blocks: false);
       _copying = null;
       if (isTaken) {
         _copied = isOurs ? (text: copy.text, blocks: copy.blocks, change: change) : null;
       }
-      return (text: isTaken, blocks: isTaken && isOurs);
+      return (text: isTaken, blocks: isOurs);
     }
 
     copying = put();

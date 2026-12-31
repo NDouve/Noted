@@ -1078,7 +1078,7 @@ void main() {
       await select(3); // a different destination
       gate.complete();
       await frames(t);
-      expect(reads, 1, reason: 'the cancelled paste must not read the clipboard again');
+      expect(reads, 2 + 1, reason: 'one for each copy; the cancelled paste must not read the clipboard again');
       expect(textAt(editor, 3, 1), 'plain', reason: 'the cancelled paste must not land in the newly selected cell');
       expect(textAt(editor, 1, 1), '=A1*2');
       expect(t.takeException(), isNull);
@@ -1086,7 +1086,8 @@ void main() {
 
     // A formula (row 0) is copied and pasted into row 1 with the clipboard
     // delayed; [during] happens while the paste waits; then the clipboard
-    // answers [answer].
+    // answers [answer]. Of its reads one is of the copy, which looks whether the
+    // clipboard has it.
     Future<({int reads, Node table, dynamic editor})> delayedPaste(
       WidgetTester t, {
       required Future<void> Function(EditorState editor, Future<void> Function(int row) select) during,
@@ -1143,7 +1144,7 @@ void main() {
           await select(3);
         },
       );
-      expect(r.reads, 1);
+      expect(r.reads, 2 + 1, reason: 'the copy, the cut and the paste');
       expect(textAt(r.editor as EditorState, 3, 1), 'plain');
       expect(textAt(r.editor as EditorState, 1, 1), '=A1*2');
     });
@@ -1157,7 +1158,7 @@ void main() {
           await select(3);
         },
       );
-      expect(r.reads, 1);
+      expect(r.reads, 1 + 1, reason: 'the copy and the paste');
       expect(textAt(r.editor as EditorState, 3, 1), 'plain');
       expect(textAt(r.editor as EditorState, 1, 1), '=A1*2');
     });
@@ -1170,7 +1171,7 @@ void main() {
           await chord(t, LogicalKeyboardKey.keyC);
         },
       );
-      expect(r.reads, 1);
+      expect(r.reads, 2 + 1, reason: 'both copies and the paste');
       expect(textAt(r.editor as EditorState, 3, 1), 'plain');
       expect(textAt(r.editor as EditorState, 1, 1), '=A1*2');
     });
@@ -1332,7 +1333,7 @@ void main() {
 
     testWidgets('a clipboard that no longer holds the copied formula still pastes as usual', (t) async {
       final r = await delayedPaste(t, during: (editor, select) async {}, answer: '=Z9');
-      expect(r.reads, 2, reason: 'the ordinary paste reads the clipboard itself');
+      expect(r.reads, 1 + 2, reason: 'the copy, and the ordinary paste reads the clipboard itself');
       expect(textAt(r.editor as EditorState, 1, 1), '=Z9');
     });
   });

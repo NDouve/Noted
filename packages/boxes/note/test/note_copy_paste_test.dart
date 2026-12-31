@@ -30,6 +30,7 @@ void main() {
   /// holds it; it takes a text when [clipboardWait] is done.
   String? clipboard;
   var clipboardBusy = false;
+  var clipboardReadFails = false;
   Completer<void>? clipboardWait;
 
   /// How often it changed.
@@ -39,7 +40,7 @@ void main() {
   var clipboardIsOurs = true;
   void useClipboard(WidgetTester t, [String? text]) {
     clipboard = text;
-    clipboardBusy = false;
+    clipboardBusy = clipboardReadFails = false;
     clipboardWait = null;
     clipboardIsOurs = text == null;
     NoteClipboard.changeCount = () async => clipboardIsOurs ? clipboardChanges : null;
@@ -52,7 +53,10 @@ void main() {
         clipboardChanges++;
         clipboardIsOurs = true;
       }
-      if (call.method == 'Clipboard.getData') return clipboard == null ? null : {'text': clipboard};
+      if (call.method == 'Clipboard.getData') {
+        if (clipboardReadFails) throw PlatformException(code: 'Clipboard error');
+        return clipboard == null ? null : {'text': clipboard};
+      }
       return null;
     });
     addTearDown(() => messenger.setMockMethodCallHandler(SystemChannels.platform, null));
@@ -64,6 +68,25 @@ void main() {
     clipboardChanges++;
     NoteClipboard.readHtml = () async => html;
   }
+
+  /// Another program copies [text] (null: the same) without HTML just before, or
+  /// just after, the number of the clipboard is read for the first time.
+  void copyAtFirstNumber(String? text, {required bool before}) {
+    final count = NoteClipboard.changeCount!;
+    NoteClipboard.changeCount = () async {
+      NoteClipboard.changeCount = count;
+      if (before) copyElsewhere(text ?? clipboard!);
+      final number = await count();
+      if (!before) copyElsewhere(text ?? clipboard!);
+      return number;
+    };
+  }
+
+  final replaced = <(String, void Function())>[
+    ('has another text before its number is read', () => copyAtFirstNumber('elsewhere', before: true)),
+    ('has another text once its number is read', () => copyAtFirstNumber('elsewhere', before: false)),
+    ("has another program's same text once its number is read", () => copyAtFirstNumber(null, before: false)),
+  ];
 
   Future<void> copy(NotePage p, Selection s) async {
     p.editor.selection = s;
@@ -294,6 +317,20 @@ void main() {
         expect(shape(p.blocks), ['paragraph: Open{https://a.example/}', 'paragraph: Open']);
       }, variant: onWindows);
 
+      // What is left of R-16, and the way back from it: nothing tells that copy
+      // from the note's.
+      testWidgets("copied without HTML before the number of the first copy was read, Noted's older link is pasted: "
+          'one Undo takes it back, and a paste as plain text gives the text', (t) async {
+        final p = await copied(t, before: () => copyElsewhere('Open'));
+        final before = p.stored;
+        await paste(p);
+        expect(shape([p.blocks[1]]), ['paragraph: Open{https://a.example/}']);
+        await undo(p);
+        expect(p.stored, before);
+        await p.key(LogicalKeyboardKey.keyV, ctrl: true, shift: true);
+        expect(shape(p.blocks), ['paragraph: Open{https://a.example/}', 'paragraph: Open']);
+      }, variant: onWindows);
+
       testWidgets('and without a number or HTML the copy of the note is pasted', (t) async {
         final p = await copied(t, hasNumber: false);
         await paste(p);
@@ -476,21 +513,61 @@ void main() {
           }
         }
 
-        testWidgets('a link in a table cell stays when the clipboard has no number after the write', (t) async {
-          final cell = Selection.single(path: [0, 0, 0], startOffset: 0, endOffset: 4);
+        for (final (why, fail) in replaced) {
+          for (final (what, more) in [
+            ('an image', image()),
+            ('a link', run('Open', {'href': 'https://a.example/'})),
+            ('a table', tableBlock([['Item', '=1+1']])),
+          ]) {
+            testWidgets('text with $what stays when the clipboard $why', (t) async {
+              final p = await page(t, [
+                block('paragraph', text: 'above'),
+                more,
+                block('paragraph', text: 'below'),
+              ], Selection(start: at([0], 0), end: at([2], 5)));
+              final before = p.stored;
+              fail();
+              final changes = clipboardChanges;
+              await cut(p);
+              expect(clipboardChanges, changes + 2, reason: 'control: both copies');
+              expect(NoteClipboard.debugCopied, isNull);
+              expect(p.stored, before);
+            }, variant: onWindows);
+          }
+        }
+
+        testWidgets("text with an image stays when the clipboard's text can't be read back", (t) async {
           final p = await page(t, [
-            tableBlock([['Open', 'b']]),
-            block('paragraph', text: ''),
-          ], cell);
-          await p.editor.formatDelta(cell, {'href': 'https://a.example/'});
-          await p.frames();
-          p.editor.selection = cell;
-          NoteClipboard.changeCount = () async => null;
+            block('paragraph', text: 'above'),
+            image(),
+            block('paragraph', text: 'below'),
+          ], Selection(start: at([0], 0), end: at([2], 5)));
+          clipboardReadFails = true;
           await cut(p);
-          expect(clipboard, 'Open', reason: 'control');
-          final run = p.editor.getNodeAtPath([0, 0, 0])!.delta!.single as TextInsert;
-          expect((run.text, run.attributes?['href']), ('Open', 'https://a.example/'));
+          expect(clipboard, contains('below'), reason: 'control');
+          expect(shape(p.blocks), ['paragraph: above', 'image: ', 'paragraph: below']);
         }, variant: onWindows);
+
+        for (final (why, fail) in [
+          ('has no number after the write', () => NoteClipboard.changeCount = () async => null),
+          ...replaced,
+        ]) {
+          testWidgets('a link in a table cell stays when the clipboard $why', (t) async {
+            final cell = Selection.single(path: [0, 0, 0], startOffset: 0, endOffset: 4);
+            final p = await page(t, [
+              tableBlock([['Open', 'b']]),
+              block('paragraph', text: ''),
+            ], cell);
+            await p.editor.formatDelta(cell, {'href': 'https://a.example/'});
+            await p.frames();
+            p.editor.selection = cell;
+            fail();
+            await cut(p);
+            expect(clipboard, anyOf('Open', 'elsewhere'), reason: 'control');
+            final run = p.editor.getNodeAtPath([0, 0, 0])!.delta!.single as TextInsert;
+            expect((run.text, run.attributes?['href']), ('Open', 'https://a.example/'));
+          }, variant: onWindows);
+        }
 
         testWidgets('text with an image stays when another copy came before the clipboard answered', (t) async {
           final p = await page(t, [

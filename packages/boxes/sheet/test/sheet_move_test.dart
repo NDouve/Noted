@@ -135,6 +135,47 @@ void main() {
       });
     }
 
+    // Another program's copy, without HTML, just before or after the number of
+    // the clipboard is read for the first time.
+    for (final (what, text, before) in [
+      ('another text, before its number is read', 'elsewhere', true),
+      ('another text, once its number is read', 'elsewhere', false),
+      ("another program's same text, once its number is read", '10\t20\r\n', false),
+    ]) {
+      testWidgets('leaves a formula when the clipboard has $what', (t) async {
+        final w = await open(t, numbers);
+        final count = SheetClipboard.changeCount!;
+        void copyElsewhere() {
+          w
+            ..clipboard = text
+            ..clipboardChanges += 1;
+        }
+
+        SheetClipboard.changeCount = () async {
+          SheetClipboard.changeCount = count;
+          if (before) copyElsewhere();
+          final number = await count();
+          if (!before) copyElsewhere();
+          return number;
+        };
+        final json = w.json;
+        await cut(w, 'A1:B1');
+        expect((w.clipboard, w.clipboardChanges), (text, 2), reason: 'control: both copies');
+        expect(w.json, json);
+        expect(w.state.notice, "The clipboard can't be used now. Nothing was cut.");
+        await paste(w, 'A3');
+        expect((w.cell('A3'), w.cell('B3')), text == 'elsewhere' ? (text, '') : ('10', '20'));
+      });
+    }
+
+    testWidgets("leaves a formula when the clipboard's text can't be read back", (t) async {
+      final w = await open(t, numbers)
+        ..clipboardReadFails = true;
+      final json = w.json;
+      await cut(w, 'A1:B1');
+      expect((w.json, w.clipboard), (json, '10\t20\r\n'));
+    });
+
     for (final (what, value) in <(String, Object)>[
       ('a number with more digits than it shows', {'v': 1 / 3, 's': 0}),
       ('a text that is typed as a number', '5'),
@@ -517,10 +558,10 @@ void main() {
       expect((w.cell('A1'), w.clipboard, w.state.notice), ('', '10\r\n', null));
     }, variant: TargetPlatformVariant.only(TargetPlatform.macOS));
 
-    testWidgets('and elsewhere it reads nothing back', (t) async {
+    testWidgets('and elsewhere it reads the text back once, for the cells it keeps', (t) async {
       final w = await open(t, numbers);
       await cut(w, 'A1');
-      expect((w.cell('A1'), w.clipboardReads), ('', 0));
+      expect((w.cell('A1'), w.clipboardReads), ('', 1));
     }, variant: const TargetPlatformVariant({TargetPlatform.windows, TargetPlatform.linux}));
   });
 
