@@ -550,8 +550,9 @@ final class NotedTools {
   }
 
   // A description or file name: hidden addresses cut, then one line, as a text
-  // file's name.
-  String _mediaName(String s, {int? maxRunes = 255}) => aiNameText(_withoutHiddenAddresses(s), maxRunes: maxRunes).trim();
+  // file's name. A search takes it as it is, not as escaped for Markdown.
+  String _mediaName(String s, {int? maxRunes = 255, bool escape = true}) =>
+      aiNameText(_withoutHiddenAddresses(s), escape: escape, maxRunes: maxRunes).trim();
 
   static String _string(Object? v) => v is String ? v : '';
 
@@ -566,13 +567,13 @@ final class NotedTools {
   static bool _isLongSheet(BoxRecord box) => (box.data?.length ?? 0) > sheetReadMaxLength;
 
   // A flow box: for AI, the snapshot and the canonical data with links in
-  // notes filtered; for search, the snapshot only. Data that isn't a flow is
+  // notes filtered; for search, the snapshot only, its links filtered the same. Data that isn't a flow is
   // a placeholder.
   String _flowText(Object? data, {required bool ai, LibraryPage? page, String? boxId}) {
     try {
       final flow = FlowData.fromJson(data);
       final shown = _permissions == null ? flow : FlowData.fromJson(_flowWithoutHiddenLinks(data, keepExit: ai));
-      if (!ai) return flowSnapshot(shown);
+      if (!ai) return flowSnapshot(flowWithLinks(shown, _linkTarget, anyCase: _permissions != null));
       // A flow box lists the proposals for it (the binder file's and its
       // counting copies'), each with its derived state. The box is on a page
       // this reader may read, so its proposals are too; their text goes through
@@ -681,21 +682,22 @@ final class NotedTools {
   static final RegExp _notedScheme = RegExp('noted:', caseSensitive: false);
   static final RegExp _bareLink = RegExp(r'noted:[^\s)\]]+', caseSensitive: false);
 
-  // What search matches in box [n]: a flow's snapshot, an image's description
-  // and a file's name alone, any other box's text. A text file's name is
-  // searched as it is, not as escaped for Markdown.
+  // What search matches in box [n], which is never more than a read shows: a
+  // flow's snapshot, an image's description and a file's name alone, any other
+  // box's text. A text file's name is searched as it is, not as escaped for
+  // Markdown.
   String _searchText(CanvasNode n) {
     final type = boxType(n);
     if (type == 'flow') return _flowText(_decodeSafe(n as BoxRecord), ai: false);
     // Not [boxText]'s words and sizes, which a search would then match.
     if (type == 'image') {
       final data = _decodeSafe(n as BoxRecord);
-      return '[image: ${data is Map ? _string(data['alt']).trim() : ''}]';
+      return '[image: ${data is Map ? _mediaName(_string(data['alt']).trim(), maxRunes: null, escape: false) : ''}]';
     }
     if (type == 'file') {
       final data = _decodeSafe(n as BoxRecord);
       final file = data is Map ? data['file'] : null;
-      return '[file: ${file is Map ? _string(file['name']) : ''}]';
+      return '[file: ${file is Map ? _mediaName(_string(file['name']), escape: false) : ''}]';
     }
     if (n is BoxRecord && n.typeId == 'noted.textfile' && type == boxReadOnlyNames[n.typeId]) {
       return textFileAiText(

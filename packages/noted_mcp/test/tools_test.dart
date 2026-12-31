@@ -316,6 +316,86 @@ E = mc^2
       expect(body(t, 'file'), '[file: .pdf] (9 B)');
     });
 
+    test('nor from a search, whatever kind of box the link is in', () async {
+      const gone = 'noted:page/${Ids.hidden}', text = 'Kitchen [plans]($gone) $gone';
+      Map<String, Object?> flow(Map<String, Object?> item, [Map<String, Object?> more = const {}]) => {
+        'view': 'timeline',
+        'statuses': <Object?>[],
+        'groups': <Object?>[],
+        'items': [
+          {'id': 'i1', 'title': 'Kitchen', 'order': 'a', ...item},
+        ],
+        'links': <Object?>[],
+        ...more,
+      };
+      final rich = {
+        'type': 'page',
+        'children': [
+          {
+            'type': 'paragraph',
+            'data': {
+              'delta': [
+                {'insert': 'Kitchen '},
+                {'insert': 'plans', 'attributes': {'href': gone}},
+              ],
+            },
+          },
+        ],
+      };
+      final boxes = <String, (String, Object?)>{
+        'note': ('noted.note', {'document': rich}),
+        'ai': (aiBoxTypeId, {...aiBoxData('Kitchen'), 'document': rich}),
+        'image': ('noted.image', image(1, 2, alt: text)),
+        'file': ('noted.file', file(9, name: '$text.pdf')),
+        'notes': ('noted.flow', flow({'notes': text})),
+        'exit': ('noted.flow', flow({'kind': 'phase', 'exit': text}, {'tracker': {'v': flowTrackerVersion}})),
+        'brief': ('noted.flow', flow({'brief': {'goal': text}}, {'tracker': {'v': flowTrackerVersion}})),
+        'code': ('noted.code', {'language': 'plain', 'text': text}),
+        'text': ('noted.textfile', {
+          'file': {'name': '$text.txt', 'size': text.length, 'hash': 'h', 'file': 'h.txt'},
+          'preview': text,
+        }),
+        'sheet': ('noted.sheet', {
+          'v': 1,
+          'sheets': [
+            {
+              'id': 's',
+              'name': 'Costs',
+              'rows': [
+                [text],
+              ],
+            },
+          ],
+        }),
+      };
+      for (final MapEntry(:key, :value) in boxes.entries) {
+        final t = await holding({key: value});
+        expect(t.readBox(key, pageId: id).text, allOf(contains('Kitchen'), isNot(contains(Ids.hidden))), reason: key);
+        final found = t.search('Kitchen').text;
+        expect(found, allOf(contains('box $key'), isNot(contains(Ids.hidden))), reason: key);
+        expect(t.search(Ids.hidden).text, isNot(contains('box $key')), reason: key);
+      }
+      final r = Directory.systemTemp.createTempSync('noted_mcp_media');
+      addTearDown(() => r.deleteSync(recursive: true));
+      final d = writeFixture(r);
+      File('${d.path}/pages/$id.canvas').writeAsStringSync(
+        writePage(page(id, 'Media', ai: 'open', nodes: [
+          for (final type in ['plan', 'map']) box(type, 'noted.$type', {'v': 1}, at, snapshot: text),
+        ])),
+      );
+      final t = NotedTools(await NotedLibrary.load(d));
+      expect(t.search('Kitchen').text, allOf(contains('box plan'), contains('box map'), isNot(contains(Ids.hidden))));
+      expect(t.search(Ids.hidden).text, isNot(contains('box ')));
+    });
+
+    test('search finds no more of a name than a read shows', () async {
+      final t = await holding({'file': ('noted.file', file(9, name: '${'b ' * 200}okapi.pdf'))});
+      expect(t.readBox('file', pageId: id).text, isNot(contains('okapi')));
+      expect(t.search('okapi').text, isNot(contains('box file')));
+      final img = await holding({'img': ('noted.image', image(1, 2, alt: 'a [b] `okapi`'))});
+      expect(img.search('okapi').text, contains('box img: [image: a [b] `okapi`]'));
+    });
+
     test('search matches and shows the old text, not the new words', () async {
       final t = await holding({
         'img': ('noted.image', image(1200, 800)),
