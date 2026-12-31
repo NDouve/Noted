@@ -800,7 +800,6 @@ function New-Foreign {
 # ---- Rows ----
 
 function Row([string]$Name, [scriptblock]$Body, [switch]$OldCopies) {
-  if (-not $OldCopies) { return }
   $script:rowCount++
   $script:rowLogs = @()
   Write-Host ''

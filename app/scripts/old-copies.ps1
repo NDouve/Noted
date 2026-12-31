@@ -314,7 +314,7 @@ function Get-OldShortcutFiles($Roots) {
     }
   }
   if ($Roots.Taskbar -and [IO.Directory]::Exists($Roots.Taskbar)) {
-    
+    foreach ($f in Get-Links $Roots.Taskbar) { @{ Path = $f; Where = 'taskbar' } }
   }
 }
 
@@ -410,7 +410,7 @@ function Open-OldSubFolder($Parent, [string]$Name) {
 
 # A program is opened for writing with no sharing, which fails while it runs.
 function Open-OldFile($Folder, [string]$Name, [bool]$Program) {
-  if ($Program) { [NotedHeldFile]::HoldToAct($Folder, $Name, $true) } else { [NotedHeldFile]::HoldToAct($Folder, $Name, $false) }
+  if ($Program) { [NotedHeldFile]::HoldProgram($Folder, $Name) } else { [NotedHeldFile]::HoldToAct($Folder, $Name, $false) }
 }
 
 function Get-OldHoldBytes($Hold) { , $Hold.ReadAll() }
@@ -439,7 +439,7 @@ function Test-OldProgram([string]$Name) { $Name -eq 'noted.exe' -or $Name -eq 'n
 # The order of removal: what a copy is found by goes last, noted.exe at the
 # very end, so a copy stopped halfway is found again.
 function Get-OldRank([string]$Relative) {
-  if ($Relative -eq 'noted.exe') { return 0 }
+  if ($Relative -eq 'noted.exe') { return 3 }
   if ($Relative -eq 'flutter_windows.dll') { return 2 }
   if ($Relative -like 'data\flutter_assets\*') { return 1 }
   0
@@ -466,7 +466,7 @@ function Remove-OldCopy([string]$Folder, $Roots) {
       for ($i = 0; $i -lt $folders.Count; $i++) {
         $f = $folders[$i]
         foreach ($e in (New-Object IO.DirectoryInfo $f.Hold.Path).GetFileSystemInfos()) {
-          
+          if ($e.Attributes -band [IO.FileAttributes]::ReparsePoint) { return (New-OldKept 'link') }
           $rel = if ($f.Relative) { "$($f.Relative)\$($e.Name)" } else { $e.Name }
           if ($e -is [IO.DirectoryInfo]) {
             $h = Open-OldSubFolder $f.Hold $e.Name
@@ -601,7 +601,7 @@ function Invoke-OldMove($Roots, [string]$Token) {
     $still = @((Find-OldShortcut $Roots).Opens) + @(Find-OldAssociation $Roots)
     $removed = @()
     foreach ($copy in $found.Copies) {
-      if (@($still | Where-Object { Test-OldUnder ([Environment]::ExpandEnvironmentVariables($_.Target)) $copy }).Count) {
+      if (@($still | Where-Object { Test-OldUnder ([Environment]::ExpandEnvironmentVariables($_.Target)) $copy }).Count -or (Test-OldRegistered $copy $Roots)) {
         $left += [ordered]@{ path = $copy; why = 'opened' }
         continue
       }
@@ -624,7 +624,7 @@ function Invoke-OldMove($Roots, [string]$Token) {
 # A's is replaced by A's, under 0293's rules. None is ever installed.
 function Invoke-OldRefresh($Roots) {
   $copy = Join-OldPath $Roots.Local 'Noted\mcp\noted_mcp.exe'
-  if (-not [IO.File]::Exists($copy)) { return [ordered]@{ result = 'left' } }
+  if (-not [IO.File]::Exists($copy)) { return [ordered]@{ result = 'none' } }
   $status = @{}
   $path = $null
   try {
