@@ -224,6 +224,19 @@ void main() {
     expect(readPage(File('${at('Work')}$sep$pageId.canvas').readAsStringSync()).id, pageId);
   });
 
+  test('Open it puts back a page that was set aside in it, as Open binder does', () async {
+    final nb = await started();
+    await keep(nb, at('Work'));
+    arrive('Work');
+    final aside = File('${at('Work')}$sep$otherPage.canvas.1a2b3c.cas-old')..writeAsStringSync(writePage(page(otherPage, 'Set aside')));
+    await nb.discoverBinders();
+    held(nb, 'Work');
+    await nb.openHeldBinder(at('Work'));
+    expect(nb.pageTitleOf(otherPage), 'Set aside');
+    expect(aside.existsSync(), isFalse);
+    expect(File('${at('Work')}$sep$otherPage.canvas').existsSync(), isTrue);
+  });
+
   test('Open it, when another binder is in the folder by then: refused', () async {
     final nb = await started();
     await keep(nb, at('Work'));

@@ -10459,7 +10459,8 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   // Lists the binder in [path]: one step for a hand add (Open binder…, New
   // binder in another folder…) and for a binder discovery found, or held and the
   // user said to open. Runs inside `_checking`. A [found] binder never creates a file
-  // or folder, never sweeps set-aside files and is listed only if it still is [expectId].
+  // or folder, never sweeps set-aside files (but does when it was opened [byHand]) and is
+  // listed only if it still is [expectId].
   // [made] is the id of a binder this notebook just put in the folder it made:
   // the same holds for it, and a folder that holds anything else is refused and
   // left as it is. A folder with no binder file is refused, unless its claim
@@ -10472,6 +10473,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     String? made,
     FolderClaim? making,
     bool Function()? mayList,
+    bool byHand = false,
   }) async {
     final key = _key(path);
     final own = made != null;
@@ -10505,14 +10507,13 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     }
     await _binderSeam('recheck', path);
     final wasRemoved = _removedBinders.contains(want ?? (read is BinderFound ? read.binder.id : ''));
-    if (only) {
-      _foundAdds[key] = [];
-      _sweepOff++;
-    }
+    final sweep = !only || byHand;
+    if (only) _foundAdds[key] = [];
+    if (!sweep) _sweepOff++;
     try {
       if (only || read is! BinderMissing) making = null; // a file that goes from here on is not replaced
       if (making != null) await _readKeptFor(making);
-      final section = await _openBinder(path, making: making, createFolder: !only, sweep: !only, expectId: want);
+      final section = await _openBinder(path, making: making, createFolder: !only, sweep: sweep, expectId: want);
       final id = section.binder?.id;
       if (only && (!section.available || id != want)) {
         _undoOpen(path);
@@ -10545,10 +10546,8 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       }
       return (section: _binders[path] ?? section, added: true, wasRemoved: wasRemoved, refused: null);
     } finally {
-      if (only) {
-        _foundAdds.remove(key);
-        _sweepOff--;
-      }
+      if (only) _foundAdds.remove(key);
+      if (!sweep) _sweepOff--;
     }
   }
 

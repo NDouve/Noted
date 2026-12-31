@@ -547,7 +547,7 @@ extension NotebookFolders on Notebook {
   // this notebook put in it) it is listed only while it holds that binder, and
   // nothing in it is made or swept. Without [create], a folder with no binder
   // file is refused instead of given one. With [expectId] only that binder is
-  // listed, as one that discovery found is.
+  // listed, as one that discovery found is, and what was set aside in it is put back.
   Future<({BinderSection section, bool added, bool wasRemoved})> _listClaimed(
     FolderClaim claim, {
     String? made,
@@ -555,7 +555,7 @@ extension NotebookFolders on Notebook {
     String? expectId,
   }) async {
     await _flushSaves();
-    final r = await _queued(() => _listBinder(claim.path, found: expectId != null, expectId: expectId, made: made, making: create ? claim : null));
+    final r = await _queued(() => _listBinder(claim.path, found: expectId != null, byHand: expectId != null, expectId: expectId, made: made, making: create ? claim : null));
     if (r == null) throw const NotebookException('Noted is closing.');
     final refused = r.refused;
     if (refused != null) throw NotebookException(refused);
