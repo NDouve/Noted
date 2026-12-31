@@ -28,8 +28,8 @@ abstract final class NoteClipboard {
   /// after that.
   static ({String text, String blocks, int change})? _copied;
 
-  // The last copy, until it is known whether its blocks are kept.
-  static Future<Object?>? _copying;
+  // The last copy and its text, until it is known whether its blocks are kept.
+  static ({String text, Future<Object?> done})? _copying;
 
   /// What is kept (tests).
   @visibleForTesting
@@ -38,7 +38,8 @@ abstract final class NoteClipboard {
   /// The blocks of the last copy if the clipboard, whose text is
   /// [clipboardText], still holds that copy; if not, they are let go.
   static Future<List<Object?>?> blocksFor(String? clipboardText) async {
-    await _copying;
+    // Another text is not that copy's, which may never be answered.
+    if (_copying case (:final text, :final done) when text == clipboardText) await done;
     final copied = _copied;
     if (copied == null) return null;
     if (copied.text != clipboardText || await _changeCount() != copied.change) {
@@ -127,13 +128,15 @@ abstract final class NoteClipboard {
       final isTaken = await AppFlowyClipboard.put(copy.text);
       final change = isTaken ? await _changeCount() : null;
       // A later copy says itself what is kept.
-      if (!identical(_copying, copying)) return (text: isTaken, blocks: false);
+      if (!identical(_copying?.done, copying)) return (text: isTaken, blocks: false);
       _copying = null;
       if (isTaken) _copied = change == null ? null : (text: copy.text, blocks: copy.blocks, change: change);
       return (text: isTaken, blocks: change != null);
     }
 
-    return _copying = copying = put();
+    copying = put();
+    _copying = (text: copy.text, done: copying);
+    return copying;
   }
 
   /// All of the block at [path], with the blocks inside it.

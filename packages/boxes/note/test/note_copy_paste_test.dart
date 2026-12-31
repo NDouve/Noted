@@ -237,6 +237,21 @@ void main() {
       }, variant: onWindows);
     });
 
+    testWidgets('a paste of another text does not wait for a copy that is not answered', (t) async {
+      useClipboard(t);
+      final p = NotePage(t);
+      await p.pump(everything());
+      await p.edit();
+      clipboardWait = Completer();
+      await copy(p, Selection(start: at([1], 2), end: at([1], 6)));
+      await p.caret([6], 0);
+      copyElsewhere('elsewhere');
+      await paste(p);
+      expect(shape([p.blocks[6]]), ['paragraph: elsewhere']);
+      clipboardWait!.complete();
+      await p.frames();
+    }, variant: onWindows);
+
     testWidgets('a paste while two copies wait for the clipboard has the last one', (t) async {
       useClipboard(t);
       final p = NotePage(t);
