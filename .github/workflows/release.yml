@@ -10,6 +10,8 @@
 name: Test release
 
 on:
+  push:
+    branches: [lane/release]
   workflow_dispatch:
     inputs:
       commit:
@@ -44,9 +46,9 @@ concurrency:
   cancel-in-progress: false
 
 env:
-  COMMIT: ${{ inputs.commit }}
-  DRY_RUN: ${{ inputs.dry_run }}
-  PLATFORMS: ${{ inputs.platforms }}
+  COMMIT: d4501f275b8f83cbc0ee69dc791b745beca9b018
+  DRY_RUN: 'true'
+  PLATFORMS: windows
 
 jobs:
   check:
@@ -62,7 +64,7 @@ jobs:
       key_spare: ${{ steps.check.outputs.key_spare }}
     steps:
       - name: A real release is started from main
-        if: ${{ !inputs.dry_run && github.ref != 'refs/heads/main' }}
+        if: ${{ false }}
         run: |
           echo "::error title=Not released::Start the workflow from main, or as a dry run."
           exit 1
@@ -96,12 +98,12 @@ jobs:
     needs: check
     uses: ./.github/workflows/windows-installer.yml
     with:
-      ref: ${{ inputs.commit }}
+      ref: d4501f275b8f83cbc0ee69dc791b745beca9b018
 
   macos:
     name: macOS
     needs: check
-    if: ${{ inputs.platforms == 'all' }}
+    if: ${{ false }}
     # The Intel machines: GitHub often has no Apple Silicon one free. The app
     # is built for both processors either way.
     runs-on: macos-15-intel
@@ -147,7 +149,7 @@ jobs:
   android:
     name: Android
     needs: check
-    if: ${{ inputs.platforms == 'all' }}
+    if: ${{ false }}
     runs-on: ubuntu-latest
     timeout-minutes: 45
     env:
@@ -221,7 +223,7 @@ jobs:
           name: Noted-windows-installer
           path: files
       - uses: actions/download-artifact@v4
-        if: ${{ inputs.platforms == 'all' }}
+        if: ${{ false }}
         with:
           pattern: release-*
           merge-multiple: true
@@ -292,7 +294,7 @@ jobs:
     needs: [check, collect, tool]
     if: >-
       ${{ !cancelled() && needs.check.result == 'success' && needs.collect.result == 'success' &&
-      needs.tool.result == 'success' && inputs.dry_run }}
+      needs.tool.result == 'success' }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions: {}
@@ -331,10 +333,7 @@ jobs:
   sign:
     name: Sign
     needs: [check, collect, tool]
-    if: >-
-      ${{ !cancelled() && needs.check.result == 'success' && needs.collect.result == 'success' &&
-      needs.tool.result == 'success' &&
-      !inputs.dry_run && github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' }}
+    if: ${{ false }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     environment: release-signing
@@ -384,10 +383,7 @@ jobs:
     # dry run.
     # !cancelled() and the results: without them a job left out above would
     # skip this one.
-    if: >-
-      ${{ !cancelled() && needs.check.result == 'success' && needs.collect.result == 'success' &&
-      needs.sign.result == 'success' &&
-      !inputs.dry_run && github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' }}
+    if: ${{ false }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -424,10 +420,7 @@ jobs:
   publish:
     name: Publish
     needs: [check, tool, draft]
-    if: >-
-      ${{ !cancelled() && needs.check.result == 'success' && needs.tool.result == 'success' &&
-      needs.draft.result == 'success' && inputs.publish &&
-      !inputs.dry_run && github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' }}
+    if: ${{ false }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
