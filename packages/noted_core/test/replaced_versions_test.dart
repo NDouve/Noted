@@ -435,6 +435,38 @@ void main() {
     expect(_texts(a.page), ['newer', 'inside', 'old']);
   });
 
+  // 0320: a plain deletion inside a version holds nothing for the box shown.
+  test('a version put back: a deletion recorded inside it on the newer one is not lifted out', () {
+    final deep = _box('old').withConflict(BoxConflict.deleted(at: 3));
+    final file = _page([_box('new').withConflict(BoxConflict.other(node: deep.toRaw(), at: 5))]);
+    a
+      ..base = file
+      ..page = file
+      ..take(old);
+    expect(_texts(a.page), ['old', 'new']);
+  });
+
+  test('a version put back that records the newer one\'s text: a deletion inside that record is not lifted out', () {
+    final deep = _box('newer').withConflict(BoxConflict.deleted(at: 3));
+    a.type('newer');
+    a.take(_page([_box('old').withConflict(BoxConflict.other(node: deep.toRaw(), at: 5))]));
+    expect(_texts(a.page), ['newer', 'old']);
+  });
+
+  test('a deletion recorded on the box itself stays when an older version is put back (guard)', () {
+    final file = _page([
+      _box('new').withConflicts([
+        BoxConflict.other(node: _box('old').toRaw(), at: 5),
+        BoxConflict.deleted(at: 3),
+      ]),
+    ]);
+    a
+      ..base = file
+      ..page = file
+      ..take(old);
+    expect(_texts(a.page), containsAll(['old', '(deleted)', 'new']));
+  });
+
   test('the same revision with other content, or no revision, is not a known version (guard)', () {
     a.take(_page([_box('edited outside', rev: 'rev-old')]));
     expect(_texts(a.page), ['edited outside']);

@@ -161,9 +161,11 @@ final class ReplacedVersions {
     return r.withConflicts(flatRecords(r, all));
   }
 
-  // [c], or the records inside it when it is [version], which stay open (0320).
-  static Iterable<BoxConflict> _without(BoxConflict c, BoxRecord version) =>
-      _isVersion(c, version) ? c.inner.expand((i) => _without(i, version)) : [c];
+  // [c], or the versions recorded inside it when it is [version], which stay
+  // open; a plain deletion in there holds nothing (0320).
+  static Iterable<BoxConflict> _without(BoxConflict c, BoxRecord version) => _isVersion(c, version)
+      ? c.inner.where((i) => i.node != null).expand((i) => _without(i, version))
+      : [c];
 
   static bool _records(BoxRecord box, BoxRecord version) => box.conflicts.any((c) => _isVersion(c, version));
 

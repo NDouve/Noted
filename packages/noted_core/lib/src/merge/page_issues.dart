@@ -404,7 +404,12 @@ BoxRecord? _withoutSettled(BoxRecord box, List<BoxConflict> gone, NotedPage disk
     final first = records.indexWhere((k) => _otherOf(k, id) != null);
     if (first < 0) return rest;
     return _otherAs(records[first], id)!.withConflicts([
-      ...{...records[first].inner, ...records.take(first), ...records.skip(first + 1)},
+      ...{
+        for (final k in records[first].inner)
+          if (k.node != null) k, // a plain deletion in there holds nothing (0320)
+        ...records.take(first),
+        ...records.skip(first + 1),
+      },
     ]);
   }
   if (!isSettled && (sameBoxVersion(box, on) || !_isThere(box.toRaw(), id, const [], on.conflicts))) return rest;

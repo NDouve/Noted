@@ -1432,6 +1432,21 @@ void main() {
         expect(withoutSettledRecords(b, [record(b)], pageOf([])), isNull);
       });
 
+      // 0320: it holds nothing for the box the version is taken out to.
+      test('a plain deletion inside a version is not lifted to the box, on the page or gone from it', () {
+        final withDeletion = recording(c, '[${deletion.raw.text},${entry(d)}]');
+        // C is settled, B is still required.
+        final copy = recording(b, '[${entry(withDeletion)}]');
+        expect(withoutSettledRecords(copy, [record(c)], page)!.conflicts, [record(d)]);
+        // B is settled: C becomes the box, and D is on it.
+        final r = withoutSettledRecords(copy, [record(b)], pageOf([]))!;
+        expect(sameBoxVersion(r, c), isTrue);
+        expect(r.conflicts, [record(d)]);
+        // One on the version itself is its own.
+        final own = recording(b, '[${deletion.raw.text},${entry(d)}]');
+        expect(withoutSettledRecords(own, [record(d)], page)!.conflicts, [deletion]);
+      });
+
       test('a settled deletion on a version the page records as written: held, with its landed marker', () {
         final marked = recording(b, '[${deletion.raw.text}]').withLanded(BoxLanded(at: 3));
         final on = recording(mine, '[${entry(marked)}]');
