@@ -11,6 +11,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:noted/main.dart';
 import 'package:noted/src/ai/ai_access_service.dart';
+import 'package:noted/src/ai/ai_approval_dialog.dart';
 import 'package:noted/src/ai/ai_link_authority.dart';
 import 'package:noted/src/notebook.dart';
 import 'package:noted/src/previous_versions_dialog.dart';
@@ -1253,6 +1254,38 @@ void main() {
       tester.widget<FilledButton>(find.byKey(const ValueKey('versions-restore'))).onPressed!();
       await until(tester, () => shows('The box is no longer on this page.'));
       expect(tester.getSemantics(find.byKey(const ValueKey('versions-note'))), isSemantics(isLiveRegion: true));
+    });
+
+    testWidgets('a question that opened above the dialog while it restores stays: the dialog removes itself alone (R-5)', (tester) async {
+      final box = await versions(tester);
+      await until(tester, () => shows('line 59'));
+      // Made outside the fake zone, where the restore waits for it.
+      final held = (await tester.runAsync(() async => Completer<void>()))!;
+      var keeping = false;
+      historyHook = (step, _) async {
+        if (step != 'published') return;
+        keeping = true;
+        await held.future;
+      };
+      final restore = tester.widget<FilledButton>(find.byKey(const ValueKey('versions-restore')));
+      await tester.runAsync(() async {
+        restore.onPressed!();
+      });
+      await until(tester, () => keeping);
+      bool? answer;
+      final request = AiApprovalRequest(app: 'Test', write: true, label: 'Mine', perWrite: false, expired: Completer<void>().future);
+      unawaited(showDialog<bool>(context: previousVersionsContextOf!()!, builder: (_) => AiApprovalDialog(request: request)).then((a) => answer = a));
+      await tester.pumpAndSettle();
+      expect(find.byType(AiApprovalDialog), findsOneWidget);
+      await tester.runAsync(() async => held.complete());
+      await until(tester, () => find.byType(PreviousVersionsDialog).evaluate().isEmpty);
+      await tester.pumpAndSettle();
+      expect(textOf(shown(box)), contains('line 59'));
+      expect(find.byType(AiApprovalDialog), findsOneWidget);
+      expect(answer, isNull, reason: 'only the user answers');
+      await tester.tap(find.text('Allow'));
+      await tester.pumpAndSettle();
+      expect(answer, isTrue);
     });
 
     testWidgets('the toolbar button asks which, where there is more than one choice', (tester) async {

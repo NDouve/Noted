@@ -141,7 +141,10 @@ class _PreviousVersionsDialogState extends State<PreviousVersionsDialog> {
     try {
       if (!_here) throw const NotebookException('The box is no longer on this page.');
       await widget.notebook.restorePreviousVersion(widget.boxId, _chosen!);
-      if (mounted) Navigator.of(context).pop();
+      if (!mounted) return;
+      // Only this dialog's own route, never what opened above it meanwhile.
+      final route = ModalRoute.of(context);
+      if (route != null && route.isActive) Navigator.of(context).removeRoute(route);
     } on Object catch (e) {
       if (mounted) {
         setState(() {
