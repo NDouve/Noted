@@ -5,12 +5,12 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
-import 'dart:typed_data';
 
 import 'package:flutter/foundation.dart';
 import 'package:noted_box_ai/noted_box_ai.dart';
 import 'package:noted_core/noted_core.dart';
 
+import 'access_log_trim.dart';
 import 'ai_entry_log.dart';
 
 /// A client's app name made fit to show the user: control characters become
@@ -402,91 +402,8 @@ class AiAccessService extends ChangeNotifier implements AiBoxAccess {
   /// and every `write_entry` line before them that still counts
   /// ([aiEntryWindow]), and every receipt of a filing that does
   /// ([inboxReceiptLinesToKeep]): without them a retry could land again.
-  /// The file is rewritten in place under a lock on the file itself, so a
-  /// server appending at the same moment waits instead of being lost; a line
-  /// it was in the middle of writing is kept. A file that can't be opened or
-  /// read is not touched. Returns whether it trimmed.
-  bool trimMcpLog({int keep = aiActivityMaxEntries}) {
-    RandomAccessFile? raf;
-    try {
-      if (!mcpLog.existsSync()) return false;
-      raf = mcpLog.openSync(mode: FileMode.append);
-      // A short wait for the lock; if another process keeps it, leave the
-      // file as it is (the next change tries again).
-      final until = DateTime.now().add(const Duration(milliseconds: 500));
-      while (true) {
-        try {
-          raf.lockSync(FileLock.exclusive);
-          break;
-        } on FileSystemException {
-          if (DateTime.now().isAfter(until)) return false;
-          sleep(const Duration(milliseconds: 20));
-        }
-      }
-      try {
-        final length = raf.lengthSync();
-        raf.setPositionSync(0);
-        final bytes = raf.readSync(length);
-        if (bytes.length != length) return false;
-        // Line ends; a last line without one is a line being written.
-        final ends = <int>[
-          for (var i = 0; i < bytes.length; i++)
-            if (bytes[i] == 0x0A) i,
-        ];
-        final lines = ends.length + (bytes.isNotEmpty && bytes.last != 0x0A ? 1 : 0);
-        if (lines <= keep) return false;
-        final from = ends[lines - keep - 1] + 1;
-        final now = entries.now;
-        // Every line, those that stay anyway too: a later receipt of an entry
-        // replaces an earlier one.
-        final texts = <String>[];
-        var start = 0;
-        for (final end in ends) {
-          texts.add(utf8.decode(bytes.sublist(start, end), allowMalformed: true));
-          start = end + 1;
-        }
-        final receipts = inboxReceiptLinesToKeep(texts, now);
-        final tail = BytesBuilder();
-        start = 0;
-        for (final (i, end) in ends.indexed) {
-          if (end >= from) break;
-          final line = bytes.sublist(start, end + 1);
-          start = end + 1;
-          final counts = isInboxReceiptLine(texts[i])
-              ? receipts.contains(i)
-              : parseAiEntryRow(texts[i])?.inWindow(now) ?? false;
-          if (counts) tail.add(line);
-        }
-        if (tail.length == from) return false;
-        tail.add(bytes.sublist(from));
-        // Opened with FileMode.append, the file is still read-write: the kept
-        // lines are written over its start and only then is it shortened. A
-        // crash part way leaves the kept lines whole (at worst repeated, with
-        // one broken line at the seam, which the parser skips); nothing is
-        // lost.
-        try {
-          raf.setPositionSync(0);
-          raf.writeFromSync(tail.toBytes());
-          raf.flushSync();
-          raf.truncateSync(tail.length);
-          raf.flushSync();
-        } on Object {
-          return false;
-        }
-        return true;
-      } finally {
-        raf.unlockSync();
-      }
-    } on Object {
-      return false;
-    } finally {
-      try {
-        raf?.closeSync();
-      } on Object {
-        // Nothing to do.
-      }
-    }
-  }
+  /// How the file is written over: [AccessLogTrim]. Returns whether it trimmed.
+  bool trimMcpLog({int keep = aiActivityMaxEntries}) => AccessLogTrim(mcpLog).run(keep: keep, now: entries.now);
 
   // The text of a log file for the prune check: '' if it is missing, null if
   // it exists but can't be read (then nothing is pruned).
