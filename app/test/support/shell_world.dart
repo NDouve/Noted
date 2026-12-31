@@ -35,6 +35,7 @@ class ShellWorld {
   /// Opens the window at [size]. With [checked] the notebook is loaded through
   /// `loadChecked`, which sets `firstLoadSucceeded` (File items need it). With a
   /// [picker], templates and cached images are in the temp folder too.
+  /// [modules] stands in for the build's own.
   static Future<ShellWorld> open(
     WidgetTester t, {
     Size size = const Size(1280, 800),
@@ -44,6 +45,7 @@ class ShellWorld {
     WindowChannel? window,
     MicrosoftAccount? microsoft,
     FilePicker? picker,
+    ModuleRegistry? modules,
   }) async {
     t.view.physicalSize = size * dpr;
     t.view.devicePixelRatio = dpr;
@@ -56,7 +58,7 @@ class ShellWorld {
       dir = await Directory.systemTemp.createTemp('noted_shell');
       nb = Notebook(
         PageStore(Directory('${dir.path}/pages')..createSync()),
-        buildModules(),
+        modules ?? buildModules(),
         saveDelay: Duration.zero,
         bindersFile: picker == null ? null : File('${dir.path}/app/binders.json'),
         attachmentPicker: picker,

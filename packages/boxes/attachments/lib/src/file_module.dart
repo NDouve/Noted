@@ -364,6 +364,10 @@ class _FileBoxState extends State<_FileBox> {
     onPressed: _showEdits,
   );
 
+  // The height of a line of [style] at the user's text size.
+  double _lineHeight(BuildContext context, TextStyle style) =>
+      MediaQuery.textScalerOf(context).scale(style.fontSize!) * style.height!;
+
   // The line under the name: the size, or why there is none yet.
   Widget _sizeLine(
     BuildContext context, {
@@ -495,19 +499,25 @@ class _FileBoxState extends State<_FileBox> {
                 ),
                 SizedBox(width: m.space3),
                 Expanded(
-                  child: Column(
-                    mainAxisAlignment: MainAxisAlignment.center,
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        label,
-                        key: const ValueKey('file-box-name'),
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: type.bodyStrong,
-                      ),
-                      _line(context, ref, missing: missing, download: download),
-                    ],
+                  child: LayoutBuilder(
+                    builder: (context, constraints) => Column(
+                      mainAxisAlignment: MainAxisAlignment.center,
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          label,
+                          key: const ValueKey('file-box-name'),
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: type.bodyStrong,
+                        ),
+                        // Large text leaves a box of the usual height room for
+                        // the name only.
+                        if (_lineHeight(context, type.bodyStrong) + _lineHeight(context, type.small) <=
+                            constraints.maxHeight)
+                          _line(context, ref, missing: missing, download: download),
+                      ],
+                    ),
                   ),
                 ),
               ],
