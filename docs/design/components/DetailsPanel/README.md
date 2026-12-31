@@ -18,7 +18,7 @@ What applies to the page, or to the box selected or being edited. Every control 
 | Disallowed box | Box | Delete box |
 | Read-only page | Page | title; a `conflict-soft` card (`radius-md`, padding `space-3`) with the reason; Find on page, Fit all |
 
-While a note is being edited, Arrange and Delete box are disabled.
+While any box is being edited, Arrange and Delete box are disabled.
 
 - Keyboard: Tab reaches every control. A pointer press takes no focus.
 - From `details-breakpoint` (1120px) it is docked beside the canvas, shown until closed. Narrower, it overlays the canvas with `overlay-scrim`, takes the focus (Close first) and keeps Tab inside; Escape, the scrim or Close closes it and returns the focus.

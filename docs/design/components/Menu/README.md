@@ -16,9 +16,9 @@ Right click, Shift+F10 or the Menu key; on touch, a hold on a box opens the pick
 - 248px wide, `surface`, 1px `border`, `radius-lg`, `shadow-popover`, flipped left or up to stay 8px inside the canvas, scrolling when too tall. Rows show the label only.
 - Hover or focus: `accent-soft` with bold `accent` text, plus a 2px `accent` outline from the keyboard.
 - Keys: Up, Down, Home, End and Tab move, Enter or Space runs, Escape closes.
-- Box: the box type's own commands; Bring to front, Bring forward, Send backward, Send to back; layout commands on a managed page; Pick overlapping box…; Focus view; the labels; Delete box (`error`). A disallowed box: Delete box only.
+- Box: while it is edited or in Focus view, its type's own commands (Sheet, Plan); Bring to front, Bring forward, Send backward, Send to back; layout commands on a managed page; Pick overlapping box…; Focus view; the labels; the app's commands for that box (replacing text you wrote, Previous versions…); Delete box (`error`). A disallowed box: Delete box only.
 - Canvas: Select and type, Pen, Eraser | Insert image, Insert file, Paste | Find on page, Fit all.
-- Read-only page: Find on page and Fit all; on a box also Focus view.
+- Read-only page: Find on page and Fit all; on a box also Focus view and Previous versions….
 
 ## Radial context menu
 
