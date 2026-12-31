@@ -665,6 +665,10 @@ final class NotedToolbox {
       final why = e.message != e.code.defaultMessage && e.code != AiLinkCode.notApproved ? e.message : linkErrorOutput(e).text;
       return _error('The label was set; the content wasn\'t written. $why');
     }
+    // A replace went before its label, which is only sent once the content is known to be written.
+    if (hasLabel && viaApp && op == 'edit_box' && response is AiLinkError && _uncertainWrite(response)) {
+      return _error('The label wasn\'t set. The content may have been saved. Read the box before retrying.');
+    }
     // A read the app granted: built from the saved files here (invariant 4).
     if (viaApp && response is AiLinkStewardDone && response.result['granted'] == true) {
       response = await _closed.stewardReadGranted(c, op, args);

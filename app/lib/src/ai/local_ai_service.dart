@@ -467,30 +467,37 @@ class LocalAiService extends ChangeNotifier {
     if (r == LocalGrantSave.saved || r == LocalGrantSave.unconfirmed) {
       final left = await _revokeLeftovers();
       if (r != LocalGrantSave.saved) return saveText(r);
+      final List<AiCode> codes;
+      try {
+        codes = access.store.read().codes;
+      } on AiAccessUnreadable {
+        return "Disconnected. No binder is allowed. Noted couldn't read its codes, so a Reader code it made may be left. "
+            "When Noted can read them again, look in Binder settings, AI access, and revoke what you don't need.";
+      }
       if (left != null && access.aliases!.read().usable) return left;
-      final said = [?_maybeOurs(), ?left];
+      final said = [?_maybeOurs(codes), ?left];
       return said.isEmpty ? null : said.join(' ');
     }
     return saveText(r);
   });
 
-  // The live Reader codes that look like Noted's own but have neither its mark (an
+  // The live Readers among [codes] that look like Noted's own but have neither its mark (an
   // earlier Noted made none) nor a saved name: the user's own can look the same,
   // so they are named, not revoked. Null when there is none. With the saved names
   // unreadable any Reader without the mark may be Noted's own.
-  String? _maybeOurs() {
+  String? _maybeOurs(List<AiCode> codes) {
     final saved = access.aliases!.read();
     if (!saved.usable) {
       bool isLeft(AiCode c) =>
           _isBinderReader(c) && c.extra[localReaderMark] != true && !c.isRevoked && !c.isExpired(DateTime.now());
-      return access.store.read().codes.any(isLeft)
+      return codes.any(isLeft)
           ? "Disconnected. No binder is allowed. Noted couldn't read the saved names of its codes, so a Reader code it "
                 'made may be left and still work. Look in Binder settings, AI access, and revoke what you don\'t need.'
           : null;
     }
     final titles = {for (final s in _binders()) ?s.binder?.id: s.title};
     final left = [
-      for (final c in access.store.read().codes)
+      for (final c in codes)
         if (c.label == localReaderLabel &&
             _isBinderReader(c) &&
             c.extra[localReaderMark] != true &&

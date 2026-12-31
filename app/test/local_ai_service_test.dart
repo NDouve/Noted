@@ -315,6 +315,19 @@ void main() {
     expect(w.access.store.read().code(id)!.isRevoked, isFalse);
   });
 
+  for (final names in ['readable', 'damaged']) {
+    test('Disconnect all says when the codes cannot be read and a Reader may be left, with the saved names $names', () async {
+      await w.allow([w.first]);
+      if (names == 'damaged') w.access.names.file.writeAsStringSync('damaged');
+      w.access.store.file.writeAsStringSync('damaged');
+      expect(
+        await w.ai.disconnectAll(),
+        allOf(startsWith('Disconnected. No binder is allowed.'), contains("couldn't read its codes"), contains('may be left')),
+      );
+      expect(w.onDisk, isEmpty);
+    });
+  }
+
   test('a folder renamed in its parent keeps its grant, and opening the screen writes the new path', () async {
     await w.allow([w.first, w.second], fallback: LocalGrantFallback.nothing, phrase: 'p1');
     final [other, was] = w.onDisk;
