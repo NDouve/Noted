@@ -279,6 +279,21 @@ void main() {
         expect(shape([p.blocks[1]]), ['paragraph: Open{https://b.example/}']);
       }, variant: onWindows);
 
+      // What is left of R-8, and the way back from it.
+      testWidgets("without a number, and with HTML that can't be read, Noted's older link is pasted: "
+          'one Undo takes it back, and a paste as plain text gives the text', (t) async {
+        final p = await copied(t, hasNumber: false);
+        copyElsewhere('Open');
+        NoteClipboard.readHtml = () async => throw PlatformException(code: '0');
+        final before = p.stored;
+        await paste(p);
+        expect(shape([p.blocks[1]]), ['paragraph: Open{https://a.example/}']);
+        await undo(p);
+        expect(p.stored, before);
+        await p.key(LogicalKeyboardKey.keyV, ctrl: true, shift: true);
+        expect(shape(p.blocks), ['paragraph: Open{https://a.example/}', 'paragraph: Open']);
+      }, variant: onWindows);
+
       testWidgets('and without a number or HTML the copy of the note is pasted', (t) async {
         final p = await copied(t, hasNumber: false);
         await paste(p);
