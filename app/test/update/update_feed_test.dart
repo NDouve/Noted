@@ -100,11 +100,12 @@ void main() {
     );
     github.handlers[listPath] = (r) {
       r.response.statusCode = 500;
+      r.response.write('[]');
       return r.response.close();
     };
     await expectLater(feed.find(installed), failed);
     github.handlers[listPath] = (r) {
-      r.response.add(List.filled(maxReleaseListBytes + 1, 32));
+      r.response.add([91, ...List.filled(maxReleaseListBytes, 32), 93]); // a valid, empty, too big list
       return r.response.close();
     };
     await expectLater(feed.find(installed), failed);

@@ -312,7 +312,10 @@ void main() {
     w2.settings.notStartedUpdateBuild = 2;
     await w2.github.publish(2);
     await w2.update.start(afterUpdate: false);
-    await realIoUntil(() => w2.github.requests.length >= 3, 'the automatic check ran');
+    var told = false;
+    w2.update.addListener(() => told = true);
+    await realIoUntil(() => told, 'the automatic check ended');
+    expect(w2.github.requests, isNotEmpty);
     expect(w2.update.offered, isNull);
     expect(await w2.update.checkNow(), UpdateAnswer.found);
     expect(w2.update.offered!.build, 2);
