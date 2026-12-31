@@ -48,7 +48,7 @@ concurrency:
 env:
   COMMIT: d4501f275b8f83cbc0ee69dc791b745beca9b018
   DRY_RUN: 'true'
-  PLATFORMS: windows
+  PLATFORMS: all
 
 jobs:
   check:
@@ -105,7 +105,7 @@ jobs:
   macos:
     name: macOS
     needs: check
-    if: ${{ false }}
+    if: ${{ true }}
     # The Intel machines: GitHub often has no Apple Silicon one free. The app
     # is built for both processors either way.
     runs-on: macos-15-intel
@@ -151,7 +151,7 @@ jobs:
   android:
     name: Android
     needs: check
-    if: ${{ false }}
+    if: ${{ true }}
     runs-on: ubuntu-latest
     timeout-minutes: 45
     env:
@@ -225,7 +225,7 @@ jobs:
           name: Noted-windows-installer
           path: files
       - uses: actions/download-artifact@v4
-        if: ${{ false }}
+        if: ${{ true }}
         with:
           pattern: release-*
           merge-multiple: true
