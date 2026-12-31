@@ -671,15 +671,17 @@ function New-SeededData {
   $data
 }
 
-# An edit kept because its folder is gone: something that isn't saved.
+# An edit kept because its folder is gone: something that isn't saved. The name
+# is the one recovery_store.dart gives this folder and page: with another, the
+# file counts as damaged and not as a waiting edit.
 function Add-KeptEdit([string]$Data) {
   $recovery = Join-Path $Data 'Noted\recovery'
   [void](New-Item -ItemType Directory -Force $recovery)
   $entry = @{
-    format = 2; folder = (Join-Path $Data 'gone'); pageId = 'kept-page'; time = '2026-01-01T00:00:00.000Z'; base = $null
+    format = 2; folder = 'C:\noted-folder-that-is-gone'; pageId = 'kept-page'; time = '2026-01-01T00:00:00.000Z'; base = $null
     page = '{"nodes": [], "noted": {"format": 1, "pageId": "kept-page", "parentId": null, "title": "Kept", "order": 0}}'
   }
-  [IO.File]::WriteAllText((Join-Path $recovery 'kept-page-0.entry'), (ConvertTo-Json -InputObject $entry))
+  [IO.File]::WriteAllText((Join-Path $recovery 'kept-page-1469da57a053691d.entry'), (ConvertTo-Json -InputObject $entry))
 }
 
 # The test hook's state, or $null.
