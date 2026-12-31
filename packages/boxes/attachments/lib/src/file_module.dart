@@ -512,8 +512,15 @@ class _FileBoxState extends State<_FileBox> {
                 Expanded(
                   child: LayoutBuilder(
                     builder: (context, constraints) {
-                      final lines = _lineHeight(context, type.bodyStrong) + _lineHeight(context, type.small);
-                      final fits = lines <= constraints.maxHeight;
+                      final name = type.bodyStrong;
+                      // Retry of a download is a button in the theme's text.
+                      final second = download == AttachmentDownload.onDevice ? type.small : type.bodyStrong;
+                      final room = constraints.maxHeight;
+                      final both = _lineHeight(context, name) + _lineHeight(context, second);
+                      // Where large text leaves room for one line, the size
+                      // gives way to the name. What the user has to know or do
+                      // stays, and the text is as large as fits.
+                      final line = both <= room || !_onlySize(missing: missing, download: download);
                       final column = Column(
                         mainAxisAlignment: MainAxisAlignment.center,
                         crossAxisAlignment: CrossAxisAlignment.start,
@@ -523,24 +530,17 @@ class _FileBoxState extends State<_FileBox> {
                             key: const ValueKey('file-box-name'),
                             maxLines: 1,
                             overflow: TextOverflow.ellipsis,
-                            style: type.bodyStrong,
+                            style: name,
                           ),
-                          if (fits || !_onlySize(missing: missing, download: download))
-                            Builder(builder: (c) => _line(c, ref, missing: missing, download: download)),
+                          if (line) Builder(builder: (c) => _line(c, ref, missing: missing, download: download)),
                         ],
                       );
-                      if (fits) return column;
-                      // Large text in a box of the usual height: the size gives
-                      // way to the name. What the user has to know or do stays,
-                      // and both lines are as large as fits.
-                      final unscaled =
-                          type.bodyStrong.fontSize! * type.bodyStrong.height! + type.small.fontSize! * type.small.height!;
-                      return _onlySize(missing: missing, download: download)
-                          ? column
-                          : MediaQuery.withClampedTextScaling(
-                              maxScaleFactor: math.max(0.1, constraints.maxHeight / unscaled),
-                              child: column,
-                            );
+                      if ((line ? both : _lineHeight(context, name)) <= room) return column;
+                      final unscaled = name.fontSize! * name.height! + (line ? second.fontSize! * second.height! : 0);
+                      return MediaQuery.withClampedTextScaling(
+                        maxScaleFactor: math.max(0.1, room / unscaled),
+                        child: column,
+                      );
                     },
                   ),
                 ),
