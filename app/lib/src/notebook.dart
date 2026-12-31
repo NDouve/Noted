@@ -10874,6 +10874,18 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     return _templateTurn(() => _savePageAsTemplateNow(pageId, loc, name, into, snap));
   }
 
+  // The box types a template of [page] copies undecoded: those the notebook knows
+  // are off there, and those the headers just read turn off, [page]'s own and
+  // those above it among [loaded] (0166).
+  Set<String> _templateSkipTypes(NotedPage page, [Map<String, NotedPage> loaded = const {}]) {
+    final off = disallowedBoxTypesFor(page.id);
+    final seen = <String>{};
+    for (NotedPage? p = page; p != null && seen.add(p.id); p = loaded[p.meta.parentId]) {
+      off.addAll(switchableBoxTypes.where((t) => p!.meta.boxTypeChoice(t) == false));
+    }
+    return off;
+  }
+
   Future<NotedTemplate> _savePageAsTemplateNow(
     String pageId,
     String loc,
@@ -10885,10 +10897,11 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     await flush();
     // A template carries no grants: codes, owners and auto-commit are left out
     // of every box's settings (0239).
+    final loaded = await _loadPage(_storeOf(loc), pageId);
     final page = withoutCopiedSettings(
-      await _loadPage(_storeOf(loc), pageId),
+      loaded,
       modules.codecs,
-      skipTypes: disallowedBoxTypesFor(pageId),
+      skipTypes: _templateSkipTypes(loaded),
       dropTypes: const {stewardBoxTypeId, stewardInboxTypeId},
     );
     final title = page.meta.title.trim();
@@ -11111,12 +11124,13 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       if (!ordered.contains(id)) ordered.add(id);
     }
     // A template carries no grants (0239).
+    final loaded = {for (final id in ordered) id: await _loadPage(st, id)};
     final pages = [
-      for (final id in ordered)
+      for (final p in loaded.values)
         withoutCopiedSettings(
-          await _loadPage(st, id),
+          p,
           modules.codecs,
-          skipTypes: disallowedBoxTypesFor(id),
+          skipTypes: _templateSkipTypes(p, loaded),
           dropTypes: const {stewardBoxTypeId, stewardInboxTypeId},
         ),
     ];

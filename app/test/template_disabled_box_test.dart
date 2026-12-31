@@ -16,6 +16,7 @@ import 'package:noted_box_flow/noted_box_flow.dart';
 import 'package:noted_core/noted_core.dart';
 
 import 'support/notebook_folder.dart';
+import 'support/spy_modules.dart';
 
 void main() {
   const codec = FlowCodec();
@@ -85,5 +86,85 @@ void main() {
     }
     // The source box is untouched.
     expect(BoxSettings.read(before[flowSettingsKey])!.ownerCode, 'CODE1');
+  });
+
+  // Area invariants R-3: a sync brought the restriction and the notebook hasn't
+  // taken it in; or the notebook knows it and the page's own header doesn't say so.
+  group('a type that is off is not decoded for a template', () {
+    late Notebook spied;
+    late String binder;
+    late String parent;
+    late String page;
+    late Map<String, String> data;
+
+    File fileOf(String id) => File('$binder/$id.canvas');
+    void headerOff(String id) {
+      final p = readPage(fileOf(id).readAsStringSync());
+      fileOf(id).writeAsStringSync(writePage(p.withMeta(p.meta.withBoxType(spyAi, false))));
+    }
+
+    setUp(() async {
+      spied = Notebook(
+        PageStore(await Directory('${root.path}/spied').create()),
+        spyModules(),
+        saveDelay: Duration.zero,
+        bindersFile: File('${root.path}/spied-app/binders.json'),
+      );
+      await spied.load();
+      binder = (await spied.addBinder((await Directory('${root.path}/Work').create()).path)).path;
+      parent = await spied.createPage(binderPath: binder);
+      page = await spied.createPage(binderPath: binder, parentId: parent);
+      final other = await spied.createPage(binderPath: binder);
+      final codec = spied.modules.codecs.codecFor(spyAi)!;
+      data = {};
+      for (final id in [parent, page]) {
+        await spied.open(id);
+        final b = commitBox(createBox(codec, const Bounds(40, 40, 300, 200)), codec, codec.create());
+        spied.current!.insertBox(b);
+        data[id] = b.data!.text;
+      }
+      await spied.open(other);
+      await spied.flush();
+      SpyCalls.reset();
+    });
+    tearDown(() async {
+      await spied.flush();
+      spied.dispose();
+    });
+
+    final ways = <String, (Future<void> Function(), bool ofParent)>{
+      'its own header, as just read': (() async => headerOff(page), false),
+      'a page above': (() => spied.setBoxType(parent, spyAi, false), true),
+      'the binder': (() => spied.setBinderBoxType(binder, spyAi, false), true),
+    };
+    for (final MapEntry(key: way, value: (off, ofParent)) in ways.entries) {
+      test('$way: a page\'s template', () async {
+        await off();
+        await spied.flush();
+        SpyCalls.reset();
+        final before = fileOf(page).readAsBytesSync();
+        final made = await spied.savePageAsTemplate(page, name: 'T');
+        expect(SpyCalls.total(spyAi), 0);
+        expect(made.page.nodes.whereType<BoxRecord>().single.data!.text, data[page]);
+        expect(fileOf(page).readAsBytesSync(), before);
+      });
+
+      test('$way: a binder\'s template', () async {
+        await off();
+        await spied.flush();
+        SpyCalls.reset();
+        final before = [for (final id in [parent, page]) fileOf(id).readAsBytesSync()];
+        await spied.saveBinderAsTemplate(binder, name: 'T');
+        // The parent's own box is of an allowed type when only the page below is off.
+        expect(SpyCalls.of(spyAi, 'decode'), ofParent ? 0 : 1);
+        expect([for (final id in [parent, page]) fileOf(id).readAsBytesSync()], before);
+      });
+    }
+
+    test('a page above, as just read with the binder: its pages are not decoded either', () async {
+      headerOff(parent);
+      await spied.saveBinderAsTemplate(binder, name: 'T');
+      expect(SpyCalls.total(spyAi), 0);
+    });
   });
 }
