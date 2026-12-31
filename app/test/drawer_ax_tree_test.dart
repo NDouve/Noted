@@ -76,6 +76,27 @@ void main() {
     });
   });
 
+  testWidgets('a window widened with the drawer open: the menu keys work again', (t) async {
+    debugDefaultTargetPlatformOverride = TargetPlatform.windows;
+    final w = await ShellWorld.open(t);
+    t.view.physicalSize = const Size(600, 700) * t.view.devicePixelRatio;
+    await t.pumpAndSettle();
+    await t.tap(pages);
+    await t.pumpAndSettle();
+    expect(find.byType(Drawer), findsOneWidget);
+    t.view.physicalSize = const Size(1280, 800) * t.view.devicePixelRatio;
+    await t.pumpAndSettle();
+    expect(find.byType(Drawer), findsNothing);
+    await t.sendKeyDownEvent(LogicalKeyboardKey.altLeft);
+    await t.sendKeyEvent(LogicalKeyboardKey.keyE);
+    await t.sendKeyUpEvent(LogicalKeyboardKey.altLeft);
+    await t.pumpAndSettle();
+    final menu = find.text('Undo').evaluate().length;
+    await w.close(t);
+    debugDefaultTargetPlatformOverride = null;
+    expect(menu, 1);
+  });
+
   testWidgets('a tooltip that shows when the drawer opens goes', (t) async {
     await narrow(t, (mouse) async {
       await mouse.moveTo(t.getCenter(pages));

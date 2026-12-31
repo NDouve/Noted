@@ -919,7 +919,8 @@ void main() {
       s.cancel(pageId, 'n1');
       spy.gate!.complete();
       await failed;
-      await pumpEventQueue(); // what the read's end would still do
+      await spy.lastRead; // the ask goes on from here
+      await pumpEventQueue();
       expect(s.pendingFor(service.store.codes().single), isEmpty);
       // The box can be asked about again.
       spy.gate = null;
@@ -939,7 +940,8 @@ void main() {
       s.dispose();
       spy.gate!.complete();
       await failed;
-      await pumpEventQueue(); // what the read's end would still do
+      await spy.lastRead; // the ask goes on from here
+      await pumpEventQueue();
       expect(s.pendingFor(service.store.codes().single), isEmpty);
     });
 
@@ -1086,7 +1088,12 @@ class _Spy implements AiMergeHost {
   NotedPage? stale;
 
   @override
-  Future<NotedPage?> aiSavedPage(String pageId) async {
+  Future<NotedPage?> aiSavedPage(String pageId) => lastRead = _read(pageId);
+
+  /// The newest read, for a test that waits for its end.
+  Future<NotedPage?>? lastRead;
+
+  Future<NotedPage?> _read(String pageId) async {
     onRead();
     await gate?.future;
     return stale ?? inner.aiSavedPage(pageId);

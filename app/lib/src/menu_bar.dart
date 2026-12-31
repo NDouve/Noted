@@ -532,7 +532,10 @@ class AppMenuBarState extends State<AppMenuBar> {
     }
     // A dialog (or any modal route), or the narrow window's page drawer, covers
     // the window: its keys are its own.
-    if (!(ModalRoute.of(context)?.isCurrent ?? true) || (Scaffold.maybeOf(context)?.isDrawerOpen ?? false)) {
+    final scaffold = Scaffold.maybeOf(context);
+    // A drawer that left with the narrow layout still counts as open: hasDrawer.
+    final drawerOpen = scaffold != null && scaffold.hasDrawer && scaffold.isDrawerOpen;
+    if (!(ModalRoute.of(context)?.isCurrent ?? true) || drawerOpen) {
       _altArmed = false;
       return KeyEventResult.ignored;
     }
