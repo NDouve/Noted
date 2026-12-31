@@ -25,14 +25,14 @@ Noted's look is **quiet chrome, content first**. The canvas belongs to the user'
 | Error | `error` | Formula errors, failed saves, destructive actions |
 | Success | `success` | A done flow item |
 | Ink | `ink-default`, `ink-blue`, `ink-orange`, `ink-green`, `ink-purple` | Pen swatches |
-| Binders | `binder-green`, `binder-orange`, `binder-blue`, `binder-purple`, `binder-teal` | Binder chip and stripe |
+| Binders | `binder-green`, `binder-orange`, `binder-blue`, `binder-purple`, `binder-teal` | Binder band, spine and icon |
 | Paper | `paper-line`, `paper-line-strong`, `paper-dot`, `paper-margin` | Page backgrounds (decoration, below text contrast on purpose) |
 
 Do: put `accent` text on `accent-soft` for the active row. Don't: use `accent` for headings or decoration, or `conflict` for other warnings.
 
 ## Typography
 
-One family, **Inter**, falling back to Segoe UI and the system sans. Equations render in KaTeX's own fonts (`math`). Use the styles, not ad-hoc sizes: `page-title` 26/32 bold, `box-title` 16/22 semibold, `body` 14/22, `body-strong`, `small` 12/16, `label` 12/16 semibold uppercase for sidebar group headers, `numeric` 13/18 with tabular figures for table cells and the zoom readout.
+One family, **Inter**, falling back to Segoe UI and the system sans. Equations render in KaTeX's own fonts (`math`). Use the styles, not ad-hoc sizes: `page-title` 26/32 bold, `box-title` 16/22 semibold, `body` 14/22, `body-strong`, `small` 12/16, `label` 12/16 semibold, `numeric` 13/18 with tabular figures for table cells and the zoom readout.
 
 Inter is bundled under the SIL Open Font License 1.1, with its licence file (`app/assets/fonts/Inter/OFL.txt`; 0072).
 
