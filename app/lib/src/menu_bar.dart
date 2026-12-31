@@ -530,8 +530,9 @@ class AppMenuBarState extends State<AppMenuBar> {
       _altArmed = false;
       return KeyEventResult.ignored;
     }
-    // A dialog (or any modal route) covers the window: its keys are its own.
-    if (!(ModalRoute.of(context)?.isCurrent ?? true)) {
+    // A dialog (or any modal route), or the narrow window's page drawer, covers
+    // the window: its keys are its own.
+    if (!(ModalRoute.of(context)?.isCurrent ?? true) || (Scaffold.maybeOf(context)?.isDrawerOpen ?? false)) {
       _altArmed = false;
       return KeyEventResult.ignored;
     }
@@ -749,8 +750,9 @@ class AppMenuBarState extends State<AppMenuBar> {
     if (_holding) _exit(restoreFocus: false);
   }
 
-  /// A press outside the window's client area (the title bar): closes the open
-  /// menus and releases the editor hold, as a click-away does.
+  /// A press outside the window's client area (the title bar), or the page drawer
+  /// opening over the window: closes the open menus and releases the editor hold,
+  /// as a click-away does.
   void closeForNativePress() {
     _closeMenus();
     _outsidePress();

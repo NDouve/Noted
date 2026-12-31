@@ -554,6 +554,7 @@ class _HomeState extends State<Home> {
                 child: _belowTitleBar(_insetsOnDevice(_sidebar(NotedMetrics.of(context)))),
               )
             : null,
+        onDrawerChanged: _drawerChanged,
         body: _insetsOnDevice(
           Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -574,6 +575,15 @@ class _HomeState extends State<Home> {
         ),
       ),
     );
+  }
+
+  // The drawer covers the window, but an open menu or tooltip would float above
+  // it, cut off from its control in the accessibility tree: the Windows engine
+  // refuses that and keeps a stale tree (see TooltipAnchor).
+  void _drawerChanged(bool isOpen) {
+    if (!isOpen) return;
+    _menu.currentState?.closeForNativePress();
+    Tooltip.dismissAllToolTips();
   }
 
   // A press on the title bar (a drag, a button, the window menu): the open
