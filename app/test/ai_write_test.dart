@@ -1612,7 +1612,7 @@ void main() {
         final h = holdLookup(t.nb);
         final a = t.nb.handleAiLink(req('ba', t.code, content: 'A'));
         final b = t.nb.handleAiLink(req('ba', t.code, content: 'B', mode: AiLinkMode.append));
-        await settle();
+        await h.reached; // A is decided, under the setting before the change
         await service.setAskBeforeWrite('ba', turnOn);
         h.hold.complete();
         final ra = await a;
@@ -1821,7 +1821,7 @@ void main() {
         final reading = t.nb.handleAiLink(
           AiLinkAccess(code: other, session: 'o1', app: 'B', action: AiLinkAction.readBox, target: 'ba'),
         );
-        await settle();
+        await until(() => asked.any((r) => r.label == 'Other')); // its question is open
         final write = codeOf(t.nb, req('ba', t.code, content: 'late'));
         await Future<void>.delayed(const Duration(milliseconds: 1000));
         gate.complete(true);
@@ -6862,6 +6862,96 @@ void main() {
         expect(asked.where((a) => a.perWrite), hasLength(1), reason: 'the retry is asked');
         expect(copies(savedText(t.a)), 1);
       });
+    }
+
+    // The same at each wait between the decision and the change to the file or
+    // the screen, placed by a hook and never by a delay. `queue`: behind a write
+    // to another box (open page only: a decision that reads the saved files
+    // waits for that write's save). `read`: a page read after the lookup. `row`:
+    // the entry log's write. `temp file`: the last wait, under the folder lock.
+    for (final (kind, points) in [
+      ('open', ['lookup', 'queue']),
+      ('open, entry_id', ['lookup', 'queue', 'read', 'row']),
+      ('open conditional', ['check-start', 'temp file']),
+      ('open conditional, entry_id', ['check-start', 'row', 'temp file']),
+      ('closed', ['lookup', 'read', 'closed-reread', 'closed-before-write', 'temp file']),
+      ('closed, entry_id', ['read', 'row', 'closed-reread', 'closed-before-write', 'temp file']),
+      ('closed conditional', ['read', 'closed-reread', 'closed-before-write', 'temp file']),
+      ('closed conditional, entry_id', ['read', 'closed-reread', 'closed-before-write', 'row', 'temp file']),
+    ]) {
+      for (final point in points) {
+        test('ask turned on while a write decided without a question waits ($kind; $point): never written unasked', () async {
+          final store = _SyncingStore(pages);
+          final t = await page(kind.startsWith('closed'), store: store);
+          final id = kind.contains('entry_id') ? 'e1' : null;
+          final read = kind.contains('conditional') ? savedRevision(t.a) : null;
+          var turned = false;
+          void turnOn() {
+            if (turned) return;
+            turned = true;
+            service.store.setAskBeforeWrite('ba', true);
+          }
+
+          // Another box's write holds the queue until Ask is on.
+          Future<AiLinkResponse>? ahead;
+          final release = Completer<void>();
+          if (point == 'queue') {
+            final other = await issue('bb', label: 'Other chat');
+            final holding = Completer<void>();
+            store.pauseBeforeWrite = () {
+              holding.complete();
+              return release.future;
+            };
+            ahead = t.nb.handleAiLink(req('bb', other, content: 'first'));
+            await holding.future;
+          }
+          // Armed at the lookup, which comes after the decision not to ask.
+          final watch = _EntryLockWatch();
+          final looked = Completer<void>();
+          t.nb.aiLookupHook = (_) async {
+            t.nb.aiLookupHook = null;
+            expect(service.store.askBeforeWrite('ba'), isFalse);
+            switch (point) {
+              case 'lookup':
+                turnOn();
+              case 'read':
+                store.onRead = turnOn;
+              case 'row':
+                unawaited(watch.tried.future.then((_) => turnOn()));
+              case 'temp file':
+                store.pauseBeforeWrite = () async => turnOn();
+              case 'check-start' || 'closed-reread' || 'closed-before-write':
+                t.nb.syncHook = (p, _) async {
+                  if (p == point) turnOn();
+                };
+            }
+            looked.complete();
+          };
+
+          final sent = IOOverrides.runWithIOOverrides(() => append(t.nb, t.code, id: id, expect: read), watch);
+          await looked.future;
+          if (point == 'queue') {
+            turnOn();
+            release.complete();
+            expectWritten(await ahead!);
+          }
+          final r = await sent;
+          store.onRead = null;
+          t.nb.syncHook = null;
+
+          expect(turned, isTrue, reason: 'the write reached the wait');
+          expect(r, isA<AiLinkError>(), reason: 'written unasked');
+          expect((r as AiLinkError).message, aiAskChangedText);
+          expect(asked.where((a) => a.perWrite), isEmpty);
+          expect(savedText(t.a), 'old');
+          if (kind.startsWith('open')) expect(dataOf(t.nb, 'ba')['text'], 'old');
+          expect(states(), anyOf(isEmpty, ['started', 'void']));
+
+          expectWritten(await append(t.nb, t.code, id: id, expect: read));
+          expect(asked.where((a) => a.perWrite), hasLength(1), reason: 'the retry is asked');
+          expect(copies(savedText(t.a)), 1);
+        });
+      }
     }
 
     // Rule 6: a failure before the last check said yes voids the try; the retry
