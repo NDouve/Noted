@@ -44,7 +44,7 @@ Future<void> _paste(WeakReference<EditorState> weak, WeakReference<NoteCommandTa
   String? html;
   if (images.isNotEmpty && weakTarget != null) {
     // Office programs put a picture of the copied text beside it.
-    html = await _html();
+    html = await NoteClipboard.html();
     data = html == null ? null : await AppFlowyClipboard.getData();
     if (html == null || (data?.text ?? '').trim().isEmpty) {
       _insertImages(images, weak.target, weakTarget.target);
@@ -54,7 +54,7 @@ Future<void> _paste(WeakReference<EditorState> weak, WeakReference<NoteCommandTa
   data ??= await AppFlowyClipboard.getData();
   final text = data.text;
   final copied = await NoteClipboard.blocksFor(text);
-  if (copied == null) html ??= data.html ?? await _html();
+  if (copied == null) html ??= data.html ?? await NoteClipboard.html();
 
   final editor = weak.target;
   if (editor == null || editor.isDisposed || editor.selection == null) return;
@@ -73,15 +73,6 @@ Future<void> _pastePlain(WeakReference<EditorState> weak) async {
   final editor = weak.target;
   if (editor == null || editor.isDisposed || text == null || text.isEmpty) return;
   await _asOneStep(editor, () => editor.pastePlainText(text));
-}
-
-Future<String?> _html() async {
-  try {
-    final html = await NoteClipboard.readHtml();
-    return html == null || html.trim().isEmpty ? null : html;
-  } on Object {
-    return null;
-  }
 }
 
 void _insertImages(List<IncomingFile> images, EditorState? editor, NoteCommandTarget? target) {

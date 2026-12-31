@@ -107,20 +107,43 @@ void main() {
       expect(w.cell('B2'), 'a');
     });
 
-    testWidgets('unless a paste would have only the results of their formulas', (t) async {
+    testWidgets('formulas too, while another program owns the clipboard', (t) async {
       final w = await open(t, numbers);
-      SheetClipboard.changeCount = () async => null;
-      final before = w.json;
+      w.clipboardIsOurs = false;
       await cut(w, 'B1');
-      expect((w.json == before, w.clipboard), (true, null));
-      expect(w.state.notice, "These cells can't be cut here: their formulas would be lost.");
-      await cut(w, 'A2');
-      expect((w.cell('A2'), w.clipboard), ('', '20\r\n'));
+      expect((w.cell('B1'), w.clipboard, w.state.notice), ('', '20\r\n', null));
+      await paste(w, 'B2');
+      expect(w.cell('B2'), '=A1*2');
+    });
+  });
+
+  group('where the clipboard has no number,', () {
+    testWidgets('a copy and a cut keep their formulas', (t) async {
+      final w = await open(t, numbers);
+      SheetClipboard.changeCount = null;
+      await select(w, 'B1');
+      await w.key(LogicalKeyboardKey.keyC, ctrl: true);
+      await paste(w, 'B2');
+      expect(w.cell('B2'), '=A2*2');
+      await cut(w, 'B1');
+      expect((w.cell('B1'), w.state.notice), ('', null));
+      await paste(w, 'B3');
+      expect(w.cell('B3'), '=A1*2');
+    });
+
+    testWidgets("another program's HTML with the same text is pasted as text", (t) async {
+      final w = await open(t, numbers);
+      SheetClipboard.changeCount = null;
+      await select(w, 'B1');
+      await w.key(LogicalKeyboardKey.keyC, ctrl: true);
+      SheetClipboard.readHtml = () async => '<b>20</b>';
+      await paste(w, 'B2');
+      expect(w.cell('B2'), '20');
     });
   });
 
   group('the same text copied by another program is pasted as text:', () {
-    for (final (what, count) in [('a later copy', 5), ('the number of the clipboard is not known', null)]) {
+    for (final (what, count) in [('a later copy', 5), ('another program owns the clipboard', null)]) {
       testWidgets(what, (t) async {
         final w = await open(t, numbers);
         await select(w, 'B1');
@@ -128,7 +151,7 @@ void main() {
         expect(w.clipboard, '20\r\n');
         SheetClipboard.changeCount = () async => count;
         await paste(w, 'B2');
-        expect((w.cell('B2'), w.saved.toString().contains('=A2*2')), ('20', false));
+        expect(w.cell('B2'), '20');
       });
     }
   });

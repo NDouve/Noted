@@ -17,23 +17,25 @@ abstract final class NoteClipboard {
   /// `FileClipboard.read`; without it only plain text is pasted.
   static Future<String?> Function() readHtml = () async => null;
 
-  /// The number of the clipboard's last change, or null where it isn't known.
-  /// Another program can copy the same text with another link: only an unchanged
-  /// number says that the clipboard still holds the copy of a note. The app sets
-  /// it; without it a paste has the clipboard's own HTML or text.
-  static Future<int?> Function() changeCount = () async => null;
+  /// Reads the number of the clipboard's last change; its null says that the
+  /// clipboard isn't Noted's. Another program can copy the same text with
+  /// another link: only an unchanged number says that the clipboard still holds
+  /// the copy of a note. The app sets it. It is null itself where the platform
+  /// has no such number (a browser, Linux): there the same text without HTML is
+  /// taken for the copy, as Noted never writes HTML.
+  static Future<int?> Function()? changeCount;
 
   /// The blocks of the last copy from a note that is not encrypted, as JSON,
-  /// the plain text that went to the clipboard with them, and [changeCount]
-  /// after that.
-  static ({String text, String blocks, int change})? _copied;
+  /// the plain text that went to the clipboard with them, and what
+  /// [changeCount] read after that.
+  static ({String text, String blocks, int? change})? _copied;
 
   // The last copy and its text, until it is known whether its blocks are kept.
   static ({String text, Future<Object?> done})? _copying;
 
   /// What is kept (tests).
   @visibleForTesting
-  static ({String text, String blocks, int change})? get debugCopied => _copied;
+  static ({String text, String blocks, int? change})? get debugCopied => _copied;
 
   /// The blocks of the last copy if the clipboard, whose text is
   /// [clipboardText], still holds that copy; if not, they are let go.
@@ -42,16 +44,29 @@ abstract final class NoteClipboard {
     if (_copying case (:final text, :final done) when text == clipboardText) await done;
     final copied = _copied;
     if (copied == null) return null;
-    if (copied.text != clipboardText || await _changeCount() != copied.change) {
+    if (copied.text != clipboardText || !await _isUnchanged(copied.change)) {
       if (identical(_copied, copied)) _copied = null;
       return null;
     }
     return jsonDecode(copied.blocks) as List<Object?>;
   }
 
+  static Future<bool> _isUnchanged(int? change) async =>
+      changeCount == null ? await html() == null : change != null && await _changeCount() == change;
+
   static Future<int?> _changeCount() async {
     try {
-      return await changeCount();
+      return await changeCount?.call();
+    } on Object {
+      return null;
+    }
+  }
+
+  /// The clipboard's HTML, or null if there is none or it can't be read.
+  static Future<String?> html() async {
+    try {
+      final html = await readHtml();
+      return html == null || html.trim().isEmpty ? null : html;
     } on Object {
       return null;
     }
@@ -63,13 +78,12 @@ abstract final class NoteClipboard {
     final selection = editor.selection?.normalized;
     if (selection == null || selection.isCollapsed) return Future.value(false);
     final copy = _read(editor, selection);
-    return copy == null || copy.text.isEmpty ? Future.value(false) : _put(copy).then((copied) => copied.text);
+    return copy == null || copy.text.isEmpty ? Future.value(false) : _put(copy);
   }
 
   /// Copies [editor]'s selection, or with only a caret the block it is in and
   /// the blocks inside that, and then deletes it. What the clipboard can't have
-  /// (an image, unless the blocks are kept) or didn't take stays, and so does
-  /// what changed meanwhile.
+  /// (an image alone) or didn't take stays, and so does what changed meanwhile.
   static void cutSelection(EditorState editor) {
     final selection = editor.selection;
     final range = selection == null || !selection.isCollapsed
@@ -91,14 +105,12 @@ abstract final class NoteClipboard {
     Selection selection,
     Selection range,
     String blocks,
-    Future<({bool text, bool blocks})> copying,
+    Future<bool> copied,
   ) async {
-    final copied = await copying;
-    if (!copied.text) return;
+    if (!await copied) return;
     final editor = weak.target;
     if (editor == null || editor.isDisposed || editor.selection != selection) return;
     if (_read(editor, range)?.blocks != blocks) return;
-    if (!copied.blocks && _hasImage(jsonDecode(blocks))) return;
     await deleteSelectedContent(editor);
   }
 
@@ -116,22 +128,21 @@ abstract final class NoteClipboard {
     return options != null && (options.copyHandler != null || options.privateInput);
   }
 
-  static bool _hasImage(Object? blocks) => (blocks as List).any(
-    (b) => (b as Map)['type'] == ImageBlockKeys.type || _hasImage(b['children'] ?? const <Object?>[]),
-  );
-
-  // Puts [copy] on the clipboard: whether that has the text, and whether the
-  // blocks are kept for a paste.
-  static Future<({bool text, bool blocks})> _put(({String text, String blocks}) copy) {
-    late final Future<({bool text, bool blocks})> copying;
-    Future<({bool text, bool blocks})> put() async {
+  // Puts [copy] on the clipboard, and keeps its blocks for a paste. False if the
+  // clipboard didn't take the text.
+  static Future<bool> _put(({String text, String blocks}) copy) {
+    late final Future<bool> copying;
+    Future<bool> put() async {
       final isTaken = await AppFlowyClipboard.put(copy.text);
       final change = isTaken ? await _changeCount() : null;
       // A later copy says itself what is kept.
-      if (!identical(_copying?.done, copying)) return (text: isTaken, blocks: false);
+      if (!identical(_copying?.done, copying)) return isTaken;
       _copying = null;
-      if (isTaken) _copied = change == null ? null : (text: copy.text, blocks: copy.blocks, change: change);
-      return (text: isTaken, blocks: change != null);
+      if (isTaken) {
+        final isOurs = changeCount == null || change != null;
+        _copied = isOurs ? (text: copy.text, blocks: copy.blocks, change: change) : null;
+      }
+      return isTaken;
     }
 
     copying = put();

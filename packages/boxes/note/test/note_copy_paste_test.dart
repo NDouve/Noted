@@ -22,7 +22,7 @@ import 'note_editor_support.dart';
 void main() {
   tearDown(() {
     NoteClipboard.readHtml = () async => null;
-    NoteClipboard.changeCount = () async => null;
+    NoteClipboard.changeCount = null;
     FileClipboard.read = () async => const [];
   });
 
@@ -34,11 +34,15 @@ void main() {
 
   /// How often it changed.
   var clipboardChanges = 0;
+
+  /// False while another program owns it: Windows then gives no number.
+  var clipboardIsOurs = true;
   void useClipboard(WidgetTester t, [String? text]) {
     clipboard = text;
     clipboardBusy = false;
     clipboardWait = null;
-    NoteClipboard.changeCount = () async => clipboardChanges;
+    clipboardIsOurs = text == null;
+    NoteClipboard.changeCount = () async => clipboardIsOurs ? clipboardChanges : null;
     final messenger = t.binding.defaultBinaryMessenger;
     messenger.setMockMethodCallHandler(SystemChannels.platform, (call) async {
       if (call.method == 'Clipboard.setData') {
@@ -46,6 +50,7 @@ void main() {
         if (clipboardBusy) throw PlatformException(code: 'Clipboard error');
         clipboard = (call.arguments as Map)['text'] as String?;
         clipboardChanges++;
+        clipboardIsOurs = true;
       }
       if (call.method == 'Clipboard.getData') return clipboard == null ? null : {'text': clipboard};
       return null;
@@ -185,8 +190,9 @@ void main() {
     }, variant: onWindows);
 
     group('the same text copied by another program is that copy:', () {
-      Future<NotePage> copied(WidgetTester t) async {
+      Future<NotePage> copied(WidgetTester t, {bool hasNumber = true}) async {
         useClipboard(t);
+        if (!hasNumber) NoteClipboard.changeCount = null;
         final p = NotePage(t);
         await p.pump([
           block(
@@ -230,8 +236,34 @@ void main() {
         expect(shape([p.blocks[1]]), ['paragraph: Open']);
       }, variant: onWindows);
 
+      for (final (how, html, pasted) in [
+        ('with its link', '<a href="https://b.example/">Open</a>', 'Open{https://b.example/}'),
+        ('as plain text', null, 'Open'),
+      ]) {
+        testWidgets('$how, while that program owns the clipboard', (t) async {
+          final p = await copied(t);
+          copyElsewhere('Open', html);
+          clipboardIsOurs = false;
+          await paste(p);
+          expect(shape([p.blocks[1]]), ['paragraph: $pasted']);
+        }, variant: onWindows);
+      }
+
       testWidgets('and the copy of the note is pasted while the clipboard has that', (t) async {
         final p = await copied(t);
+        await paste(p);
+        expect(shape([p.blocks[1]]), ['paragraph: Open{https://a.example/}']);
+      }, variant: onWindows);
+
+      testWidgets('where the clipboard has no number, by its HTML', (t) async {
+        final p = await copied(t, hasNumber: false);
+        copyElsewhere('Open', '<a href="https://b.example/">Open</a>');
+        await paste(p);
+        expect(shape([p.blocks[1]]), ['paragraph: Open{https://b.example/}']);
+      }, variant: onWindows);
+
+      testWidgets('and without a number or HTML the copy of the note is pasted', (t) async {
+        final p = await copied(t, hasNumber: false);
         await paste(p);
         expect(shape([p.blocks[1]]), ['paragraph: Open{https://a.example/}']);
       }, variant: onWindows);
@@ -356,17 +388,19 @@ void main() {
       }
 
       // The editor's cut takes no text with an image.
-      for (final isKept in [if (how == 'Ctrl+X') ...[true, false]]) {
-        testWidgets('text with an image ${isKept ? 'goes' : 'stays when a paste would have the text only'}', (t) async {
+      for (final hasNumber in [if (how == 'Ctrl+X') ...[true, false]]) {
+        testWidgets('text with an image goes, and a paste has both, ${hasNumber ? 'while another program owns the clipboard' : 'where the clipboard has no number'}', (t) async {
           final p = await page(t, [
             block('paragraph', text: 'above'),
             image(),
             block('paragraph', text: 'below'),
           ], Selection(start: at([0], 0), end: at([2], 5)));
-          if (!isKept) NoteClipboard.changeCount = () async => null;
+          if (!hasNumber) NoteClipboard.changeCount = null;
           await cut(p);
           expect(clipboard, contains('below'));
-          expect(shape(p.blocks), isKept ? ['paragraph: '] : ['paragraph: above', 'image: ', 'paragraph: below']);
+          expect(shape(p.blocks), ['paragraph: ']);
+          await paste(p);
+          expect(shape(p.blocks), ['paragraph: above', 'image: ', 'paragraph: below']);
         }, variant: onWindows);
       }
 

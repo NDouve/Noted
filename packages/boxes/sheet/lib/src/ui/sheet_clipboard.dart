@@ -102,16 +102,31 @@ final class ClipboardTurns {
 
 /// Whether the clipboard still holds the cells that were last put on it.
 abstract final class SheetClipboard {
-  /// The number of the clipboard's last change, or null where it isn't known.
-  /// The app sets it. Another program can copy the same text, so without the
-  /// number of the last copy a paste is of the clipboard's text.
-  static Future<int?> Function() changeCount = () async => null;
+  /// Reads the number of the clipboard's last change; its null says that the
+  /// clipboard isn't Noted's. Another program can copy the same text, so without
+  /// the number of the last copy a paste is of the clipboard's text. The app
+  /// sets it. It is null itself where the platform has no such number (a
+  /// browser, Linux): there the same text without HTML is taken for the copy, as
+  /// Noted never writes HTML.
+  static Future<int?> Function()? changeCount;
+
+  /// The clipboard's HTML, or null. The app sets it.
+  static Future<String?> Function() readHtml = () async => null;
 
   static int? _taken;
 
+  static Future<bool> _isUnchanged() async {
+    if (changeCount != null) return _taken != null && await _count() == _taken;
+    try {
+      return (await readHtml() ?? '').trim().isEmpty;
+    } on Object {
+      return true;
+    }
+  }
+
   static Future<int?> _count() async {
     try {
-      return await changeCount();
+      return await changeCount?.call();
     } on Object {
       return null;
     }
@@ -134,13 +149,8 @@ Future<SheetClip?> copyToClipboard(
   final clip = copyCells(shown, range);
   if (clip == null) return refuse('Select fewer cells to copy.');
   // Without results the text would have "…" for each formula.
-  final hasFormulas = clip.cells.values.any((cell) => cell.engineContent is FormulaContent);
-  if (!hasResults && hasFormulas) {
+  if (!hasResults && clip.cells.values.any((cell) => cell.engineContent is FormulaContent)) {
     return refuse("These cells can't be copied: their formulas have no results.");
-  }
-  // A paste would have their results only.
-  if (isCut && hasFormulas && await SheetClipboard._count() == null) {
-    return refuse("These cells can't be cut here: their formulas would be lost.");
   }
   if (await _put(clip, isCut: isCut)) {
     SheetClipboard._taken = await SheetClipboard._count();
@@ -163,13 +173,12 @@ Future<bool> _put(SheetClip clip, {required bool isCut}) async {
 }
 
 /// The text on the clipboard; empty when there is none, or another program
-/// holds it. [isOurs] says that the clipboard didn't change since a Sheet box
-/// last put cells on it.
+/// holds it. [isOurs] says that, as far as the platform tells, the clipboard
+/// didn't change since a Sheet box last put cells on it.
 Future<({String text, bool isOurs})> textOnClipboard() async {
   try {
     final text = (await Clipboard.getData(Clipboard.kTextPlain))?.text ?? '';
-    final taken = SheetClipboard._taken;
-    return (text: text, isOurs: taken != null && await SheetClipboard._count() == taken);
+    return (text: text, isOurs: await SheetClipboard._isUnchanged());
   } on Exception {
     return (text: '', isOurs: false);
   }

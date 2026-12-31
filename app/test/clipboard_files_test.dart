@@ -52,7 +52,14 @@ void main() {
     expect(await readClipboardHtml(reader: () async => '<b>x</b>'), '<b>x</b>');
     expect(await readClipboardHtml(reader: () async => throw const FormatException('Bad UTF-8')), isNull);
     // Set where the files are: without it only plain text is pasted.
-    expect(File('lib/main.dart').readAsStringSync(), contains('NoteClipboard.readHtml = readClipboardHtml;'));
+    expect(File('lib/main.dart').readAsStringSync(), contains('NoteClipboard.readHtml = SheetClipboard.readHtml = readClipboardHtml;'));
+  });
+
+  test('only Linux and a browser have no number of the last clipboard change', () {
+    for (final platform in TargetPlatform.values) {
+      debugDefaultTargetPlatformOverride = platform;
+      expect(clipboardChangeCounter, platform == TargetPlatform.linux ? isNull : isNotNull, reason: platform.name);
+    }
   });
 
   test('the number of the last clipboard change is read, and a failure is no number', () async {
@@ -67,7 +74,7 @@ void main() {
     // Without it a paste inside Noted loses its formatting and formulas.
     expect(
       File('lib/main.dart').readAsStringSync(),
-      contains('NoteClipboard.changeCount = SheetClipboard.changeCount = clipboardChangeCount;'),
+      contains('NoteClipboard.changeCount = SheetClipboard.changeCount = clipboardChangeCounter;'),
     );
     for (final runner in [
       'windows/runner/flutter_window.cpp',

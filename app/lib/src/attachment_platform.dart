@@ -139,9 +139,14 @@ Future<String?> readClipboardHtml({Future<String?> Function()? reader}) async {
   }
 }
 
+/// [clipboardChangeCount], or null where the platform has no such number (a
+/// browser, Linux).
+Future<int?> Function()? get clipboardChangeCounter =>
+    kIsWeb || defaultTargetPlatform == TargetPlatform.linux ? null : clipboardChangeCount;
+
 /// The number of the clipboard's last change, which every copy by any program
-/// changes; null where it isn't known (a browser, Linux). On Windows only while
-/// what is on the clipboard is this program's.
+/// changes; null if it can't be read, and on Windows while what is on the
+/// clipboard is another program's.
 Future<int?> clipboardChangeCount() async {
   try {
     return await const MethodChannel('noted/secure_clipboard').invokeMethod<int>('changeCount');

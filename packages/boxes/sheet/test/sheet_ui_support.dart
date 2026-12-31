@@ -67,8 +67,11 @@ final class SheetWorld {
       ModuleRegistry()..register(module, isDefault: true),
     );
     addTearDown(c.dispose);
-    SheetClipboard.changeCount = () async => clipboardChanges;
-    addTearDown(() => SheetClipboard.changeCount = () async => null);
+    SheetClipboard.changeCount = () async => clipboardIsOurs ? clipboardChanges : null;
+    addTearDown(() {
+      SheetClipboard.changeCount = null;
+      SheetClipboard.readHtml = () async => null;
+    });
     t.binding.defaultBinaryMessenger.setMockMethodCallHandler(SystemChannels.platform, (call) async {
       if (call.method == 'Clipboard.setData') {
         await clipboardWait?.future;
@@ -76,6 +79,7 @@ final class SheetWorld {
         if (!clipboardIgnores) {
           clipboard = (call.arguments as Map)['text'] as String?;
           clipboardChanges++;
+          clipboardIsOurs = true;
         }
       }
       if (call.method == 'Clipboard.getData') {
@@ -100,6 +104,9 @@ final class SheetWorld {
 
   /// How often it changed.
   int clipboardChanges = 0;
+
+  /// False while another program owns it: Windows then gives no number.
+  bool clipboardIsOurs = true;
 
   /// Whether a write to the clipboard fails, and what it waits for.
   bool clipboardFails = false;

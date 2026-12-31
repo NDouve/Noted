@@ -85,7 +85,10 @@ void main() {
   /// How often the clipboard changed.
   var clipboardChanges = 0;
   setUp(() => NoteClipboard.changeCount = () async => clipboardChanges);
-  tearDown(() => NoteClipboard.changeCount = () async => null);
+  tearDown(() {
+    NoteClipboard.changeCount = null;
+    NoteClipboard.readHtml = () async => null;
+  });
 
   group('codec', () {
     test('a formula cell reads as its stored value in the snapshot', () {
@@ -1301,6 +1304,25 @@ void main() {
       final r = await delayedPaste(t, during: (editor, select) async => clipboardChanges++);
       expect(textAt(r.editor as EditorState, 1, 1), '=A1*2');
     });
+
+    testWidgets('and while another program owns the clipboard', (t) async {
+      final r = await delayedPaste(
+        t,
+        during: (editor, select) async => NoteClipboard.changeCount = () async => null,
+      );
+      expect(textAt(r.editor as EditorState, 1, 1), '=A1*2');
+    });
+
+    for (final html in [null, '<b>=A1*2</b>']) {
+      testWidgets('where the clipboard has no number, a formula ${html == null ? 'is shifted' : "with another program's HTML is not"}', (t) async {
+        NoteClipboard.changeCount = null;
+        final r = await delayedPaste(
+          t,
+          during: (editor, select) async => NoteClipboard.readHtml = () async => html,
+        );
+        expect(textAt(r.editor as EditorState, 1, 1), html == null ? '=A2*2' : '=A1*2');
+      });
+    }
 
     testWidgets('a clipboard that no longer holds the copied formula still pastes as usual', (t) async {
       final r = await delayedPaste(t, during: (editor, select) async {}, answer: '=Z9');
