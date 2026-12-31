@@ -119,7 +119,6 @@ const Map<String, _Allowed> _allowed = {
 
   // Its receipts beside it, while Noted shortens it.
   'app/lib/src/ai/access_log_trim.dart::AccessLogTrim._trim::readAsBytesSync': (count: 1, reason: _appState),
-  'packages/noted_mcp/lib/src/local_filing.dart::LocalFiling._beside::readAsBytes': (count: 1, reason: _appState),
   // Local cache.
   'packages/boxes/attachments/lib/src/image_module.dart::loadDisplayCopyChecked::readAsBytes': (count: 1, reason: _cache),
 
