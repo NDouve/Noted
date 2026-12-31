@@ -16,6 +16,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:noted/main.dart';
 import 'package:noted/src/notebook.dart';
 import 'package:noted/src/recovery_lock.dart';
+import 'package:noted/src/recovery_store.dart' show RecoveryAiOrigin;
 import 'package:noted/src/save_trouble.dart';
 import 'package:noted_core/noted_core.dart';
 
@@ -812,6 +813,35 @@ void main() {
         temp().existsSync() || w.recFiles().any((f) => f.readAsStringSync().contains('only in the save')),
         isTrue,
       );
+    });
+
+    test('an AI write of the same text and time does not stand in for the entry that was written', () async {
+      page().writeAsStringSync(_old);
+      temp().writeAsStringSync(_more);
+      final nb = await start();
+      final rec = nb.recoveryStoreForTest!;
+      final ai = await rec.write(
+        folder: w.pages.path,
+        page: readPage(temp().readAsStringSync()),
+        baseText: null,
+        time: DateTime.fromMicrosecondsSinceEpoch(_begun),
+        ai: const RecoveryAiOrigin(code: 'c', hash: 'h', box: '00000000000000b1', mode: 'replace'),
+      );
+      // Another program takes the new entry before it is read back.
+      var sameGen = false;
+      rec.hook = (p) async {
+        if (p != 'verify') return;
+        final own = rec.indexEntries.where((e) => e.ai == null).single;
+        sameGen = own.gen == ai.gen;
+        if (own.file.existsSync()) own.file.deleteSync();
+      };
+      await expectLater(
+        nb.keepUnfinishedSave(temp().path),
+        throwsA(isA<NotebookException>()),
+      );
+      expect(sameGen, isTrue, reason: 'control');
+      expect(temp().existsSync(), isTrue);
+      expect(page().readAsStringSync(), _old);
     });
 
     test('leaves a save that changed meanwhile, and says so', () async {
