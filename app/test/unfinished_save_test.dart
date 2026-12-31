@@ -366,6 +366,76 @@ void main() {
     },
   );
 
+  // The page reader keeps what is no object among the nodes as it is.
+  group('one bad file hides no other:', () {
+    for (final odd in ['null', '7', '"text"', '[1, 2.50]']) {
+      test('a save with $odd among its nodes', () async {
+        page().writeAsStringSync(_old);
+        final saved = _page([_note('00000000000000a1', 'first'), odd]);
+        temp().writeAsStringSync(saved);
+        temp(at: _begun + 1).writeAsStringSync(_more);
+        final nb = await start();
+        expect(
+          [for (final u in nb.unfinishedSaves) _same(u.path)],
+          [_same(temp().path), _same(temp(at: _begun + 1).path)],
+        );
+        await nb.keepUnfinishedSave(temp().path);
+        expect(
+          [
+            for (final n in onDisk().nodes)
+              if (n is ForeignNode) n.toRaw().text,
+          ],
+          [odd],
+        );
+      });
+    }
+
+    test('one whose page holds the same null is not listed', () async {
+      page().writeAsStringSync(
+        _page([
+          _note('00000000000000a1', 'first'),
+          'null',
+          _note('00000000000000c1', 'only in the page'),
+        ]),
+      );
+      temp().writeAsStringSync(
+        _page([_note('00000000000000a1', 'first'), 'null']),
+      );
+      temp(at: _begun + 1).writeAsStringSync(_more);
+      final nb = await start();
+      expect(
+        _same(nb.unfinishedSaves.single.path),
+        _same(temp(at: _begun + 1).path),
+      );
+    });
+
+    test('a save that fails to be looked at; one listed before stays', () async {
+      page().writeAsStringSync(_old);
+      temp().writeAsStringSync(_more);
+      temp(at: _begun + 1).writeAsStringSync(_since);
+      var bad = temp().path;
+      final nb = w.make();
+      nb.syncHook = (p, path) async {
+        if (p == 'unfinished-read' && _same(path) == _same(bad)) {
+          throw StateError('not looked at');
+        }
+      };
+      await nb.load();
+      await nb.unfinishedIdleForTest;
+      final second = _same(temp(at: _begun + 1).path);
+      expect([for (final u in nb.unfinishedSaves) _same(u.path)], [second]);
+      bad = temp(at: _begun + 1).path;
+      temp(at: _begun + 1).writeAsStringSync('$_since\n');
+      await nb.checkFolders();
+      await nb.recoverNowForTest();
+      await nb.unfinishedIdleForTest;
+      expect(
+        [for (final u in nb.unfinishedSaves) _same(u.path)],
+        [_same(temp().path), second],
+      );
+    });
+  });
+
   group(
     'with nothing the page does not hold it is not listed, and it stays:',
     () {

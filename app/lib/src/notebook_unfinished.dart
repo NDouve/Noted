@@ -356,7 +356,9 @@ extension NotebookUnfinishedSaves on Notebook {
   // placed, nor a box's revision.
   static Set<String> _partsOf(NotedPage page) {
     RawJson content(CanvasNode node) {
-      var o = RawObject.parse(node.toRaw().text);
+      final raw = node.toRaw();
+      if (!raw.isObject) return raw; // a foreign one
+      var o = RawObject.parse(raw.text);
       for (final place in const ['x', 'y', 'width', 'height']) {
         o = o.remove(place);
       }
@@ -547,11 +549,16 @@ extension NotebookUnfinishedSaves on Notebook {
       if (_locOfFolder(File(path).parent.path) != loc || !_mayTouch(loc)) {
         continue;
       }
-      final seen = await _seePage(path);
+      _SeenPage? seen;
+      try {
+        seen = await _seePage(path);
+      } on Object catch (e) {
+        debugPrint('Looking at an unfinished save failed: $e'); // the others go on
+      }
       if (_disposed) return;
-      if (seen.state == _Seen.missing) _notePageTemp(path, there: false);
+      if (seen?.state == _Seen.missing) _notePageTemp(path, there: false);
       // One listed before that can't be read just now stays listed.
-      final u = seen.state == _Seen.notNow
+      final u = seen == null || seen.state == _Seen.notNow
           ? _unfinishedSaves.where((u) => _samePath(u.path, path)).firstOrNull
           : _unfinishedOf(path, loc, seen);
       if (u == null) continue;
