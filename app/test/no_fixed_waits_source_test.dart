@@ -78,7 +78,6 @@ List<int> findFixedWaits(String source) {
 const Map<String, int> _baseline = {
   'ai_access_note_test.dart': 1,
   'ai_link_server_test.dart': 9,
-  'ai_merge_test.dart': 16,
   'ai_write_test.dart': 13,
   'attachments_test.dart': 2,
   'b10_hold_test.dart': 6,

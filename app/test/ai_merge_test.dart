@@ -136,6 +136,16 @@ void main() {
   AiLinkProposeMerge propose(String code, String request, String content) =>
       AiLinkProposeMerge(code: code, session: 's', app: 'Claude Code', request: request, content: content);
 
+  /// Waits until the link would list [count] requests: an ask reads the saved
+  /// page before it is one.
+  Future<void> listed({int count = 1, AiMergeService? from}) async {
+    final merge = from ?? nb.aiMerge! as AiMergeService;
+    await until(
+      () => service.store.codes().fold(0, (n, code) => n + merge.pendingFor(code).length) >= count,
+      what: '$count listed requests',
+    );
+  }
+
   Future<AiLinkMergeItem> theItem(String code) async {
     final r = await link(list(code));
     expect(r, isA<AiLinkMerges>(), reason: r is AiLinkError ? r.wireCode : '');
@@ -283,7 +293,7 @@ void main() {
       await conflicted('n1');
       final pending = nb.aiMerge!.ask(pageId, 'n1');
       final done = expectLater(pending, completes);
-      await Future<void>.delayed(const Duration(milliseconds: 50));
+      await listed();
 
       final item = await theItem(pageCode);
       expect(item.page, pageId);
@@ -333,7 +343,7 @@ void main() {
 
       final pending = nb.aiMerge!.ask(pageId, 'a1');
       unawaited(pending.then((_) {}, onError: (_) {}));
-      await Future<void>.delayed(const Duration(milliseconds: 50));
+      await listed();
       final item = await theItem(pageCode);
       expect(item.type, aiBoxTypeId);
       expect(item.mine.at, 1000);
@@ -358,7 +368,7 @@ void main() {
       await conflicted('a1', type: aiBoxTypeId, mine: ['One', 'Two'], theirs: ['One', 'Three']);
       final pending = nb.aiMerge!.ask(pageId, 'a1');
       unawaited(pending.then((_) {}, onError: (_) {}));
-      await Future<void>.delayed(const Duration(milliseconds: 50));
+      await listed();
       final item = await theItem(pageCode);
       await link(propose(pageCode, item.id, 'One\n\nTwo\n\nThree\n\nAnd more'));
       final blocks = [
@@ -395,7 +405,7 @@ void main() {
       await nb.flush();
       final pending = nb.aiMerge!.ask(pageId, 't1');
       unawaited(pending.then((_) {}, onError: (_) {}));
-      await Future<void>.delayed(const Duration(milliseconds: 50));
+      await listed();
       final item = await theItem(pageCode);
       final tableMd = noteToMarkdown(_doc([table]));
       await link(propose(pageCode, item.id, 'Mine only\n\nTheirs only\n\n$tableMd\n\nNew'));
@@ -410,7 +420,7 @@ void main() {
       await conflicted('n1');
       final pending = nb.aiMerge!.ask(pageId, 'n1');
       final done = expectLater(pending, completes);
-      await Future<void>.delayed(const Duration(milliseconds: 50));
+      await listed();
       final item = await theItem(pageCode);
       expect(await link(propose(pageCode, item.id, 'Shared line\n\nMerged here')), isA<AiLinkProposed>());
       await done;
@@ -506,7 +516,7 @@ void main() {
       final a = nb.aiMerge!.ask(pageId, 'n1');
       final b = nb.aiMerge!.ask(pageId, 'n1');
       unawaited(a.then((_) {}, onError: (_) {}));
-      await Future<void>.delayed(const Duration(milliseconds: 50));
+      await listed();
       expect((await link(list(pageCode)) as AiLinkMerges).items, hasLength(1));
       nb.aiMerge!.cancel(pageId, 'n1');
       await expectLater(a, throwsA(isA<AiMergeException>()));
@@ -517,7 +527,7 @@ void main() {
       await conflicted('n1');
       final pending = nb.aiMerge!.ask(pageId, 'n1');
       final failed = expectLater(pending, throwsA(isA<AiMergeException>()));
-      await Future<void>.delayed(const Duration(milliseconds: 50));
+      await listed();
       final item = await theItem(pageCode);
       nb.aiMerge!.cancel(pageId, 'n1');
       await failed;
@@ -527,17 +537,17 @@ void main() {
       nb.aiMerge!.cancel(pageId, 'n1');
       final again = nb.aiMerge!.ask(pageId, 'n1');
       unawaited(again.then((_) {}, onError: (_) {}));
-      await Future<void>.delayed(const Duration(milliseconds: 50));
+      await listed();
       expect((await link(list(pageCode)) as AiLinkMerges).items, hasLength(1));
       nb.aiMerge!.cancel(pageId, 'n1');
     });
 
     test('a request expires', () async {
       await conflicted('n1');
-      final short = AiMergeService(access: service, host: nb, expiry: const Duration(milliseconds: 80));
+      final short = AiMergeService(access: service, host: nb, expiry: const Duration(milliseconds: 500));
       final pending = short.ask(pageId, 'n1');
       final failed = expectLater(pending, throwsA(isA<AiMergeException>()));
-      await Future<void>.delayed(const Duration(milliseconds: 20));
+      await listed(from: short);
       final code = service.store.codes().single;
       expect(short.pendingFor(code), hasLength(1));
       await failed;
@@ -651,7 +661,7 @@ void main() {
       await conflicted('n1');
       final pending = nb.aiMerge!.ask(pageId, 'n1');
       unawaited(pending.then((_) {}, onError: (_) {}));
-      await Future<void>.delayed(const Duration(milliseconds: 50));
+      await listed();
       final item = await theItem(pageCode);
       expect(await refused(propose(pageCode, item.id, '  \n ')), AiLinkCode.badRequest);
       expect((await link(list(pageCode)) as AiLinkMerges).items, hasLength(1));
@@ -664,7 +674,7 @@ void main() {
       await conflicted('n1');
       final pending = nb.aiMerge!.ask(pageId, 'n1');
       unawaited(pending.then((_) {}, onError: (_) {}));
-      await Future<void>.delayed(const Duration(milliseconds: 50));
+      await listed();
       return (await theItem(pageCode)).id;
     }
 
@@ -751,7 +761,7 @@ void main() {
       await nb.flush();
       final pending = nb.aiMerge!.ask(pageId, id);
       unawaited(pending.then((_) {}, onError: (_) {}));
-      await Future<void>.delayed(const Duration(milliseconds: 50));
+      await listed();
       final item = await theItem(pageCode);
       expect(await link(propose(pageCode, item.id, content)), isA<AiLinkProposed>());
       final p = await pending;
@@ -839,7 +849,7 @@ void main() {
         await nb.flush();
         final pending = nb.aiMerge!.ask(pageId, 'f2');
         unawaited(pending.then((_) {}, onError: (_) {}));
-        await Future<void>.delayed(const Duration(milliseconds: 50));
+        await listed();
         final item = await theItem(pageCode);
         await link(propose(pageCode, item.id, 'Hello'));
         final p = await pending;
@@ -858,7 +868,7 @@ void main() {
         await nb.flush();
         final pending = nb.aiMerge!.ask(pageId, 'f1');
         unawaited(pending.then((_) {}, onError: (_) {}));
-        await Future<void>.delayed(const Duration(milliseconds: 50));
+        await listed();
         final item = await theItem(pageCode);
         await link(propose(pageCode, item.id, 'Same words'));
         final p = await pending;
@@ -906,17 +916,16 @@ void main() {
       final s = AiMergeService(access: service, host: spy);
       final pending = s.ask(pageId, 'n1');
       final failed = expectLater(pending, throwsA(isA<AiMergeException>()));
-      await Future<void>.delayed(const Duration(milliseconds: 20));
       s.cancel(pageId, 'n1');
       spy.gate!.complete();
       await failed;
-      await Future<void>.delayed(const Duration(milliseconds: 50));
+      await pumpEventQueue(); // what the read's end would still do
       expect(s.pendingFor(service.store.codes().single), isEmpty);
       // The box can be asked about again.
       spy.gate = null;
       final again = s.ask(pageId, 'n1');
       unawaited(again.then((_) {}, onError: (_) {}));
-      await Future<void>.delayed(const Duration(milliseconds: 50));
+      await listed(from: s);
       expect(s.pendingFor(service.store.codes().single), hasLength(1));
       s.cancel(pageId, 'n1');
     });
@@ -927,11 +936,10 @@ void main() {
       final s = AiMergeService(access: service, host: spy);
       final pending = s.ask(pageId, 'n1');
       final failed = expectLater(pending, throwsA(isA<AiMergeException>()));
-      await Future<void>.delayed(const Duration(milliseconds: 20));
       s.dispose();
       spy.gate!.complete();
       await failed;
-      await Future<void>.delayed(const Duration(milliseconds: 50));
+      await pumpEventQueue(); // what the read's end would still do
       expect(s.pendingFor(service.store.codes().single), isEmpty);
     });
 
@@ -939,7 +947,7 @@ void main() {
       await conflicted('n1');
       final pending = nb.aiMerge!.ask(pageId, 'n1');
       unawaited(pending.then((_) {}, onError: (_) {}));
-      await Future<void>.delayed(const Duration(milliseconds: 50));
+      await listed();
       final item = await theItem(pageCode);
       final huge = 'word ' * (aiMergeMaxVersionBytes ~/ 2);
       expect(await refused(propose(pageCode, item.id, huge)), AiLinkCode.badRequest);
@@ -954,7 +962,7 @@ void main() {
       for (var i = 0; i < 30; i++) {
         unawaited(nb.aiMerge!.ask(pageId, 'x$i').then((_) {}, onError: (_) {}));
       }
-      await Future<void>.delayed(const Duration(milliseconds: 300));
+      await listed(count: 30);
       expect((await link(list(pageCode)) as AiLinkMerges).items, hasLength(30));
       for (var i = 0; i < 30; i++) {
         nb.aiMerge!.cancel(pageId, 'x$i');
@@ -967,7 +975,7 @@ void main() {
       await conflicted('n1');
       final pending = nb.aiMerge!.ask(pageId, 'n1');
       unawaited(pending.then((_) {}, onError: (_) {}));
-      await Future<void>.delayed(const Duration(milliseconds: 50));
+      await listed();
       // The user types on screen, unsaved (the autosave has not run).
       nb.current!.replaceBoxData({
         'n1': NoteData({
@@ -990,7 +998,7 @@ void main() {
       final s = AiMergeService(access: service, host: spy);
       final pending = s.ask(pageId, 'n1');
       unawaited(pending.then((_) {}, onError: (_) {}));
-      await Future<void>.delayed(const Duration(milliseconds: 50));
+      await listed(from: s);
       expect(reads, 1);
       expect(s.pendingFor(service.store.codes().single).single.mine.device, 'PC-A');
       s.cancel(pageId, 'n1');
@@ -1011,7 +1019,6 @@ void main() {
         pending,
         throwsA(isA<AiMergeException>().having((e) => e.message, 'message', notAllowed)),
       );
-      await Future<void>.delayed(const Duration(milliseconds: 20));
       await nb.setBoxType(pageId, aiBoxTypeId, false);
       expect(nb.boxTypeAvailabilityFor(pageId, aiBoxTypeId).allowed, isFalse, reason: 'the disallow took effect');
       spy.gate!.complete();
@@ -1027,7 +1034,6 @@ void main() {
       final s = AiMergeService(access: service, host: spy);
       final pending = s.ask(pageId, 'a1');
       final failed = expectLater(pending, throwsA(isA<AiMergeException>().having((e) => e.message, 'message', notAllowed)));
-      await Future<void>.delayed(const Duration(milliseconds: 20));
       await nb.setBoxType(pageId, aiBoxTypeId, false);
       expect(spy.stale!.meta.boxTypeChoice(aiBoxTypeId), isNull, reason: 'the saved header still allows it');
       expect(nb.boxTypeAvailabilityFor(pageId, aiBoxTypeId).allowed, isFalse);
@@ -1046,7 +1052,7 @@ void main() {
         pending,
         throwsA(isA<AiMergeException>().having((e) => e.message, 'message', notAllowed)),
       );
-      await Future<void>.delayed(const Duration(milliseconds: 50));
+      await listed(from: s);
       final code = service.store.codes().single;
       final item = s.pendingFor(code).single;
       await nb.setBoxType(pageId, aiBoxTypeId, false);
