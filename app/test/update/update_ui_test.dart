@@ -2,7 +2,7 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-// The Update button, Help's answers, the Settings switch, the failure's snack
+// The Update button, Help's answers, the Settings row, the failure's snack
 // bar and the normal exit, in the app window.
 import 'dart:async';
 import 'dart:io';
@@ -12,6 +12,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:noted/main.dart' show NotedApp;
+import 'package:noted/src/ai/ai_running_lock.dart';
 import 'package:noted/src/app_settings.dart';
 import 'package:noted/src/app_version.dart';
 import 'package:noted/src/notebook.dart';
@@ -246,6 +247,41 @@ void main() {
     dir.deleteSync(recursive: true);
   });
 
+  testWidgets('a setup that cannot be told keeps Noted open, with nothing ended yet', (t) async {
+    final f = await Fixture.open(t);
+    final lock = AiRunningLock(f.dir);
+    expect(lock.acquire(tries: 1), isTrue);
+    await t.pumpWidget(NotedApp(notebook: f.shell.nb, settings: f.shell.settings, update: f.update, runningLock: lock));
+    await t.pump();
+    AppExitResponse? response;
+    f.onClose = () async {
+      // Nothing can be written as U\closing, as on a full disk.
+      Directory(joinPath(f.system.starts.last.folder, 'closing.tmp')).createSync();
+      response = await t.binding.handleRequestAppExit();
+    };
+    await t.tap(find.byKey(button));
+    await f.until(t, () => response != null);
+    expect(response, AppExitResponse.cancel);
+    expect(lock.held, isTrue);
+    expect(f.inU('cancel'), '');
+    expect((f.update.state, f.update.message), (UpdateState.failed, "Not updated: Noted couldn't write to the disk."));
+    lock.release();
+    await f.close(t);
+  });
+
+  testWidgets('an exit question that stays open does not call the update off', (t) async {
+    final f = await Fixture.open(t);
+    // The close request arrives, and the app's question is left open.
+    f.onClose = () async => f.update.exitStarted();
+    await t.tap(find.byKey(button));
+    await f.until(t, () => f.closes == 1);
+    // Past the 10 s watch on the close request, by the test's clock.
+    await t.pump(const Duration(seconds: 11));
+    expect(f.update.state, UpdateState.restarting);
+    expect(f.inU('cancel'), isNull);
+    await f.close(t);
+  });
+
   Future<void> help(WidgetTester t) async {
     await t.tap(find.byKey(const ValueKey('menu-top-Help')));
     await t.pumpAndSettle();
@@ -300,28 +336,7 @@ void main() {
     await f.close(t);
   });
 
-  testWidgets('Settings switches the automatic check and says what it sends', (t) async {
-    final f = await Fixture.open(t);
-    Future<bool> openMenu() async {
-      await t.tap(find.byKey(const ValueKey('settings-menu')));
-      await t.pumpAndSettle();
-      expect(find.text(checkForUpdatesSentence), findsOneWidget);
-      return t
-          .widget<Switch>(
-            find.descendant(of: find.byKey(const ValueKey('settings-check-updates')), matching: find.byType(Switch)),
-          )
-          .value;
-    }
-
-    expect(await openMenu(), isTrue);
-    await t.tap(find.byKey(const ValueKey('settings-check-updates')));
-    await t.pumpAndSettle();
-    expect(f.shell.settings.checkForUpdates, isFalse);
-    expect(await openMenu(), isFalse);
-    await f.close(t);
-  });
-
-  testWidgets('a copy that cannot update has no switch', (t) async {
+  testWidgets('a copy that cannot update has no update row', (t) async {
     final f = await Fixture.open(t, installed: false, offered: false);
     await t.tap(find.byKey(const ValueKey('settings-menu')));
     await t.pumpAndSettle();

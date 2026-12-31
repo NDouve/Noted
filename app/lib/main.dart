@@ -774,6 +774,12 @@ class _NotedAppState extends State<NotedApp> {
             debugPrint('The attachments exit notice failed: $e');
           }
           // --- end ---------------------------------------------------------------
+          // While everything still runs: an update's setup must be able to hear
+          // from this exit.
+          if (!(widget.update?.mayExit() ?? true)) {
+            widget.update?.exitCancelled();
+            return AppExitResponse.cancel;
+          }
           // Encrypted boxes lock and the secure copy is cleared (0010).
           await appEncryptedAccess?.quit();
           await widget.aiLink?.dispose();

@@ -252,6 +252,8 @@ class _ProblemReportDialogState extends State<ProblemReportDialog> {
       key: const ValueKey('problem-report-dialog'),
       scrollable: true,
       title: const Text('Report a problem'),
+      // Between the buttons when they stack.
+      actionsOverflowButtonSpacing: m.space2,
       content: SizedBox(
         width: 520,
         child: Column(

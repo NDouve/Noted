@@ -3,11 +3,12 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 // The update's words on screen: the button's label, Help's "Check for updates"
-// and the Settings switch.
+// the bar's room for them, the failure's snack bar and the Settings rows.
 import 'dart:async';
 
 import 'package:flutter/material.dart';
-import 'package:noted_canvas/noted_canvas.dart' show NotedMetrics;
+import 'package:noted_canvas/noted_canvas.dart'
+    show MenuCheckMark, NotedMenuHeading, NotedMenuItem, NotedMetrics, NotedTypography;
 import 'package:url_launcher/url_launcher.dart';
 
 import 'app_update.dart';
@@ -87,47 +88,133 @@ class _UpdateCheckDialogState extends State<_UpdateCheckDialog> {
   );
 }
 
-/// The Settings switch, as an entry of the settings menu.
-PopupMenuEntry<String> checkForUpdatesEntry(BuildContext context, {required String value, required bool on}) {
-  final theme = Theme.of(context);
-  final m = NotedMetrics.of(context);
-  return PopupMenuItem<String>(
-    key: const ValueKey('settings-check-updates'),
-    value: value,
-    child: Semantics(
-      toggled: on,
-      child: ConstrainedBox(
-        constraints: const BoxConstraints(maxWidth: 280),
-        child: Padding(
-          padding: EdgeInsets.symmetric(vertical: m.space1),
-          child: Row(
-            children: [
-              Expanded(
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    const Text('Check for updates'),
-                    Text(
-                      checkForUpdatesSentence,
-                      style: theme.textTheme.bodySmall?.copyWith(color: theme.colorScheme.onSurfaceVariant),
-                    ),
-                  ],
-                ),
-              ),
-              SizedBox(width: m.space2),
-              // The row is the control; the switch only shows its state.
-              ExcludeFocus(
-                child: IgnorePointer(
-                  child: ExcludeSemantics(
-                    child: Switch(value: on, onChanged: (_) {}),
-                  ),
-                ),
-              ),
-            ],
+/// The Settings section for updates, as an entry of the settings menu.
+PopupMenuEntry<String> checkForUpdatesEntry({required String value, required bool on}) => _UpdatesEntry(value, on);
+
+// The menu's own heading and checked row, and the caption under the row.
+class _UpdatesEntry extends PopupMenuEntry<String> {
+  const _UpdatesEntry(this.value, this.on);
+
+  final String value;
+  final bool on;
+
+  @override
+  double get height => 120;
+
+  @override
+  bool represents(String? value) => value == this.value;
+
+  @override
+  State<_UpdatesEntry> createState() => _UpdatesEntryState();
+}
+
+class _UpdatesEntryState extends State<_UpdatesEntry> {
+  @override
+  Widget build(BuildContext context) {
+    final m = NotedMetrics.of(context);
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        const NotedMenuHeading('Updates'),
+        Semantics(
+          toggled: widget.on,
+          child: NotedMenuItem<String>(
+            key: const ValueKey('settings-check-updates'),
+            value: widget.value,
+            label: 'Check automatically',
+            leading: MenuCheckMark(checked: widget.on),
           ),
         ),
-      ),
-    ),
+        // Under the row's label: its padding, the check column and the gap.
+        Padding(
+          padding: EdgeInsets.fromLTRB(10 + m.icon + m.space3, 0, 10, m.space1),
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 240),
+            child: Text(
+              checkForUpdatesSentence,
+              style: NotedTypography.of(context).small.copyWith(color: Theme.of(context).colorScheme.onSurfaceVariant),
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+}
+
+/// How the menu bar's end takes its room: the button's padding and the gap
+/// after it, the margin after Details, and whether the button's words give
+/// way to the percent (or, restarting, an icon).
+class UpdateBarFit {
+  const UpdateBarFit({required this.pad, required this.gap, required this.end, this.short = false});
+
+  final double pad;
+  final double gap;
+  final double end;
+  final bool short;
+}
+
+/// The fit for [width], which the button shares with the Details toggle when
+/// [details] shows: first the bar's slack is given up, then the words.
+UpdateBarFit updateBarFit(BuildContext context, AppUpdate update, double width, {required bool details}) {
+  final m = NotedMetrics.of(context);
+  final style = NotedTypography.of(context).body;
+  final scaler = MediaQuery.textScalerOf(context);
+  double wide(String text) {
+    final painter = TextPainter(
+      text: TextSpan(text: text, style: style),
+      textDirection: TextDirection.ltr,
+      textScaler: scaler,
+    )..layout();
+    final width = painter.width.ceilToDouble();
+    painter.dispose();
+    return width;
+  }
+
+  final roomy = UpdateBarFit(pad: m.space2, gap: m.space2, end: m.space4);
+  final label = updateButtonLabel(update);
+  if (label == null) return roomy;
+  // Measured at its widest, so that the words don't come and go as it counts.
+  final words = update.state == UpdateState.downloading ? 'Downloading 100%' : label;
+  final toggle = details ? wide('Details') + 2 * m.space2 : 0.0;
+  bool fits(UpdateBarFit fit) => wide(words) + 2 * fit.pad + fit.gap + toggle + (details ? fit.end : 0) <= width;
+  final tight = UpdateBarFit(pad: m.space1, gap: m.space1, end: m.space1);
+  if (fits(roomy)) return roomy;
+  if (fits(tight) || !update.working) return tight;
+  return UpdateBarFit(pad: m.space1, gap: m.space1, end: m.space1, short: true);
+}
+
+/// What is on the button. In short, the full words stay as tooltip and label.
+Widget updateButtonContent(BuildContext context, AppUpdate update, UpdateBarFit fit) {
+  final label = updateButtonLabel(update)!;
+  if (!fit.short) return Text(label, maxLines: 1, softWrap: false);
+  return Tooltip(
+    message: label,
+    excludeFromSemantics: true,
+    child: update.state == UpdateState.downloading
+        ? Text('${update.percent}%', semanticsLabel: label, maxLines: 1, softWrap: false)
+        : Icon(Icons.restart_alt_rounded, size: NotedMetrics.of(context).icon, semanticLabel: label),
   );
+}
+
+/// The sentence of an update that didn't happen, as a snack bar that stays
+/// until it is closed or the button is clicked again.
+class UpdateNoticeBar {
+  ScaffoldFeatureController<SnackBar, SnackBarClosedReason>? _bar;
+
+  void changed(ScaffoldMessengerState? messenger, AppUpdate update) {
+    // A new click empties the message.
+    if (update.message.isEmpty) {
+      _bar?.close();
+      _bar = null;
+    }
+    final message = update.takeNotice();
+    if (message == null || messenger == null) return;
+    messenger.hideCurrentSnackBar();
+    final bar = messenger.showSnackBar(SnackBar(content: Text(message), persist: true, showCloseIcon: true));
+    _bar = bar;
+    bar.closed.whenComplete(() {
+      if (identical(_bar, bar)) _bar = null;
+    });
+  }
 }

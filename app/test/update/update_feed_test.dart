@@ -130,6 +130,26 @@ void main() {
     await expectLater(quick.find(installed), throwsA(isA<Exception>()));
   });
 
+  test('data that keeps trickling in ends at the deadline for the whole request', () async {
+    await github.publish(2);
+    final offer = (await feed.find(installed))!;
+    UpdateFeed quick({Duration deadline = const Duration(seconds: 60), Duration setup = const Duration(minutes: 30)}) =>
+        UpdateFeed(
+          keys: [github.publicKey],
+          api: github.base,
+          loopback: true,
+          deadline: deadline,
+          setupDeadline: setup,
+        );
+    const limit = Duration(milliseconds: 200);
+    github.trickle(listPath);
+    await expectLater(quick(deadline: limit).find(installed), failed);
+    github.trickle('/d/v0.1.0-build2/$updateSignatureName');
+    await expectLater(quick(deadline: limit).check(offer.release, installed), failed);
+    github.trickle('/d/v0.1.0-build2/Noted-setup-0.1.0-build2.exe');
+    await expectLater(quick(setup: limit).download(offer.release, offer.file, part(), (_) {}), failed);
+  });
+
   test('the setup is downloaded with its exact size and hash', () async {
     await github.publish(2);
     final offer = (await feed.find(installed))!;

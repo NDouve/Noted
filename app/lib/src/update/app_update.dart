@@ -77,6 +77,7 @@ const String _notChecked = "Not updated: the download didn't pass its check.";
 const String _notRun = "Not updated: Windows didn't let the new version's setup run.";
 const String _notPrepared = "Not updated: Noted couldn't prepare the update.";
 const String _notClosed = "Not updated: Noted didn't close.";
+const String _notWritten = "Not updated: Noted couldn't write to the disk.";
 
 /// The sentence for a code of `ready` or `result.json`.
 String _sentenceOf(String code) => switch (code) {
@@ -167,7 +168,12 @@ class AppUpdate extends ChangeNotifier {
   bool get started => _started;
   bool _started = false;
 
-  bool _exiting = false;
+  // The close requests being answered now: a second one can arrive while a
+  // question of the first is open.
+  int _exits = 0;
+  bool get _exiting => _exits > 0;
+  // Why [mayExit] refused.
+  String? _refusal;
   bool _disposed = false;
   // Counts the clicks and give-ups: a click that is no longer the newest stops.
   int _attempt = 0;
@@ -435,11 +441,13 @@ class AppUpdate extends ChangeNotifier {
     _set(UpdateState.failed, message: message);
   }
 
-  void _tell(String folder, String name, String text) {
+  bool _tell(String folder, String name, String text) {
     try {
       writeWhole(joinPath(folder, name), text);
+      return true;
     } on FileSystemException {
       // The setup then ends without a change once Noted has.
+      return false;
     }
   }
 
@@ -447,14 +455,39 @@ class AppUpdate extends ChangeNotifier {
 
   /// The app was asked to close.
   void exitStarted() {
-    _exiting = true;
+    _exits++;
     _closeWatch?.cancel();
   }
 
-  /// The user chose to stay, or the exit failed.
+  /// The user chose to stay, or the exit failed. The update is called off only
+  /// when no other exit is still under way.
   void exitCancelled() {
-    _exiting = false;
-    if (_handOver != null) _giveUp(_unsaved);
+    if (_exits > 0) _exits--;
+    if (_exiting) return;
+    final why = _refusal ?? _unsaved;
+    _refusal = null;
+    if (_handOver != null) _giveUp(why);
+  }
+
+  /// Asked before anything is ended for good: whether the exit may go on. A
+  /// ready setup is told `abort` here, which [beforeExit] makes `install`. A
+  /// disk that can't take that keeps Noted open, rather than end it with a
+  /// setup that hears nothing; and if only the later write fails, `abort`
+  /// stands and the old Noted is started again. Always true without a ready
+  /// setup.
+  bool mayExit() {
+    final handOver = _handOver;
+    if (handOver == null) return true;
+    if (!handOver.ready) {
+      _attempt++; // It stays unready, and [beforeExit] calls it off.
+      return true;
+    }
+    if (_tell(handOver.folder, 'closing', 'abort')) {
+      _refusal = null;
+      return true;
+    }
+    _refusal = _notWritten;
+    return false;
   }
 
   /// The last thing before the app says it will exit: tells a waiting setup

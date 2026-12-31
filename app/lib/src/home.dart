@@ -46,6 +46,7 @@ import 'webdav_sync.dart' show WebDavScope;
 import 'settings_menu.dart';
 import 'sidebar_geometry.dart';
 import 'update/app_update.dart';
+import 'update/update_ui.dart';
 import 'window_channel.dart';
 
 /// The snack bar for an attachment notice. A long one (it names a file and
@@ -262,11 +263,12 @@ class _HomeState extends State<Home> {
     }
   }
 
-  // Why an update didn't happen, once.
+  // Why an update didn't happen, until it is closed or tried again.
+  final _updateNotice = UpdateNoticeBar();
+
   void _updateChanged() {
-    if (!mounted) return;
-    final message = widget.update?.takeNotice();
-    if (message != null) _showNotice(message);
+    final update = widget.update;
+    if (mounted && update != null) _updateNotice.changed(ScaffoldMessenger.maybeOf(context), update);
   }
 
   // A one-line notice about attachments (a file too large to embed).

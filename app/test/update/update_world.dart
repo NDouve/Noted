@@ -144,6 +144,15 @@ class FakeGitHub {
   /// The files by path; a request for another path is not found.
   final files = <String, List<int>>{};
 
+  /// Answers [path] with a byte now and then, never ending.
+  void trickle(String path) => handlers[path] = (request) {
+    final response = request.response..bufferOutput = false;
+    final timer = Timer.periodic(const Duration(milliseconds: 10), (_) => response.add([32]));
+    response.done.whenComplete(timer.cancel).ignore();
+    _trickles.add(timer);
+  };
+  final _trickles = <Timer>[];
+
   /// Answers a path itself, for a fault.
   final handlers = <String, FutureOr<void> Function(HttpRequest)>{};
   final requests = <HttpRequest>[];
@@ -161,7 +170,12 @@ class FakeGitHub {
     return github;
   }
 
-  Future<void> stop() => _server.close(force: true);
+  Future<void> stop() {
+    for (final timer in _trickles) {
+      timer.cancel();
+    }
+    return _server.close(force: true);
+  }
 
   Future<void> _serve(HttpRequest request) async {
     requests.add(request);
@@ -233,6 +247,8 @@ class UpdateWorld {
   static Future<UpdateWorld> create({
     UpdateTimes times = const UpdateTimes(firstCheck: Duration(days: 1), readyPoll: Duration(milliseconds: 1)),
     bool installed = true,
+    Duration deadline = const Duration(seconds: 60),
+    Duration setupDeadline = const Duration(minutes: 30),
   }) async {
     final dir = await Directory.systemTemp.createTemp('noted_update');
     final github = await FakeGitHub.start();
@@ -246,7 +262,13 @@ class UpdateWorld {
       document: world.document,
       settings: world.settings,
       system: system,
-      feed: UpdateFeed(keys: [github.publicKey], api: github.base, loopback: true),
+      feed: UpdateFeed(
+        keys: [github.publicKey],
+        api: github.base,
+        loopback: true,
+        deadline: deadline,
+        setupDeadline: setupDeadline,
+      ),
       close: () async {
         world.closes++;
         await world.onClose?.call();
@@ -293,6 +315,12 @@ class FakeFeed implements UpdateFeed {
 
   @override
   Duration get idle => Duration.zero;
+
+  @override
+  Duration get deadline => Duration.zero;
+
+  @override
+  Duration get setupDeadline => Duration.zero;
 
   @override
   bool allows(Uri u) => false;
