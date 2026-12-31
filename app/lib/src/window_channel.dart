@@ -113,8 +113,9 @@ class WindowChannel {
   /// From here on the runner calls [onCloseRequested] for every WM_CLOSE (the
   /// close button, Alt+F4, the taskbar) and leaves the window open: closing it
   /// is the app's to do. Flutter's own exit request (`onExitRequested`) isn't
-  /// sent while the process has a second top-level window, hidden ones of
-  /// Windows included, and the window then closes without a save.
+  /// sent while the process has a second top-level window, hidden ones
+  /// included: Windows leaves one ('WorkerW') after every file dialog, and the
+  /// window then closed without a save.
   Future<void> takeClose(void Function() onCloseRequested) {
     _onCloseRequested = onCloseRequested;
     return _invoke('takeClose');
