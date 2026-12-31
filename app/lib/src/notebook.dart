@@ -4352,8 +4352,8 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   // in later ([_mergeOpen]): until then its header is not its file's.
   void _listScanned(ReadablePage e, String loc, int scan) {
     final id = e.meta.id;
-    final newer = !_unread.listing(_key(e.path), scan); // the file was looked at after the scan read it
-    if (newer && id != currentId && _pathId[_key(e.path)] == id) return; // and has listed the page
+    final newer = !_unread.listing(_key(e.path), scan); // a check or a later scan may know better
+    if (newer && id != currentId && _pathId[_key(e.path)] == id && _loc[id] == loc) return; // and has listed the page
     _metas[id] = e.meta;
     _refusedOpen.remove(id);
     _loc[id] = loc;
@@ -22031,7 +22031,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       // The coordination check is taken in the step that decides to sweep (t2c):
       // the arguments below are evaluated with no await between. The scan asks
       // the check again after each await and before each OS call of the sweep.
-      final scan = _unread.scanning();
+      final scan = _unread.scanning(dir);
       final entries = await st.scan(
         createFolder: createFolder && !_pullOnly(st.directory.path),
         stamps: true,

@@ -442,6 +442,34 @@ void main() {
         expect(w.loose, isEmpty);
       });
 
+      for (final bad in [Bad.gone, Bad.notAPage]) {
+        test('the second finds the file ${bad.name}, before the first is listed', () async {
+          await scan(AiAccess.open, () async {
+            await w.spoil(bad);
+            await w.nb.reopenForTest(w.binder);
+          });
+          expectHeld('the first');
+          await w.run('looked', w.nb.checkFolders);
+          expectHeld('looked');
+          await w.run('a new page', () => w.nb.createPage(parentId: w.child));
+          expectHeld('a new page');
+          expect(w.nb.registeredPathForTest(w.parent), isNull, reason: 'the folder check saw the file');
+          await w.run('Open', () async {
+            await w.put(AiAccess.open);
+            await w.check();
+          });
+          expect(w.childOpen, isTrue);
+          expect(w.loose, isEmpty);
+        });
+      }
+
+      test('the second lists nothing and the file is as it was: Open again after a folder check', () async {
+        await scan(AiAccess.open, () => w.nb.scanLocationForTest(w.binder));
+        await w.run('looked', w.nb.checkFolders);
+        expect(w.childOpen, isTrue);
+        expect(w.loose, isEmpty);
+      });
+
       for (final late in [false, true]) {
         for (final (first, second) in [(AiAccess.guarded, AiAccess.open), (AiAccess.open, AiAccess.guarded)]) {
           test('no check between, the second counts: ${second.name} after ${first.name}${late ? ', the first listed last' : ''}', () async {
@@ -773,6 +801,23 @@ void main() {
             await w.nb.checkBinderFile(w.binderFile.path);
           }, checked: false);
         },
+        'two scans': (n) async {
+          final change = r.nextInt(3), bad = Bad.values[r.nextInt(Bad.readFails.index)], ends = r.nextBool();
+          await w.run('$n ${['', bad.name, 'guarded'][change]}${ends ? ', the second ends first' : ''}', () async {
+            var second = Future<void>.value();
+            w.beforeListOnce = () async {
+              if (change == 1) await w.spoil(bad);
+              if (change == 2) await w.put(AiAccess.guarded);
+              final begun = Completer<void>();
+              w.beforeListOnce = () async => begun.complete();
+              second = w.nb.reopenForTest(w.binder);
+              await (ends ? second : Future.any([begun.future, second]));
+            };
+            await w.nb.reopenForTest(w.binder);
+            await second;
+            w.beforeListOnce = null;
+          }, checked: w.file.parent.path == w.binder);
+        },
         'move': (n) => w.run(n, () => tryIt(() => w.nb.moveToLocation(w.parent, binderPath: r.nextBool() ? w.other : w.binder)), checked: false),
         'delete and Undo': (n) => w.run(n, () => tryIt(() async {
           if (!w.file.existsSync()) w.readable(); // Undo writes a file that is there
@@ -807,6 +852,6 @@ void main() {
       expect(w.childOpen, isTrue, reason: 'seed $seed, settled: ${done.join('; ')}');
     }
     printOnFailure('$sequences sequences of $steps steps: $kinds');
-    expect(kinds.length, 19, reason: 'every step was tried');
+    expect(kinds.length, 20, reason: 'every step was tried');
   }, timeout: const Timeout(Duration(minutes: 3)));
 }
