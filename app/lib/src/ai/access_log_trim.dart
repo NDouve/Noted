@@ -28,6 +28,9 @@ class AccessLogTrim {
 
   static const int _newline = 0x0A;
 
+  // A time at which no receipt is too old.
+  static final DateTime _noneTooOld = DateTime.utc(1);
+
   /// Keeps the last [keep] lines and, of those before them, the ones that count
   /// at [now]. Returns whether it trimmed. A file that can't be opened, locked,
   /// read or copied is not touched.
@@ -99,21 +102,27 @@ class AccessLogTrim {
       beside.writeAsStringSync(copy, flush: true);
       // The old receipts go first: the end of an old line after the start of a
       // new one could read as a receipt that never was. No part of a line with
-      // these bytes in it is JSON.
-      var at = 0;
-      for (final (i, l) in lines.indexed) {
-        if (isInboxReceiptLine(texts[i])) overwrite(raf, at, Uint8List(l.last == _newline ? l.length - 1 : l.length));
-        at += l.length;
+      // these bytes in it is JSON. The last one of each entry goes after the
+      // others are gone from the disk, or an older one could count again.
+      final last = inboxReceiptLinesToKeep(texts, _noneTooOld);
+      for (final older in [true, false]) {
+        var at = 0;
+        for (final (i, l) in lines.indexed) {
+          if (isInboxReceiptLine(texts[i]) && last.contains(i) != older) {
+            overwrite(raf, at, Uint8List(l.last == _newline ? l.length - 1 : l.length));
+          }
+          at += l.length;
+        }
+        flush(raf);
       }
-      raf.flushSync();
     }
     // Opened with FileMode.append, the file is still read-write: the lines that
     // stay are written over its start and only then is it shortened.
     final out = (BytesBuilder()..add([for (final l in left) ...l])).takeBytes();
     overwrite(raf, 0, out);
-    raf.flushSync();
+    flush(raf);
     raf.truncateSync(out.length);
-    raf.flushSync();
+    flush(raf);
     if (had || receipts.isNotEmpty) _dropBeside();
     return true;
   }
@@ -124,6 +133,10 @@ class AccessLogTrim {
     raf.setPositionSync(at);
     raf.writeFromSync(bytes);
   }
+
+  /// Waits until what was written is on the disk; a test stops it there.
+  @protected
+  void flush(RandomAccessFile raf) => raf.flushSync();
 
   /// Deletes the receipts beside the log; a test stops before it.
   @protected

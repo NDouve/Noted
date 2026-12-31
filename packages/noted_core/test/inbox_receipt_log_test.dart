@@ -75,15 +75,25 @@ void main() {
     AiEntryState? stateOf(List<String> log, [List<String> beside = const []]) =>
         parseInboxReceipts(log.join('\n'), beside: beside.join('\n')).rows[key]?.state;
 
-    test('the newest by its time counts, wherever it is', () {
-      expect(stateOf([landed, started]), AiEntryState.landed);
+    test('in one file the last row counts, also when the clock was set back', () {
+      final late = at.add(const Duration(hours: 1));
+      for (final (first, then) in [(AiEntryState.started, AiEntryState.landed), (AiEntryState.voided, AiEntryState.started)]) {
+        final lines = [row('e1', first, time: late).encode(), row('e1', then).encode()];
+        expect(stateOf(lines), then);
+        expect(stateOf([], lines), then);
+        expect(inboxReceiptLinesToKeep(lines, late), {1});
+        final merged = mergeInboxReceiptLines([], lines, late);
+        expect(merged.beside, {1});
+      }
+    });
+
+    test('between the files the newer by its time counts', () {
       expect(stateOf([started], [landed]), AiEntryState.landed);
       expect(stateOf([landed], [started]), AiEntryState.landed);
       expect(stateOf([], [landed]), AiEntryState.landed);
-      expect(inboxReceiptLinesToKeep([landed, started], at), {0});
     });
 
-    test('of two with one time the later in the log, then the one beside it', () {
+    test('of one time in both, the one in the log', () {
       expect(stateOf([started, voided]), AiEntryState.voided);
       expect(stateOf([voided, started]), AiEntryState.started);
       expect(stateOf([started], [voided]), AiEntryState.started);

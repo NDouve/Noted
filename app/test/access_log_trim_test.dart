@@ -19,14 +19,21 @@ class _Stopped implements Exception {}
 typedef _Overwrite = void Function(RandomAccessFile raf, int at, List<int> bytes);
 
 class _Trim extends AccessLogTrim {
-  _Trim(super.log, {this.onOverwrite, this.onDelete});
+  _Trim(super.log, {this.onOverwrite, this.onFlush, this.onDelete});
 
   final _Overwrite? onOverwrite;
+  final void Function()? onFlush;
   final void Function()? onDelete;
 
   @override
   void overwrite(RandomAccessFile raf, int at, List<int> bytes) =>
       onOverwrite == null ? super.overwrite(raf, at, bytes) : onOverwrite!(raf, at, bytes);
+
+  @override
+  void flush(RandomAccessFile raf) {
+    super.flush(raf);
+    onFlush?.call();
+  }
 
   @override
   void deleteBeside() => onDelete == null ? super.deleteBeside() : onDelete!();
@@ -81,6 +88,17 @@ void main() {
   ];
   const alignedOutcome = {'a': 'landed', 'b': 'landed', 'c': 'started', 'd': 'landed'};
 
+  // The clock was set back before the last row of `a` and of `b`.
+  final setBack = [
+    other(1),
+    receipt('a', AiEntryState.started, 50),
+    receipt('b', AiEntryState.voided, 51),
+    receipt('a', AiEntryState.landed, 12),
+    receipt('b', AiEntryState.started, 13),
+    other(2),
+    other(3),
+  ];
+
   // A line to drop before the only receipt of an entry.
   final short = ['{"op":"x"}', receipt('a', AiEntryState.landed, 12), for (var i = 0; i < 3; i++) other(i)];
 
@@ -102,8 +120,8 @@ void main() {
       r.entry: r.state.wire,
   };
 
-  bool trim({_Overwrite? onOverwrite, void Function()? onDelete, int keep = 2}) =>
-      _Trim(log, onOverwrite: onOverwrite, onDelete: onDelete).run(keep: keep, now: now);
+  bool trim({_Overwrite? onOverwrite, void Function()? onFlush, void Function()? onDelete, int keep = 2}) =>
+      _Trim(log, onOverwrite: onOverwrite, onFlush: onFlush, onDelete: onDelete).run(keep: keep, now: now);
 
   // After a stop: nothing is lost or made up, and the next trim leaves the log
   // alone with all of it.
@@ -125,6 +143,7 @@ void main() {
   for (final (name, lines, expected) in [
     ('lines of one length', aligned, alignedOutcome),
     ('a short line first', short, {'a': 'landed'}),
+    ('the clock set back', setBack, {'a': 'landed', 'b': 'started'}),
   ]) {
     test('stopped at any byte of the overwrite, every receipt that counts is still read as it was ($name)', () {
       (whole, outcome) = (lines, expected);
@@ -156,39 +175,43 @@ void main() {
     });
   }
 
-  test('the same with the parts of the overwrite landing in any order', () {
-    // [lands]: whether the block at an offset reached the disk.
-    void torn(String where, bool Function(int block) lands, {required int size, required bool blanks}) {
-      fill();
-      trim(
-        onOverwrite: (raf, at, bytes) {
-          final blank = bytes.every((b) => b == 0);
-          if (blanks && !blank) throw _Stopped();
-          for (var i = 0; i < bytes.length; i += size) {
-            if (blanks == blank && !lands(at + i)) continue;
-            raf.setPositionSync(at + i);
-            raf.writeFromSync(bytes, i, min(i + size, bytes.length));
-          }
-          if (!blank) throw _Stopped();
-        },
-      );
-      stoppedWell(where);
-    }
-
-    final half = whole.take(4).join('\n').length;
-    for (final blanks in [true, false]) {
-      torn('the second half alone (blanks: $blanks)', (at) => at >= half, size: 1, blanks: blanks);
-      for (var seed = 0; seed < 150; seed++) {
-        final random = Random(seed);
-        torn(
-          'blocks of seed $seed (blanks: $blanks)',
-          (_) => random.nextBool(),
-          size: const [16, 64, 512][seed % 3],
-          blanks: blanks,
+  for (final (name, lines, expected) in [
+    ('lines of one length', aligned, alignedOutcome),
+    ('the clock set back', setBack, {'a': 'landed', 'b': 'started'}),
+  ]) {
+    test('the same with the parts of a write landing in any order ($name)', () {
+      (whole, outcome) = (lines, expected);
+      // [step]: the write that is torn, of those with a flush after each. [lands]:
+      // whether its block at an offset reached the disk.
+      void torn(String where, bool Function(int block) lands, {required int size, required int step}) {
+        fill();
+        var now = 0;
+        trim(
+          onOverwrite: (raf, at, bytes) {
+            for (var i = 0; i < bytes.length; i += size) {
+              if (now == step && !lands(at + i)) continue;
+              raf.setPositionSync(at + i);
+              raf.writeFromSync(bytes, i, min(i + size, bytes.length));
+            }
+          },
+          onFlush: () {
+            if (now++ == step) throw _Stopped();
+          },
         );
+        expect(now, step + 1, reason: 'the trim has that many writes');
+        stoppedWell('$where, write $step');
       }
-    }
-  });
+
+      final half = whole.take(4).join('\n').length;
+      for (var step = 0; step < 3; step++) {
+        torn('the second half alone', (at) => at >= half, size: 1, step: step);
+        for (var seed = 0; seed < 150; seed++) {
+          final random = Random(seed);
+          torn('blocks of seed $seed', (_) => random.nextBool(), size: const [16, 64, 512][seed % 3], step: step);
+        }
+      }
+    });
+  }
 
   test('stopped before the copy is deleted: it is deleted by the next trim, also one with nothing to drop', () {
     for (final keep in [2, 100]) {

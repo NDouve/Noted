@@ -132,14 +132,14 @@ final class InboxReceiptRow {
 }
 
 /// The receipts in the text of the access log, by connection and entry id: the
-/// newest row of each. [unreadable] are the entries with a row this build can't
+/// row of each that counts ([mergeInboxReceiptLines]). [unreadable] are the entries with a row this build can't
 /// read (a newer format, say): what became of them can't be told.
 typedef InboxReceiptRows = ({Map<(String, String), InboxReceiptRow> rows, Set<(String, String)> unreadable});
 
 /// The receipts in [text], the log's, and in [beside], that of the file of its
 /// receipts ([inboxReceiptsFileSuffix]).
 InboxReceiptRows parseInboxReceipts(String text, {String beside = ''}) {
-  final found = _newest(const LineSplitter().convert(text), const LineSplitter().convert(beside));
+  final found = _counting(const LineSplitter().convert(text), const LineSplitter().convert(beside));
   return (
     rows: {for (final MapEntry(:key, :value) in found.rows.entries) key: value.row},
     unreadable: {for (final (:key, line: _, isBeside: _) in found.unreadable) key},
@@ -151,18 +151,19 @@ InboxReceiptRows parseInboxReceipts(String text, {String beside = ''}) {
 bool isInboxReceiptLine(String line) => _read(line) != null;
 
 /// Which of the access log's [lines] (by index) must outlast a trim at [now]:
-/// the newest receipt of each entry while it counts, and every receipt this build
+/// the last receipt of each entry while it counts, and every receipt this build
 /// can't read.
 Set<int> inboxReceiptLinesToKeep(List<String> lines, DateTime now) => mergeInboxReceiptLines(lines, const [], now).log;
 
 /// Which lines, by index, are the receipts that count at [now]: of [log], the
 /// access log's, and of [beside], those of the file of its receipts
-/// ([inboxReceiptsFileSuffix]). Of each entry that is the newest by its time; of
-/// two with one time the later one in the log, then the later one beside it.
+/// ([inboxReceiptsFileSuffix]). In one file the last row of an entry counts,
+/// whatever its time: the clock may have been set back. Between the last row in the
+/// log and the last one beside it, the newer by its time; of one time, the log's.
 /// Every receipt this build can't read counts too. No receipt is in both sets:
 /// those of `beside` are missing from the log.
 ({Set<int> log, Set<int> beside}) mergeInboxReceiptLines(List<String> log, List<String> beside, DateTime now) {
-  final found = _newest(log, beside);
+  final found = _counting(log, beside);
   final ({Set<int> log, Set<int> beside}) out = (log: {}, beside: {});
   void add(int line, bool isBeside) => (isBeside ? out.beside : out.log).add(line);
   for (final (:row, :line, :isBeside) in found.rows.values) {
@@ -177,24 +178,30 @@ Set<int> inboxReceiptLinesToKeep(List<String> lines, DateTime now) => mergeInbox
 
 typedef _Placed = ({InboxReceiptRow row, int line, bool isBeside});
 
-// The newest row of each entry in both files, not by place: an overwrite of the
-// log that stopped part way leaves older rows after newer ones.
-({Map<(String, String), _Placed> rows, List<({(String, String) key, int line, bool isBeside})> unreadable}) _newest(
+// The row of each entry that counts. A stopped trim leaves a row in the log that
+// is older than the last one beside it, so between the files the time decides.
+({Map<(String, String), _Placed> rows, List<({(String, String) key, int line, bool isBeside})> unreadable}) _counting(
   List<String> log,
   List<String> beside,
 ) {
-  final rows = <(String, String), _Placed>{};
   final unreadable = <({(String, String) key, int line, bool isBeside})>[];
-  for (final (lines, isBeside) in [(beside, true), (log, false)]) {
+  Map<(String, String), _Placed> lastOf(List<String> lines, {required bool isBeside}) {
+    final rows = <(String, String), _Placed>{};
     for (var i = 0; i < lines.length; i++) {
       if (_read(lines[i]) case (final key, final row)?) {
         if (row == null) {
           unreadable.add((key: key, line: i, isBeside: isBeside));
-        } else if (!(rows[key]?.row.time.isAfter(row.time) ?? false)) {
+        } else {
           rows[key] = (row: row, line: i, isBeside: isBeside);
         }
       }
     }
+    return rows;
+  }
+
+  final rows = lastOf(beside, isBeside: true);
+  for (final MapEntry(:key, :value) in lastOf(log, isBeside: false).entries) {
+    if (!(rows[key]?.row.time.isAfter(value.row.time) ?? false)) rows[key] = value;
   }
   return (rows: rows, unreadable: unreadable);
 }

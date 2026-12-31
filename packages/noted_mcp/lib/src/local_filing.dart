@@ -668,7 +668,7 @@ final class _Receipts implements InboxReceipts {
   late final DateTime Function() now;
 
   // The time of a new row of [entry]: never before that of its last one, also when
-  // the clock was set back, since the newest row counts.
+  // the clock was set back: between the log and the file beside it the time decides.
   DateTime _timeOf(String entry) {
     final time = now(), last = _rows[entry]?.time;
     return last != null && last.isAfter(time) ? last : time;
