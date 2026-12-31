@@ -1238,7 +1238,7 @@ extension NotebookFolders on Notebook {
   List<KeptEditsHold> get keptEditsHolds => [
     for (final h in _keptHolds.values)
       if (!_binders.keys.any((p) => Notebook._key(p) == Notebook._key(h.path)) && !_removedBinders.contains(h.id))
-        KeptEditsHold._(h.path, h.title.trim().isEmpty ? _folderName(h.path) : h.title.trim(), NotebookFolders._pagesOf(_editsKeptIn(h.path)), h.why),
+        KeptEditsHold(h.path, h.title.trim().isEmpty ? _folderName(h.path) : h.title.trim(), NotebookFolders._pagesOf(_editsKeptIn(h.path)), h.why),
   ];
 
   // The edits kept for the folder [path] and those in it, but for one that is listed on its
@@ -1249,8 +1249,6 @@ extension NotebookFolders on Notebook {
   ];
 
   static int _pagesOf(List<RecoveryEntry> entries) => {for (final e in entries) (Notebook._key(e.folder), e.pageId)}.length;
-
-  static String _pagesText(int n) => n == 1 ? '1 page' : '$n pages';
 
   void _setKeptHold(String path, ({String id, String path, String title, String? why})? hold) {
     final key = Notebook._key(path);
@@ -1318,7 +1316,7 @@ extension NotebookFolders on Notebook {
     final hold = _holdAt(path);
     final id = _keptHolds[Notebook._key(path)]!.id;
     final says = hold.pages > 0
-        ? 'Noted keeps unsaved edits for ${_pagesText(hold.pages)} of ${hold.place}.'
+        ? 'Noted keeps unsaved edits for ${pagesText(hold.pages)} of ${hold.place}.'
         : 'Noted may keep unsaved edits for ${hold.place}.';
     if (!await _ask(UserQuestion.openWithKeptEdits, says) || _disposed) return;
     try {
@@ -1347,7 +1345,7 @@ extension NotebookFolders on Notebook {
     final what = entries.any((e) => e.ai != null) ? 'The unsaved edits and AI writes' : 'The unsaved edits';
     if (!await _ask(
       UserQuestion.discardFolderEdits,
-      '$what Noted keeps for ${_pagesText(_pagesOf(entries))} of ${hold.place}',
+      '$what Noted keeps for ${pagesText(_pagesOf(entries))} of ${hold.place}',
     )) {
       return;
     }
@@ -1976,33 +1974,6 @@ class _FolderRename {
 
   // Past the move: the folder may be watched again.
   bool over = false;
-}
-
-/// A binder discovery found and didn't list (see [NotebookFolders.keptEditsHolds]).
-class KeptEditsHold {
-  const KeptEditsHold._(this.path, this.title, this.pages, this._why);
-
-  final String path;
-  final String title;
-
-  /// How many pages of the folder have edits kept; 0 when that can't be told.
-  final int pages;
-
-  // Why recovery couldn't be asked, or null.
-  final String? _why;
-
-  /// The folder and the binder in it, for a question.
-  String get place => 'the folder "${Notebook._baseName(path)}"${title.isEmpty ? '' : ' (binder "$title")'}';
-
-  /// Why the binder wasn't added, for its row, which has the whole [path] in its tooltip.
-  String get reason {
-    final at = path.split(RegExp(r'[\\/]')).where((s) => s.isNotEmpty).toList();
-    final short = at.skip(at.length > 2 ? at.length - 2 : 0).join(Platform.pathSeparator);
-    final why = _why;
-    if (why != null) return "The binder in $short wasn't added by itself. $why";
-    final what = pages == 0 ? 'edits for this folder' : 'edits for ${NotebookFolders._pagesText(pages)} of this folder';
-    return "Noted keeps unsaved $what, so the binder in $short wasn't added by itself. Noted can't tell whether they were made in this binder.";
-  }
 }
 
 // After a look for a renamed folder found nothing: when a folder tick looks again.

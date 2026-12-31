@@ -30,6 +30,7 @@ import 'binder_folder_name.dart';
 import 'device_storage.dart';
 import 'export/exclusive_create.dart';
 import 'icloud_folders.dart';
+import 'kept_edits_hold.dart';
 import 'page_attachments.dart';
 import 'page_parts.dart';
 import 'recovery_lock.dart';
@@ -39,6 +40,8 @@ import 'search_scope.dart';
 import 'steward_history.dart';
 import 'storage_check.dart';
 import 'working_copies.dart';
+
+export 'kept_edits_hold.dart' show KeptEditsHold;
 
 part 'notebook_correct.dart';
 part 'notebook_folders.dart';
