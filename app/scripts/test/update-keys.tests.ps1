@@ -100,14 +100,18 @@ function New-Case {
 
 # Runs the script in its own process. The stand-in for DPAPI flips every byte,
 # and notes the spare's text so that the output can be searched for it.
-function Invoke-Keys([string]$Spare = $script:spare, [string]$With = $Tool, [string]$Unprotect = '') {
+function Invoke-Keys([string]$Spare = $script:spare, [string]$With = $Tool, [string]$Unprotect = '', [switch]$Real) {
   if (-not $Unprotect) { $Unprotect = ', [byte[]]($Bytes | ForEach-Object { $_ -bxor 0x5A })' }
-  $command = @"
+  $standIn = @"
 function Protect-SpareKey([byte[]]`$Bytes) {
   [IO.File]::WriteAllBytes('$case/seen/spare', `$Bytes)
   , [byte[]](`$Bytes | ForEach-Object { `$_ -bxor 0x5A })
 }
 function Unprotect-SpareKey([byte[]]`$Bytes) { $Unprotect }
+"@
+  if ($Real) { $standIn = '' }
+  $command = @"
+$standIn
 [Console]::InputEncoding = [Text.Encoding]::UTF8
 `$VerbosePreference = 'Continue'; `$DebugPreference = 'Continue'
 & '$case/app/scripts/update-keys.ps1' -SparePath '$Spare' -Tool '$With'
@@ -161,6 +165,21 @@ Check 'the spare file is protected and belongs to the spare key' ($plain -and ($
 Check 'the secret goes to the environment' ((Get-Content "$case/gh/calls") -ccontains 'secret set UPDATE_SIGNING_KEY --env release-signing --repo NDouve/noted')
 Check 'the public keys are printed' ($out.Contains($public[0]) -and $out.Contains($public[1]))
 Test-NoPrivateKey 'a good run'
+
+# The same with Windows' own protection.
+if ($onWindows) {
+  New-Case
+  Invoke-Keys -Real
+  Check 'a good run with DPAPI succeeds' ($code -eq 0) "exit ${code}: $out"
+  Add-Type -AssemblyName System.Security
+  $plain = if (Test-Path $spare) {
+    [Text.Encoding]::ASCII.GetString([Security.Cryptography.ProtectedData]::Unprotect([IO.File]::ReadAllBytes($spare), $null, 'CurrentUser'))
+  } else { '' }
+  $public = [regex]::Matches([IO.File]::ReadAllText($keys), "updateKey\w+ = '([^']*)'") | ForEach-Object { $_.Groups[1].Value }
+  Check 'DPAPI opens the spare, and it belongs to the spare key' ($plain -and ($plain | & $Tool public) -ceq $public[1])
+  Check 'the spare is not readable in its file' ($plain -and -not (Read-Ascii $spare).Contains($plain))
+  $plain = $null
+}
 
 # What refuses.
 New-Case
@@ -259,3 +278,5 @@ $env:FAKE_DART_FAILS = ''
 Remove-Item -LiteralPath $work -Recurse -Force
 if ($script:failed) { Write-Host "$($script:failed) failed."; exit 1 }
 Write-Host 'All passed.'
+# Not the exit code of the last program run, which had to fail.
+exit 0
