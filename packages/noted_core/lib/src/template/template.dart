@@ -589,8 +589,8 @@ final class TemplateStore {
   /// [publishExclusive], so it never replaces anything. Throws
   /// [FileSystemException] if a file for its id already exists (it is left as
   /// it is), and [StorageBusy] when the folder's coordination refuses (nothing
-  /// is written).
-  Future<File> save(NotedTemplate template) async {
+  /// is written). [expect] is the caller's check; no longer valid is a refusal.
+  Future<File> save(NotedTemplate template, {CoordinationCheck? expect}) async {
     final file = fileFor(template.id);
     if (await file.exists() || isDataless(file.path)) {
       throw FileSystemException('template file already exists', file.path);
@@ -602,11 +602,12 @@ final class TemplateStore {
       () async {
         await directory.create(recursive: true);
       },
+      expect: expect,
     );
     final tmp = File('${file.path}.${DateTime.now().microsecondsSinceEpoch}-${_tmpCounter++}.tmp');
     try {
       await tmp.writeAsString(template.write(), flush: true);
-      if (!await publishExclusive(tmp, file.path)) {
+      if (!await publishExclusive(tmp, file.path, expect: expect)) {
         throw FileSystemException('template file already exists', file.path);
       }
     } finally {
@@ -622,13 +623,14 @@ final class TemplateStore {
   /// Deletes the template file at [path], which must be a template file in
   /// this folder, only if it still holds the bytes with identity [expected]
   /// (see [ReadableTemplate.identity] and [deleteFileIfMatches]). A file that
-  /// changed is kept.
-  Future<DeleteResult> delete(String path, ContentIdentity expected) async {
+  /// changed is kept, and so is one the caller's check [expect] no longer covers
+  /// ([StorageBusy]).
+  Future<DeleteResult> delete(String path, ContentIdentity expected, {CoordinationCheck? expect}) async {
     final f = File(path);
     if (!path.endsWith(templateExtension) || f.parent.absolute.path != directory.absolute.path) {
       throw ArgumentError.value(path, 'path', 'not a template file of this folder');
     }
-    return deleteFileIfMatches(path, identity: expected);
+    return deleteFileIfMatches(path, identity: expected, expect: expect);
   }
 }
 

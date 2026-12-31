@@ -701,6 +701,17 @@ void main() {
       expect(late.existsSync(), isTrue);
     });
 
+    test('the publish refused and the folder\'s coordination released: the empty folder is not removed', () async {
+      final nb = await ready();
+      coordinator.beforeGrant = () async => keep(nb, inBinders(nb, 'Plain'));
+      coordinator.afterFailure = () => unregisterCoordinator(nb.defaultBinderFolderPath);
+      await expectLater(nb.createBinder(name: 'Plain'), refusal);
+      expect(coordinator.afterFailure, isNull, reason: 'the publish was refused inside its grant');
+      final made = Directory(inBinders(nb, 'Plain'));
+      expect(made.existsSync(), isTrue, reason: 'removed with no coordination');
+      expect(made.listSync(), isEmpty);
+    });
+
     // 2026-12-20 run-diff R-1: sync puts another binder's file in the folder just made.
     Future<File> arrives(Notebook nb, String name) async {
       final dir = Directory(inBinders(nb, name))..createSync();
@@ -829,6 +840,9 @@ class _Pausing implements StorageCoordinator {
   final String root;
   Future<void> Function()? beforeMake;
   Future<void> Function()? beforeGrant;
+
+  /// Runs once, when a granted call failed.
+  void Function()? afterFailure;
   bool refuse = false;
 
   static String _n(String p) => p.replaceAll('\\', '/').replaceFirst(RegExp(r'/+$'), '').toLowerCase();
@@ -849,7 +863,14 @@ class _Pausing implements StorageCoordinator {
       beforeGrant = null;
       if (g != null) await g();
     }
-    return body();
+    try {
+      return await body();
+    } on Object {
+      final h = afterFailure;
+      afterFailure = null;
+      h?.call();
+      rethrow;
+    }
   }
 }
 

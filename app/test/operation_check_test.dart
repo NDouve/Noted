@@ -13,6 +13,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:noted/main.dart';
 import 'package:noted/src/attachment_copy.dart';
 import 'package:noted/src/notebook.dart';
+import 'package:noted/src/recovery_store.dart';
 import 'package:noted_core/noted_core.dart';
 import 'package:noted_core/src/storage/dataless.dart'
     show debugMarkDataless, debugUnmarkDataless;
@@ -25,6 +26,22 @@ class _PassThrough implements StorageCoordinator {
   @override
   Future<T> coordinate<T>(CoordinatedWrite write, Future<T> Function() body) =>
       body();
+}
+
+/// Hands each call's paths to [before], then runs it.
+class _Before implements StorageCoordinator {
+  _Before(this.before);
+
+  final void Function(List<String> paths) before;
+
+  @override
+  Future<T> coordinate<T>(
+    CoordinatedWrite write,
+    Future<T> Function() body,
+  ) {
+    before([for (final i in write.intents) i.path.replaceAll('\\', '/')]);
+    return body();
+  }
 }
 
 /// Runs each call, and hands its paths to [after] once the body has run.
@@ -72,6 +89,7 @@ void main() {
     for (final nb in opened) {
       nb.syncHook = null;
       nb.templateStepHook = null;
+      nb.templatePublishedHook = null;
       await nb.flush();
       nb.dispose();
     }
@@ -499,5 +517,390 @@ void main() {
       hasLength(2),
       reason: 'deleted with no coordination',
     );
+  });
+
+  const templateBusy =
+      'The template was deleted; the folder is busy, so its files were kept.';
+
+  test('a template deleted with the root released before its files go: a notice says they were kept', () async {
+    final (nb, item, assets) = await template();
+    final notices = <String>[];
+    final sub = nb.attachmentNotices.listen(notices.add);
+    addTearDown(sub.cancel);
+    nb.templateStepHook = (step) async {
+      if (step == 'assetsSweep') release();
+    };
+    await nb.deleteTemplate(item); // the file is gone: not an error
+    await until(() => notices.isNotEmpty, what: 'the notice');
+    expect(notices, [templateBusy]);
+    expect(File(item.path).existsSync(), isFalse);
+    expect(filesIn(assets), hasLength(2));
+  });
+
+  // A save that fails after its template file was published, the root released.
+  void failPublished(Notebook nb) {
+    nb.templatePublishedHook = (path) async {
+      release();
+      throw const FileSystemException('not now');
+    };
+  }
+
+  test('a page saved as a template that fails after a release: the template file and its copies stay', () async {
+    final nb = await make();
+    final a = nb.currentId!;
+    await nb.flush();
+    giveAssets('${pages.path}/$a.assets', 2);
+    failPublished(nb);
+    await expectLater(
+      nb.savePageAsTemplate(a, name: 'T'),
+      throwsA(isA<NotebookException>()),
+    );
+    final left = filesIn(Directory('$real/app/templates'));
+    expect(
+      left.where((p) => p.endsWith('.notedtemplate')),
+      hasLength(1),
+      reason: 'the template file was deleted with no coordination',
+    );
+    expect(left.where((p) => p.endsWith('.bin')), hasLength(2));
+  });
+
+  // A binder of two pages, each with a file of its own.
+  Future<(Notebook, BinderSection)> binder() async {
+    final nb = await make();
+    final section = await nb.addBinder(
+      (await Directory('$real/src').create()).path,
+    );
+    for (var n = 1; n <= 2; n++) {
+      final id = await nb.createPage(binderPath: section.path);
+      await nb.flush();
+      final folder = Directory('${section.path}/$id.assets')..createSync();
+      File('${folder.path}/${hashName(n)}').writeAsBytesSync(bytesOf(n));
+    }
+    return (nb, section);
+  }
+
+  test('a binder saved as a template that fails after a release: the template file and its copies stay', () async {
+    final (nb, section) = await binder();
+    failPublished(nb);
+    await expectLater(
+      nb.saveBinderAsTemplate(section.path, name: 'T'),
+      throwsA(isA<NotebookException>()),
+    );
+    final left = filesIn(Directory('$real/app/templates'));
+    expect(
+      left.where((p) => p.endsWith('.notedtemplate')),
+      hasLength(1),
+      reason: 'the template file was deleted with no coordination',
+    );
+    expect(left.where((p) => p.endsWith('.bin')), hasLength(2));
+  });
+
+  test('a binder saved as a template with the root released after the first page\'s files: the second page\'s are not copied', () async {
+    final (nb, section) = await binder();
+    var copied = 0;
+    attachmentAfterPublishHook = (src, target) async {
+      if (++copied == 1) release();
+    };
+    await expectLater(
+      nb.saveBinderAsTemplate(section.path, name: 'T'),
+      throwsA(isA<NotebookException>()),
+    );
+    expect(copied, 1, reason: 'copied with no coordination');
+    expect(
+      filesIn(Directory('$real/app/templates')).where((p) => p.endsWith('.bin')),
+      hasLength(1),
+    );
+  });
+
+  test('a binder from a template with only the templates released after the first page: the second page\'s leftover is not swept', () async {
+    final (nb, section) = await binder();
+    final t = await nb.saveBinderAsTemplate(section.path, name: 'T');
+    release();
+    final templates = '$real/app/templates';
+    registerCoordinator(templates, _PassThrough());
+    final folders = [
+      for (final e in Directory('$templates/${t.id}.assets').listSync())
+        if (e is Directory) e,
+    ];
+    expect(folders, hasLength(2));
+    for (final f in folders) {
+      File('${f.path}/x.txt.4242-1a-2b.cas-old').writeAsStringSync('old');
+    }
+    attachmentAfterPublishHook = (src, target) async =>
+        unregisterCoordinator(templates);
+    final made = await Directory('$real/made').create();
+    await ignoreFailure(
+      () => nb.createBinderFromTemplate(t, made.path, openCover: false),
+    );
+    expect(
+      filesIn(Directory(templates)).where((p) => p.endsWith('.cas-old')),
+      hasLength(1),
+      reason: 'the second folder was swept with no coordination',
+    );
+  });
+
+  test('a new binder from a template whose folder is released before its file is written: the emptied folder stays', () async {
+    final (nb, section) = await binder();
+    final t = await nb.saveBinderAsTemplate(section.path, name: 'T');
+    final folder = Directory('${nb.defaultBinderFolderPath}/T');
+    var released = 0;
+    coordinateWith(
+      _Before((paths) {
+        // The first write inside the folder: the binder file.
+        if (released == 0 &&
+            folder.existsSync() &&
+            paths.any((p) => p.contains('/binders/T/'))) {
+          released++;
+          release();
+        }
+      }),
+    );
+    await expectLater(
+      nb.createBinderFromTemplateInDefault(t),
+      throwsA(isA<NotebookException>()),
+    );
+    expect(released, 1);
+    expect(folder.existsSync(), isTrue, reason: 'removed with no coordination');
+    expect(filesIn(folder), isEmpty);
+  });
+
+  // A deleted page whose folder went to `deleted-attachments`.
+  Future<(Notebook, String, DeletedPages, Directory)> trashed() async {
+    final nb = await make();
+    final a = await nb.createPage();
+    await nb.open(a);
+    await nb.flush();
+    giveAssets('${pages.path}/$a.assets', 1);
+    final deleted = await nb.delete(a);
+    final trash = Directory('$real/app/deleted-attachments');
+    expect(filesIn(trash), hasLength(1));
+    return (nb, a, deleted, Directory(trash.listSync().single.path));
+  }
+
+  test('an Undo with the root released after its files came back: the page is held, and the emptied folder stays', () async {
+    final (nb, a, deleted, trash) = await trashed();
+    var released = 0;
+    coordinateWith(
+      _After((paths) {
+        if (released == 0 && filesIn(trash).isEmpty) {
+          released++;
+          release();
+        }
+      }),
+    );
+    await expectLater(
+      nb.undoDelete(deleted),
+      throwsA(isA<PagesNotRestoredException>()),
+    );
+    expect(released, 1);
+    expect(filesIn(Directory('${pages.path}/$a.assets')), hasLength(1));
+    expect(
+      File('${pages.path}/$a.canvas').existsSync(),
+      isFalse,
+      reason: 'written with no coordination',
+    );
+    expect(trash.existsSync(), isTrue, reason: 'removed with no coordination');
+    registerCoordinator(real, _PassThrough());
+    await nb.undoDelete(deleted);
+    expect(File('${pages.path}/$a.canvas').existsSync(), isTrue);
+    expect(filesIn(Directory('${pages.path}/$a.assets')), hasLength(1));
+  });
+
+  test('files put back by the scan with the root released after them: the emptied folder stays', () async {
+    final nb = await make();
+    final a = nb.currentId!;
+    await nb.flush();
+    final trash = Directory('$real/app/deleted-attachments/aaaabbbbccccdddd');
+    giveAssets('${trash.path}/$a.assets', 1);
+    var released = 0;
+    coordinateWith(
+      _After((paths) {
+        if (released == 0 && filesIn(trash).isEmpty) {
+          released++;
+          release();
+        }
+      }),
+    );
+    await nb.checkFolders();
+    await until(
+      () => filesIn(Directory('${pages.path}/$a.assets')).isNotEmpty,
+      what: 'the put-back',
+    );
+    await nb.checkFolders(); // after the put-back's clean-up
+    expect(released, 1);
+    expect(trash.existsSync(), isTrue, reason: 'removed with no coordination');
+  });
+
+  test('a failed delete with the root released after its files went back: the trash folder stays', () async {
+    final nb = await make();
+    final a = nb.currentId!;
+    await nb.flush();
+    giveAssets('${pages.path}/$a.assets', 1);
+    final trash = Directory('$real/app/deleted-attachments');
+    var failed = 0, released = 0;
+    coordinateWith(
+      _After((paths) {
+        if (failed > 0 && released == 0 && filesIn(trash).isEmpty) {
+          released++;
+          release();
+        }
+      }),
+    );
+    nb.syncHook = (point, path) async {
+      if (point != 'delete-before-unlink') return;
+      failed++;
+      throw const FileSystemException('not now');
+    };
+    await ignoreFailure(() => nb.delete(a));
+    expect((failed, released), (1, 1));
+    expect(filesIn(Directory('${pages.path}/$a.assets')), hasLength(1));
+    expect(trash.listSync(), hasLength(1), reason: 'removed with no coordination');
+  });
+
+  test('a page set aside with the root released and its binder unreadable: the folder made for it stays', () async {
+    final (nb, section) = await binder();
+    final id = nb.currentId!;
+    final file = File('${section.path}/$binderFileName');
+    final text = file.readAsStringSync();
+    var reached = 0;
+    nb.syncHook = (point, path) async {
+      if (point != 'move-dir-before-lock' || ++reached > 1) return;
+      release();
+      file.writeAsStringSync('not a binder');
+    };
+    await ignoreFailure(() => nb.delete(id));
+    nb.syncHook = null;
+    file.writeAsStringSync(text);
+    expect(reached, greaterThanOrEqualTo(1));
+    expect(
+      Directory('$real/app/deleted-attachments').listSync(),
+      hasLength(1),
+      reason: 'removed with no coordination',
+    );
+  });
+
+  test('a kept edit whose page was spoilt, with the root released before its copy is published: no copy', () async {
+    const id = 'aaaabbbbccccdddd';
+    final file = File('${pages.path}/$id.canvas');
+    final base = NotedPage.create(
+      PageMeta.create(id: id, title: 'Base', order: 0),
+    );
+    file.writeAsStringSync(writePage(base));
+    final rec = await Directory('$real/app/recovery').create(recursive: true);
+    await RecoveryStore(rec).write(
+      folder: pages.path,
+      page: base.withMeta(base.meta.withTitle('Mine')),
+      baseText: writePage(base),
+      time: DateTime.now(),
+    );
+    final nb = Notebook(
+      PageStore(pages),
+      buildModules(),
+      saveDelay: Duration.zero,
+      bindersFile: File('$real/app/binders.json'),
+      recoveryDirectory: rec,
+    );
+    opened.add(nb);
+    var reached = 0;
+    nb.syncHook = (point, path) async {
+      if (point == 'recover-published') file.writeAsStringSync('{ nope');
+      if (point == 'undo-copy-before-publish' && ++reached == 1) release();
+    };
+    await nb.load();
+    expect(reached, 1, reason: 'the copy reached its publication');
+    expect(undoCopies(), isEmpty, reason: 'published with no coordination');
+    expect(
+      filesIn(rec).where((p) => p.endsWith('.entry')),
+      hasLength(1),
+      reason: 'the edit is still kept',
+    );
+  });
+
+  // A page, and the folder of files kept for it in recovery; they land when a
+  // notebook is loaded.
+  (String, Directory) keptFor() {
+    const id = 'aaaabbbbccccdddd';
+    File('${pages.path}/$id.canvas').writeAsStringSync(
+      writePage(NotedPage.create(PageMeta.create(id: id, title: 'P', order: 0))),
+    );
+    return (id, Directory('$real/app/recovery/$id.assets'));
+  }
+
+  test('kept files with the root released before their folder is swept: the leftover is not put back', () async {
+    final (a, kept) = keptFor();
+    kept.createSync(recursive: true);
+    final left = File('${kept.path}/x.txt.4242-1a-2b.cas-old')
+      ..writeAsStringSync('old');
+    var released = 0;
+    coordinateWith(
+      _After((paths) {
+        // The page's folder was just made for the landing.
+        if (released == 0 && Directory('${pages.path}/$a.assets').existsSync()) {
+          released++;
+          release();
+        }
+      }),
+    );
+    await make();
+    expect(released, 1);
+    expect(left.existsSync(), isTrue, reason: 'swept with no coordination');
+  });
+
+  test('kept files with the root released after the last one landed: their folder is not removed', () async {
+    final (a, kept) = keptFor();
+    giveAssets(kept.path, 1);
+    var released = 0;
+    coordinateWith(
+      _After((paths) {
+        if (released == 0 && filesIn(kept).isEmpty) {
+          released++;
+          release();
+        }
+      }),
+    );
+    await make();
+    expect(released, 1, reason: 'the kept file was deleted under the coordinator');
+    expect(filesIn(Directory('${pages.path}/$a.assets')), hasLength(1));
+    expect(kept.existsSync(), isTrue, reason: 'removed with no coordination');
+  });
+
+  test('a merged conflict copy with the root released while it is kept in recovery: the copy stays', () async {
+    final nb = await make();
+    final a = nb.currentId!;
+    await nb.flush();
+    await nb.createPage(); // opens it, so [a] is closed
+    await nb.flush();
+    final page = readPage(File('${pages.path}/$a.canvas').readAsStringSync());
+    final copy = File('${pages.path}/$a-DESKTOP-1.canvas')
+      ..writeAsStringSync(
+        writePage(
+          page.insertNode(
+            BoxRecord.create(
+              id: 'late',
+              typeId: 'test.other',
+              dataVersion: 1,
+              bounds: const Bounds(300, 300, 100, 40),
+              data: RawJson.encode({'n': 1}),
+              snapshotText: 'late',
+              rev: 'r-late',
+            ),
+          ),
+        ),
+      );
+    var merged = false, released = 0;
+    nb.syncHook = (point, path) async {
+      if (point == 'copy-merged') merged = true;
+    };
+    // The clock is read when the recovery entry of the copy is made.
+    nb.now = () {
+      if (merged && released == 0) {
+        released++;
+        release();
+      }
+      return DateTime.now();
+    };
+    await nb.checkFile(copy.path);
+    expect(released, 1, reason: 'the copy was being kept in recovery');
+    expect(copy.existsSync(), isTrue, reason: 'deleted with no coordination');
   });
 }

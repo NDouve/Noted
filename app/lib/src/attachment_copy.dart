@@ -35,6 +35,36 @@ Future<void> removeFolderCoordinated(Directory dir, {bool recursive = false, Coo
   expect: expect,
 );
 
+/// Removes [d] only if it is empty (never recursively), under the caller's
+/// [expect]; nothing happens when it holds anything, is gone, or the folder is
+/// busy (it stays, and the next clean-up tries again).
+Future<void> pruneEmptyFolder(Directory d, {required CoordinationCheck expect}) async {
+  try {
+    if (d.listSync(followLinks: false).isNotEmpty) return;
+    await removeFolderCoordinated(d, expect: expect);
+  } on StorageBusy {
+    // Kept: busy.
+  } on FileSystemException {
+    // Not empty, or already gone.
+  }
+}
+
+/// Removes [d] and the empty folders under it, under the caller's [expect].
+/// Never a folder that holds a file, and never one that is busy.
+Future<void> pruneEmptyDirs(Directory d, {required CoordinationCheck expect}) async {
+  if (FileSystemEntity.typeSync(d.path, followLinks: false) != FileSystemEntityType.directory) return;
+  try {
+    for (final e in d.listSync(followLinks: false)) {
+      if (e is Directory) await pruneEmptyDirs(e, expect: expect);
+    }
+    if (d.listSync(followLinks: false).isEmpty) await removeFolderCoordinated(d, expect: expect);
+  } on StorageBusy {
+    // Busy: it stays, and the next clean-up tries again.
+  } on FileSystemException {
+    // Something is in it, or in use: it stays.
+  }
+}
+
 /// A source attachment file and the copy that was verified equal to it.
 class CopiedFile {
   const CopiedFile(this.source, this.target);
