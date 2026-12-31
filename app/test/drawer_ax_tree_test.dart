@@ -97,6 +97,29 @@ void main() {
     expect(menu, 1);
   });
 
+  testWidgets('a drawer that comes back open with the narrow layout takes the keys from the menu bar', (t) async {
+    debugDefaultTargetPlatformOverride = TargetPlatform.windows;
+    final w = await ShellWorld.open(t);
+    Future<void> size(double width) async {
+      t.view.physicalSize = Size(width, 700) * t.view.devicePixelRatio;
+      await t.pumpAndSettle();
+    }
+
+    await size(600);
+    await t.tap(pages);
+    await t.pumpAndSettle();
+    await size(1280);
+    await t.sendKeyEvent(LogicalKeyboardKey.altLeft);
+    await t.pumpAndSettle();
+    final held = w.bar(t).holding;
+    await size(600);
+    final drawer = find.byType(Drawer).evaluate().length;
+    final after = w.bar(t).holding;
+    await w.close(t);
+    debugDefaultTargetPlatformOverride = null;
+    expect((held, drawer, after), (true, 1, false));
+  });
+
   testWidgets('a tooltip that shows when the drawer opens goes', (t) async {
     await narrow(t, (mouse) async {
       await mouse.moveTo(t.getCenter(pages));

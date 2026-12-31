@@ -734,8 +734,9 @@ class _NotedAppState extends State<NotedApp> {
       if (context != null) ScaffoldMessenger.maybeOf(context)?.showSnackBar(SnackBar(content: Text(message)));
     };
     // The answer is onExitRequested's below; the runner's own path to it
-    // depends on Windows (see takeClose).
-    unawaited(widget.window?.takeClose(() => unawaited(ServicesBinding.instance.exitApplication(AppExitType.cancelable))));
+    // depends on Windows (see takeClose). Also when the custom frame couldn't be
+    // turned on (widget.window is null then).
+    unawaited((widget.window ?? appWindow)?.takeClose(() => unawaited(ServicesBinding.instance.exitApplication(AppExitType.cancelable))));
     _lifecycle = AppLifecycleListener(
       // Write unsaved edits before the window closes.
       onExitRequested: () => _exit.answer(() async {

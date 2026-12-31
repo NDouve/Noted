@@ -18,7 +18,7 @@ final _profileCalls = RegExp(
   r'EncryptedAccessService\(|SecureTokenStore\(|MicrosoftAccount\.create\(|KeychainCleaner\()',
 );
 
-final _mainStart = RegExp(r'void main\(\)\s*(async\s*)?\{\s*');
+final _mainStart = RegExp(r'(?:Future<void>|void) main\(\)\s*(async\s*)?\{\s*');
 
 void main() {
   group('realProfileRefusal', () {

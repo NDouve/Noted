@@ -6,6 +6,7 @@ import 'dart:async';
 
 import 'package:desktop_drop/desktop_drop.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/scheduler.dart';
 import 'package:flutter/foundation.dart' show ValueListenable, listEquals;
 import 'package:flutter/services.dart';
 import 'package:noted_box_encrypted/noted_box_encrypted.dart' show EncryptedModule;
@@ -86,6 +87,7 @@ class _HomeState extends State<Home> {
   final _tree = GlobalKey<PageTreeViewState>();
   final _scaffold = GlobalKey<ScaffoldState>();
   final _menu = GlobalKey<AppMenuBarState>();
+  bool _narrow = false;
   String? _lastChoice;
 
   /// The open page canvas's command registry (for the menu bar); null with no
@@ -331,6 +333,15 @@ class _HomeState extends State<Home> {
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
+    // A drawer left open by an earlier narrow layout comes back open, and
+    // onDrawerChanged says nothing then.
+    final narrow = isNarrowLayout(context);
+    if (narrow && !_narrow) {
+      SchedulerBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _drawerChanged(_scaffold.currentState?.isDrawerOpen ?? false);
+      });
+    }
+    _narrow = narrow;
     final now = <CloudSync>[?OneDriveScope.maybeOf(context), ?WebDavScope.maybeOf(context)];
     if (listEquals(now, _syncs)) return;
     for (final s in _syncs) {

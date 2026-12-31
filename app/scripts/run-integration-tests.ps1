@@ -81,7 +81,9 @@
                      after a full pass too
     TEST FAILED      every test completed and one failed
     NOT STARTED      no test started
-    UNKNOWN          anything else, such as a --reporter without these lines
+    UNKNOWN          anything else, such as a --reporter without these lines,
+                     or a pass when neither the app's end nor the Windows
+                     Application log could be read
   The summary gives each file's verdict, the last test started, noted.exe's
   exit code and flutter's.
 
@@ -500,7 +502,7 @@ function Test-CrashCode($Code) {
 # The verdict of one file, from flutter's exit code, its output (Get-RunEnd),
 # what the watcher saw (Stop-AppWatch) and the error events for noted.exe. The
 # meanings are at the top of this file.
-function Get-RunVerdict($Code, $End, $Watch, $Errors) {
+function Get-RunVerdict($Code, $End, $Watch, $Errors, $LogProblem) {
   $ended = @($Watch.Apps | Where-Object { $_.Ended })
   # flutter ends the app with 0xFFFFFFFF.
   $byItself = @($ended | Where-Object { [int64]$_.Code -notin -1, 4294967295 })
@@ -518,7 +520,11 @@ function Get-RunVerdict($Code, $End, $Watch, $Errors) {
   if (-not $complete -and $End.CloseRequested) { return 'APP CLOSED' }
   # What is left ended after the results: only a normal end is no crash.
   if (@($byItself | Where-Object { $_.Code -ne 0 }).Count -gt 0) { return 'CRASH' }
-  if ($Code -eq 0 -and $null -ne $Code -and $End.Passed -and $complete -and -not $End.Failed) { return 'PASS' }
+  if ($Code -eq 0 -and $null -ne $Code -and $End.Passed -and $complete -and -not $End.Failed) {
+    # Nobody saw how the app ended: a crash as it closed would look like a pass.
+    if ($LogProblem -and $ended.Count -eq 0) { return 'UNKNOWN' }
+    return 'PASS'
+  }
   if ($End.Failed -and $complete) { return 'TEST FAILED' }
   if (-not $End.LastTest) { return 'NOT STARTED' }
   if ($End.Unfinished.Count -gt 0) {
@@ -594,7 +600,7 @@ function Invoke-TestFile([string]$File, [string[]]$Options, [string]$Log) {
     $seen = Stop-AppWatch $watch
     $end = Get-RunEnd $lines.ToArray() $times.ToArray()
     $events = Get-RunEvents $since
-    $verdict = Get-RunVerdict $code $end $seen $events.Errors
+    $verdict = Get-RunVerdict $code $end $seen $events.Errors $events.Problem
     $app = Get-AppEndText $seen
     if ($verdict -eq 'PASS') {
       $writer.WriteLine("noted.exe's exit code: $app")
