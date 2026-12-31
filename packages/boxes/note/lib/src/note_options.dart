@@ -39,6 +39,7 @@ final class NoteEditorOptions {
     this.beforeCommit,
     this.copyHandler,
     this.lockSignal,
+    this.flushSignal,
     this.privateInput = false,
     this.documentCurrent,
     this.cutRefused,
@@ -74,6 +75,12 @@ final class NoteEditorOptions {
   /// generation (it locked the box or replaced the editor). Null: they stay
   /// until the user closes them.
   final Listenable? lockSignal;
+
+  /// Fires when the host is about to end this editor's generation while it can
+  /// still save: typed text the editor holds back (on iOS and Android it is
+  /// applied a moment after it arrives) is applied and committed before the
+  /// signal returns. Never during a build. Null: it is applied in its own time.
+  final Listenable? flushSignal;
 
   /// Whether the host's record still holds what this editor shows. A Cut
   /// deletes only while it returns true (a sync may have replaced the record

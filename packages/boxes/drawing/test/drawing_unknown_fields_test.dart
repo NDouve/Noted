@@ -118,6 +118,46 @@ void main() {
     expect(roundTrip(_drawing([], {'erased': null})), containsPair('erased', null));
   });
 
+  // `1e999` reads as infinity, which can't be written again (2026-12-30
+  // discovery-7 R-5).
+  group('a drawing holding a number too large to write is read-only and kept as it is:', () {
+    final registry = CodecRegistry()..register(_codec);
+    for (final (place, data) in [
+      ('an unknown field', _drawing([_stroke('a', 30)], {'later': '@'})),
+      ('a nested one', _drawing([_stroke('a', 30)], {'later': {'a': [1, '@']}})),
+      ('the erased list\'s place', _drawing([_stroke('a', 30)], {'erased': {'x': '@'}})),
+      ('the origin', _drawing([_stroke('a', 30)], {'origin': [0, '@']})),
+      ('an unknown field of a stroke', _drawing([_stroke('a', 30, {'tilt': '@'})])),
+      ('the pressure of a stroke', _drawing([_stroke('a', 30, {'pressure': '@'})])),
+      ('the size of a stroke', _drawing([_stroke('a', 30, {'size': '@'})])),
+      ('the start of a stroke', _drawing([_stroke('a', 30, {'t0': '@'})])),
+      ('a point', _drawing([_stroke('a', 30, {'pts': [10, 30, 0.5, 0, '@', 30, 0.5, 10]})])),
+    ]) {
+      test(place, () {
+        final raw = RawJson.parse(jsonEncode(data).replaceAll('"@"', '1e999'));
+        final base = _pageOf(_drawing([_stroke('a', 30)]));
+        final box = BoxRecord.create(
+          id: _boxId,
+          typeId: DrawingCodec.id,
+          dataVersion: 1,
+          bounds: const Bounds(100, 100, 200, 200),
+          data: raw,
+          snapshotText: '',
+          rev: newId(),
+        );
+        expect(
+          registry.resolve(box),
+          isA<UnsupportedBox>().having((u) => u.reason, 'reason', UnsupportedReason.unreadable),
+        );
+        final d = _Device(base)..draw(const Offset(120, 270), const Offset(160, 270));
+        final r = mergePage(base, d.c.page, base.replaceNode(box), registry, theirsTime: 5);
+        final now = r.page.node(_boxId)! as BoxRecord;
+        expect(now.data!.text, (d.c.page.node(_boxId)! as BoxRecord).data!.text);
+        expect(now.conflicts.single.node!.text, box.toRaw().text);
+      });
+    }
+  });
+
   test('data without unknown parts is written byte for byte as before', () {
     String text(String stored) => jsonEncode(_codec.encode(_codec.decode(jsonDecode(stored), 1)));
     expect(

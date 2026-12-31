@@ -450,6 +450,7 @@ int _moveApple(String from, String to, void Function()? hook) {
   final errno = _errnoReader(libc);
   final a = allocCString(from);
   final b = allocCString(to);
+  errno(); // warm up the call, so nothing is compiled between move and read
   try {
     hook?.call();
     if (rename(a, b, _renameExcl) == 0) return 0;
@@ -476,6 +477,7 @@ int _moveLinux(
   final errno = _errnoReader(libc);
   final a = allocCString(from);
   final b = allocCString(to);
+  errno(); // warm up the call, so nothing is compiled between move and read
   try {
     if (hasCall && forced != MoveStrategy.linuxSyscall) {
       final rename = libc.lookupFunction<_Rename2C, _Rename2D>('renameat2');
@@ -620,6 +622,7 @@ int _linkOnce(String from, String to, void Function()? hook, bool retainLink) {
   final errno = _errnoReader(libc);
   final a = allocCString(from);
   final b = allocCString(to);
+  errno(); // warm up the call, so nothing is compiled between link and read
   try {
     hook?.call();
     debugLinkCalls++;

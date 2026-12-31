@@ -116,7 +116,7 @@ final class FlowModule extends BoxModule<FlowData> {
 
   @override
   List<ExportFormat> exportFormats(FlowData data) =>
-      const [ExportFormat.png, flowCsvExportFormat, flowJsonExportFormat, ExportFormat.text];
+      [ExportFormat.png, flowCsvExportFormat, flowJsonExportFormat, ExportFormat.text];
 
   /// PNG: the host's raster of the read view (light theme). CSV: the lossy
   /// table. JSON: the `.noted-flow.json` file. Text: the snapshot.

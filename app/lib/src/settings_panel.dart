@@ -108,15 +108,12 @@ String conversionNotice(AttachmentConversion r, AttachmentStorage to) {
       AttachmentStorage.folder => 'Moved $n ${n == 1 ? 'attachment' : 'attachments'} to the folder',
     },
     if (r.overLimit.isNotEmpty) 'Kept in the folder (over 5 MB): ${r.overLimit.join(', ')}',
+    // The count holds refused boxes too, wherever their file is: no place is
+    // named, and no retry, which can't help those.
     if (r.failed > 0)
-      switch (to) {
-        AttachmentStorage.embedded =>
-          '${r.failed == 1 ? '1 attachment' : '${r.failed} attachments'} could not be embedded and '
-              '${r.failed == 1 ? 'stays' : 'stay'} in the folder. Try Embed attachments again later',
-        AttachmentStorage.folder =>
-          '${r.failed == 1 ? '1 attachment' : '${r.failed} attachments'} could not be moved to the folder and '
-              '${r.failed == 1 ? 'stays' : 'stay'} in the page. Try Move attachments to folder again later',
-      },
+      '${r.failed == 1 ? '1 attachment' : '${r.failed} attachments'} could not be '
+          '${to == AttachmentStorage.embedded ? 'embedded' : 'moved to the folder'} and '
+          '${r.failed == 1 ? 'was left as it was' : 'were left as they were'}',
     if (s > 0)
       '${s == 1 ? '1 box' : '$s boxes'} changed while this ran and ${s == 1 ? 'was' : 'were'} '
           'left as ${s == 1 ? 'it was' : 'they were'}; press $again again',
@@ -650,7 +647,8 @@ class _SettingsPanelState extends State<SettingsPanel> {
         _muted(
           context,
           'Open: any AI using Noted can read it. Privileged: only a chat with a code can. '
-          'Guarded: no AI can. An AI writes only in its own AI box.',
+          'Guarded: no AI can. This is about reading. An AI writes only where you let it: in an AI box, '
+          "as a binder's steward, or in a binder's inbox.",
         ),
         SizedBox(height: m.space1),
         _muted(context, 'Now: $now.', key: const ValueKey('settings-ai-now')),

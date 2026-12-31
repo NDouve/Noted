@@ -58,8 +58,8 @@ class _Device {
   }
 
   // Takes [file] in; whether the page then has something to save.
-  bool take(NotedPage file) {
-    final merged = memory.merge(base, page, file, CodecRegistry(), theirsTime: 9).page;
+  bool take(NotedPage file, {CodecRegistry? codecs}) {
+    final merged = memory.merge(base, page, file, codecs ?? CodecRegistry(), theirsTime: 9).page;
     expect(mergeLosesRecord(base: base, mine: page, theirs: file, merged: merged), isNull);
     base = file;
     page = merged;
@@ -210,12 +210,21 @@ void main() {
         .withBounds(const Bounds(300, 200, 50, 60))
         .withFixedHeight(true)
         .withLabel(BoxLabel.values.first);
-    a.take(_read(old.replaceNode(moved)));
+    a.take(_read(old.replaceNode(moved)), codecs: CodecRegistry()..register(_Framed(null, false)));
     final box = _boxOf(a.page);
     expect(_texts(a.page), ['new', 'old']);
     expect(box.bounds, const Bounds(300, 200, 50, 60));
     expect(box.fixedHeight, isTrue);
     expect(box.label, BoxLabel.values.first);
+  });
+
+  test('the box moved there, and no codec here to tell whether its data depends on its place: each keeps its own', () {
+    const there = Bounds(300, 200, 50, 60);
+    a.take(_read(old.replaceNode(_boxOf(old).withBounds(there))));
+    final box = _boxOf(a.page);
+    expect(_texts(a.page), ['new', 'old']);
+    expect(box.bounds, const Bounds(0, 0, 10, 10));
+    expect((readNode(box.conflicts.single.node!, fallbackId: '') as BoxRecord).bounds, there);
   });
 
   test('a box deleted there stays deleted, beside one put back', () {
@@ -435,6 +444,21 @@ void main() {
       expect(box.rev, isNot('rev-new'), reason: 'other content, another revision');
     });
 
+    test('a newer text written outside Noted that would need other data: kept whole, in its own place', () {
+      file = _read(before.replaceNode(BoxRecord.create(
+        id: 'b',
+        typeId: 'x.none',
+        dataVersion: 1,
+        bounds: newer,
+        data: RawJson.encode({'t': 'new'}),
+        snapshotText: 'written elsewhere',
+        rev: 'rev-new',
+      )));
+      final box = taken(_Framed(() => (data: 'fitted', bounds: older)));
+      expect((box.snapshotText, box.bounds, box.rev), ('written elsewhere', newer, 'rev-new'));
+      expect((readNode(box.conflicts.single.node!, fallbackId: '') as BoxRecord).snapshotText, 'old');
+    });
+
     test('a codec that throws: as without an answer', () {
       final box = taken(_Framed(() => throw StateError('no')));
       expect((box.snapshotText, box.bounds, box.rev), ('new', older, 'rev-new'));
@@ -444,13 +468,16 @@ void main() {
 
 /// The box type of these tests; [fit] is its answer to [mergeFrame].
 class _Framed extends BoxCodec<Object?> {
-  _Framed([this.fit]);
+  _Framed([this.fit, this.fits = true]);
 
+  final bool fits;
   final ({Object? data, Bounds bounds})? Function()? fit;
   final List<List<Object?>> calls = [];
 
   @override
   String get typeId => 'x.none';
+  @override
+  bool get fitsFrame => fits;
   @override
   int get dataVersion => 1;
   @override

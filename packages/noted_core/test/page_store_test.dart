@@ -9,6 +9,7 @@ import 'dart:io';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:noted_core/noted_core.dart';
 import 'package:noted_core/src/storage/dataless.dart' show debugDatalessAbi, debugDatalessPaths, debugMarkDataless, debugResetDataless;
+import 'package:noted_core/src/storage/exclusive_publish.dart' show debugPublishAsAndroid, nonLinkPublisher;
 import 'support/coordination_support.dart';
 import 'support/page_save.dart';
 
@@ -655,6 +656,27 @@ void main() {
       expect(c.calls, isNotEmpty);
       expect(c.calls.every((w) => w.intents.any((i) => i.kind == CoordinationKind.write)), isTrue);
     });
+
+    for (final (name, code, sure) in [
+      ('disk full', Platform.isWindows ? 112 : 28, true),
+      ('an input/output error', Platform.isWindows ? 1117 : 5, false),
+    ]) {
+      test('saveNew whose publish meets $name: ${sure ? 'known not to be installed' : 'the error as it was'}, no file', () async {
+        made.createSync();
+        addTearDown(() {
+          debugPublishAsAndroid = null;
+          nonLinkPublisher = null;
+        });
+        debugPublishAsAndroid = true;
+        nonLinkPublisher = (from, to, hook, {retainLink = false}) => throw FileSystemException(name, to, OSError('', code));
+        final page = NotedPage.create(PageMeta.create(id: 'p1', title: 'One', order: 0));
+        await expectLater(
+          PageStore(made).saveNew(page),
+          throwsA(isA<FileSystemException>().having((e) => e is PublishNotInstalled, 'not installed', sure).having((e) => e.osError?.errorCode, 'code', code)),
+        );
+        expect(made.listSync(), isEmpty);
+      });
+    }
 
     group('saveNew with a guard (R-1, 0229, 0239)', () {
       NotedPage fresh() => NotedPage.create(PageMeta.create(id: 'p1', title: 'One', order: 0));

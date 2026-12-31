@@ -9,6 +9,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/foundation.dart' show ValueListenable, listEquals;
 import 'package:flutter/services.dart';
 import 'package:noted_box_encrypted/noted_box_encrypted.dart' show EncryptedModule;
+import 'package:noted_box_steward/noted_box_steward.dart' show StewardBoxModule;
 import 'package:noted_canvas/noted_canvas.dart';
 import 'package:noted_core/noted_core.dart' show BoxRecord;
 import 'package:noted_sync/noted_sync.dart' show GuardQuestion;
@@ -887,6 +888,10 @@ class _HomeState extends State<Home> {
       aiMerge: notebook.aiMerge,
       unlockToKeep: _unlockToKeep(current.page.id),
       extraCommands: () => [searchCommand(_search), importCommand(notebook, _runImportCommand)],
+      boxCommands: (boxId) => [
+        for (final m in notebook.modules.enabled)
+          if (m is StewardBoxModule && !notebook.disallowedBoxTypesFor(current.page.id).contains(m.codec.typeId)) ...m.boxCommands(boxId),
+      ],
       toolbar: (widget.settings?.toolbar ?? ToolbarStyle.tabs).layout,
       contextMenuStyle: widget.settings?.contextMenu ?? ContextMenuStyle.list,
       onCommandsChanged: isMobilePlatform ? null : _canvasCommandsChanged,

@@ -5,7 +5,7 @@
 import 'package:flutter/foundation.dart';
 import 'package:flutter/scheduler.dart';
 
-/// The undo history of an editor inside a box (Box API 0.31).
+/// The undo history of an editor inside a box (Box API 0.33).
 abstract interface class EditorHistory {
   bool get canUndo;
   bool get canRedo;

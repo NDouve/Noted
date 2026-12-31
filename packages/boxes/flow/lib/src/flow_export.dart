@@ -10,10 +10,12 @@ import 'package:noted_core/noted_core.dart';
 /// The faithful export: a `.noted-flow.json` file (id `json`).
 const ExportFormat flowJsonExportFormat = ExportFormat('json', 'Flow file (.noted-flow.json)', 'noted-flow.json');
 
-/// The lossy CSV export, with the columns it carries in its label.
-const ExportFormat flowCsvExportFormat = ExportFormat(
+/// The lossy CSV export, with the columns it carries ([flowCsvColumns]) in its
+/// label (0245).
+final ExportFormat flowCsvExportFormat = ExportFormat(
   'csv',
-  'Spreadsheet (.csv), lossy: no notes, colours, shapes or layout',
+  'Spreadsheet (.csv), lossy. Columns: ${flowCsvColumns.map(_columnName).join(', ')}. '
+      'No notes, colours, shapes or layout',
   'csv',
 );
 
@@ -28,6 +30,9 @@ void noteFlowPicture(BoxContext<FlowData> box, bool Function() isCut) {
 
 /// Said of a picture that doesn't hold the whole flow.
 const String flowPictureCut = 'The picture shows only the part of the flow that is in view.';
+
+/// A CSV column as a person reads it.
+String _columnName(String column) => column == 'id' ? 'ID' : column.replaceAll('_', ' ');
 
 /// Makes a flow box's export: `png` is the host's raster of the read view,
 /// `text` the snapshot, `csv` the lossy table ([flowToCsv]) and `json` the

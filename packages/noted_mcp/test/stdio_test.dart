@@ -36,7 +36,7 @@ void main() {
         )
         .timeout(const Duration(seconds: 90));
     expect(init.serverInfo.name, 'noted');
-    expect(init.serverInfo.version, '0.15.0');
+    expect(init.serverInfo.version, '0.19.0');
     expect(init.capabilities.tools, isNotNull);
     server.notifyInitialized();
     return server;
@@ -44,7 +44,7 @@ void main() {
 
   String textOf(CallToolResult r) => (r.content.single as TextContent).text;
 
-  test('a client initializes, lists the eight tools and the steward tools, and reads an Open page', () async {
+  test('a client initializes, lists the eight tools, the steward tools and file_to_inbox, and reads an Open page', () async {
     final root = Directory.systemTemp.createTempSync('noted_mcp_stdio');
     addTearDown(() => root.deleteSync(recursive: true));
     final server = await connect(writeFixture(root));
@@ -59,6 +59,7 @@ void main() {
       'describe_code',
       'merge_requests',
       'propose_merge',
+      'file_to_inbox',
       // The flow and AI box creation ops and the label op are link ops behind
       // create_box and edit_box.
       ...aiLinkStewardOps.where((o) => o != 'create_flow_box' && o != 'edit_flow_box' && o != 'create_ai_box' && o != 'set_box_label'),

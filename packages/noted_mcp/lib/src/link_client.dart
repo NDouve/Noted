@@ -67,6 +67,10 @@ final class AiLinkClient {
     'Noted is older than this server, so it cannot check expect_revision. Update Noted, or write without expect_revision.',
   );
 
+  /// The same for a change that rests on the grants of this computer: the app
+  /// couldn't tell that they changed.
+  static AiLinkError get grantsNotSupported => AiLinkError(AiLinkCode.notSupported, localGrantsNotSupportedText);
+
   /// The same for a write with an `entry_id`.
   static AiLinkError get entryNotSupported => AiLinkError(AiLinkCode.notSupported, aiEntryNotSupportedText);
 
@@ -123,12 +127,23 @@ final class AiLinkClient {
       if (request is AiLinkWriteBox && request.expectRevision != null && !features.contains(aiLinkFeatureRevision)) {
         return revisionNotSupported;
       }
+      // An app without `revision2` ignores the key on an append.
+      if (request is AiLinkWriteBox &&
+          request.mode == AiLinkMode.append &&
+          request.expectRevision != null &&
+          !features.contains(aiLinkFeatureRevisionAppend)) {
+        return revisionNotSupported;
+      }
       if (request is AiLinkWriteBox && request.entryId != null && !features.contains(aiLinkFeatureEntry)) {
         return entryNotSupported;
       }
       if (request is AiLinkSteward && request.stewardOp == 'request_writer_code' && !features.contains(aiLinkFeatureAlias)) {
         return aliasNotSupported;
       }
+      if (request is AiLinkSteward && request.args.containsKey(stewardExpectRevisionKey) && !features.contains(aiLinkFeatureCorrect)) {
+        return revisionNotSupported;
+      }
+      if (request.grants != null && !features.contains(aiLinkFeatureGrants)) return grantsNotSupported;
       socket.write('$line\n');
       await socket.flush().timeout(responseTimeout);
       final answer = await lines.next(aiLinkMaxRequestBytes).timeout(responseTimeout, onTimeout: () => null);

@@ -8,7 +8,10 @@ import 'package:appflowy_editor/src/editor/editor_component/service/ime/text_inp
 import 'package:appflowy_editor/src/editor/util/platform_extension.dart';
 import 'package:collection/collection.dart';
 import 'package:flutter/foundation.dart'
-    show TargetPlatform, visibleForTesting;
+    show
+        TargetPlatform,
+        debugDefaultTargetPlatformOverride,
+        visibleForTesting;
 import 'package:flutter/services.dart';
 
 // string from flutter callback
@@ -111,7 +114,11 @@ class NonDeltaTextInputService extends TextInputService with TextInputClient {
 
   bool get _isWindows => PlatformExtension.isWindows;
 
-  bool get _isMobile => PlatformExtension.isMobile;
+  // Flutter's platform override (tests) counts too.
+  bool get _isMobile =>
+      PlatformExtension.isMobile ||
+      debugDefaultTargetPlatformOverride == TargetPlatform.android ||
+      debugDefaultTargetPlatformOverride == TargetPlatform.iOS;
 
   // when using gesture to move cursor on mobile, the floating cursor will be visible
   bool _isFloatingCursorVisible = false;
@@ -257,6 +264,17 @@ class NonDeltaTextInputService extends TextInputService with TextInputClient {
       _updates.add(enter);
     }
     _updatesTimer?.cancel();
+    // Back at what the editor has, so what waits was undone.
+    final line = currentTextEditingValue;
+    if (_applying == 0 &&
+        line != null &&
+        _sent.isEmpty &&
+        _received?.value == line &&
+        _updates.fold(line, (v, u) => _rebased(u, v)) == line) {
+      _updates.clear();
+
+      return;
+    }
     _updatesTimer = Timer(const Duration(milliseconds: 10), () async {
       _applying++;
       try {
@@ -496,6 +514,48 @@ class NonDeltaTextInputService extends TextInputService with TextInputClient {
       end: max(0, edit.end - 1),
       inserted: edit.inserted,
     );
+  }
+
+  @override
+  List<TextEditingDelta> takeWaitingInput() {
+    var line = currentTextEditingValue;
+    final updates = List.of(_updates);
+    _updatesTimer?.cancel();
+    _updates.clear();
+    final deltas = <TextEditingDelta>[];
+    for (final update in updates) {
+      final value = _rebased(update, line);
+      if (value != line) {
+        deltas.addAll(
+          _overSelection(line, _selectionOf(update, line), value) ??
+              getTextEditingDeltas(line ?? update.base, value),
+        );
+      }
+      line = value;
+    }
+    currentTextEditingValue = line;
+    final formatted = [for (final delta in deltas) delta.format()];
+    formatted.forEach(_updateComposing);
+
+    return formatted;
+  }
+
+  @override
+  void dropWaitingInput() {
+    _updatesTimer?.cancel();
+    if (_updates.isEmpty) {
+      return;
+    }
+    _updates.clear();
+    // The engine's line has the text in it: it gets the editor's again.
+    _received = null;
+    _expected = null;
+    _sent.clear();
+    _selectedByEngine = false;
+    final line = currentTextEditingValue;
+    if (attached && line != null) {
+      _send(line);
+    }
   }
 
   Future<void> _applyUpdate(_EngineUpdate update) async {

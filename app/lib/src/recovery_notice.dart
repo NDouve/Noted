@@ -7,6 +7,7 @@ import 'package:noted_canvas/noted_canvas.dart' show NotedMetrics;
 import 'package:noted_core/noted_core.dart' show UnreadablePage;
 
 import 'notebook.dart';
+import 'page_reason.dart';
 import 'recovery_store.dart' show RecoveryListing;
 
 /// How long quitting waits to list the recovery entries before giving up.
@@ -145,5 +146,5 @@ Future<void> _showCouldNotCheck(
 
 /// "name: reason" rows, as in the sidebar's "Can't open" list.
 List<String> _rows(List<UnreadablePage> damaged) => [
-  for (final u in damaged) '${u.path.split(RegExp(r'[\\/]')).last}: ${u.reason}',
+  for (final u in damaged) '${u.path.split(RegExp(r'[\\/]')).last}: ${plainPageReason(u.reason)}',
 ];

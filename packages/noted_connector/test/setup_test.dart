@@ -497,6 +497,45 @@ void main() {
       expect(a.header('cache-control'), contains('no-store'));
     });
 
+    test('two connections of one name are told apart at each line and permission, by when they were allowed and the folder', () async {
+      await done('storage', {'kind': 'local'});
+      await done('default', {'binder': 'b1', 'permission': 'read'});
+      final first = await connected();
+      // The binder is in another folder for the second one, and the first comes back.
+      bench.binderFolder('Trips').renameSync('${bench.root}/Moved');
+      bench.now = bench.now.add(const Duration(minutes: 5));
+      await done('default', {'binder': 'b1', 'permission': 'read'});
+      final second = await connected();
+      bench.putBinder('b1', 'Trips');
+
+      const one = 'Claude (allowed 2026-12-24 10:00 UTC)', two = 'Claude (allowed 2026-12-24 10:05 UTC)';
+      final body = (await owner.page()).body;
+      expect(body, allOf(contains('<li>$one: Trips</li>'), contains('<li>$two: Moved</li>')));
+      String card(String name) => body.split('<section class="card">').singleWhere((s) => s.startsWith('<h3>$name</h3>'));
+      for (final (name, folder) in [(one, 'Trips'), (two, 'Moved')]) {
+        expect(card(name), allOf(contains('>Trips (in the folder $folder)</label>'), contains('aria-label="Change: Trips (in the folder $folder), $name"')));
+        expect(card(name), allOf(contains('aria-label="Take Trips away: $name"'), contains('aria-label="Revoke: $name"'), contains('name="label" value="Claude"')));
+      }
+
+      // With a name of its own each is as it was.
+      await done('label', {'connection': second.connectionId, 'label': 'Phone'});
+      final named = (await owner.page()).body;
+      expect(named, allOf(contains('<li>Claude: Trips</li>'), contains('<li>Phone: Moved</li>'), contains('<h3>Claude</h3>'), contains('aria-label="Change: Trips, Claude"')));
+      expect(named, isNot(anyOf(contains('(allowed'), contains('(in the folder'))));
+      expect(first.connectionId, isNot(second.connectionId));
+    });
+
+    test('two of one name that were allowed in the same minute are counted', () async {
+      await done('storage', {'kind': 'local'});
+      for (var i = 0; i < 3; i++) {
+        await connected();
+      }
+      final body = (await owner.page()).body;
+      for (final n in ['1 of 3', '2 of 3', '3 of 3']) {
+        expect('<h3>Claude (allowed 2026-12-24 10:00 UTC, $n)</h3>'.allMatches(body), hasLength(1));
+      }
+    });
+
     test('says that filing isn\'t there when the storage can\'t', () async {
       const says = 'This version can&#39;t file yet.';
       expect((await owner.page()).body, isNot(contains(says)));

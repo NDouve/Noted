@@ -6,7 +6,6 @@ import 'package:noted_core/noted_core_read.dart' show newProjectSalt;
 import 'package:noted_mcp/noted_mcp.dart';
 
 import 'data_folder.dart';
-import 'filing.dart' show InboxReceipts;
 import 'journal.dart';
 import 'state.dart';
 import 'storage.dart';
@@ -122,6 +121,10 @@ final class StoredOneDrive implements OneDriveChoices {
   @override
   void signedIn(OneDriveAccount account) =>
       _store.change('account', {'account': account.account, 'drive': account.drive, 'personal': account.isPersonal});
+
+  // The change that chooses a folder, which every version of the store knows.
+  @override
+  void renamed(String item, String name) => _store.change('folder', {'item': item, 'name': name});
 }
 
 /// The store as a filing sees it: the receipts, and nothing else.

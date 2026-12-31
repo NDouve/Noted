@@ -252,23 +252,27 @@ edit, which removes grants.
                      "created":"ISO","expires":"ISO","box":"<box id>","page":"<page id>"}],
            "revoked":["<code id>"],
            "writerPermission":"append|edit|full","askBeforeWrite":true,"closedWrites":true},
- "steward":{"access":{"<code id>":"read|write|organize"},"autoCommit":["<code id>"],"text":"<sha256 of document>"}}
+ "steward":{"access":{"<code id>":"read|write|organize"},"autoCommit":["<code id>"],"text":"<sha256 of document>","replaceOthers":{"<steward id>":true}}}
 ```
 
 | Field | Meaning |
 |---|---|
 | `owner` | The box's owner: the binder's steward that made it (`steward`, its `steward.id`; absent in boxes older builds made) and the code that made it (`code`). A reader owns the box when its steward holds `code` (live or revoked, bound to the binder) or is `steward`, so rotating the code keeps ownership; the file is never rewritten for that. A box whose owner no steward resolves to is an orphan: the steward's settings offer to assign it (one box, a page or the binder), which writes the new owner and Organize. Absent means the user. |
 | `access` | An AI box's codes (the key's hash only), tombstones and Writer settings. A code grants only in the record whose box id is `box` on the page whose id is `page`; any other copy holds it inert, and so does a sealed box (4.1), whose `owner` and `steward` levels grant nothing either. Tombstones are never dropped. |
-| `steward` | The box's steward settings: each Organize code's level, and the steward's (`access`: keys are code ids or the steward id; values `read`, `write` or `organize`; the lowest entry among the steward's keys applies; with none, the owner has organize and anyone else read), the legacy `autoCommit` list (each code in it is `write` until `access` names it; setting a level removes it) and, for a note box, the hash of the document as its owning code last wrote it (`text`). |
+| `steward` | The box's steward settings: each Organize code's level, and the steward's (`access`: keys are code ids or the steward id; values `read`, `write` or `organize`; the lowest entry among the steward's keys applies; with none, the owner has organize and anyone else read), the legacy `autoCommit` list (each code in it is `write` until `access` names it; setting a level removes it) and, for a note box, the hash of the document as its owning code last wrote it (`text`; it counts only for the steward that owns the box, and goes when the box is given to another steward). `replaceOthers` maps a steward id to `true` where the user lets that steward replace text it didn't write in this note box; anything else is off, and it counts only with `write` or `organize`. Additive: a Noted that doesn't know it keeps it and refuses the replace. |
 
 Unknown keys are kept. Merges never conflict over `settings`: codes and
 tombstones merge as sets (a removal or revocation from either side wins), and
 a scalar both sides changed takes the restrictive value, and so does a
-steward level both sides changed (an absent entry counts as read). A copy of
-a box (keep both, a template) loses its codes, owner, levels and `autoCommit`
-and keeps its tombstones. Approval, the activity log, last use and the steward
+steward level both sides changed (an absent entry counts as read). For each
+steward in `replaceOthers` the side that switched it wins; both changed, or no
+common version: off. Settling a conflicted box keeps off what any of its
+versions switched off. A copy of
+a box (keep both, a template) loses its codes, owner, levels, `autoCommit` and `replaceOthers`
+and keeps its tombstones; *Save a copy elsewhere* loses only `replaceOthers`, and
+keeps that too in the content of a sealed box, an encrypted one and one of another data version (their readable recorded versions still lose it), and in data, settings or recorded versions it can't read. Approval, the activity log, last use and the steward
 levels confirmed on this machine (`stewardApprovals[].levelsConfirmed`:
-`{page, box, level}`) and, per steward, `stewardLevelsConfirmed` (`{binder, steward, page, box, level}`, which takes the place of those rows) stay local to each machine in `ai-access.json`. Two merged records whose owners name the same steward or code give each key of the group the same level (the lowest).
+`{page, box, level}`) and, per steward, `stewardLevelsConfirmed` (`{binder, steward, page, box, level}`, which takes the place of those rows) and `stewardReplaceConfirmed` (`{binder, steward, page, box}`: `replaceOthers` confirmed here) stay local to each machine in `ai-access.json`. Two merged records whose owners name the same steward or code give each key of the group the same level (the lowest).
 
 ### 4.1.2 Steward inbox entries
 
@@ -563,7 +567,16 @@ following the winner: a side without a `layout` (a hold) wins, else a side with
 recovery replay), `layout` is one value that moves with `x` and `width`: the
 side that changed it brings them; if both did, the same order of winners
 applies (original means mine); where `layout` is the same on both sides,
-`x`/`width`, `y` and `height` merge separately, three-way. A box deleted on one
+`x`/`width`, `y` and `height` merge separately, three-way. A drawing whose
+content is in conflict there, or a box of a type the app can't run, combines
+nothing: the version kept and the one recorded each have their own bounds,
+`layout`, fixed height and label. Where a merge would rewrite the content of a
+box whose `text` isn't the one its type gives here for its `data` (written
+outside Noted, or by another version of it), the box is in conflict instead:
+one version keeps its content byte for byte and the other is recorded in
+`conflicts`. For a drawing the version kept also keeps its whole frame, as
+above; for other types the bounds, `layout`, fixed height and label are still
+merged. A box deleted on one
 side and moved only in `y` (by a reflow) on the other stays deleted.
 
 When the same node id differs and one side is a foreign node:
@@ -633,8 +646,10 @@ if either side has it.
   node, in a box's `noted` object, and in the binder file, unknown fields
   keep their position and original text. Inside the `data` of a box the app
   can run, the box module decides: the image and file modules keep unknown
-  keys of `data` but re-encode them and write them after the known keys, and
-  drop unknown keys inside an attachment reference (section 5). A node, a
+  keys of `data` and of an attachment reference, re-encoded and written after
+  the known keys (section 5). An image, file or drawing box whose `data` holds
+  a number too large to write back (`1e999`), in any field, is shown as an
+  unsupported box: read-only, its `data` kept byte for byte. A node, a
   header or a binder file that the app changes is rewritten compactly (no
   spaces between the keys and values it writes; values kept verbatim keep
   their own layout).

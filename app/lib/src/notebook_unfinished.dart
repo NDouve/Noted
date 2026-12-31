@@ -278,10 +278,9 @@ extension NotebookUnfinishedSaves on Notebook {
           if (ours(name) || (_aheadTemps[f.path]?.leftOver ?? false)) {
             temps.add(f.path);
           } else if (ahead(name)) {
-            _aheadTemps.putIfAbsent(
-              f.path,
-              () => _AheadTemp(fileStamp(f.path)),
-            );
+            if (!_aheadTemps.containsKey(f.path)) {
+              _noteAhead(f.path, _AheadTemp(fileStamp(f.path)));
+            }
           } else if (_setAsideName.hasMatch(name) &&
               ours(name.replaceFirst(_setAsideName, ''))) {
             asides.add(f.path);
@@ -324,12 +323,12 @@ extension NotebookUnfinishedSaves on Notebook {
       if (_disposed) return;
       final stamp = fileStamp(path);
       if (!there) {
-        _aheadTemps.remove(path);
+        _noteAhead(path, null);
       } else if (stamp != temp.stamp) {
-        _aheadTemps[path] = _AheadTemp(stamp);
+        _noteAhead(path, _AheadTemp(stamp));
       } else if (temp.seen.elapsed >= unfinishedAheadWait) {
         temp.leftOver = true;
-        _pageTemps.add(path);
+        _notePageTemp(path, there: true);
         again.add(loc);
       }
     }
@@ -386,6 +385,14 @@ extension NotebookUnfinishedSaves on Notebook {
     };
   }
 
+  // What is known of the file at [path]; null, or not [there]: it is forgotten.
+  void _notePageTemp(String path, {required bool there}) =>
+      there ? _pageTemps.add(path) : _pageTemps.remove(path);
+  void _noteAhead(String path, _AheadTemp? temp) =>
+      temp == null ? _aheadTemps.remove(path) : _aheadTemps[path] = temp;
+  void _noteSeen(String path, _SeenPage? page) =>
+      page == null ? _seenPages.remove(path) : _seenPages[path] = page;
+
   // The page file or page temp at [path], read only if it changed since the last
   // look, or when [fresh]. Without a stamp a page file is always read: a save may
   // have changed it, which never happens to a temp.
@@ -419,13 +426,15 @@ extension NotebookUnfinishedSaves on Notebook {
           } on Object {
             page = null; // cut short, damaged, of a newer version
           }
-          return _seenPages[path] = seen(
+          final now = seen(
             page == null ? _Seen.notPage : _Seen.page,
             identity,
             page,
           );
+          _noteSeen(path, now);
+          return now;
         case StoredMissing():
-          _seenPages.remove(path);
+          _noteSeen(path, null);
           return seen(_Seen.missing);
         default:
           return seen(_Seen.notNow);
@@ -524,7 +533,7 @@ extension NotebookUnfinishedSaves on Notebook {
       }
       final seen = await _seePage(path);
       if (_disposed) return;
-      if (seen.state == _Seen.missing) _pageTemps.remove(path);
+      if (seen.state == _Seen.missing) _notePageTemp(path, there: false);
       // One listed before that can't be read just now stays listed.
       final u = seen.state == _Seen.notNow
           ? _unfinishedSaves.where((u) => _samePath(u.path, path)).firstOrNull
@@ -622,9 +631,9 @@ extension NotebookUnfinishedSaves on Notebook {
         ),
       );
       if (!r.deleted && r.outcome != DeleteOutcome.absent) return false;
-      _pageTemps.remove(u.path);
-      _aheadTemps.remove(u.path);
-      _seenPages.remove(u.path);
+      _notePageTemp(u.path, there: false);
+      _noteAhead(u.path, null);
+      _noteSeen(u.path, null);
       return true;
     } on StorageBusy {
       return false; // nothing was changed
@@ -682,7 +691,7 @@ extension NotebookUnfinishedSaves on Notebook {
       if (loc == null || _isLocked(loc)) return wait();
       final seen = await _seePage(path, fresh: true);
       if (seen.state == _Seen.missing) {
-        _pageTemps.remove(path);
+        _notePageTemp(path, there: false);
         continue;
       }
       // While it can't be read it may hold what the entry holds.
@@ -820,7 +829,7 @@ extension NotebookUnfinishedSaves on Notebook {
         ),
       );
       final entry = rec.indexEntries
-          .where((e) => e.gen == written.gen)
+          .where((e) => e.key == written.key)
           .firstOrNull;
       if (entry == null || !await rec.transaction((tx) => tx.verify(entry))) {
         throw const NotebookException(

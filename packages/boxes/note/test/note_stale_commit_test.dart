@@ -61,6 +61,7 @@ void main() {
       NotedPage.create(PageMeta.create(id: 'p', title: '', order: 0)).insertNode(_record(lines)),
       modules,
       onChanged: saved.add,
+      deviceName: 'PC',
     );
     await t.pumpWidget(
       MaterialApp(
@@ -95,6 +96,8 @@ void main() {
     await type(editor, 1, 3, 'y');
     expect(_lines(live()), ['xone', 'twoy', 'theirs']);
     expect(live().isConflicted, isFalse);
+    expect(live().device, 'PC', reason: 'written here');
+    expect(live().editedAt, isNotNull);
     expect(_lines(saved.last.node('n')! as BoxRecord), ['xone', 'twoy', 'theirs'], reason: 'the merge is saved');
     await frames(t);
     expect(_lines(live()), ['xone', 'twoy', 'theirs']);

@@ -386,6 +386,12 @@ const List<Site> writeSites = [
     _private,
   ),
   (
+    'app/lib/src/steward_history.dart',
+    'await tmp.writeAsBytes(bytes, flush: true);',
+    1,
+    _ownTemp,
+  ),
+  (
     'app/lib/src/recovery_store.dart',
     'await tmp.writeAsString(text, flush: true);',
     2,
@@ -421,6 +427,8 @@ const List<Site> writeSites = [
     1,
     _private,
   ),
+  ('packages/noted_core/lib/src/ai/local_grant_store.dart', 'tmp.createSync(exclusive: true);', 1, _private),
+  ('packages/noted_core/lib/src/ai/local_grant_store.dart', 'tmp.writeAsBytesSync(bytes, flush: true);', 1, _private),
   (
     'packages/noted_core/lib/src/ai/ai_alias_store.dart',
     'tmp.createSync(exclusive: true);',
@@ -568,25 +576,25 @@ const List<Site> writeSites = [
   ),
   (
     'packages/noted_mcp/lib/src/closed_writer.dart',
-    'await raf.writeString(\'\$lead\$line\\n\');',
+    '_raf.writeStringSync(\'\$lead\$line\\n\');',
     1,
     _private,
   ),
   (
     'packages/noted_mcp/lib/src/closed_writer.dart',
-    'await made.create(exclusive: true);',
-    2,
-    _ownTemp,
-  ),
-  (
-    'packages/noted_mcp/lib/src/closed_writer.dart',
-    'await tmp.writeAsBytes(text, flush: true);',
+    'file.createSync(exclusive: true);',
     1,
     _ownTemp,
   ),
   (
     'packages/noted_mcp/lib/src/closed_writer.dart',
-    'await made.writeAsBytes(text, flush: true);',
+    'final raf = file.openSync(mode: FileMode.writeOnlyAppend);',
+    1,
+    _ownTemp,
+  ),
+  (
+    'packages/noted_mcp/lib/src/closed_writer.dart',
+    'raf.writeFromSync(text);',
     1,
     _ownTemp,
   ),
@@ -703,7 +711,8 @@ const List<Site> uncoordinatedCallers = [
   (
     'packages/noted_mcp/lib/src/closed_writer.dart',
     'final dropped = await dropVerified(',
-    1,
+    // The aside, and the temporary file.
+    2,
     'the MCP server registers no coordinator (invariant 4), so its call is direct',
   ),
 ];

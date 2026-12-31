@@ -19,6 +19,7 @@ import 'package:noted_box_plan/src/ui/plan_pins.dart';
 import 'package:noted_canvas/noted_canvas.dart';
 import 'package:noted_core/noted_core.dart';
 
+import 'support/real_io.dart';
 import 'support/settle_saves.dart';
 import 'support/shell_world.dart';
 
@@ -103,11 +104,15 @@ void main() {
     await w.settle(t);
     await t.enterText(find.byKey(planTextKey), 'Kitchen');
     await _run(t, w, PlanCommandIds.openLink);
-    // 13 turns on an idle computer; a page that couldn't be read ends the wait.
+    // Leaving waits for the page's save with a limit on the test's clock
+    // (Notebook.leaveSaveLimit), so real time passes here and that clock barely
+    // moves: a slow disk must not spend the limit. A page that couldn't be read
+    // ends the wait.
     final refused = find.text(ActivePlan.linkNotice);
-    for (var i = 0; i < 100 && w.nb.currentId != w.second; i++) {
+    for (var i = 0; i < 2000 && w.nb.currentId != w.second; i++) {
       expect(refused, findsNothing, reason: 'the page could not be opened');
-      await w.settle(t);
+      await t.runAsync(() => realIoPause(10));
+      await t.pump(const Duration(milliseconds: 1));
     }
     await settleSaves(t, w.nb);
     await w.settle(t);

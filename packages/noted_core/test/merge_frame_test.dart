@@ -2,7 +2,7 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-// BoxCodec.mergeFrame (Box API 0.30) in the three-way page merge: when it is
+// BoxCodec.mergeFrame (Box API 0.32) in the three-way page merge: when it is
 // asked, what it gets, and what the merge does with its answer. The drawing
 // box's own answer is tested in its package.
 
@@ -47,12 +47,27 @@ class _Plain extends BoxCodec<String> {
   MergeResult<String> merge(String base, String mine, String theirs) => Merged('$mine+$theirs');
 }
 
+/// Notes what it decodes.
+class _Counted extends _Plain {
+  final List<String> decoded = [];
+
+  @override
+  String decode(Object? json, int storedVersion) {
+    final data = super.decode(json, storedVersion);
+    decoded.add(data);
+    return data;
+  }
+}
+
 /// Answers with [answer] and notes every call.
-class _Framed extends _Plain {
+class _Framed extends _Counted {
   _Framed(this.answer);
 
   final ({String data, Bounds bounds})? Function(_Call call) answer;
   final List<_Call> calls = [];
+
+  @override
+  bool get fitsFrame => true;
 
   @override
   ({String data, Bounds bounds})? mergeFrame({
@@ -114,12 +129,40 @@ NotedPage _page(BoxRecord? box, {bool managed = false}) {
 PageMerge _merge(NotedPage base, NotedPage mine, NotedPage theirs, _Plain codec) =>
     mergePage(base, mine, theirs, CodecRegistry()..register(codec), theirsTime: 7);
 
-BoxRecord _of(PageMerge r) => r.page.node('n')! as BoxRecord;
+BoxRecord _of(PageMerge r) => _box2(r.page);
+
+BoxRecord _box2(NotedPage page) => page.node('n')! as BoxRecord;
 
 void main() {
   final base = _page(_box('b', 'r0'));
   final mine = _page(_box('m', 'r1', baseRev: 'r0', bounds: _b1));
   final theirs = _page(_box('t', 'r2', baseRev: 'r0', bounds: _b2));
+
+  group('each content is decoded once, and only for a codec that needs it (2026-12-30 discovery-7 R-7)', () {
+    final moved = _page(_box('b', 'r0', bounds: _b2));
+
+    test('a type that fits no frames', () {
+      final merge = _Counted();
+      expect(_of(_merge(base, mine, theirs, merge)).data!.decode(), 'm+t');
+      expect(merge.decoded, ['b', 'm', 't']);
+      final move = _Counted();
+      expect(_of(_merge(base, mine, moved, move)).data!.decode(), 'm');
+      expect(move.decoded, isEmpty);
+    });
+
+    test('a type that fits them', () {
+      final merge = _Framed((_) => null);
+      _merge(base, mine, theirs, merge);
+      expect(merge.calls, hasLength(1));
+      expect(merge.decoded, ['b', 'm', 't', 'm+t']);
+      for (final (m, t) in [(mine, moved), (moved, mine)]) {
+        final move = _Framed((_) => null);
+        _merge(base, m, t, move);
+        expect(move.calls, hasLength(1));
+        expect(move.decoded, unorderedEquals(['b', 'm']));
+      }
+    });
+  });
 
   test('it gets every version with the chosen data and bounds', () {
     final codec = _Framed((_) => null);
@@ -183,7 +226,7 @@ void main() {
       final codec = _Framed((_) => (data: 'fit', bounds: _fit));
       final r = _merge(base, mine, theirs, codec);
       expect(codec.calls, isEmpty);
-      expect(_of(r).toRaw(), _of(_merge(base, mine, theirs, const _Plain())).toRaw());
+      expect(_of(r).toRaw(), _of(_merge(base, mine, theirs, _Framed((_) => null))).toRaw());
     }
 
     test('one side is the base', () {
@@ -228,10 +271,105 @@ void main() {
     final outside = _page(_box('t', 'r0', bounds: _b2));
     final codec = _Framed((c) => (data: '${c.merged}!', bounds: _fit));
     final r = _merge(base, mine, outside, codec);
-    expect(codec.calls.single.merged, 'm');
+    expect(codec.calls, isEmpty);
     expect(r.conflictedIds, {'n'});
-    expect(_of(r).data!.decode(), 'm!');
+    expect(_of(r).withoutConflicts().toRaw(), mine.node('n')!.toRaw());
     expect(_of(r).conflicts.single.node, outside.node('n')!.toRaw());
+  });
+
+  test('a box that conflicts still takes a move made on the other side, unless its data may depend on it (0051)', () {
+    final outside = _page(_box('t', 'r0', bounds: _b2));
+    final edited = _page(_box('m', 'r1', baseRev: 'r0'));
+    final own = edited.node('n')! as BoxRecord;
+    NotedPage mergeWith(CodecRegistry codecs) => mergePage(base, edited, outside, codecs, theirsTime: 7).page;
+    BoxRecord result(NotedPage page) => page.node('n')! as BoxRecord;
+
+    final plain = result(mergeWith(CodecRegistry()..register(const _Plain())));
+    expect(plain.bounds, _b2);
+    expect((plain.data!.text, plain.snapshotText, plain.rev), (own.data!.text, own.snapshotText, own.rev));
+    expect(plain.conflicts.single.node, outside.node('n')!.toRaw());
+
+    // The frame belongs to the data, or nothing here can tell.
+    for (final codecs in [CodecRegistry()..register(_Framed((_) => null)), CodecRegistry()]) {
+      final kept = result(mergeWith(codecs));
+      expect(kept.withoutConflicts().toRaw(), own.toRaw());
+      expect(kept.conflicts.single.node, outside.node('n')!.toRaw());
+    }
+  });
+
+  test('a side with no revision and a text of its own is not merged (2026-12-30 discovery-7 R-2)', () {
+    BoxRecord bare(String snapshot) {
+      final box = theirs.node('n')! as BoxRecord;
+      return box
+          .withContent(data: box.data!, dataVersion: 1, snapshotText: snapshot, newRev: 'x')
+          .withLayoutRestored(null, rev: null, baseRev: null);
+    }
+
+    for (final own in [false, true]) {
+      final other = _page(bare(own ? 'own text' : 't'));
+      for (final (m, t) in [(mine, other), (other, mine)]) {
+        final r = _merge(base, m, t, const _Plain());
+        expect(r.conflictedIds, own ? {'n'} : isEmpty);
+        if (!own) continue;
+        expect(_of(r).withoutConflicts().toRaw(), m.node('n')!.toRaw());
+        expect(_of(r).conflicts.single.node, t.node('n')!.toRaw());
+      }
+    }
+  });
+
+  group('a text its codec does not give is never replaced (2026-12-30 verification R-9)', () {
+    BoxRecord outside(String text, String? rev, {Bounds bounds = _b0}) => _box(
+      text,
+      'x',
+      bounds: bounds,
+    ).withContent(data: RawJson.encode(text), dataVersion: 1, snapshotText: 'own text', newRev: 'x').withLayoutRestored(
+      null,
+      rev: rev,
+      baseRev: null,
+    );
+    final layout = BoxLayout(area: LayoutArea.side, order: 'm');
+
+    test('fitting a frame: the content keeps its record, the other side is recorded', () {
+      final moved = _page(_box('b', 'r0', bounds: _b2));
+      final placed = _page(_box('b', 'r3', baseRev: 'r0', bounds: _b2, layout: layout));
+      for (final rev in ['r0', 'r9', null]) {
+        final edit = _page(outside('o', rev));
+        for (final other in [moved, placed]) {
+          for (final (m, t) in [(edit, other), (other, edit)]) {
+            final r = _merge(base, m, t, _Framed((_) => (data: 'fit', bounds: _fit)));
+            expect(r.conflictedIds, {'n'});
+            expect(_of(r).withoutConflicts().toRaw(), edit.node('n')!.toRaw());
+            expect(_of(r).conflicts.single.node, other.node('n')!.toRaw());
+          }
+        }
+      }
+    });
+
+    test('fitting a frame that needs no other data keeps the text and takes the frame', () {
+      final moved = _page(_box('b', 'r0', bounds: _b2));
+      final edit = _page(outside('o', 'r0'));
+      for (final (m, t) in [(edit, moved), (moved, edit)]) {
+        final r = _merge(base, m, t, _Framed((c) => (data: c.merged, bounds: _fit)));
+        expect(r.conflictedIds, isEmpty);
+        expect((_of(r).snapshotText, _of(r).rev, _of(r).bounds), ('own text', 'r0', _fit));
+      }
+    });
+
+    test('merging the content: a conflict, also under a revision of its own', () {
+      final other = _page(outside('t', 'r9'));
+      for (final (m, t) in [(mine, other), (other, mine)]) {
+        final r = _merge(base, m, t, const _Plain());
+        expect(r.conflictedIds, {'n'});
+        expect((_of(r).data, _of(r).snapshotText), (_box2(m).data, _box2(m).snapshotText));
+        expect(_of(r).conflicts.single.node, t.node('n')!.toRaw());
+      }
+    });
+
+    test('the same edit on both sides: kept once, with its text', () {
+      final r = _merge(base, _page(outside('t', 'r9')), _page(outside('t', 'r9', bounds: _b2)), const _Plain());
+      expect(r.conflictedIds, isEmpty);
+      expect((_of(r).data!.decode(), _of(r).snapshotText, _of(r).bounds), ('t', 'own text', _b2));
+    });
   });
 
   group('managed layout:', () {

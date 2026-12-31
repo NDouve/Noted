@@ -53,6 +53,16 @@ abstract class AppFlowyKeyboardService {
   /// moved under it: an input method's window is beside it.
   void updateCaretPosition();
 
+  /// Noted patch: applies the typed text the debounce still holds back (mobile
+  /// only) before it returns, for an editor about to close. Character shortcuts
+  /// and interceptors don't run on it.
+  void applyWaitingInput();
+
+  /// Noted patch: lets go of the typed text at once, for an editor that ended
+  /// but is still in the tree. What waits is forgotten, not applied, and the
+  /// platform's keyboard reaches this editor no more.
+  void dropInput();
+
   /// Register interceptor
   void registerInterceptor(AppFlowyKeyboardServiceInterceptor interceptor);
 

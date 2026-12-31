@@ -71,8 +71,27 @@ bool SetClipboardBytes(UINT format, const void* data, size_t size) {
   return true;
 }
 
-// Writes |text| as a secure copy: the text plus the formats that keep it out
-// of clipboard monitors, Win+V history and the cloud clipboard.
+// Puts the formats that keep the open clipboard's content out of clipboard
+// monitors, Win+V history and the cloud clipboard. False when one of them could
+// not be registered or set: nothing secret may go on the clipboard then.
+bool SetClipboardExclusions() {
+  const wchar_t* const names[] = {
+      L"ExcludeClipboardContentFromMonitorProcessing",
+      L"CanIncludeInClipboardHistory",
+      L"CanUploadToCloudClipboard",
+  };
+  const DWORD zero = 0;
+  for (const wchar_t* name : names) {
+    const UINT format = RegisterClipboardFormatW(name);
+    if (format == 0 || !SetClipboardBytes(format, &zero, sizeof(zero))) {
+      return false;
+    }
+  }
+  return true;
+}
+
+// Writes |text| as a secure copy: the exclusion formats first, then the text.
+// Without all of them no text is put there and the copy fails.
 // |sequence| receives the clipboard sequence number after the write. Closing
 // the clipboard adds the synthesized text formats (CF_TEXT, CF_OEMTEXT,
 // CF_LOCALE), each raising the number, so it is read after the close, from a
@@ -83,21 +102,11 @@ bool WriteSecureClipboard(HWND owner, const std::string& text,
   if (!OpenClipboard(owner)) {
     return false;
   }
-  bool ok = EmptyClipboard() != 0;
+  bool ok = EmptyClipboard() != 0 && SetClipboardExclusions();
   if (ok) {
     std::wstring wide = Utf16FromUtf8(text);
     ok = SetClipboardBytes(CF_UNICODETEXT, wide.c_str(),
                            (wide.size() + 1) * sizeof(wchar_t));
-  }
-  if (ok) {
-    const DWORD zero = 0;
-    UINT exclude = RegisterClipboardFormatW(
-        L"ExcludeClipboardContentFromMonitorProcessing");
-    UINT history = RegisterClipboardFormatW(L"CanIncludeInClipboardHistory");
-    UINT cloud = RegisterClipboardFormatW(L"CanUploadToCloudClipboard");
-    if (exclude != 0) SetClipboardBytes(exclude, &zero, sizeof(zero));
-    if (history != 0) SetClipboardBytes(history, &zero, sizeof(zero));
-    if (cloud != 0) SetClipboardBytes(cloud, &zero, sizeof(zero));
   }
   if (!ok) {
     // A failed write leaves nothing of ours behind: the clipboard is still

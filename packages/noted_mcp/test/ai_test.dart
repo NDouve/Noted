@@ -74,6 +74,9 @@ final class FakeNoted {
     final key = secret ?? List<int>.generate(32, (i) => 100 + i);
     final fake = FakeNoted._(dir, server, key);
     server.listen((s) {
+      // The client may drop the connection while we write: a failed write
+      // completes `done` with the error.
+      s.done.ignore();
       if (greet) s.write('${greetLine ?? aiLinkGreeting()}\n');
       final buf = <int>[];
       var helloed = false;
@@ -109,7 +112,7 @@ final class FakeNoted {
             final request = AiLinkRequest.parse(line);
             final reply = request == null ? null : await fake.answer(request);
             if (reply != null) s.write('$reply\n');
-            await s.close();
+            s.close().ignore();
             return;
           }
         },
@@ -615,6 +618,8 @@ void main() {
       addTearDown(squat!.close);
       final received = <String>[];
       squat.listen((c) {
+        // The client drops the connection at the bad proof, maybe mid-write.
+        c.done.ignore();
         for (final l in collected) {
           c.write('$l\n');
         }

@@ -18,6 +18,7 @@ import 'package:noted_canvas/noted_canvas.dart'
 import 'about_dialog.dart';
 import 'app_commands.dart';
 import 'app_settings.dart';
+import 'connect_ai_dialog.dart';
 import 'microsoft_account.dart';
 import 'notebook.dart';
 import 'webdav_sync.dart' show WebDavScope;
@@ -29,6 +30,7 @@ class SettingsMenu extends StatelessWidget {
 
   static const String _aboutId = 'about-noted';
   static const String _accountsId = 'accounts';
+  static const String _connectAiId = 'connect-ai';
 
   final AppSettings settings;
 
@@ -58,6 +60,10 @@ class SettingsMenu extends StatelessWidget {
             }
             if (id == _accountsId && microsoft != null) {
               unawaited(showAccounts(context, microsoft!));
+              return;
+            }
+            if (id == _connectAiId && nb != null) {
+              unawaited(showConnectAi(context, nb));
               return;
             }
             final theme = themeCommands(settings);
@@ -142,7 +148,15 @@ class SettingsMenu extends StatelessWidget {
                   icon: Icons.folder_open_rounded,
                 ),
               ],
-              if (microsoft != null || WebDavScope.maybeOf(context) != null) const NotedMenuDivider(),
+              if (nb?.aiAccess != null || microsoft != null || WebDavScope.maybeOf(context) != null)
+                const NotedMenuDivider(),
+              if (nb?.aiAccess != null)
+                const NotedMenuItem<String>(
+                  key: ValueKey('settings-connect-ai'),
+                  value: _connectAiId,
+                  label: 'Connect an AI',
+                  icon: Icons.hub_outlined,
+                ),
               if (microsoft != null)
                 const NotedMenuItem<String>(
                   key: ValueKey('settings-accounts'),

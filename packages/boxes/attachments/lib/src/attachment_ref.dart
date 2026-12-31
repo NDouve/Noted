@@ -173,8 +173,8 @@ final class AttachmentRef {
       other.file == file &&
       other.isEmbedded == isEmbedded &&
       other.damagedData == damagedData &&
-      jsonEncode(other.asStored) == jsonEncode(asStored) &&
-      jsonEncode(other.extra) == jsonEncode(extra);
+      sameStoredValues(other.asStored, asStored) &&
+      sameStoredValues(other.extra, extra);
 
   @override
   int get hashCode => Object.hash(name, size, hash, file, isEmbedded, damagedData);
@@ -202,15 +202,38 @@ int? wholeNumber(Object? v) => switch (v) {
 /// holding a number JSON can't write (`1e999` is read as infinity).
 Map<String, Object?> valuesAsStored(Map<Object?, Object?> json, Map<String, bool> usual) => {
   for (final e in usual.entries)
-    if (!e.value && json.containsKey(e.key) && _canEncode(json[e.key])) e.key: json[e.key],
+    if (!e.value && json.containsKey(e.key) && canEncodeJson(json[e.key])) e.key: json[e.key],
 };
 
-bool _canEncode(Object? v) => switch (v) {
+/// Whether JSON can write [v], a decoded value: it holds no number that was
+/// read as infinity (`1e999`), at any depth.
+bool canEncodeJson(Object? v) => switch (v) {
   double() => v.isFinite,
-  List() => v.every(_canEncode),
-  Map() => v.values.every(_canEncode),
+  List() => v.every(canEncodeJson),
+  Map() => v.values.every(canEncodeJson),
   _ => true,
 };
+
+/// Whether [a] and [b], stored values, are the same as they would be written
+/// (the order of keys counts, and 1 isn't 1.0). A number JSON can't write is
+/// the same only as itself.
+bool sameStoredValues(Map<String, Object?> a, Map<String, Object?> b) => _sameValue(a, b);
+
+bool _sameValue(Object? a, Object? b) {
+  if (a is Map && b is Map) return _sameList([...a.keys], [...b.keys]) && _sameList([...a.values], [...b.values]);
+  if (a is List && b is List) return _sameList(a, b);
+  // compareTo and not ==: NaN is itself, and -0.0 isn't 0.0.
+  if (a is num && b is num) return a is int == b is int && a.compareTo(b) == 0;
+  return a == b;
+}
+
+bool _sameList(List<Object?> a, List<Object?> b) {
+  if (a.length != b.length) return false;
+  for (var i = 0; i < a.length; i++) {
+    if (!_sameValue(a[i], b[i])) return false;
+  }
+  return true;
+}
 
 /// Keys of [json] other than [known], kept so a newer version's fields
 /// survive.

@@ -200,8 +200,13 @@ extension ShellWorldOpen on ShellWorld {
         },
       ),
     );
-    for (var i = 0; i < 100 && !done; i++) {
-      await t.pump(const Duration(milliseconds: 50));
+    // File work takes real time, so real time bounds the wait, and each step of
+    // it takes a round (the longest change here needs 70). The test clock stops
+    // after 80 rounds (4 s), so a slow disk doesn't spend a limit of the app's on
+    // it (Notebook.leaveSaveLimit, 5 s).
+    final waited = Stopwatch()..start();
+    for (var i = 0; !done && waited.elapsed < const Duration(seconds: 30); i++) {
+      await t.pump(Duration(milliseconds: i < 80 ? 50 : 0));
       await t.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 20)));
     }
     if (error != null) throw error!;

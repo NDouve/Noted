@@ -11,11 +11,18 @@ library;
 
 export 'src/alias_reader.dart';
 export 'src/closed_access.dart';
+export 'src/closed_write_result.dart';
 export 'src/closed_writer.dart';
 export 'src/connection.dart';
 export 'src/inbox_append.dart';
+export 'src/inbox_filing.dart';
 export 'src/library.dart';
 export 'src/link_client.dart';
+export 'src/local_access.dart';
+export 'src/local_filing.dart';
+export 'src/local_grant_reader.dart';
+export 'src/local_view.dart';
+export 'src/project_keys.dart';
 export 'src/remote_tools.dart';
 export 'src/running_probe.dart';
 export 'src/server.dart';

@@ -311,10 +311,15 @@ File displayCopyFile(Directory cache, String hash) => File(
 /// cache is keyed by the hash, so the original is checked against that hash
 /// before anything is cached (see [readAttachment]). An original whose header
 /// says more than [maxPixels] isn't decoded: the bytes are null.
+///
+/// With [verify], a cached copy is used only after the original was checked.
+/// Damaged embedded data, or a file named by another hash, is never answered
+/// from the cache.
 Future<AttachmentRead> loadDisplayCopyChecked(
   AttachmentRef ref,
   AttachmentStore? store, {
   int? maxPixels,
+  bool verify = false,
 }) async {
   // A file that can't be found is not shown from the cache either.
   if (attachmentNameInvalid(ref)) return (state: AttachmentState.syncing, bytes: null);
@@ -326,9 +331,13 @@ Future<AttachmentRead> loadDisplayCopyChecked(
   final cache = store == null
       ? null
       : displayCopyFile(store.cacheDirectory, ref.hash);
-  if (cache != null) {
+  if (cache != null && !ref.isDamaged && !namedByOtherHash(ref)) {
     try {
       if (await cache.exists()) {
+        if (verify) {
+          final state = await verifyAttachment(ref, store);
+          if (state != AttachmentState.ok) return (state: state, bytes: null);
+        }
         return (state: AttachmentState.ok, bytes: await cache.readAsBytes());
       }
     } on FileSystemException {
@@ -388,6 +397,14 @@ class _ImageBoxState extends State<_ImageBox> {
   // The load key of what the box holds, also while an earlier load runs.
   String? _wanted;
   String? _loadedHash;
+
+  // Counts the changes of what the box holds. A load is only for the one it
+  // began under: the box may have gone to another file and back meanwhile.
+  int _generation = 0;
+
+  // Whether what the box holds changed under [_shownHash]: the cached copy is
+  // of the hash, so it no longer answers for the file.
+  bool _refChanged = false;
   bool _loading = false;
   bool _retry = false;
   AttachmentState? _state;
@@ -480,11 +497,11 @@ class _ImageBoxState extends State<_ImageBox> {
 
   // A file arrived (or left) in the assets folder: try again if waiting.
   void _filesChanged() {
-    if (_pixels != null || !mounted) return;
-    _loadedHash = null;
+    if (!mounted) return;
     if (_loading) {
       _retry = true;
-    } else {
+    } else if (_pixels == null) {
+      _loadedHash = null;
       _load();
     }
   }
@@ -497,7 +514,8 @@ class _ImageBoxState extends State<_ImageBox> {
 
   // Shows the box's attachment. The pixels and state shown are only ever those
   // of the hash the box holds now: another hash clears them at once, before
-  // the next build. Pixels of the same hash stay, wherever its file is kept.
+  // the next build. When the hash stays but where it is kept changes, the
+  // pixels stay while that is checked, and go if it is damaged or missing.
   Future<void> _load() async {
     final data = widget.box.data;
     if (data?.ref.hash != _shownHash) {
@@ -506,21 +524,39 @@ class _ImageBoxState extends State<_ImageBox> {
       _state = null;
       _stateHash = null;
       _loadedHash = null;
+      _wanted = null;
+      _refChanged = false;
+      _generation++;
     }
     // A load under way is for what the box held when it began: when it ends,
     // the one for what the box holds then starts.
-    final hash = _wanted = data == null ? null : _loadKey(data.ref);
-    if (data == null || _loading || _pixels != null || _loadedHash == hash) return;
+    final hash = data == null ? null : _loadKey(data.ref);
+    // What was loaded before the change answers for nothing after it, also when
+    // the box goes back to it: that load reads again, so it also answers a
+    // folder change waiting in [_retry]. The pixels stay until it ends (0132).
+    if (_wanted != null && _wanted != hash) {
+      _refChanged = true;
+      _loadedHash = null;
+      _generation++;
+    }
+    _wanted = hash;
+    if (data == null || _loading || _loadedHash == hash) return;
+    final generation = _generation;
     _loading = true;
     _retry = false;
     final AttachmentRead read;
     try {
-      read = await loadDisplayCopyChecked(data.ref, widget.box.attachments);
+      read = await loadDisplayCopyChecked(data.ref, widget.box.attachments, verify: _refChanged);
     } finally {
       _loading = false;
-      if (mounted && _wanted != hash) unawaited(_load());
+      if (mounted && _generation != generation) {
+        // Back at the same file: this load may have cached its display copy,
+        // which doesn't answer for the file now.
+        if (_wanted == hash) _refChanged = true;
+        unawaited(_load());
+      }
     }
-    if (!mounted || _wanted != hash) return;
+    if (!mounted || _generation != generation) return;
     final pixels = read.bytes;
     // A damaged file stays "damaged" while it is missing (it was set aside):
     // "Still syncing" would suggest it will mend itself. A good file
@@ -590,9 +626,11 @@ class _ImageBoxState extends State<_ImageBox> {
     if (codec == null || now.dataVersion > codec.dataVersion) return _showBox(c);
     if (BoxIdentity.of(base).matches(now)) {
       if (!_sessionHolds) _dropSession();
-      widget.box.commit(next);
-      final after = _record(c);
-      if (after == null || identical(after, now)) return _showBox(c);
+      // Through the controller, not the host: the host's record is that of its
+      // last build, which a merged edit of this field may have passed since,
+      // and it would merge this one against that older record.
+      final after = c.commit(now.id, next);
+      if (after == null) return _showBox(c);
       _shown = next;
       _shownRecord = after;
       _continueSession(c, shown.storedAlt, value, after);

@@ -339,3 +339,12 @@ One line per entry of `decisions.md`: number, status, title. Generated from `dec
 - 0335 Active: A plan's text says which rooms its doors, windows and symbols are in
 - 0336 Active: An AI reads what a flow link means, a picture's size and a file's size
 - 0337 Active: A search over MCP takes at most 32 words and phrases, and 1,000 characters
+- 0338 Active: Local grants: AI apps on this computer read the binders the user chose, without a code
+- 0339 Active: The local server files entries to `Inbox.md` under a local grant
+- 0340 Active: A steward may replace text it didn't write, where the user allows it
+- 0341 Active: The core may only shrink: a size limit and an ownership count
+- 0342 Active: What the pull reads again, what AI writes answer, links in a read-only note, and the connector's pages
+- 0343 Active: A version shown without what it records isn't held
+- 0344 Active: An encrypted box that Focus view hides holds nothing readable
+- 0345 Active: A box marked encrypted is closed to AI in the app too
+- 0346 Active: The Sheet box: names, commands and pastes while sync changes the box

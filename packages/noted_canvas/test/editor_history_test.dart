@@ -2,7 +2,7 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-// The slot for the history of the editor the user is in (Box API 0.31).
+// The slot for the history of the editor the user is in (Box API 0.33).
 
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';

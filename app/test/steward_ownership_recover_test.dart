@@ -255,6 +255,30 @@ void main() {
     });
   });
 
+  // The review of 2026-12-28, R-2: whose last write the text is.
+  for (final open in [true, false]) {
+    test("another steward's text is not the new steward's own, given Write or reassigned (${open ? 'open' : 'closed'} page)", () async {
+      final a = await connect('A');
+      final boxes = await made(a);
+      await nb.revokeBinderSteward(binderPath, parseAiToken(a)!.id);
+      final b = await connect('B');
+      await nb.open(p2);
+      await nb.setStewardLevel(boxes.note, parseAiToken(b)!.id, StewardLevel.write);
+      await nb.flush();
+      String saved() => ((readPage(pageFile(p2).readAsStringSync()).node(boxes.note)! as BoxRecord).data!.decode()! as Map)['document'].toString();
+      Future<AiLinkResponse> replace(String text) => tool(b, 'edit_box', {'page_id': p2, 'box_id': boxes.note, 'content': text, 'mode': 'replace'});
+      if (!open) await nb.open(p1);
+      final before = saved();
+      expect((await replace('taken') as AiLinkError).message, stewardReplaceChangedText);
+      expect(saved(), before);
+
+      expect((await nb.reassignStewardOrphans(binderPath)).assigned, 5);
+      expect((await replace('taken') as AiLinkError).message, stewardReplaceChangedText);
+      expect(saved(), before);
+      result(await tool(b, 'edit_box', {'page_id': p2, 'box_id': boxes.note, 'content': 'more', 'mode': 'append'}));
+    });
+  }
+
   group('resolution at read time', () {
     test('an old code-owned box whose code is revoked resolves to the steward on first open with no write', () async {
       final a = await connect('A');

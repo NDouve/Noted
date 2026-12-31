@@ -223,6 +223,27 @@ void main() {
     check(const Rect.fromLTRB(260, 150, 500, 350), moved: const Offset(200, 50));
   });
 
+  test('moves on both sides, each along another axis: one move is taken whole (2026-12-30 discovery-7 R-3)', () {
+    a.move(const Offset(50, 0));
+    a.draw(const Offset(180, 250), const Offset(230, 250));
+    b.move(const Offset(0, 80));
+    b.draw(const Offset(120, 300), const Offset(64, 300));
+    expect((_anchor(a.page), _anchor(b.page)), (const Offset(150, 100), const Offset(100, 180)));
+    for (final (m, t, at) in [(a, b, const Offset(150, 100)), (b, a, const Offset(100, 180))]) {
+      final out = _merge(base, m.page, t.page);
+      expect(_anchor(out), at);
+      expect(_box(out).bounds.rect, Rect.fromLTRB(at.dx - 40, at.dy, at.dx + 200, at.dy + 200));
+      final ink = _ink(out);
+      expect(ink, hasLength(3));
+      for (final side in [m, t]) {
+        _ink(side.page).forEach((id, r) => expect(ink[id], r.shift(at - _anchor(side.page))));
+      }
+      for (final r in ink.values) {
+        expect(_contains(_box(out).bounds.rect, r), isTrue);
+      }
+    }
+  });
+
   test('growth against a crop: the crop stays, with the new stroke inside', () {
     a.draw(const Offset(120, 250), const Offset(64, 250));
     b.setBounds(const Rect.fromLTRB(100, 100, 260, 220));
@@ -269,6 +290,54 @@ void main() {
     expect(_data(a.page).erased, hasLength(1));
     expect(_box(_merge(base, a.page, b.page)).bounds, _box(a.page).bounds);
     expect(_box(_merge(base, b.page, a.page)).bounds, _box(b.page).bounds);
+  });
+
+  test('a conflict keeps each version as it is, with its own frame (2026-12-30 discovery-7 R-1)', () {
+    // Edited outside Noted: the revision stayed, the snapshot text didn't.
+    final was = _box(base);
+    final mine = base.replaceNode(
+      was.withContent(data: was.data!, dataVersion: 1, snapshotText: 'kept', newRev: 'x').withLayoutRestored(
+        null,
+        rev: was.rev,
+        baseRev: was.baseRev,
+      ),
+    );
+    expect((_box(mine).rev, _data(mine).originX), (was.rev, 0));
+    b.draw(const Offset(120, 150), const Offset(64, 150));
+    expect((b.rect.left, _data(b.page).originX), (60, 40));
+    for (final (m, t) in [(mine, b.page), (b.page, mine)]) {
+      final r = mergePage(base, m, t, CodecRegistry()..register(_codec), theirsTime: 5);
+      expect(r.conflictedIds, {_boxId});
+      expect(_box(r.page).withoutConflicts().toRaw(), _box(m).toRaw());
+      expect(_box(r.page).conflicts.single.node, _box(t).toRaw());
+      expect(_ink(r.page), _ink(m));
+    }
+  });
+
+  test('a drawing edited outside Noted is not rewritten to fit a move made here (2026-12-30 verification R-9)', () {
+    // The revision stayed; the origin and the snapshot text didn't.
+    final was = _box(base);
+    final outside = base.replaceNode(
+      commitBox(was, _codec, _data(base).copyWith(originX: 0.5))
+          .withContent(
+            data: RawJson.encode(_codec.encode(_data(base).copyWith(originX: 0.5))),
+            dataVersion: 1,
+            snapshotText: 'written elsewhere',
+            newRev: 'x',
+          )
+          .withLayoutRestored(null, rev: was.rev, baseRev: was.baseRev),
+    );
+    expect((_box(outside).rev, _box(outside).snapshotText), (was.rev, 'written elsewhere'));
+    a.move(const Offset(50, 0));
+    expect((a.rect.left, _box(a.page).data), (150, was.data));
+    final r = mergePage(base, a.page, outside, CodecRegistry()..register(_codec), theirsTime: 5);
+    expect(r.conflictedIds, {_boxId});
+    expect(_box(r.page).withoutConflicts().toRaw(), _box(outside).toRaw());
+    expect(_box(r.page).conflicts.single.node, _box(a.page).toRaw());
+    expect(_ink(r.page), _ink(outside));
+    // The other way round the new origin moved the ink here too: mine wins
+    // (0051), and its place needs no other data.
+    expect(_box(_merge(base, outside, a.page)).toRaw(), _box(outside).toRaw());
   });
 
   test('an origin that is not whole keeps the ink exactly in place', () {
@@ -544,6 +613,20 @@ void main() {
       }
     });
 
+    test('a drag along the top against growth up in another area: the dropped place holds on both axes (R-3)', () {
+      b.setBounds(Rect.fromLTWH(300, 0, column.width, 200));
+      expect(_box(b.page).rawLayout, isNull);
+      a.draw(const Offset(850, 20), const Offset(850, -36));
+      final moved = reflowManaged(a.page.replaceNode(placeManagedMove(a.page, _box(a.page), area: LayoutArea.main)!));
+      expect((_box(moved).bounds.x, _box(moved).bounds.y, _data(moved).originY), (0, 0, 40));
+      for (final (m, t) in [(b.page, moved), (moved, b.page)]) {
+        final out = _merge(base, m, t);
+        expect(_box(out).rawLayout, isNull);
+        expect(_anchor(out), const Offset(300, 0));
+        inBox(out);
+      }
+    });
+
     test('a drag out of the layout against growth up: it stays where it was dropped', () {
       a.draw(const Offset(850, 20), const Offset(850, -36));
       b.setBounds(Rect.fromLTWH(300, 400, column.width, 200));
@@ -613,7 +696,7 @@ void main() {
 
         // Otherwise the box is a moved or resized one: last write wins.
         if (inked(mine) || inked(theirs)) {
-          expect(at, Offset(m.dx == o.dx ? t.dx : m.dx, m.dy == o.dy ? t.dy : m.dy), reason: 'seed $seed');
+          expect(at, m == o ? t : m, reason: 'seed $seed');
         }
         final ink = _ink(out);
         for (final side in [mine, theirs]) {

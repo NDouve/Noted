@@ -222,7 +222,7 @@ void main() {
         final st = BoxSettings.read(r.value)!;
         expect(st.stewardAccess.values, everyElement(StewardLevel.organize));
         expect(st.stewardAccess.keys, containsAll([_s, _b]), reason: 'explicit, so another machine asks to confirm it');
-        expect(st.stewardText, 'two');
+        expect(st.stewardText, isNull, reason: 'the text is the steward\'s before it');
       }
     });
 
@@ -275,7 +275,7 @@ void main() {
       final out = boxSettingsReassigned({'v': 1, 'owner': _oldOwner(_c), 'steward': {'text': 'h'}}, s, _b);
       expect(out['owner'], _newOwner(_b));
       expect((out['steward']! as Map)['access'], {_s: 'organize', _b: 'organize'});
-      expect((out['steward']! as Map)['text'], 'h');
+      expect(out['steward']! as Map, isNot(contains('text')), reason: 'written by the steward before it');
       expect(BoxSettings.read(out)!.ownedBy(s), isTrue);
     });
   });

@@ -196,7 +196,7 @@ BoxRecord? _flowRecord(CanvasController c, String id) => switch (c.page.node(id)
 // The data of [box], or null when this build can't read it.
 FlowData? _readFlow(CanvasController c, BoxRecord box) {
   final codec = c.modules.codecs.codecFor(box.typeId);
-  if (codec == null || box.dataVersion > codec.dataVersion) return null;
+  if (codec == null || box.dataVersion > codec.dataVersion || hasEncryptionMark(box)) return null;
   try {
     return codec.decode(box.data?.decode(), box.dataVersion) as FlowData;
   } on Object {

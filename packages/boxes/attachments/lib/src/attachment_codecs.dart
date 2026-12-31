@@ -4,8 +4,6 @@
 
 // Pure Dart: no Flutter imports (0034).
 
-import 'dart:convert';
-
 import 'package:noted_core/noted_core.dart';
 
 import 'attachment_ref.dart';
@@ -89,6 +87,7 @@ final class ImageCodec extends BoxCodec<ImageData?> {
   @override
   ImageData? decode(Object? json, int storedVersion) {
     if (json is! Map) return null;
+    _checkEncodable(json);
     final ref = AttachmentRef.fromJson(json['image']);
     if (ref == null) return null;
     final w = wholeNumber(json['width']);
@@ -159,8 +158,8 @@ final class ImageCodec extends BoxCodec<ImageData?> {
       a.width == b.width &&
       a.height == b.height &&
       a.alt == b.alt &&
-      jsonEncode(a.asStored) == jsonEncode(b.asStored) &&
-      jsonEncode(a.extra) == jsonEncode(b.extra);
+      sameStoredValues(a.asStored, b.asStored) &&
+      sameStoredValues(a.extra, b.extra);
 
   /// Reads and writes the page's assets folder.
   @override
@@ -202,6 +201,7 @@ final class FileCodec extends BoxCodec<FileData?> {
   @override
   FileData? decode(Object? json, int storedVersion) {
     if (json is! Map) return null;
+    _checkEncodable(json);
     final ref = AttachmentRef.fromJson(json['file']);
     if (ref == null) return null;
     return FileData(ref: ref, extra: extraKeys(json, const {'file'}));
@@ -235,14 +235,18 @@ final class FileCodec extends BoxCodec<FileData?> {
     // An unreadable side is never merged away (see [ImageCodec.merge]).
     if (mine == null || theirs == null) return const Conflicted();
     // Both sides changed it: only identical results merge.
-    final same =
-        mine.ref == theirs.ref &&
-        jsonEncode(mine.extra) == jsonEncode(theirs.extra);
+    final same = mine.ref == theirs.ref && sameStoredValues(mine.extra, theirs.extra);
     return same ? Merged(mine) : const Conflicted();
   }
 
   @override
   Set<BoxPermission> get permissions => {attachmentsPermission};
+}
+
+// Data holding a number that can't be written again is not decoded: the box is
+// read-only and keeps its stored bytes.
+void _checkEncodable(Object? json) {
+  if (!canEncodeJson(json)) throw const FormatException('a number too large to write');
 }
 
 List<String> _folderFile(AttachmentRef? ref) {

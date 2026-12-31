@@ -96,33 +96,102 @@ void main() {
     expect((odd.width, odd.height, odd.ref.size), (1, 1, 0));
   });
 
-  // `1e999` decodes to infinity, which can't be encoded again.
-  group('a number JSON can\'t write is read, and written, as before', () {
-    for (final (name, value) in [
-      ('infinite', double.infinity),
-      (
-        'nested',
-        {
-          'chunks': [1, double.infinity],
-        },
-      ),
-    ]) {
-      test('$name, as the width or the alt text', () {
-        const codec = ImageCodec();
-        final d = codec.decode(image(folder, width: value, alt: value), 1);
-        expect(jsonEncode(codec.encode(d)), jsonEncode(image(folder, width: 1, alt: '')));
-        expect(codec.merge(d, d, codec.decode(image(folder, width: value, alt: value), 1)), isA<Merged<ImageData?>>());
-      });
+  // `1e999` decodes to infinity, which can't be encoded again: a box edited
+  // would lose it, or not be written at all (2026-12-30 discovery-7 R-5).
+  group('a box holding a number JSON can\'t write is read-only and kept as it is', () {
+    const huge = '1e999';
+    // [json] with the number in the place of every '@'.
+    BoxRecord record(BoxCodec<Object?> codec, Object? json, {String rev = 'r-1'}) {
+      final usual = recordOf(codec, null, rev: rev);
+      return BoxRecord.create(
+        id: usual.id,
+        typeId: usual.typeId,
+        dataVersion: usual.dataVersion,
+        bounds: usual.bounds,
+        data: RawJson.parse(jsonEncode(json).replaceAll('"@"', huge)),
+        snapshotText: 'kept',
+        rev: rev,
+      );
+    }
 
-      for (final MapEntry(:key, value: codec) in codecs.entries) {
-        test('$name, in the reference of the $key box', () {
-          final json = stored(key, {...embedded, 'size': value, 'file': value});
-          final d = codec.decode(json, 1);
-          expect(jsonEncode(codec.encode(d)), jsonEncode(stored(key, embedded)));
-          expect(codec.merge(d, d, codec.decode(json, 1)), isA<Merged<Object?>>());
+    final registry = attachmentModules().codecs;
+    for (final MapEntry(:key, value: codec) in codecs.entries) {
+      for (final (place, json) in [
+        ('a field of the box', {...stored(key, folder), 'later': '@'}),
+        ('a nested field of the box', {
+          ...stored(key, folder),
+          'later': {
+            'a': [1, '@'],
+          },
+        }),
+        ('a field of the reference', stored(key, {...folder, 'later': '@'})),
+        ('the size of the file', stored(key, {...embedded, 'size': '@'})),
+        ('the file name beside good data', stored(key, {...embedded, 'file': '@'})),
+        if (key == 'image') ...[
+          ('the width', image(folder, width: '@')),
+          ('the alt text', image(folder, alt: {'en': '@'})),
+        ],
+      ]) {
+        test('$key box, $place', () {
+          final box = record(codec, json);
+          expect(() => codec.decode(box.data!.decode(), 1), throwsFormatException);
+          expect(
+            registry.resolve(box),
+            isA<UnsupportedBox>().having((u) => u.reason, 'reason', UnsupportedReason.unreadable),
+          );
+        });
+
+        testWidgets('$key box, $place: a conversion and a merge keep every byte', (t) async {
+          final box = record(codec, json, rev: 'r-2');
+          final store = PageFolderFakeStore()..folder['$hash.png'] = redPng;
+          for (final to in AttachmentStorage.values) {
+            final c = CanvasController(pageOf([box]), attachmentModules());
+            await t.runAsync(
+              () => convertPageAttachments(c, store, to, failedDestinations: store.failedDestinations),
+            );
+            expect(c.page.node('b')!.toRaw().text, box.toRaw().text);
+          }
+          final base = recordOf(codec, stored(key, folder));
+          final other = recordOf(codec, stored(key, {...folder, 'name': 'other.png'}), rev: 'r-3');
+          final merged = mergePage(pageOf([base]), pageOf([other]), pageOf([box]), registry, theirsTime: 1);
+          final now = merged.page.node('b')! as BoxRecord;
+          expect(now.data!.text, other.data!.text);
+          expect(now.conflicts.single.node!.text, box.toRaw().text);
         });
       }
     }
+
+    test('references holding one can be compared', () {
+      AttachmentRef ref(Object? later) => AttachmentRef.fromJson({...folder, 'later': later})!;
+      expect(ref(double.infinity), ref(double.infinity));
+      expect(ref(double.infinity), isNot(ref(double.negativeInfinity)));
+      expect(ref(double.infinity), isNot(ref('Infinity')));
+      // A list holding its text is another value (2026-12-30 verification R-11).
+      for (final (number, text) in [
+        (double.infinity, 'Infinity'),
+        (double.negativeInfinity, '-Infinity'),
+        (double.nan, 'NaN'),
+      ]) {
+        for (final other in <Object?>[text, [text], [number], null, 1, {'0': number}]) {
+          expect(ref(number), isNot(ref(other)));
+          expect(ref(other), isNot(ref(number)));
+        }
+        expect(ref([number, {'k': number}]), ref([number, {'k': number}]));
+        expect(ref([number]), isNot(ref([[text]])));
+      }
+      expect(ref(double.nan), ref(double.nan));
+      // As written: 1 isn't 1.0, and the order of keys counts.
+      expect(ref(1), isNot(ref(1.0)));
+      expect(ref({'a': 1, 'b': 2}), isNot(ref({'b': 2, 'a': 1})));
+      expect(ref({'a': 1, 'b': [2.5, null, true]}), ref({'a': 1, 'b': [2.5, null, true]}));
+      ImageData picture(Object? later) => ImageData(ref: ref(1), width: 1, height: 1, extra: {'later': later});
+      expect(ImageCodec.sameImage(picture(double.infinity), picture(double.infinity)), isTrue);
+      expect(ImageCodec.sameImage(picture(double.infinity), picture(1)), isFalse);
+      FileData file(Object? later) => FileData(ref: ref(1), extra: {'later': later});
+      const codec = FileCodec();
+      expect(codec.merge(null, file(double.infinity), file(double.infinity)), isA<Merged<FileData?>>());
+      expect(codec.merge(null, file(double.infinity), file(1)), isA<Conflicted<FileData?>>());
+    });
   });
 
   test('embedded data has its own length whatever the stored size says, a folder file has the stored one', () {
@@ -249,13 +318,37 @@ void main() {
         (AttachmentStorage.embedded, {...folder, 'data': chunks}),
         (AttachmentStorage.folder, {...embedded, 'file': 5}),
       ]) {
-        testWidgets('to ${to.name} that would drop a stored value leaves the $key box as it is and says so', (t) async {
+        testWidgets('to ${to.name} that would drop a stored value leaves the $key box as it is, says so and counts it (2026-12-30 discovery-7 R-6)', (t) async {
           final (r, before, after, store) = await convert(t, recordOf(codec, stored(key, ref)), to);
-          expect((r.changed, r.failed), (0, 0));
+          expect((r.changed, r.failed), (0, 1));
           expect(after.toRaw().text, before.toRaw().text);
           expect(store.notices.single, contains('"red.png" was not'));
         });
       }
+
+      for (final (to, ref) in [
+        (AttachmentStorage.folder, {...embedded, 'data': base64Encode([1, 2])}),
+        (AttachmentStorage.embedded, {...folder, 'data': base64Encode([1, 2])}),
+      ]) {
+        testWidgets('to ${to.name} of a $key box with damaged data in the page leaves it as it is, says so and counts it (R-6)', (t) async {
+          final (r, before, after, store) = await convert(t, recordOf(codec, stored(key, ref)), to);
+          expect((r.changed, r.failed), (0, 1));
+          expect(after.toRaw().text, before.toRaw().text);
+          expect(store.notices.single, contains('the data stored in the page is damaged'));
+        });
+      }
+
+      testWidgets('to the folder of a page with a refused $key box beside a good one counts each (R-6)', (t) async {
+        final refused = recordOf(codec, stored(key, {...embedded, 'file': 5}));
+        final good = recordOf(codec, stored(key, embedded), id: 'good');
+        final store = PageFolderFakeStore();
+        final c = CanvasController(pageOf([refused, good]), attachmentModules());
+        final r = await t.runAsync(
+          () => convertPageAttachments(c, store, AttachmentStorage.folder, failedDestinations: store.failedDestinations),
+        );
+        expect((r!.changed, r.failed), (1, 1));
+        expect(c.page.node('b')!.toRaw().text, refused.toRaw().text);
+      });
 
       for (final (to, ref) in [
         (AttachmentStorage.embedded, {...folder, 'name': 7, 'data': null}),

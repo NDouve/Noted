@@ -644,6 +644,47 @@ void main() {
       expect((await noLostCopy(a)).where((e) => !e.isEmbedded), isEmpty);
     });
 
+    // The pins of the conversion's `still()` clauses that can be the only false
+    // one: [during] runs as the first file is published, and no second file is
+    // stored after it.
+    Future<(AttachmentConversion, List<String>)> convertInterrupted(Notebook nb, String a, Future<void> Function() during) async {
+      final published = <String>[];
+      attachmentPublishHook = (tmp, target) async {
+        published.add(target);
+        final ok = await publishExclusive(tmp, target);
+        if (published.length == 1) await during();
+        return ok;
+      };
+      final r = await nb.convertAttachments(a, AttachmentStorage.folder);
+      return (r, published);
+    }
+
+    test('the notebook disposed while the files are stored: no further file is stored and nothing is committed', () async {
+      final (nb, a) = await twoEmbedded();
+      final (r, published) = await convertInterrupted(nb, a, () async {
+        opened.remove(nb);
+        nb.dispose();
+      });
+      expect(published, hasLength(1));
+      expect(r.changed, 0);
+      expect((await noLostCopy(a)).where((e) => !e.isEmbedded), isEmpty);
+    });
+
+    test('the page turned read-only while the files are stored: no further file is stored', () async {
+      final (nb, a) = await twoEmbedded();
+      (bool, String?)? seen;
+      final (r, published) = await convertInterrupted(nb, a, () async {
+        File('${pages.path}/$a.canvas').writeAsStringSync('{ not json');
+        // The save of an edit finds the file replaced and blocks the page.
+        nb.current!.createBoxAt(const Bounds(10, 200, 0, 0));
+        await nb.flush();
+        seen = (nb.current!.readOnly, nb.currentId);
+      });
+      expect(seen, (true, a), reason: 'blocked, and still the open page');
+      expect(published, hasLength(1));
+      expect(r.changed, 0);
+    });
+
     test('the page\'s save failing while the files are stored, then replayed: no box loses its copy', () async {
       final store = FailStore(pages);
       final nb = make(store: store);

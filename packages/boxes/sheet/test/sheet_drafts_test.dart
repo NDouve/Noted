@@ -288,6 +288,23 @@ void main() {
       });
     }
 
+    for (final key in ['encrypted', 'cipher']) {
+      testWidgets('marked $key: the text goes to a new box below it', (t) async {
+        final w = await typing(t, text: '=1+2');
+        final marked = readNode(
+          RawJson.trusted(w.record.toRaw().text.replaceFirst('"noted":{', '"noted":{"$key":true,')),
+          fallbackId: w.record.id,
+        );
+        w.c.applyExternal(w.c.page.replaceNode(marked), save: false);
+        await t.pump();
+        await t.pump();
+        expect(w.record.toRaw().text, marked.toRaw().text, reason: 'it stays as it came');
+        final added = w.c.page.nodes.last as BoxRecord;
+        expect(w.c.page.nodes, hasLength(2));
+        expect(contentAt(const SheetCodec().decode(added.data!.decode(), added.dataVersion), 'A1'), 'TextValue(=1+2)');
+      });
+    }
+
     testWidgets('a sheet name that is typed is kept too', (t) async {
       final w = SheetWorld(t, start);
       await w.pump();

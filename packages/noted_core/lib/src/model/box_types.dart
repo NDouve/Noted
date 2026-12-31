@@ -161,6 +161,17 @@ BoxTypeAvailability _resolveBoxType(
 /// Whether [box] is encrypted (binder passwords, a later phase): an encrypted
 /// box type, or a header that says so. Its data is never read.
 bool isEncryptedBox(BoxRecord box) =>
-    box.typeId.contains('encrypt') ||
-    box.noted.containsKey('encrypted') ||
-    box.noted.containsKey('cipher');
+    hasEncryptedType(box) || hasEncryptionMark(box);
+
+/// Whether [box]'s type is itself an encrypted one (`noted.encrypted`): its
+/// codec reads its own ciphertext.
+bool hasEncryptedType(BoxRecord box) => box.typeId.contains('encrypt');
+
+/// Whether [box]'s header marks it encrypted, whatever its type. A helper of
+/// the merges and the codec lookup, not part of the Box API.
+bool hasEncryptionMark(BoxRecord box) =>
+    box.noted.containsKey('encrypted') || box.noted.containsKey('cipher');
+
+/// Whether [x] and [y] carry the same encryption mark, or none, as written.
+bool sameEncryptionMark(BoxRecord x, BoxRecord y) =>
+    x.noted['encrypted'] == y.noted['encrypted'] && x.noted['cipher'] == y.noted['cipher'];

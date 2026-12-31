@@ -1396,20 +1396,20 @@ void main() {
 
     test('a guard that holds: deleted', () async {
       final (s, e) = await one();
-      s.guardRetire(e.gen, () => true);
+      s.guardRetire(e.key, () => true);
       await s.delete(e);
-      expect(s.takeRetire(e.gen), RetireOutcome.deleted);
+      expect(s.takeRetire(e.key), RetireOutcome.deleted);
       expect(files('.entry'), isEmpty);
     });
 
     test('a guard that refuses: the file stays, kept; and the guard outlives a delete', () async {
       final (s, e) = await one();
-      s.guardRetire(e.gen, () => false);
+      s.guardRetire(e.key, () => false);
       await s.delete(e);
       await s.delete(e); // the delete only reads the guard: it is still there
       expect(files('.entry'), hasLength(1));
-      expect(s.takeRetire(e.gen), RetireOutcome.kept);
-      expect(s.takeRetire(e.gen), isNull, reason: 'taking ends the outcome and the guards');
+      expect(s.takeRetire(e.key), RetireOutcome.kept);
+      expect(s.takeRetire(e.key), isNull, reason: 'taking ends the outcome and the guards');
       await s.delete(e);
       expect(files('.entry'), isEmpty, reason: 'an unguarded delete after the take');
     });
@@ -1417,21 +1417,21 @@ void main() {
     test('a second guard composes with the first: both must pass', () async {
       final (s, e) = await one();
       var second = false;
-      s.guardRetire(e.gen, () => true);
-      s.guardRetire(e.gen, () => second);
+      s.guardRetire(e.key, () => true);
+      s.guardRetire(e.key, () => second);
       await s.delete(e);
-      expect(s.takeRetire(e.gen), RetireOutcome.kept);
-      s.guardRetire(e.gen, () => true);
-      s.guardRetire(e.gen, () => second = true);
+      expect(s.takeRetire(e.key), RetireOutcome.kept);
+      s.guardRetire(e.key, () => true);
+      s.guardRetire(e.key, () => second = true);
       await s.delete(e);
-      expect(s.takeRetire(e.gen), RetireOutcome.deleted);
+      expect(s.takeRetire(e.key), RetireOutcome.deleted);
     });
 
     test('a guard that throws refuses; the delete itself is not tried', () async {
       final (s, e) = await one();
-      s.guardRetire(e.gen, () => throw const FileSystemException('read failed'));
+      s.guardRetire(e.key, () => throw const FileSystemException('read failed'));
       await s.delete(e);
-      expect(s.takeRetire(e.gen), RetireOutcome.kept);
+      expect(s.takeRetire(e.key), RetireOutcome.kept);
       expect(files('.entry'), hasLength(1));
     });
 
@@ -1440,21 +1440,21 @@ void main() {
       final s = store(hook: (p) async => calls.add('hook:$p'));
       await s.write(folder: '/Notes', page: _page('p1', 'kept'), baseText: null, time: t);
       final e = (await s.list()).entries.single;
-      s.guardRetire(e.gen, () {
+      s.guardRetire(e.key, () {
         calls.add('guard');
         return true;
       });
       await s.delete(e);
       expect(calls.indexOf('guard'), greaterThan(calls.indexOf('hook:delete')));
-      s.takeRetire(e.gen);
+      s.takeRetire(e.key);
     });
 
     test('an entry file that can not be read is kept, not gone', () async {
       final (s, e) = await one();
       File(files('.entry').single).writeAsStringSync('{ not an entry');
-      s.guardRetire(e.gen, () => true);
+      s.guardRetire(e.key, () => true);
       await s.delete(e, guarded: true);
-      expect(s.takeRetire(e.gen), RetireOutcome.kept);
+      expect(s.takeRetire(e.key), RetireOutcome.kept);
       expect(files('.entry'), hasLength(1));
     });
 
@@ -1468,7 +1468,7 @@ void main() {
     test('an unguarded delete leaves no outcome, and a new guard drops an old one', () async {
       final (s, e) = await one();
       await s.delete(e);
-      expect(s.takeRetire(e.gen), isNull);
+      expect(s.takeRetire(e.key), isNull);
       final (s2, e2) = await one();
       s2.guardRetire(e2.gen, () => false);
       await s2.delete(e2);
@@ -1479,17 +1479,17 @@ void main() {
     test('no file: gone', () async {
       final (s, e) = await one();
       File(files('.entry').single).deleteSync();
-      s.guardRetire(e.gen, () => true);
+      s.guardRetire(e.key, () => true);
       await s.delete(e);
-      expect(s.takeRetire(e.gen), RetireOutcome.gone);
+      expect(s.takeRetire(e.key), RetireOutcome.gone);
     });
 
     test('a newer generation in the slot stays (regression)', () async {
       final (s, e) = await one();
       await s.write(folder: '/Notes', page: _page('p1', 'newer'), baseText: null, time: later);
-      s.guardRetire(e.gen, () => true);
+      s.guardRetire(e.key, () => true);
       await s.delete(e);
-      expect(s.takeRetire(e.gen), RetireOutcome.newer);
+      expect(s.takeRetire(e.key), RetireOutcome.newer);
       expect((await s.list()).entries.single.page.meta.title, 'newer');
     });
   });
@@ -1654,9 +1654,9 @@ void main() {
         return (out, l.entries.single.isDone);
       }, limit: const Duration(seconds: 5));
       expect(r, (LandedMarkOutcome.published, true));
-      s.guardRetire(e.gen, () => true);
+      s.guardRetire(e.key, () => true);
       await s.transaction((tx) => tx.delete(e), limit: const Duration(seconds: 5));
-      expect(s.takeRetire(e.gen), RetireOutcome.deleted);
+      expect(s.takeRetire(e.key), RetireOutcome.deleted);
       expect(files('.entry'), isEmpty);
     });
 
@@ -1748,6 +1748,83 @@ void main() {
       expect(s.damagedAiWrites, isEmpty);
     });
 
+    // 2026-12-30 verification R-8: two entries of one generation, one of them an AI write.
+    Future<({RecoveryEntry ai, RecoveryEntry ordinary})> twins(RecoveryStore s) async {
+      final ai = await s.write(folder: '/Notes', page: _page('p1', 'a'), baseText: null, time: t, freshSlot: true, ai: origin);
+      final ordinary = await s.write(folder: '/Notes', page: _page('p1', 'a'), baseText: null, time: t);
+      expect(ordinary.gen, ai.gen);
+      expect(ordinary.file.path, isNot(ai.file.path));
+      return (ai: ai, ordinary: ordinary);
+    }
+
+    void giveTo(File f, RecoveryAiOrigin? ai) {
+      final json = (jsonDecode(f.readAsStringSync()) as Map<String, dynamic>)..remove('ai');
+      f.writeAsStringSync(jsonEncode({...json, if (ai != null) 'ai': ai.toJson()}));
+    }
+
+    test('an entry whose file holds another authority since does not verify', () async {
+      final s = store();
+      final w = await s.write(folder: '/Notes', page: _page('p1', 'a'), baseText: null, time: t, freshSlot: true, ai: origin);
+      expect(await s.verify(w), isTrue);
+      giveTo(w.file, const RecoveryAiOrigin(code: 'c2', hash: 'h2', box: 'b1', mode: 'replace'));
+      expect(await s.verify(w), isFalse);
+      giveTo(w.file, null);
+      expect(await s.verify(w), isFalse);
+    });
+
+    test('whether an entry still holds is asked of its own file, not of one of the same generation', () async {
+      final s = store();
+      final e = await twins(s);
+      e.ordinary.file.deleteSync();
+      expect(s.holdsNow(e.ordinary.key), isFalse);
+      expect(s.holdsNow(e.ai.key), isTrue);
+    });
+
+    test('a page check for the delete of one entry does not hold for one of the same generation', () async {
+      final s = store();
+      final e = await twins(s);
+      s.guardRetire(e.ordinary.key, () => false);
+      await s.delete(e.ai);
+      expect(e.ai.file.existsSync(), isFalse);
+      await s.delete(e.ordinary, guarded: true);
+      expect(s.takeRetire(e.ordinary.key), RetireOutcome.kept);
+      expect(e.ordinary.file.existsSync(), isTrue);
+    });
+
+    test('a slot that turned into an AI write of the same generation while its entry was replaced: it is left alone', () async {
+      File? slot;
+      final s = store(
+        hook: (p) async {
+          if (p == 'tmp-written' && slot != null) giveTo(slot, origin);
+        },
+      );
+      final w = await s.write(folder: '/Notes', page: _page('p1', 'a'), baseText: null, time: t);
+      slot = w.file;
+      await expectLater(
+        s.write(folder: '/Notes', page: _page('p1', 'b'), baseText: null, time: later, replaceable: {w.key}),
+        throwsA(isA<RecoveryRefused>()),
+      );
+      expect(jsonDecode(w.file.readAsStringSync())['ai'], origin.toJson());
+      expect(files('.entry'), hasLength(1));
+    });
+
+    test('a write passes over an AI write by its own name and replaces the ordinary entry of the same generation', () async {
+      final s = store();
+      final e = await twins(s);
+      final bytes = e.ai.file.readAsBytesSync();
+      final w = await s.write(
+        folder: '/Notes',
+        page: _page('p1', 'b'),
+        baseText: null,
+        time: later,
+        replaceable: {e.ordinary.key},
+        passOver: {e.ai.key},
+      );
+      expect(w.file.path, e.ordinary.file.path);
+      expect(e.ai.file.readAsBytesSync(), bytes);
+      expect(files('.entry'), hasLength(2));
+    });
+
     test('a write that is not an AI write never replaces the slot of one', () async {
       final s = store();
       final ai = await s.write(folder: '/Notes', page: _page('p1', 'ai'), baseText: null, time: t, freshSlot: true, ai: origin);
@@ -1824,10 +1901,10 @@ void main() {
           if (marks) File('${dir.path}/old.canvas').writeAsStringSync(e.pageText);
           if (!marks) swap();
 
-          s.guardRetire(e.gen, () => true);
+          s.guardRetire(e.key, () => true);
           await s.delete(e, guarded: true);
 
-          expect(s.takeRetire(e.gen), RetireOutcome.newer);
+          expect(s.takeRetire(e.key), RetireOutcome.newer);
           expect(File(path).readAsBytesSync(), bytes);
         });
       }
@@ -2088,9 +2165,9 @@ void main() {
           File(p).writeAsStringSync(jsonEncode({...j, 'page': writePage(_page('p1', 'newer')), 'time': later.toIso8601String()}));
           bytes = File(p).readAsBytesSync();
         });
-        s.guardRetire(e.gen, () => true);
+        s.guardRetire(e.key, () => true);
         await s.transaction((tx) => tx.delete(e, guarded: true));
-        expect(s.takeRetire(e.gen), RetireOutcome.newer);
+        expect(s.takeRetire(e.key), RetireOutcome.newer);
         expect(e.file.readAsBytesSync(), bytes);
       });
 
@@ -2098,9 +2175,9 @@ void main() {
         final (s, e) = await entry((_) {});
         final bytes = e.file.readAsBytesSync();
         var asked = 0;
-        s.guardRetire(e.gen, () => ++asked < 2);
+        s.guardRetire(e.key, () => ++asked < 2);
         await s.transaction((tx) => tx.delete(e, guarded: true));
-        expect(s.takeRetire(e.gen), RetireOutcome.kept);
+        expect(s.takeRetire(e.key), RetireOutcome.kept);
         expect(asked, 2);
         expect(e.file.readAsBytesSync(), bytes);
         expect(s.indexEntries, hasLength(1));
@@ -2110,9 +2187,9 @@ void main() {
         final (s, e) = await entry((_) {});
         final bytes = e.file.readAsBytesSync();
         var asked = 0;
-        s.guardRetire(e.gen, () => ++asked < 3);
+        s.guardRetire(e.key, () => ++asked < 3);
         await s.transaction((tx) => tx.delete(e, guarded: true));
-        expect(s.takeRetire(e.gen), RetireOutcome.kept);
+        expect(s.takeRetire(e.key), RetireOutcome.kept);
         expect(asked, 3);
         expect(e.file.readAsBytesSync(), bytes);
         expect(s.indexEntries, hasLength(1));
