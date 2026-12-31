@@ -10874,18 +10874,6 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     return _templateTurn(() => _savePageAsTemplateNow(pageId, loc, name, into, snap));
   }
 
-  // The box types a template of [page] copies undecoded: those the notebook knows
-  // are off there, and those the headers just read turn off, [page]'s own and
-  // those above it among [loaded] (0166).
-  Set<String> _templateSkipTypes(NotedPage page, [Map<String, NotedPage> loaded = const {}]) {
-    final off = disallowedBoxTypesFor(page.id);
-    final seen = <String>{};
-    for (NotedPage? p = page; p != null && seen.add(p.id); p = loaded[p.meta.parentId]) {
-      off.addAll(switchableBoxTypes.where((t) => p!.meta.boxTypeChoice(t) == false));
-    }
-    return off;
-  }
-
   Future<NotedTemplate> _savePageAsTemplateNow(
     String pageId,
     String loc,
@@ -10897,11 +10885,10 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     await flush();
     // A template carries no grants: codes, owners and auto-commit are left out
     // of every box's settings (0239).
-    final loaded = await _loadPage(_storeOf(loc), pageId);
     final page = withoutCopiedSettings(
-      loaded,
+      await _loadPage(_storeOf(loc), pageId),
       modules.codecs,
-      skipTypes: _templateSkipTypes(loaded),
+      skipTypes: disallowedBoxTypesFor(pageId),
       dropTypes: const {stewardBoxTypeId, stewardInboxTypeId},
     );
     final title = page.meta.title.trim();
@@ -11111,18 +11098,15 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     }
     final dir = _templatesDirFor(null);
     await flush();
-    final ids = [for (final e in _loc.entries) if (e.value == path) e.key];
     // Parents before children, in tree order.
-    final ordered = <String>[];
+    final ordered = <String>{};
     void walk(PageMeta p) {
       ordered.add(p.id);
       section.tree.childrenOf(p.id).forEach(walk);
     }
 
     section.tree.roots.forEach(walk);
-    for (final id in ids) {
-      if (!ordered.contains(id)) ordered.add(id);
-    }
+    ordered.addAll([for (final e in _loc.entries) if (e.value == path) e.key]);
     // A template carries no grants (0239).
     final loaded = {for (final id in ordered) id: await _loadPage(st, id)};
     final pages = [
@@ -11130,7 +11114,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
         withoutCopiedSettings(
           p,
           modules.codecs,
-          skipTypes: _templateSkipTypes(p, loaded),
+          skipTypes: {...disallowedBoxTypesFor(p.id), ...boxTypesOffAbove(p, loaded)},
           dropTypes: const {stewardBoxTypeId, stewardInboxTypeId},
         ),
     ];
@@ -13612,8 +13596,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       for (final n in page.nodes) {
         if (n is! BoxRecord || n.typeId != stewardBoxTypeId) continue;
         // Only a steward box this build reads, of a type allowed there (0166).
-        // The header of the page as read counts too, as in [_stewardLive].
-        if (disallowedBoxTypesFor(page.id).contains(n.typeId) || page.meta.boxTypeChoice(n.typeId) == false) continue;
+        if (!_typeOnAsRead(page, n.typeId)) continue;
         final r = modules.codecs.resolve(n);
         if (r is! LiveBox || r.data is! StewardBoxData) continue;
         var data = r.data! as StewardBoxData;
@@ -13732,6 +13715,11 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     return out;
   }
 
+  // Whether [page] allows [typeId], by its header as supplied too: a file just read may be ahead of the notebook.
+  bool _typeOnAsRead(NotedPage page, String typeId) =>
+      !disallowedBoxTypesFor(page.id).contains(typeId) &&
+      effectiveBoxTypeAllowed(typeId, [page.meta, ..._metaChain(page.id).skip(1)], binder: _binderOf(page.id)).allowed;
+
   // The decoded data of box [boxId] on [page] through its codec, when it is of
   // [typeId], allowed there, unconflicted and not encrypted; else null.
   ({BoxRecord box, BoxCodec<Object?> codec, Object? data})? _stewardLive(NotedPage page, String boxId, String typeId) {
@@ -13740,10 +13728,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     // A sealed box is never written by the steward, and its settings grant
     // nothing (task 6): callers that answer why check sealRefusal first.
     if (b.isSealed) return null;
-    if (disallowedBoxTypesFor(page.id).contains(typeId)) return null;
-    // The header of the page as supplied too: a closed page just read may
-    // disallow the type before the notebook's metadata has caught up.
-    if (!effectiveBoxTypeAllowed(typeId, [page.meta, ..._metaChain(page.id).skip(1)], binder: _binderOf(page.id)).allowed) return null;
+    if (!_typeOnAsRead(page, typeId)) return null;
     final r = modules.codecs.resolve(b);
     if (r is! LiveBox) return null;
     return (box: b, codec: r.codec, data: r.data);
@@ -15953,8 +15938,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
         fail = AiLinkResponse.error(AiLinkCode.noBox);
         return null;
       }
-      if (disallowedBoxTypesFor(p.id).contains(b.typeId) ||
-          !effectiveBoxTypeAllowed(b.typeId, [p.meta, ..._metaChain(p.id).skip(1)], binder: _binderOf(p.id)).allowed) {
+      if (!_typeOnAsRead(p, b.typeId)) {
         fail = AiLinkResponse.error(AiLinkCode.notWritable);
         return null;
       }
@@ -15993,7 +15977,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
         fail = AiLinkResponse.error(AiLinkCode.notWritable, why);
         return null;
       }
-      if (disallowedBoxTypesFor(p.id).contains(box0.typeId) || !effectiveBoxTypeAllowed(box0.typeId, chain, binder: _binderOf(p.id)).allowed) {
+      if (!_typeOnAsRead(p, box0.typeId)) {
         fail = AiLinkResponse.error(AiLinkCode.notWritable, 'The archive page does not allow this kind of box.');
         return null;
       }
@@ -16082,17 +16066,14 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       if (rolloverHookForTest != null) await rolloverHookForTest!('copied');
 
       // ---- verify, from the archive file ----
-      // The archive's own header is asked by the check itself, as its file holds it.
-      bool typeOn([PageMeta? header]) => boxTypeAvailabilityFor(archiveId, box0.typeId).allowed && header?.boxTypeChoice(box0.typeId) != false;
-      var typeOff = false;
-      bool holdsNow() => typeOn() && archiveHoldsSync(archivePath, pageId: archiveId, boxId: cid, typeId: box0.typeId, blocks: held, rollover: rid);
+      bool holdsNow() => boxTypeAvailabilityFor(archiveId, box0.typeId).allowed && archiveHoldsSync(archivePath, pageId: archiveId, boxId: cid, typeId: box0.typeId, blocks: held, rollover: rid);
       // The first verify reads through the page-read gate (no read of a page file
       // outside it); the sync check stays inside the publish hooks, where it can't await.
       Future<bool> holdsGated() async {
         try {
           final bytes = await _stewardPageRead(() => File(archivePath).readAsBytes());
-          if (typeOff = !typeOn(readPage(decodePageBytes(bytes)).meta)) return false;
-          return archiveHoldsBytes(bytes, pageId: archiveId, boxId: cid, typeId: box0.typeId, blocks: held, rollover: rid);
+          if (!_typeOnAsRead(readPage(decodePageBytes(bytes)), box0.typeId)) fail = AiLinkResponse.error(AiLinkCode.notWritable, 'The archive page does not allow this kind of box.');
+          return fail == null && archiveHoldsBytes(bytes, pageId: archiveId, boxId: cid, typeId: box0.typeId, blocks: held, rollover: rid);
         } on Object {
           return false;
         }
@@ -16106,9 +16087,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
         return AiLinkResponse.error(code, aiRolloverStoppedText(why ?? code.defaultMessage));
       }
 
-      if (!await holdsGated()) {
-        return typeOff ? stopped(AiLinkCode.notWritable, 'The archive page does not allow this kind of box.') : stopped(AiLinkCode.busy, aiRolloverUnverifiedText);
-      }
+      if (!await holdsGated()) return fail is AiLinkError ? stopped(AiLinkCode.notWritable, (fail! as AiLinkError).message) : stopped(AiLinkCode.busy, aiRolloverUnverifiedText);
       if (rolloverHookForTest != null) await rolloverHookForTest!('verified');
 
       // ---- clear: every check again on the bytes being replaced ----
