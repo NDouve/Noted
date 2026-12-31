@@ -426,6 +426,9 @@ void FlutterWindow::HandleWindowCall(
     PostMessage(hwnd, WM_SYSCOMMAND, IsZoomed(hwnd) ? SC_RESTORE : SC_MAXIMIZE,
                 0);
     result->Success();
+  } else if (method == "takeClose") {
+    dart_takes_close_ = true;
+    result->Success();
   } else if (method == "close") {
     // WM_CLOSE, so the exit checks run as for Alt+F4.
     PostMessage(hwnd, WM_CLOSE, 0, 0);
@@ -582,6 +585,11 @@ LRESULT
 FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
                               WPARAM const wparam,
                               LPARAM const lparam) noexcept {
+  if (message == WM_CLOSE && dart_takes_close_ && window_channel_) {
+    window_channel_->InvokeMethod("closeRequested", nullptr);
+    return 0;
+  }
+
   // Give Flutter, including plugins, an opportunity to handle window messages.
   if (flutter_controller_) {
     std::optional<LRESULT> result =
