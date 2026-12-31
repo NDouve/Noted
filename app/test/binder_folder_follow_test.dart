@@ -15,6 +15,8 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:noted/main.dart' show buildModules;
 import 'package:noted/src/ai/ai_access_service.dart';
 import 'package:noted/src/app_settings.dart';
+import 'package:noted/src/binder_zip/binder_share.dart';
+import 'package:noted/src/binder_zip/zip_check.dart' show BinderZipException;
 import 'package:noted/src/notebook.dart';
 import 'package:noted/src/recovery_store.dart' show RecoveryEntry, RecoveryLanded;
 import 'package:noted/src/save_trouble.dart';
@@ -309,6 +311,32 @@ void main() {
         expect(titleIn(at('Old'), t.page), 'Typed');
       });
     }
+
+    test('until it is given, its binder has unsaved edits: a .zip of it is refused, and no other binder has them', () async {
+      final t = await kept();
+      final file = File('${root.path}${sep}gone$sep${t.page}.canvas');
+      final text = file.readAsStringSync();
+      file.deleteSync();
+      Directory('${root.path}${sep}gone').renameSync(at('Old'));
+      await t.nb.checkFolders();
+      await realIoUntil(() => byId(t.nb, t.id).available, 'the folder');
+      await t.nb.checkFolders();
+      await t.nb.flush();
+      expect(t.nb.binderHasUnsavedEdits(at('Old')), isTrue);
+      expect(t.nb.binderHasUnsavedEdits(at('First')), isFalse);
+      final work = Directory('${root.path}${sep}zip')..createSync();
+      Future<void> share() => BinderZipShare(t.nb, at('Old'), topName: 'Old', workDir: work).run();
+      await expectLater(share(), throwsA(isA<BinderZipException>().having((e) => e.message, 'message', binderZipUnsavedMessage)));
+      expect(work.listSync(), isEmpty);
+      File('${at('Old')}$sep${t.page}.canvas').writeAsStringSync(text);
+      await t.nb.filesChanged({'${at('Old')}$sep${t.page}.canvas'});
+      await realIoUntil(() => t.nb.binderOfPage(t.page) != null, 'the page');
+      await t.nb.checkFolders();
+      await realIoUntil(() => t.nb.heldTitleOf(t.page) == null, 'the title');
+      await t.nb.flush();
+      expect(t.nb.binderHasUnsavedEdits(at('Old')), isFalse);
+      await share();
+    });
 
     test('it goes with the folder of pages that is removed', () async {
       final t = await started();

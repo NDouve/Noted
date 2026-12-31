@@ -10663,9 +10663,9 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
 
   /// Whether a page of binder [path] has edits that aren't on disk: a save
   /// still waiting for the autosave timer, save trouble on the open page (its
-  /// edits held in the editor or recovery), or kept edits in recovery that
-  /// haven't landed. Memory only: no file is read, so a binder .zip check job
-  /// may ask it.
+  /// edits held in the editor or recovery), kept edits in recovery that
+  /// haven't landed, or a title kept for a page ([holdTitle]), also one that isn't
+  /// back yet. Memory only: no file is read, so a binder .zip check job may ask it.
   bool binderHasUnsavedEdits(String path) {
     final key = _key(_normalizePath(path));
     bool inBinder(String? id) {
@@ -10678,6 +10678,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     // The binder file's own edits: cover changes not written yet ("Not saved
     // yet"), and queued settings.
     final listed = _binders.keys.where((p) => _key(p) == key).firstOrNull;
+    if (listed != null && _heldTitles.keys.any((k) => k.$1 == binderKeyOf(listed))) return true;
     if (listed != null && (coverPendingFor(listed).isNotEmpty || (_binders[listed]?.pending.isNotEmpty ?? false))) {
       return true;
     }
