@@ -240,6 +240,8 @@ class OldCopies extends ChangeNotifier {
       case 'failed':
         _note = OldCopiesNote.failed;
       default:
+        // The list may be out of date by now, and the script may still run.
+        _found = null;
         _note = OldCopiesNote.unfinished;
     }
     _moving = false;

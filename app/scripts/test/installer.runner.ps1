@@ -1527,8 +1527,8 @@ function Get-LinkTarget([string]$Lnk) { (New-Object -ComObject WScript.Shell).Cr
 
 # The maintainer's copy as a package leaves it, with a shortcut in three places
 # and two associations that open it.
-function New-OldSetUp {
-  Install $Shipped
+function New-OldSetUp([string]$Setup = $Shipped) {
+  Install $Setup
   Remove-Folder $ownCopy
   [void](New-Item -ItemType Directory -Force $ownCopy)
   Copy-Item (Join-Path $StagedFolder '*') $ownCopy -Recurse
@@ -1546,6 +1546,27 @@ function New-OldSetUp {
 function Move-OldCopies {
   $list = Invoke-OldCopies '-List'
   Invoke-OldCopies "-Move -Token $($list.token)"
+}
+
+# The AI server's stored copy: a fake that answers with $Version, or not at all.
+function Set-Server([string]$Version, [string]$Mode = 'answer') {
+  Remove-Folder $mcpDir
+  [void](New-Item -ItemType Directory -Force $mcpDir)
+  $fakes = Join-Path ([IO.Path]::GetTempPath()) ('noted-old-' + [guid]::NewGuid().ToString('N'))
+  try {
+    $fake = Join-Path $fakes 'fake.exe'
+    New-FakeMcpServer $fake $Version 'runner' $Mode
+    Copy-Item -LiteralPath $fake $mcpCopy
+  } finally { Remove-Item -LiteralPath $fakes -Recurse -Force -ErrorAction SilentlyContinue }
+}
+function Restore-Server {
+  foreach ($p in $script:started) { try { if (-not $p.HasExited) { Stop-Tree $p } } catch { } }
+  Remove-Folder $mcpDir
+  [void](New-Item -ItemType Directory -Force $mcpDir)
+  Copy-Item (Join-Path $StagedFolder 'noted_mcp.exe') $mcpDir
+}
+function Assert-ServerIsInstalled {
+  Assert ((Get-FileHash -LiteralPath $mcpCopy).Hash -eq (Get-FileHash -LiteralPath (Join-Path $installed 'noted_mcp.exe')).Hash) 'the stored server is the installed one'
 }
 
 function Get-LeftWhy($Answer, [string]$Path) { @($Answer.left | Where-Object { $_.path -eq $Path } | ForEach-Object { $_.why }) -join ',' }
@@ -1642,15 +1663,7 @@ Row -OldCopies 'O4 a removal stopped at noted.exe is found again and finished' {
 
 Row -OldCopies 'O5 the server is updated while a session runs the old one; none, newer and silent are left' {
   Install $Shipped
-  $fakes = Join-Path ([IO.Path]::GetTempPath()) ('noted-old-' + [guid]::NewGuid().ToString('N'))
   try {
-    function Set-Server([string]$Version, [string]$Mode = 'answer') {
-      Remove-Folder $mcpDir
-      [void](New-Item -ItemType Directory -Force $mcpDir)
-      $fake = Join-Path $fakes "$Version-$Mode.exe"
-      New-FakeMcpServer $fake $Version 'runner' $Mode
-      Copy-Item -LiteralPath $fake $mcpCopy
-    }
     Remove-Folder $mcpDir
     Assert ((Invoke-OldCopies '-RefreshServer').result -eq 'none') 'none is installed'
     Assert (-not (Test-Path -LiteralPath $mcpDir)) 'and none was made'
@@ -1668,7 +1681,7 @@ Row -OldCopies 'O5 the server is updated while a session runs the old one; none,
     $session.StandardInput.WriteLine('{"jsonrpc":"2.0","id":1,"method":"initialize"}')
     Assert ($session.StandardOutput.ReadLineAsync().Wait(10000)) 'a session runs the old server'
     Assert ((Invoke-OldCopies '-RefreshServer').result -eq 'updated') 'it is updated'
-    Assert ((Get-FileHash -LiteralPath $mcpCopy).Hash -eq (Get-FileHash -LiteralPath (Join-Path $installed 'noted_mcp.exe')).Hash) 'with the installed server'
+    Assert-ServerIsInstalled
     Assert (-not $session.HasExited) 'the session still runs'
     Assert ((Invoke-OldCopies '-RefreshServer').result -eq 'current') 'and is current now'
     Stop-Tree $session
@@ -1679,13 +1692,7 @@ Row -OldCopies 'O5 the server is updated while a session runs the old one; none,
       Assert ((Invoke-OldCopies '-RefreshServer').result -eq $case[2]) "version $($case[0]) that would $($case[1]) is $($case[2])"
       Assert-Same $before $mcpDir 'the server copy'
     }
-  } finally {
-    Remove-Item -LiteralPath $fakes -Recurse -Force -ErrorAction SilentlyContinue
-    foreach ($p in $script:started) { try { if (-not $p.HasExited) { Stop-Tree $p } } catch { } }
-    Remove-Folder $mcpDir
-    [void](New-Item -ItemType Directory -Force $mcpDir)
-    Copy-Item (Join-Path $StagedFolder 'noted_mcp.exe') $mcpDir
-  }
+  } finally { Restore-Server }
 }
 
 Row -OldCopies 'O6 a copy whose server an AI app has registered in place stays' {
@@ -1706,6 +1713,42 @@ Row -OldCopies 'O6 a copy whose server an AI app has registered in place stays' 
   }
   $answer = Move-OldCopies
   Assert (@($answer.removed).Count -eq 1) 'without the registration it goes'
+}
+
+Row -OldCopies 'O7 the running app lists the old copy, removes nothing by itself, and removes it when asked' {
+  New-OldSetUp $HookOld
+  $copy = Get-Tree $ownCopy
+  $app = Start-Hooked 'new'
+  try {
+    Wait-Offered $app
+    Assert-Same $copy $ownCopy 'the old copy, before anyone asked'
+    $answers = Join-Path $app.R 'test-oldcopies.json'
+    [IO.File]::WriteAllText((Join-Path $app.R 'oldcopies'), 'ask')
+    Assert (Wait-Until { Test-Path -LiteralPath $answers } 240) 'the app answers'
+    $text = [IO.File]::ReadAllText($answers)
+    Write-Host "    $text"
+    $answer = $text | ConvertFrom-Json
+    Assert (@($answer.list.copies).Count -eq 1 -and $answer.list.copies[0].path -eq $ownCopy) 'it read the list'
+    Assert ($answer.move.result -eq 'done' -and @($answer.move.removed).Count -eq 1 -and @($answer.move.left).Count -eq 0) 'and the move, with nothing left'
+    Assert (-not (Test-Path -LiteralPath $ownCopy)) 'the old copy is gone'
+    Assert ((Get-LinkTarget $ownLinks[1]) -eq (Join-Path $installed 'noted.exe')) 'its shortcut opens the installed one'
+    Assert (-not $app.Process.HasExited) 'the app still runs'
+  } finally { Stop-Feed }
+}
+
+Row -OldCopies 'O8 an update brings an older AI server along' {
+  Set-Server '0.0.1'
+  $app = Start-Hooked 'new'
+  try {
+    Wait-Offered $app
+    Send-Click $app
+    [void](Wait-HookState $app.R { param($s) $s.version -eq '0.1.0-build2' -and $s.refresh } 300 'the new version runs and has refreshed the server')
+    Assert ((Get-HookState $app.R).refresh -eq 'updated') 'the server was updated'
+    Assert-ServerIsInstalled
+  } finally {
+    Stop-Feed
+    Restore-Server
+  }
 }
 
 try { Reset-Machine } catch { Write-Host "Clean-up after the last row failed: $($_.Exception.Message)" }

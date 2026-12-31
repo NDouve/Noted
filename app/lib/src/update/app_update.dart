@@ -85,6 +85,7 @@ const String _notChecked = "Not updated: the download didn't pass its check.";
 const String _notRun = "Not updated: Windows didn't let the new version's setup run.";
 const String _notPrepared = "Not updated: Noted couldn't prepare the update.";
 const String _notClosed = "Not updated: Noted didn't close.";
+const String _notWhileMoving = 'Not updated: old copies of Noted are still being removed.';
 const String _notWritten = "Not updated: Noted couldn't write to the disk.";
 
 /// The sentence for a code of `ready` or `result.json`.
@@ -371,6 +372,11 @@ class AppUpdate extends ChangeNotifier {
   Future<void> update() async {
     final offer = _offer;
     if (offer == null || working || _exiting) return;
+    // The move holds the lock a setup needs.
+    if (oldCopies.moving) {
+      _set(UpdateState.failed, message: _notWhileMoving);
+      return;
+    }
     final attempt = ++_attempt;
     bool current() => attempt == _attempt && !_disposed;
     _percent = 0;

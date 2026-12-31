@@ -16,17 +16,18 @@ abstract interface class OldCopiesScript {
 }
 
 /// `Process.start`, so that tests start nothing.
-typedef ProcessStarter = Future<Process> Function(String program, List<String> arguments, {String? workingDirectory});
+typedef ProcessStarter = Future<Process> Function(
+  String program,
+  List<String> arguments, {
+  String? workingDirectory,
+  Map<String, String>? environment,
+});
 
 // The answers are a few paths; more than this is not one.
 const int _maxAnswer = 1 << 20;
 
 class PowerShellScript implements OldCopiesScript {
-  PowerShellScript({
-    required this.systemDirectory,
-    required this.programDirectory,
-    this.start = Process.start,
-  });
+  PowerShellScript({required this.systemDirectory, required this.programDirectory, this.start = Process.start});
 
   /// The system folder as Windows reports it, and the installed program's.
   final String? Function() systemDirectory;
@@ -52,6 +53,9 @@ class PowerShellScript implements OldCopiesScript {
           ...arguments,
         ],
         workingDirectory: system,
+        // Only Windows' own modules, whatever Noted was started from: those of
+        // PowerShell 7 don't load in Windows PowerShell.
+        environment: {'PSModulePath': '$system\\WindowsPowerShell\\v1.0\\Modules'},
       );
       final out = <int>[];
       var tooMuch = false;

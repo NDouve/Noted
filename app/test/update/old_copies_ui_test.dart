@@ -61,7 +61,7 @@ void main() {
       oldCopy,
       'Shortcut "Noted" on the desktop',
       'In File Explorer: .canvas pages',
-      'Shortcuts and page files will open this Noted. The old copies are removed. Files of yours in them stay.',
+      'Shortcuts and page files will open this Noted. The copies under "Other copies" are removed; your own files in them stay.',
       'Use only this one',
     ]) {
       expect(find.text(text), findsAtLeastNWidgets(1), reason: text);
@@ -204,8 +204,51 @@ void main() {
     }
     script.move = null;
     await tap(t, 'old-copies-move');
-    expect(find.text("Noted couldn't finish removing the old copies."), findsOneWidget);
+    // The list may be out of date by now, and the script may still run.
+    expect(
+      find.text("Noted didn't hear whether this finished. Open this again from the Help menu in a few minutes."),
+      findsOneWidget,
+    );
+    expect(find.byKey(move), findsNothing);
+    expect(find.text(oldCopy), findsNothing);
     await tap(t, 'old-copies-close');
+    await f.close(t);
+  });
+
+  testWidgets('a changed list that then cannot be read is not said to be shown', (t) async {
+    final (f, script) = await open(t);
+    await tap(t, 'old-copies-show');
+    script
+      ..move = oldMove(result: 'changed')
+      ..list = null;
+    await tap(t, 'old-copies-move');
+    expect(said('This is the list as it is now'), isFalse);
+    expect(find.text("The list had changed, so nothing was done, and Noted couldn't look again."), findsOneWidget);
+    await tap(t, 'old-copies-close');
+    await f.close(t);
+  });
+
+  testWidgets('with only a shortcut elsewhere, no copy is said to be there or removed', (t) async {
+    final (f, _) = await open(t, script: FakeScript()..list = {...oldList(), 'copies': <Object?>[]});
+    expect(find.text('Something on this PC opens another copy of Noted.'), findsOneWidget);
+    await tap(t, 'old-copies-show');
+    expect(find.text('Shortcuts and page files will open this Noted. No copy is removed.'), findsOneWidget);
+    await tap(t, 'old-copies-close');
+    await f.close(t);
+  });
+
+  testWidgets('an update waits for a move: the click says why', (t) async {
+    final (f, script) = await open(t);
+    await f.update.checkNow();
+    final hold = script.holds['-Move'] = Completer<void>();
+    unawaited(f.update.oldCopies.move());
+    await t.pump();
+    unawaited(f.update.update());
+    await t.pump();
+    expect(f.update.state, UpdateState.failed);
+    expect(f.update.message, 'Not updated: old copies of Noted are still being removed.');
+    hold.complete();
+    await t.pumpAndSettle();
     await f.close(t);
   });
 

@@ -16,8 +16,14 @@ import 'old_copies.dart';
 import 'update_run.dart' show parentOf;
 
 const String oldCopiesOffer = 'There is another copy of Noted on this PC.';
-const String oldCopiesPromise =
-    'Shortcuts and page files will open this Noted. The old copies are removed. Files of yours in them stay.';
+const String oldOpensOffer = 'Something on this PC opens another copy of Noted.';
+
+/// What the button does, by whether a copy is listed: a shortcut's target
+/// alone (a build folder, say) is never removed.
+String oldCopiesPromise({required bool copies}) => copies
+    ? 'Shortcuts and page files will open this Noted. '
+          'The copies under "Other copies" are removed; your own files in them stay.'
+    : 'Shortcuts and page files will open this Noted. No copy is removed.';
 
 /// Why something is left, in the dialog's words.
 String oldCopyWhy(String why) => switch (why) {
@@ -29,12 +35,14 @@ String oldCopyWhy(String why) => switch (why) {
   _ => "Noted couldn't change it.",
 };
 
-String? _noteText(OldCopiesNote note) => switch (note) {
+String? _noteText(OldCopiesNote note, {required bool listed}) => switch (note) {
   OldCopiesNote.none => null,
+  OldCopiesNote.changed when !listed => "The list had changed, so nothing was done, and Noted couldn't look again.",
   OldCopiesNote.changed => 'The list had changed, so nothing was done. This is the list as it is now.',
   OldCopiesNote.busy => 'A Noted setup or uninstall is running, so nothing was changed. Try again later.',
   OldCopiesNote.failed => "Noted couldn't do this. Nothing was changed.",
-  OldCopiesNote.unfinished => "Noted couldn't finish removing the old copies.",
+  OldCopiesNote.unfinished =>
+    "Noted didn't hear whether this finished. Open this again from the Help menu in a few minutes.",
 };
 
 String _openName(OldOpen open) => switch (open.where) {
@@ -103,7 +111,10 @@ class OldCopiesBand extends StatelessWidget {
                 spacing: m.space3,
                 runSpacing: m.space2,
                 children: [
-                  Text(oldCopiesOffer, style: NotedTypography.of(context).body.copyWith(color: scheme.onSurface)),
+                  Text(
+                    copies.found!.copies.isEmpty ? oldOpensOffer : oldCopiesOffer,
+                    style: NotedTypography.of(context).body.copyWith(color: scheme.onSurface),
+                  ),
                   Wrap(
                     spacing: m.space2,
                     runSpacing: m.space2,
@@ -169,10 +180,7 @@ class _OldCopiesDialog extends StatelessWidget {
             heading('Now opens this Noted'),
             for (final o in outcome.moved) entry(_openName(o), 'Opened ${parentOf(o.target)} before'),
           ],
-          if (outcome.removed.isNotEmpty) ...[
-            heading('Removed'),
-            for (final path in outcome.removed) Text(path),
-          ],
+          if (outcome.removed.isNotEmpty) ...[heading('Removed'), for (final path in outcome.removed) Text(path)],
           if (outcome.left.isNotEmpty) ...[
             heading('Left'),
             for (final left in outcome.left) entry(left.path, oldCopyWhy(left.why)),
@@ -199,10 +207,10 @@ class _OldCopiesDialog extends StatelessWidget {
             for (final o in found.opens) entry(_openName(o), parentOf(o.target)),
           ],
           SizedBox(height: m.space2),
-          const Text(oldCopiesPromise),
+          Text(oldCopiesPromise(copies: found.copies.isNotEmpty)),
         ];
       }
-      final note = _noteText(copies.note);
+      final note = _noteText(copies.note, listed: found != null);
       return AlertDialog(
         key: const ValueKey('old-copies-dialog'),
         scrollable: true,

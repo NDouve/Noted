@@ -59,8 +59,10 @@ const _limit = Duration(seconds: 30);
 void main() {
   test('the script is run by Windows PowerShell from the system folder, which is also its current folder', () async {
     late (String, List<String>, String?) started;
-    final script = _script((program, arguments, {workingDirectory}) async {
+    Map<String, String>? changed;
+    final script = _script((program, arguments, {workingDirectory, environment}) async {
       started = (program, arguments, workingDirectory);
+      changed = environment;
       return _Process(out: utf8.encode('{}'));
     });
     expect(await script.run(['-Move', '-Token', oldToken], _limit), utf8.encode('{}'));
@@ -77,13 +79,15 @@ void main() {
       oldToken,
     ]);
     expect(started.$3, r'C:\Windows\System32');
+    // PowerShell 7's modules, when Noted was started from it, don't load there.
+    expect(changed, {'PSModulePath': r'C:\Windows\System32\WindowsPowerShell\v1.0\Modules'});
   });
 
   test('anything but exit 0 with a short answer is none', () async {
     for (final start in <ProcessStarter>[
-      (p, a, {workingDirectory}) async => _Process(out: utf8.encode('{}'), code: 1),
-      (p, a, {workingDirectory}) async => _Process(out: List.filled((1 << 20) + 1, 32)),
-      (p, a, {workingDirectory}) async => throw const ProcessException('powershell.exe', []),
+      (p, a, {workingDirectory, environment}) async => _Process(out: utf8.encode('{}'), code: 1),
+      (p, a, {workingDirectory, environment}) async => _Process(out: List.filled((1 << 20) + 1, 32)),
+      (p, a, {workingDirectory, environment}) async => throw const ProcessException('powershell.exe', []),
     ]) {
       expect(await _script(start).run(['-List'], _limit), isNull);
     }
@@ -91,7 +95,7 @@ void main() {
 
   test('past the limit the wait ends, and the script is not killed and still read', () async {
     final process = _Process(code: null);
-    final script = _script((p, a, {workingDirectory}) async => process);
+    final script = _script((p, a, {workingDirectory, environment}) async => process);
     expect(await script.run(['-Move'], const Duration(milliseconds: 20)), isNull);
     expect(process.killed, isFalse);
     expect(process.stdoutController.hasListener, isTrue);
