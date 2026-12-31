@@ -113,19 +113,13 @@ function Get-ShippedReadme([string]$Version = '0.1.0+1', [string]$Commit = 'abc1
   ("Noted $Version ($Commit) for Windows x64" + $rest + "`n").Replace("`n", "`r`n")
 }
 
-# $Path with no 8.3 name in it, as the known folders are (a runner's TEMP has one).
-function Get-LongPath([string]$Path) {
-  $at = New-Object IO.DirectoryInfo $Path
-  if (-not $at.Parent) { return $at.FullName }
-  $match = @($at.Parent.GetDirectories($at.Name))
-  Join-Path (Get-LongPath $at.Parent.FullName) $(if ($match.Count -eq 1) { $match[0].Name } else { $at.Name })
-}
 
 # Every root, under one scratch folder, with an installed Noted in it.
 function New-World {
   $root = Join-Path $TestDrive ([guid]::NewGuid().ToString('N'))
   [void][IO.Directory]::CreateDirectory($root)
-  if ($script:onWindows) { $root = Get-LongPath $root }
+  # As the known folders are: without the 8.3 name a runner's TEMP has.
+  $root = Get-LongPath $root
   $key = 'Noted-Test-' + [guid]::NewGuid().ToString('N')
   $w = @{
     Root = $root; Key = $key
@@ -133,6 +127,7 @@ function New-World {
     Programs = Join-Path $root 'programs'; Taskbar = Join-Path $root 'taskbar'
     ClassesKey = "Software\$key\Classes"
     Mutexes = @("Noted.Test.$key", "Noted.Test2.$key")
+    Configs = @((Join-Path (Join-Path $root 'claude') 'claude_desktop_config.json'), (Join-Path (Join-Path $root 'home') '.claude.json'))
   }
   foreach ($d in $w.Local, $w.Desktop, $w.Programs, $w.Taskbar) { [void][IO.Directory]::CreateDirectory($d) }
   $w.A = Join-Path (Join-Path $w.Local 'Programs') 'Noted'
@@ -140,7 +135,7 @@ function New-World {
   New-Image (Join-Path $w.A 'noted.exe')
   New-File (Join-Path $w.A 'flutter_windows.dll')
   New-File (Join-Path $w.A 'installed-files.txt') "# Noted 9.9.9.1`r`nnoted.exe`r`ndata\only-in-this-list.bin`r`n"
-  $w.Roots = New-OldRoots -LocalAppData $w.Local -Desktop $w.Desktop -Programs $w.Programs -Taskbar $w.Taskbar -ClassesKey $w.ClassesKey -SetupMutex $w.Mutexes -Self $w.A
+  $w.Roots = New-OldRoots -LocalAppData $w.Local -Desktop $w.Desktop -Programs $w.Programs -Taskbar $w.Taskbar -ClassesKey $w.ClassesKey -SetupMutex $w.Mutexes -ClientConfig $w.Configs -Self $w.A
   $global:OldTestRegistry = @{}
   $w
 }
@@ -434,6 +429,44 @@ Describe 'what is removed from an old copy' {
     }
   }
 
+  # How a config may spell D\noted_mcp.exe.
+  $forms = 'as it is', 'escaped for JSON', 'with the other slash', 'with escaped slashes', 'in other letter case', 'with a \u escape'
+  foreach ($i in 0, 1) {
+    foreach ($form in $forms) {
+      It "keeps a copy whose server config $($i + 1) names $form" {
+        $path = (In-Copy 'noted_mcp.exe')
+        $written = switch ($form) {
+          'as it is' { $path }
+          'escaped for JSON' { $path.Replace('\', '\\') }
+          'with the other slash' { $path.Replace('\', '/') }
+          'with escaped slashes' { $path.Replace('\', '/').Replace('/', '\/') }
+          'in other letter case' { $path.ToUpperInvariant() }
+          default { $path.Replace('\', '\\').Replace('noted_mcp', '\u006eoted_mcp') }
+        }
+        New-File $script:w.Configs[$i] ('{"token":"SECRET-MARK","command":"' + $written + '"}')
+        $before = Get-Snapshot $script:d
+        $a = Invoke-ListAndMove $script:w
+        Get-Why $a $script:d | Should Be 'opened'
+        Get-Snapshot $script:d | Should Be $before
+        (ConvertTo-Json -InputObject $a -Depth 5) | Should Not Match 'SECRET-MARK'
+      }
+    }
+
+    It "keeps a copy while config $($i + 1) is there and can't be read" {
+      New-File $script:w.Configs[$i] '{}'
+      $token = (Invoke-OldList $script:w.Roots).token
+      $before = Get-Snapshot $script:d
+      $script:held = New-Object IO.FileStream($script:w.Configs[$i], [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::None)
+      Get-Why (Invoke-OldMove $script:w.Roots $token) $script:d | Should Be 'opened'
+      Get-Snapshot $script:d | Should Be $before
+    }
+  }
+
+  It 'removes a copy when the configs name other servers, or are not there' {
+    New-File $script:w.Configs[0] ('{"command":"' + (Join-Path (Join-Path $script:w.P 'Noted-2') 'noted_mcp.exe') + '"}')
+    @((Invoke-ListAndMove $script:w).removed).Count | Should Be 1
+  }
+
   It 'does nothing when the list is no longer the one with that token' {
     $token = (Invoke-OldList $script:w.Roots).token
     [void](New-Copy $script:w 'Noted-2')
@@ -530,6 +563,16 @@ Describe 'shortcuts' {
     New-Link $script:w (Join-Path $script:w.Desktop 'own.lnk') $script:new
     New-Link $script:w (Join-Path $script:w.Desktop 'name.lnk') (Join-Path $script:d 'noted_mcp.exe')
     @(Get-Opens).Count | Should Be 0
+  }
+
+  It 'lists what opens a copy known only by data\flutter_assets, and moves it' {
+    [IO.File]::Delete((Join-Path $script:d 'flutter_windows.dll'))
+    New-Link $script:w (Join-Path $script:w.Desktop 'Noted.lnk') $script:old
+    Set-Class $script:w 'Noted.Page\shell\open\command' ('"' + $script:old + '" "%1"')
+    @(Get-Opens).Count | Should Be 2
+    $a = Invoke-ListAndMove $script:w
+    @($a.moved).Count | Should Be 2
+    @($a.removed).Count | Should Be 1
   }
 
   It 'lists one whose noted.exe is gone, and one into a build elsewhere, which stays' {
@@ -701,7 +744,7 @@ Describe 'the script as the app runs it' {
       foreach ($n in 'old-copies.ps1', 'mcp-install.ps1') { Copy-Item -LiteralPath (Join-Path $scripts $n) (Join-Path $w.A $n) }
       $lnk = Join-Path $w.Desktop 'Noted.lnk'
       New-ScratchShortcut $lnk (Join-Path $d 'noted.exe')
-      $roots = @('-LocalAppData', $w.Local, '-Desktop', $w.Desktop, '-Programs', $w.Programs, '-Taskbar', $w.Taskbar, '-ClassesKey', $w.ClassesKey, '-SetupMutex', $w.Mutexes[0])
+      $roots = @('-LocalAppData', $w.Local, '-Desktop', $w.Desktop, '-Programs', $w.Programs, '-Taskbar', $w.Taskbar, '-ClassesKey', $w.ClassesKey, '-SetupMutex', $w.Mutexes[0], '-ClientConfig', $w.Configs[0])
       $script = Join-Path $w.A 'old-copies.ps1'
       $out = @(Invoke-ScratchPowerShell $script (@('-List') + $roots) $w.Root) -join "`n"
       $out.Substring(0, 1) | Should Be '{'

@@ -34,13 +34,14 @@ param(
   [string]$Programs,
   [string]$Taskbar,
   [string]$ClassesKey,
-  [string[]]$SetupMutex
+  [string[]]$SetupMutex,
+  [string[]]$ClientConfig
 )
 
 # --- Roots -----------------------------------------------------------------
 
 # Everything the script looks at. An empty value is the real one.
-function New-OldRoots([string]$LocalAppData, [string]$Desktop, [string]$Programs, [string]$Taskbar, [string]$ClassesKey, [string[]]$SetupMutex, [string]$Self) {
+function New-OldRoots([string]$LocalAppData, [string]$Desktop, [string]$Programs, [string]$Taskbar, [string]$ClassesKey, [string[]]$SetupMutex, [string[]]$ClientConfig, [string]$Self) {
   if (-not $LocalAppData) { $LocalAppData = [Environment]::GetFolderPath('LocalApplicationData') }
   if (-not $LocalAppData) { throw 'Windows reports no local application data folder' }
   if (-not $Desktop) { $Desktop = [Environment]::GetFolderPath('DesktopDirectory') }
@@ -55,11 +56,26 @@ function New-OldRoots([string]$LocalAppData, [string]$Desktop, [string]$Programs
     $name = 'Noted.Setup.6B0E2B52-6D0C-4C1B-9B1E-3A3C5D1F7A94'   # noted.iss's
     $SetupMutex = @($name, "Global\$name")
   }
+  if (-not $ClientConfig) { $ClientConfig = @(Get-OldClientConfigs $LocalAppData) }
   $a = Join-Path (Join-Path $LocalAppData 'Programs') 'Noted'
   @{
     Local = $LocalAppData; Desktop = $Desktop; Programs = $Programs; Taskbar = $Taskbar
-    ClassesKey = $ClassesKey; RealClasses = $real; Mutexes = $SetupMutex; Self = $Self
+    ClassesKey = $ClassesKey; RealClasses = $real; Mutexes = $SetupMutex; Self = $Self; ClientConfigs = $ClientConfig
     A = $a; Exe = (Join-Path $a 'noted.exe'); P = (Join-Path $LocalAppData 'Noted-app')
+  }
+}
+
+# The files register-mcp.ps1 registers the server in: Claude desktop's (the
+# classic one and a packaged app's) and Claude Code's.
+function Get-OldClientConfigs([string]$LocalAppData) {
+  $desktop = 'claude_desktop_config.json'
+  $roaming = [Environment]::GetFolderPath('ApplicationData')
+  if ($roaming) { Join-Path $roaming "Claude\$desktop" }
+  foreach ($p in @(Get-ChildItem -LiteralPath (Join-Path $LocalAppData 'Packages') -Directory -Filter 'Claude_*' -ErrorAction SilentlyContinue)) {
+    Join-Path $p.FullName "LocalCache\Roaming\Claude\$desktop"
+  }
+  foreach ($dir in [Environment]::GetFolderPath('UserProfile'), $env:CLAUDE_CONFIG_DIR) {
+    if ($dir) { Join-Path $dir '.claude.json' }
   }
 }
 
@@ -230,6 +246,13 @@ function Test-OldUnder([string]$Path, [string]$Folder) {
 
 # --- Old copies --------------------------------------------------------------
 
+# What makes a folder with a noted.exe in it a Noted: Flutter beside it.
+function Test-OldFlutter([string]$Folder) {
+  $data = Join-Path $Folder 'data'
+  (Test-OldRealFile (Join-Path $Folder 'flutter_windows.dll')) -or
+    ((Test-OldRealFolder $data) -and (Test-OldRealFolder (Join-Path $data 'flutter_assets')))
+}
+
 # Whether the folder $Folder, a child of P, is an old copy of Noted.
 function Test-OldCopy([string]$Folder, $Roots) {
   try {
@@ -238,9 +261,7 @@ function Test-OldCopy([string]$Folder, $Roots) {
     if (-not (Test-OldRealFolder $Roots.P) -or -not (Test-OldRealFolder $Folder)) { return $false }
     $exe = Join-Path $Folder 'noted.exe'
     if (-not (Test-OldRealFile $exe) -or -not (Test-RunnableImage $exe).Ok) { return $false }
-    $data = Join-Path $Folder 'data'
-    if (-not (Test-OldRealFile (Join-Path $Folder 'flutter_windows.dll')) -and
-      -not ((Test-OldRealFolder $data) -and (Test-OldRealFolder (Join-Path $data 'flutter_assets')))) { return $false }
+    if (-not (Test-OldFlutter $Folder)) { return $false }
     # Notes, settings or a build live here: not a copy to remove.
     $marks = 'noted-binder.json', 'settings.json', 'binders.json', 'pages', '.git', 'pubspec.yaml', 'CMakeLists.txt', 'CMakeCache.txt'
     foreach ($e in (New-Object IO.DirectoryInfo $Folder).GetFileSystemInfos()) {
@@ -260,7 +281,7 @@ function Find-OldCopy($Roots) {
 # --- Shortcuts ---------------------------------------------------------------
 
 # Whether a shortcut or association to $Target opens another Noted: a
-# noted.exe that is not A's and is gone or has Flutter beside it.
+# noted.exe that is not A's and is gone or is a Noted copy's (Test-OldFlutter).
 function Test-OldTarget([string]$Target, $Roots) {
   if (-not $Target) { return $false }
   try {
@@ -268,7 +289,7 @@ function Test-OldTarget([string]$Target, $Roots) {
     if ($t.IndexOfAny([char[]]'*?"<>|') -ge 0 -or -not [IO.Path]::IsPathRooted($t)) { return $false }
     if ([IO.Path]::GetFileName($t) -ne 'noted.exe') { return $false }
     if ([IO.Path]::GetFullPath($t) -eq [IO.Path]::GetFullPath($Roots.Exe)) { return $false }
-    -not [IO.File]::Exists($t) -or [IO.File]::Exists((Join-Path ([IO.Path]::GetDirectoryName($t)) 'flutter_windows.dll'))
+    -not [IO.File]::Exists($t) -or (Test-OldFlutter ([IO.Path]::GetDirectoryName($t)))
   } catch { $false }
 }
 
@@ -498,6 +519,27 @@ function Remove-OldCopy([string]$Folder, $Roots) {
 
 # --- Move --------------------------------------------------------------------
 
+# Whether an AI app has the copy's own server registered (early packages and
+# register-mcp.ps1 -NoCopy register it in place), or a client config is there
+# and can't be read. Nothing of those files leaves this function.
+function Test-OldRegistered([string]$Copy, $Roots) {
+  $needle = (Join-Path $Copy 'noted_mcp.exe') -replace '[\\/]+', '/'
+  foreach ($config in $Roots.ClientConfigs) {
+    try {
+      $stream = [IO.File]::Open($config, [IO.FileMode]::Open, [IO.FileAccess]::Read, ([IO.FileShare]'ReadWrite, Delete'))
+      try { $text = (New-Object IO.StreamReader($stream)).ReadToEnd() } finally { $stream.Dispose() }
+    } catch [IO.FileNotFoundException] { continue }
+    catch [IO.DirectoryNotFoundException] { continue }
+    catch { return $true }
+    # As it is, and with JSON's \uXXXX escapes read.
+    $read = [regex]::Replace($text, '\\u([0-9a-fA-F]{4})', { param($m) [string][char][Convert]::ToInt32($m.Groups[1].Value, 16) })
+    foreach ($t in $text, $read) {
+      if (($t -replace '[\\/]+', '/').IndexOf($needle, [StringComparison]::OrdinalIgnoreCase) -ge 0) { return $true }
+    }
+  }
+  $false
+}
+
 # Both setup mutexes, or $null when a setup or an uninstall (or another -Move)
 # has one.
 function Enter-OldSetupLock([string[]]$Names) {
@@ -557,7 +599,7 @@ function Invoke-OldMove($Roots, [string]$Token) {
     $still = @((Find-OldShortcut $Roots).Opens) + @(Find-OldAssociation $Roots)
     $removed = @()
     foreach ($copy in $found.Copies) {
-      if (@($still | Where-Object { Test-OldUnder ([Environment]::ExpandEnvironmentVariables($_.Target)) $copy }).Count) {
+      if (@($still | Where-Object { Test-OldUnder ([Environment]::ExpandEnvironmentVariables($_.Target)) $copy }).Count -or (Test-OldRegistered $copy $Roots)) {
         $left += [ordered]@{ path = $copy; why = 'opened' }
         continue
       }
@@ -693,7 +735,7 @@ function Set-OldClassValue($Roots, [string]$SubKey, [string]$Name, [string]$Valu
 $ErrorActionPreference = 'Stop'
 try {
   . (Join-Path $PSScriptRoot 'mcp-install.ps1')
-  $roots = New-OldRoots $LocalAppData $Desktop $Programs $Taskbar $ClassesKey $SetupMutex $PSScriptRoot
+  $roots = New-OldRoots $LocalAppData $Desktop $Programs $Taskbar $ClassesKey $SetupMutex $ClientConfig $PSScriptRoot
   if (@($List, $Move, $RefreshServer | Where-Object { $_ }).Count -ne 1) { throw 'pass one of -List, -Move and -RefreshServer' }
   $answer = if ($List) { Invoke-OldList $roots 3>$null 6>$null }
   elseif ($Move) {

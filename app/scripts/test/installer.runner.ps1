@@ -1607,21 +1607,33 @@ Row -OldCopies 'O3 a link keeps the copy; a user''s file keeps its folder' {
   Assert ((Get-LeftWhy $answer $ownCopy) -eq 'files') 'left: the user''s files'
   $left = (@((Get-Tree $ownCopy).Keys) | Sort-Object) -join ','
   Assert ($left -eq 'data\mine.txt') "only the user's file stays ($left)"
-  # A copy that is itself a link is not listed.
+  # A copy that is itself a link is not listed, though all of a package is
+  # behind it.
   Remove-Folder $ownCopy
-  [void](New-Item -ItemType Junction -Path $ownCopy -Value $foreign)
+  $elsewhere = New-Scratch 'elsewhere'
+  Copy-Item (Join-Path $StagedFolder '*') $elsewhere -Recurse
+  $package = Get-Tree $elsewhere
+  [void](New-Item -ItemType Junction -Path $ownCopy -Value $elsewhere)
   try {
     Assert (@((Invoke-OldCopies '-List').copies).Count -eq 0) 'a linked folder is not a copy'
-    Assert-Same $outside $foreign 'what it points to'
+    Assert-Same $package $elsewhere 'what it points to'
   } finally { Remove-Link $ownCopy }
 }
 
-Row -OldCopies 'O4 a removal stopped halfway is found again and finished' {
+Row -OldCopies 'O4 a removal stopped at noted.exe is found again and finished' {
   New-OldSetUp
-  # What a stop leaves: what the copy is found by goes last.
-  $keep = 'noted.exe', 'flutter_windows.dll'
-  $gone = @((Get-Tree $ownCopy).Keys | Where-Object { $keep -notcontains $_ -and $_ -notlike 'data\flutter_assets\*' })
-  foreach ($name in $gone) { [IO.File]::Delete((Join-Path $ownCopy $name)) }
+  # A view of noted.exe as data, with no handle left open: it can be opened for
+  # writing, so it passes for not running, but it can't be deleted.
+  $map = [IO.MemoryMappedFiles.MemoryMappedFile]::CreateFromFile((Join-Path $ownCopy 'noted.exe'), [IO.FileMode]::Open, $null, 0, [IO.MemoryMappedFiles.MemoryMappedFileAccess]::Read)
+  $view = $map.CreateViewAccessor(0, 0, [IO.MemoryMappedFiles.MemoryMappedFileAccess]::Read)
+  $map.Dispose()
+  try {
+    $answer = Move-OldCopies
+    Assert (@('open', 'failed') -contains (Get-LeftWhy $answer $ownCopy)) 'the removal stops'
+    Assert (Test-Path -LiteralPath (Join-Path $ownCopy 'noted.exe')) 'noted.exe is still there'
+    Assert (-not (Test-Path -LiteralPath (Join-Path $ownCopy 'flutter_windows.dll'))) 'flutter_windows.dll is gone'
+    Assert (@((Invoke-OldCopies '-List').copies).Count -eq 1) 'what is left is found again'
+  } finally { $view.Dispose() }
   $answer = Move-OldCopies
   Assert (@($answer.removed).Count -eq 1 -and -not (Test-Path -LiteralPath $ownCopy)) 'the rerun finishes it'
 }
@@ -1672,6 +1684,26 @@ Row -OldCopies 'O5 the server is updated while a session runs the old one; none,
     [void](New-Item -ItemType Directory -Force $mcpDir)
     Copy-Item (Join-Path $StagedFolder 'noted_mcp.exe') $mcpDir
   }
+}
+
+Row -OldCopies 'O6 a copy whose server an AI app has registered in place stays' {
+  New-OldSetUp
+  $registration = @{ mcpServers = @{ noted = @{ command = (Join-Path $ownCopy 'noted_mcp.exe'); args = @() } } } | ConvertTo-Json -Depth 4
+  foreach ($config in (Join-Path $env:APPDATA 'Claude\claude_desktop_config.json'), (Join-Path $env:USERPROFILE '.claude.json')) {
+    $saved = if (Test-Path -LiteralPath $config) { , [IO.File]::ReadAllBytes($config) }
+    try {
+      [void](New-Item -ItemType Directory -Force (Split-Path -Parent $config))
+      [IO.File]::WriteAllText($config, $registration)
+      $copy = Get-Tree $ownCopy
+      $answer = Move-OldCopies
+      Assert ((Get-LeftWhy $answer $ownCopy) -eq 'opened') "registered in $(Split-Path -Leaf $config): left, still opened"
+      Assert-Same $copy $ownCopy 'the registered copy'
+    } finally {
+      if ($saved) { [IO.File]::WriteAllBytes($config, $saved) } else { Remove-Item -LiteralPath $config -Force -ErrorAction SilentlyContinue }
+    }
+  }
+  $answer = Move-OldCopies
+  Assert (@($answer.removed).Count -eq 1) 'without the registration it goes'
 }
 
 try { Reset-Machine } catch { Write-Host "Clean-up after the last row failed: $($_.Exception.Message)" }
