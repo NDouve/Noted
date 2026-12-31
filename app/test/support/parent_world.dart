@@ -47,6 +47,20 @@ class _ScanStore extends PageStore {
   }
 }
 
+/// Runs what [landing] gives once a folder job is over and the folder is free,
+/// before its caller has the result.
+class _LandingLocks extends FolderLocks {
+  _LandingLocks(this.landing);
+  final Future<void>? Function(Directory folder) landing;
+
+  @override
+  Future<T> run<T>(Directory folder, Future<T> Function() job) async {
+    final result = await super.run(folder, job);
+    await landing(folder);
+    return result;
+  }
+}
+
 class ParentWorld {
   late Directory root;
   late Notebook nb;
@@ -77,6 +91,11 @@ class ParentWorld {
 
   /// Runs between the next scan of the binder's folder and its result.
   Future<void> Function()? afterScanOnce;
+
+  /// Runs once the next scan of the binder's folder is over and the folder is
+  /// free, before the notebook lists what it read.
+  Future<void> Function()? beforeListOnce;
+  Future<void> Function()? _beforeList;
 
   /// Runs at the points of the notebook's sync hook, after the look.
   Future<void> Function(String point, String path)? onPoint;
@@ -128,9 +147,18 @@ class ParentWorld {
       folderCheckInterval: Duration.zero,
       busyReadWindow: Duration.zero,
       readOnlyRoots: [if (pullOnly) binder],
+      folderLocks: _LandingLocks((folder) {
+        final f = _beforeList;
+        if (f == null || folder.path != binder) return null;
+        _beforeList = null;
+        return f();
+      }),
       storeFactory: (d) => _ScanStore(d, (folder) async {
         final f = afterScanOnce;
-        if (f == null || folder.path != binder) return;
+        if (f == null && beforeListOnce == null || folder.path != binder) return;
+        _beforeList = beforeListOnce;
+        beforeListOnce = null;
+        if (f == null) return;
         afterScanOnce = null;
         await f();
       }),

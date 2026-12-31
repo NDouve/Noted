@@ -5,6 +5,7 @@
 // A page under one that is missing, unreadable or only previewed is Guarded,
 // and stays so until a readable file is there (0109).
 
+import 'dart:async';
 import 'dart:io';
 import 'dart:math';
 
@@ -384,6 +385,79 @@ void main() {
         expect(w.loose, isEmpty);
       });
     }
+
+    // Two scans at once: the folder is free between a scan and the listing of
+    // what it read, so another one can begin there, or end.
+    group('of two scans of the binder,', () {
+      late Future<void> other;
+      setUp(() async {
+        other = Future.value();
+        final id = 'f' * 16;
+        w.binderFile.writeAsStringSync(w.binderFile.readAsStringSync().replaceAll(w.binderId, id));
+        await w.nb.checkBinderFile(w.binderFile.path);
+        w.binderId = id;
+      });
+
+      /// The first scan reads [first]; [between] runs before it is listed.
+      Future<void> scan(AiAccess first, Future<void> Function() between) async {
+        await w.put(first);
+        w.beforeListOnce = between;
+        await w.run('the first is listed', () => w.nb.useThisBinder(w.binder));
+        expect(w.beforeListOnce, isNull);
+      }
+
+      test('the first is listed after a newer check, the second has begun', () async {
+        final listFirst = Completer<void>(), listSecond = Completer<void>();
+        await scan(AiAccess.open, () async {
+          await w.put(AiAccess.guarded);
+          await w.check();
+          w.beforeListOnce = () {
+            listFirst.complete();
+            return listSecond.future;
+          };
+          other = w.nb.reopenForTest(w.binder);
+          await listFirst.future;
+        });
+        expectHeld('the first');
+        listSecond.complete();
+        await w.run('the second is listed', () => other);
+        expectHeld('the second');
+        expect(w.loose, isEmpty);
+      });
+
+      test('the first is listed after a newer check, the second lists nothing', () async {
+        await scan(AiAccess.open, () async {
+          await w.put(AiAccess.guarded);
+          await w.check();
+          await w.nb.scanLocationForTest(w.binder);
+        });
+        expectHeld('the first');
+        await w.run('looked', w.nb.checkFolders);
+        expectHeld('looked');
+        await w.run('Open', () async {
+          await w.put(AiAccess.open);
+          await w.check();
+        });
+        expect(w.childOpen, isTrue);
+        expect(w.loose, isEmpty);
+      });
+
+      for (final late in [false, true]) {
+        for (final (first, second) in [(AiAccess.guarded, AiAccess.open), (AiAccess.open, AiAccess.guarded)]) {
+          test('no check between, the second counts: ${second.name} after ${first.name}${late ? ', the first listed last' : ''}', () async {
+            Future<void> again() async {
+              await w.put(second);
+              await w.nb.reopenForTest(w.binder);
+            }
+
+            await scan(first, late ? again : () async {});
+            if (!late) await w.run('the second is listed', again);
+            expect(w.childOpen, second == AiAccess.open);
+            expect(w.loose, isEmpty);
+          });
+        }
+      }
+    });
 
     // A read-only binder that moved is taken in at its new place, which another
     // binder's file holds by then: the old listing is put back.
