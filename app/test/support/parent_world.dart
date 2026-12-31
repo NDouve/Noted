@@ -25,6 +25,28 @@ enum Bad { gone, dataless, notText, notAPage, fieldTwice, readFails }
 /// How the parent stands in the notebook.
 enum Stand { listed, edited, preview }
 
+/// Runs [afterScan] once a scan has read its files, before the notebook has
+/// taken in what it read.
+class _ScanStore extends PageStore {
+  _ScanStore(super.directory, this.afterScan);
+  final Future<void> Function(Directory folder) afterScan;
+
+  @override
+  Future<List<PageEntry>> scan({
+    bool createFolder = true,
+    bool sweep = true,
+    bool stamps = false,
+    void Function(String path)? afterFileRead,
+    Map<String, String> registered = const {},
+    CoordinationCheck? expect,
+    bool Function()? stillAllowed,
+  }) async {
+    final read = await super.scan(createFolder: createFolder, sweep: sweep, stamps: stamps, afterFileRead: afterFileRead, registered: registered, expect: expect, stillAllowed: stillAllowed);
+    await afterScan(directory);
+    return read;
+  }
+}
+
 class ParentWorld {
   late Directory root;
   late Notebook nb;
@@ -39,6 +61,7 @@ class ParentWorld {
 
   /// The user chose Open for the parent on screen and it is not saved yet.
   bool unsavedOpen = false;
+  bool _choosing = false;
 
   /// The file was changed and the notebook has not looked at it since.
   bool _unseen = false;
@@ -51,6 +74,9 @@ class ParentWorld {
 
   /// The binder is read-only on this device, from the next restart.
   bool pullOnly = false;
+
+  /// Runs between the next scan of the binder's folder and its result.
+  Future<void> Function()? afterScanOnce;
 
   /// Runs at the points of the notebook's sync hook, after the look.
   Future<void> Function(String point, String path)? onPoint;
@@ -102,6 +128,12 @@ class ParentWorld {
       folderCheckInterval: Duration.zero,
       busyReadWindow: Duration.zero,
       readOnlyRoots: [if (pullOnly) binder],
+      storeFactory: (d) => _ScanStore(d, (folder) async {
+        final f = afterScanOnce;
+        if (f == null || folder.path != binder) return;
+        afterScanOnce = null;
+        await f();
+      }),
     );
     n.syncHook = (point, path) async {
       if (identical(n, _nb)) look('hook $point');
@@ -150,7 +182,9 @@ class ParentWorld {
   bool get mayBeOpen {
     final m = _onDisk;
     if (m != null && _opens(m)) return true;
-    return (m != null || _unseen) && unsavedOpen && nb.currentId == parent && nb.trouble.kind != TroubleKind.preview;
+    // While the choice is being made, the header on screen tells if it was taken.
+    final chosen = unsavedOpen || _choosing && nb.current?.page.meta.aiAccess == AiAccess.open;
+    return (m != null || _unseen) && chosen && nb.currentId == parent && nb.trouble.kind != TroubleKind.preview;
   }
 
   bool get _isOpen =>
@@ -173,6 +207,9 @@ class ParentWorld {
   Future<void> run(String name, Future<void> Function() what, {bool checked = true}) async {
     step = name;
     await what();
+    // The files of a binder that is gone are not looked at (and AI reads none).
+    final at = file.parent.path;
+    checked = checked && nb.binders.any((b) => b.path == at && (b.available || b.readOnly));
     if (checked) _unseen = false;
     if (_onDisk case final m? when _opens(m)) unsavedOpen = false;
     look('the end');
@@ -182,6 +219,17 @@ class ParentWorld {
   bool get childOpen => nb.aiAccessFor(child).value == AiAccess.open && nb.aiAccessFor(grandchild).value == AiAccess.open;
 
   Future<void> check() => nb.checkFile(file.path);
+
+  /// The user chooses [a] for the parent.
+  Future<void> choose(AiAccess a) async {
+    _choosing = true;
+    try {
+      await nb.setAiAccess(parent, a);
+      unsavedOpen = a == AiAccess.open && nb.current?.page.meta.aiAccess == a;
+    } finally {
+      _choosing = false;
+    }
+  }
 
   /// Puts the parent's file in state [b].
   Future<void> spoil(Bad b) async {
@@ -204,6 +252,30 @@ class ParentWorld {
         held = true;
         f.writeAsStringSync('$openText\n');
     }
+  }
+
+  /// The binder's own file.
+  File get binderFile => File('$binder${Platform.pathSeparator}$binderFileName');
+  String? _binderText;
+  bool get binderSpoiled => _binderText != null;
+
+  /// The binder's file is damaged, or [another] binder's takes its place.
+  void spoilBinder({required bool another}) {
+    final f = binderFile;
+    if (_binderText == null && !f.existsSync()) return; // its folder is away
+    _binderText ??= f.readAsStringSync();
+    f.writeAsStringSync(another ? Binder.create(title: 'Another', color: binderPalette.first).write() : 'not a binder');
+  }
+
+  void removeBinderFile() {
+    if (!binderFile.existsSync()) return;
+    _binderText ??= binderFile.readAsStringSync();
+    binderFile.deleteSync();
+  }
+
+  void returnBinder() {
+    if (_binderText case final text?) binderFile.writeAsStringSync(text);
+    _binderText = null;
   }
 
   void readable() {

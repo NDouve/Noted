@@ -89,6 +89,9 @@ class UnreadPages {
   final Map<String, bool> _waits = {}; // by id; false: the file didn't read
   final Map<String, (String, PageMeta?)> _headers = {}; // the last text of each
 
+  // The files a check has looked at since the last scan of their folder began.
+  final Set<String> _seen = {};
+
   Iterable<String> get ids => _waits.keys;
   bool has(String? id) => _waits.containsKey(id);
   bool blocked(String id) => _waits[id] == false;
@@ -113,6 +116,16 @@ class UnreadPages {
     _waits.remove(id);
     _headers.remove(id);
   }
+
+  /// A scan of folder [dir] starts to read its files.
+  void scanning(String dir) => _seen.removeWhere((key) => key.startsWith('$dir/'));
+
+  /// A check has looked at the file at [key], and what it saw is applied.
+  void seen(String key) => _seen.add(key);
+
+  /// Whether a check has, after the last scan of its folder began: what that
+  /// scan read of the file may be older.
+  bool seenSinceScan(String key) => _seen.contains(key);
 
   /// Whether every one of the headers [inUse] of [id] lets the pages under it
   /// do no more than [inFile] does. The page is released then.
