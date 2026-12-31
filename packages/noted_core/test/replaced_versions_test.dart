@@ -114,16 +114,58 @@ void main() {
     expect(_texts(a.page), ['newer', 'old', 'new']);
   });
 
-  test('the same file again: both texts are kept; a third time loses one (known limit)', () {
+  test('the same file again and again, nothing typed: both texts are kept', () {
+    a
+      ..take(old)
+      ..save();
+    for (var i = 2; i <= 5; i++) {
+      expect(a.take(old), isTrue, reason: 'time $i');
+      expect(_texts(a.page), ['old', 'new'], reason: 'time $i');
+      a.save();
+    }
+    // Until it is settled here.
+    a
+      ..page = keepMine(a.page, 'b')
+      ..save();
+    expect(a.take(old), isFalse);
+    expect(_texts(a.page), ['old']);
+  });
+
+  test('the same file again over something typed: the newer text stays recorded', () {
     a
       ..take(old)
       ..save()
+      ..take(old)
+      ..save()
+      ..type('typed')
       ..take(old);
+    expect(_texts(a.page), ['typed', 'new']);
+  });
+
+  test('the newer file coming back after the older one twice clears the conflict soon', () {
+    final newer = a.base;
+    a
+      ..take(old)
+      ..save()
+      ..take(old)
+      ..save()
+      ..take(newer)
+      ..save()
+      ..take(newer);
+    expect(_texts(a.page), ['new']);
+  });
+
+  test('a version undone here is the older one from then on', () {
+    a
+      ..page = old
+      ..save();
+    final undone = a.base;
+    a.take(_page([_box('new')]));
     expect(_texts(a.page), ['old', 'new']);
     a
       ..save()
-      ..take(old);
-    expect(_texts(a.page), ['old'], reason: 'the known limit: change this when it is fixed');
+      ..take(undone);
+    expect(_texts(a.page), ['old']);
   });
 
   test('put back ten times with typing between: every text is kept', () {
@@ -346,6 +388,24 @@ void main() {
     a.take(file);
     expect(_texts(a.page), ['new', 'older', 'old']);
     expect(_boxOf(a.page).conflicts.where((c) => c.node!.text.contains('conflicts')), isEmpty);
+  });
+
+  // As a file of an older build has it: a merge records them side by side.
+  test('a version chosen elsewhere takes along no version that was recorded inside it', () {
+    final deep = _box('old').withConflict(BoxConflict.other(node: _box('inside').toRaw(), at: 3));
+    final file = _page([_box('new').withConflict(BoxConflict.other(node: deep.toRaw(), at: 5))]);
+    a
+      ..base = file
+      ..page = file
+      ..take(old);
+    expect(_texts(a.page), ['old', 'inside', 'new']);
+  });
+
+  test('a version put back that records the newer one\'s text keeps what is inside that record', () {
+    final deep = _box('newer').withConflict(BoxConflict.other(node: _box('inside').toRaw(), at: 3));
+    a.type('newer'); // typed, not saved: the file's record of it is the page's own version
+    a.take(_page([_box('old').withConflict(BoxConflict.other(node: deep.toRaw(), at: 5))]));
+    expect(_texts(a.page), ['newer', 'inside', 'old']);
   });
 
   test('the same revision with other content, or no revision, is not a known version (guard)', () {

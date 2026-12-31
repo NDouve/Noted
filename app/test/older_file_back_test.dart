@@ -130,14 +130,17 @@ void main() {
     await holds(['typed 9', 'old']);
   });
 
-  test('put back twice: both texts are kept', () async {
-    final old = await save('old');
-    await save('new');
-    await arrives(old);
-    await nb.flush();
-    await arrives(old);
-    await holds(['old', 'new']);
-  });
+  for (final times in [2, 3, 10]) {
+    test('put back $times times, nothing typed: both texts are kept', () async {
+      final old = await save('old');
+      await save('new');
+      for (var i = 0; i < times; i++) {
+        await nb.flush();
+        await arrives(old);
+      }
+      await holds(['old', 'new']);
+    });
+  }
 
   test('the newer file comes back after it: no conflict is left (guard)', () async {
     final old = await save('old');

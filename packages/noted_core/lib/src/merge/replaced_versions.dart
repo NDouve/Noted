@@ -51,7 +51,13 @@ final class ReplacedVersions {
       while (box.replaced.length > limit) {
         box.replaced.remove(box.replaced.first);
       }
+      // An older version that is shown again with the last one recorded was put
+      // back by sync: it stays older than that one.
+      if (!box.order.containsKey(now) || (box.last != now && !recorded.contains(box.last))) {
+        box.order[now] = ++box.count;
+      }
       box.last = now;
+      box.order.removeWhere((v, _) => !box.knows(v));
     }
   }
 
@@ -68,23 +74,25 @@ final class ReplacedVersions {
   /// choice back without end. A box of [theirs] that records the newer version
   /// itself is merged as usual, as is a sealed one, one without a revision and
   /// one with a record this build can't read.
+  ///
+  /// A newer version that is recorded here stays recorded when the older one
+  /// comes back without it, until it is settled on this device: a file put back
+  /// reads the same as one where it was settled by keeping the older version.
   PageMerge merge(NotedPage base, NotedPage mine, NotedPage theirs, CodecRegistry codecs, {required int theirsTime}) {
     // What to record in the merged box, by id.
-    final record = <String, ({BoxRecord version, List<BoxConflict> others})>{};
+    final record = <String, ({BoxRecord? version, List<BoxConflict> others})>{};
     var arrived = theirs;
     for (final t in theirs.nodes) {
       final b = base.node(t.id);
       final m = mine.node(t.id);
       if (t is! BoxRecord || b is! BoxRecord || m is! BoxRecord) continue;
-      if (!_older(b, m, t)) continue;
+      if (!_older(b, m, t)) {
+        final newer = _newerRecords(b, m, t);
+        if (newer.isNotEmpty) record[t.id] = (version: null, others: newer);
+        continue;
+      }
       if (sameBoxContent(m, b) && _records(b, t)) {
-        record[t.id] = (
-          version: m,
-          others: [
-            for (final c in m.conflicts)
-              if (!_isVersion(c, t)) c,
-          ],
-        );
+        record[t.id] = (version: m, others: [for (final c in m.conflicts) ..._without(c, t)]);
         continue;
       }
       record[t.id] = (version: t, others: t.conflicts);
@@ -119,18 +127,35 @@ final class ReplacedVersions {
     return before != null && box.knows(before) && box.replaced.contains(_versionOf(t)) && !_records(t, b);
   }
 
+  // The records of [b], the file's box, that [m] still holds and [t] lacks
+  // though this app saved them after the version [t] is.
+  List<BoxConflict> _newerRecords(BoxRecord b, BoxRecord m, BoxRecord t) {
+    final order = _boxes[t.id]?.order;
+    final then = order?[_versionOf(t)];
+    if (then == null || m.isSealed || ![b, m, t].every(conflictsAllReadable)) return const [];
+    return [
+      for (final c in m.conflicts)
+        if (_boxIn(c) case final v?)
+          if ((order![_versionOf(v)] ?? -1) > then && _records(b, v) && !_records(t, v)) c,
+    ];
+  }
+
   // [r] with [version] recorded, and with [others], the records it had: each only
   // when [r] doesn't have it.
-  static BoxRecord _with(BoxRecord r, BoxRecord version, List<BoxConflict> others, int at) {
+  static BoxRecord _with(BoxRecord r, BoxRecord? version, List<BoxConflict> others, int at) {
     final all = [...r.conflicts];
-    for (final c in others) {
-      if (!holdsRecord(all, c) && !_isVersion(c, r)) all.add(c);
+    for (final c in others.expand((c) => _without(c, r))) {
+      if (!holdsRecord(all, c)) all.add(c);
     }
-    if (!sameBoxVersion(version, r) && !all.any((c) => _isVersion(c, version))) {
+    if (version != null && !sameBoxVersion(version, r) && !all.any((c) => _isVersion(c, version))) {
       all.add(BoxConflict.other(node: version.withoutConflicts().toRaw(), at: at, device: version.device));
     }
     return r.withConflicts(flatRecords(r, all));
   }
+
+  // [c], or the records inside it when it is [version], which stay open (0320).
+  static Iterable<BoxConflict> _without(BoxConflict c, BoxRecord version) =>
+      _isVersion(c, version) ? c.inner.expand((i) => _without(i, version)) : [c];
 
   static bool _records(BoxRecord box, BoxRecord version) => box.conflicts.any((c) => _isVersion(c, version));
 
@@ -158,13 +183,17 @@ final class ReplacedVersions {
 }
 
 final class _Box {
-  _Box(this.last);
+  _Box(this.last) : order = {last: 0};
 
   // The version this app last saved.
   String last;
 
   // Those its saves replaced before that, in order.
   final Set<String> replaced = {};
+
+  // The place of each known version in the order they were written.
+  final Map<String, int> order;
+  int count = 0;
 
   bool knows(String version) => version == last || replaced.contains(version);
 }
