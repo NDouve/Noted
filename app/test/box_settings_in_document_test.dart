@@ -333,6 +333,7 @@ void main() {
     // Page B has a box of that id, but the code was issued for page A's.
     await reopen(a, idB);
     await a.nb.flush();
+    // no-fixed-wait: a negative check, the code still has not moved.
     await Future<void>.delayed(const Duration(milliseconds: 400));
     expect(BoxSettings.read(a.settings(idB))?.access?.code(issued.record.id), isNull, reason: 'not copied into the other page\'s box');
     expect(isMovedToDocument(a.service.store.codes().single), isFalse, reason: 'still the local entry');
