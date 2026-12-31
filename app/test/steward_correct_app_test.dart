@@ -1707,6 +1707,28 @@ void main() {
     }
   });
 
+  for (final open in [true, false]) {
+    test('the level question nobody answered is logged by the box, never its text, page ${open ? 'open' : 'closed'} (R-3)', () async {
+      timings = const AiLinkTimings(approval: Duration(milliseconds: 200));
+      await boot();
+      final box = await note();
+      if (!open) await nb.open(await nb.createPage(binderPath: nb.binderOfPage(p1)!));
+      unconfirm(p1, box);
+      final all = jsonDecode(service.store.file.readAsStringSync()) as Map<String, Object?>;
+      expect(all.remove('stewardLevelsConfirmed'), isNotNull);
+      service.store.file.writeAsStringSync(jsonEncode(all));
+      decide = (_) => Completer<bool>().future;
+      refused(await replace(p1, box), AiLinkCode.timeout, p1, box);
+      expect(asked.single.replaceOthers, isFalse);
+      expect(asked.single.autoCommitName, oldText, reason: 'the question itself names the box by its first line');
+      final missed = service.log.entries().where((e) => e.op == AiActivityOp.approvalMissed).toList();
+      expect(missed.single.extra['asked'], 'confirm settings for box $box');
+      for (final f in data.listSync(recursive: true).whereType<File>()) {
+        expect(latin1.decode(f.readAsBytesSync()), isNot(contains('zinnia')), reason: f.path);
+      }
+    });
+  }
+
   test('Save a copy elsewhere: the copy has no right to replace, and the page keeps its own', () async {
     await boot();
     final box = await note();
