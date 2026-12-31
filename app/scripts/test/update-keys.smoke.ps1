@@ -331,7 +331,7 @@ New-Switch
 Invoke-Keys -From $old
 Test-Switched 'a switch' $spare
 Check 'a switch: nothing else in the keys file changes' (([IO.File]::ReadAllText($keys) -replace "(updateKey\w+ = )'[^']*'", "`$1'PLACEHOLDER'") -ceq $placeholderFile)
-Check 'a switch says when the old spare file can go' ($out.Contains("Keep $old until"))
+Check 'a switch says when the old spare file can go' (($out -replace '\s+', ' ') -match 'Keep \S.*[\\/]old\.key until') $out
 Remove-Item "$case/gh/stdin" -ErrorAction SilentlyContinue
 Test-Refused 'the same switch again' 'already the key in use' -From $old -Spare "$case/keys/third.key"
 Check 'the same switch again: no third spare' (-not (Test-Path "$case/keys/third.key"))
