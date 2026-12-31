@@ -1011,7 +1011,7 @@ extension NotebookUnfinishedSaves on Notebook {
   }
 
   /// "Delete" on the unfinished save at [path]: after asking, deletes exactly
-  /// what was listed. True if it was deleted.
+  /// what was listed then. True if it was deleted.
   Future<bool> deleteUnfinishedSave(String path) async {
     final u = await _unfinishedNow(path);
     if (!await _ask(
@@ -1021,7 +1021,13 @@ extension NotebookUnfinishedSaves on Notebook {
     )) {
       return false;
     }
-    final gone = await _deleteTemp(await _unfinishedNow(path));
+    // Another save may have been listed at that path while the question was open.
+    if ((await _unfinishedNow(path)).identity != u.identity) {
+      throw const NotebookException(
+        'The unfinished save has changed, so it was left as it is.',
+      );
+    }
+    final gone = await _deleteTemp(u);
     await _refreshUnfinished(u.loc);
     if (!gone) {
       throw const NotebookException(

@@ -990,6 +990,26 @@ void main() {
     expect(page().readAsStringSync(), _old);
   });
 
+  test('Delete leaves a save that took the place of the one asked about', () async {
+    page().writeAsStringSync(_old);
+    temp().writeAsStringSync(_more);
+    final other = _page([_note('00000000000000b1', 'never asked about')]);
+    final nb = await start();
+    nb.questioner = (_, _) async {
+      // Listed again while the question is open.
+      temp().writeAsStringSync(other);
+      await nb.recoverNowForTest();
+      await nb.unfinishedIdleForTest;
+      return true;
+    };
+    await expectLater(
+      nb.deleteUnfinishedSave(temp().path),
+      throwsA(isA<NotebookException>()),
+    );
+    expect(temp().readAsStringSync(), other);
+    expect(nb.unfinishedSaves, hasLength(1));
+  });
+
   group('no actions, and nothing is removed,', () {
     Future<void> refused(Notebook nb, File file) async {
       expect(nb.unfinishedSaves.map((u) => (_same(u.path), u.canAct)), [
