@@ -60,19 +60,36 @@ class _World {
   Future<void> answer(WidgetTester t, List<IncomingFile> files, {bool? added}) async {
     final before = ids;
     final page = c;
+    // A box can come and go between two looks.
+    void watch() => _came.addAll({for (final n in page.page.nodes) n.id}.difference(before));
+    _came.clear();
+    page.addListener(watch);
     picks.removeAt(0).complete(files);
     await pumpFrames(t);
     if (added ?? files.isNotEmpty) {
       await _until(
         t,
         'the box of ${files.first.name}',
-        () => ids.difference(before).isNotEmpty,
-        state: () =>
-            'Read-only: ${c.readOnly} (${w.nb.readOnlyReason}); the same page is open: ${identical(c, page)}; '
-            'boxes before: $before, now: $ids; notices: $notices',
+        () => _came.isNotEmpty || ids.difference(before).isNotEmpty,
+        state: () => 'It never came. ${_state(before, page)}',
       );
+      _came.addAll(ids.difference(before));
     }
     await pumpFrames(t);
+    page.removeListener(watch);
+  }
+
+  final Set<String?> _came = {};
+
+  String _state(Set<String?> before, CanvasController page) =>
+      'Read-only: ${c.readOnly} (${w.nb.readOnlyReason}); the same page is open: ${identical(c, page)}; '
+      'boxes before: $before, now: $ids; notices: $notices';
+
+  // The box [answer] waited for on [page], which must still be there.
+  String added(Set<String?> before, CanvasController page) {
+    final now = ids.difference(before);
+    if (now.isEmpty) fail('The box came and went: $_came. ${_state(before, page)}');
+    return now.single!;
   }
 }
 
@@ -202,12 +219,13 @@ void main() {
   }
 
   Future<String> answered(WidgetTester t, _World s, Set<String?> before, IncomingFile file) async {
+    final page = s.c;
     await s.answer(t, [file]);
     // The menu opens the box some frames after the command is done.
     for (var i = 0; i < 5; i++) {
       await pumpFrames(t);
     }
-    return s.ids.difference(before).single!;
+    return s.added(before, page);
   }
 
   for (final command in ['noted.textfile.insert', 'noted.image.insert']) {
