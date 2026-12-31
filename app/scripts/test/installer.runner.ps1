@@ -1655,7 +1655,7 @@ Row -OldCopies 'O4 a removal stopped at noted.exe is found again and finished' {
   New-OldSetUp
   # A view of noted.exe as data, with no handle left open: it can be opened for
   # writing, so it passes for not running, but it can't be deleted.
-  $map = [IO.MemoryMappedFiles.MemoryMappedFile]::CreateFromFile((Join-Path $ownCopy 'noted.exe'), [IO.FileMode]::Open, $null, 0, [IO.MemoryMappedFiles.MemoryMappedFileAccess]::Read)
+  $map = [IO.MemoryMappedFiles.MemoryMappedFile]::CreateFromFile((Join-Path $ownCopy 'noted.exe'), [IO.FileMode]::Open, [NullString]::Value, 0, [IO.MemoryMappedFiles.MemoryMappedFileAccess]::Read)
   $view = $map.CreateViewAccessor(0, 0, [IO.MemoryMappedFiles.MemoryMappedFileAccess]::Read)
   $map.Dispose()
   try {
@@ -1750,8 +1750,8 @@ Row -OldCopies 'O8 an update brings an older AI server along' {
   try {
     Wait-Offered $app
     Send-Click $app
-    [void](Wait-HookState $app.R { param($s) $s.version -eq '0.1.0-build2' -and $s.refresh } 300 'the new version runs and has refreshed the server')
-    Assert ((Get-HookState $app.R).refresh -eq 'updated') 'the server was updated'
+    $state = Wait-HookState $app.R { param($s) $s.version -eq '0.1.0-build2' -and $s.refresh } 300 'the new version runs and has looked at the server'
+    Assert ($state.refresh -eq 'updated') "the server was updated ($($state.refresh))"
     Assert-ServerIsInstalled
   } finally {
     Stop-Feed

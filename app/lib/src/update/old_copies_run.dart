@@ -55,7 +55,9 @@ class PowerShellScript implements OldCopiesScript {
         workingDirectory: system,
         // Only Windows' own modules, whatever Noted was started from: those of
         // PowerShell 7 don't load in Windows PowerShell.
-        environment: {'PSModulePath': '$system\\WindowsPowerShell\\v1.0\\Modules'},
+        // In capitals, as Dart lists the inherited ones here: in another case the
+        // script gets both, and .NET Framework then can't start a program from it.
+        environment: {'PSMODULEPATH': '$system\\WindowsPowerShell\\v1.0\\Modules'},
       );
       final out = <int>[];
       var tooMuch = false;

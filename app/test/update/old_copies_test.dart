@@ -80,7 +80,9 @@ void main() {
     ]);
     expect(started.$3, r'C:\Windows\System32');
     // PowerShell 7's modules, when Noted was started from it, don't load there.
-    expect(changed, {'PSModulePath': r'C:\Windows\System32\WindowsPowerShell\v1.0\Modules'});
+    // In capitals, as Dart lists the inherited ones on Windows: in another case
+    // the script gets both, and can then start no program itself.
+    expect(changed, {'PSMODULEPATH': r'C:\Windows\System32\WindowsPowerShell\v1.0\Modules'});
   });
 
   test('anything but exit 0 with a short answer is none', () async {
