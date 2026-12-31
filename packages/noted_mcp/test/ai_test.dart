@@ -617,16 +617,38 @@ void main() {
       expect(squat, isNotNull, reason: 'the squatter must bind the freed port');
       addTearDown(squat!.close);
       final received = <String>[];
+      final hungUp = Completer<void>();
       squat.listen((c) {
         // The client drops the connection at the bad proof, maybe mid-write.
         c.done.ignore();
         for (final l in collected) {
           c.write('$l\n');
         }
-        c.cast<List<int>>().transform(utf8.decoder).transform(const LineSplitter()).listen(received.add, onError: (Object _) {});
+        c
+            .cast<List<int>>()
+            .transform(utf8.decoder)
+            .transform(const LineSplitter())
+            .listen(
+              received.add,
+              onError: (Object _) {},
+              onDone: () async {
+                // It talks on to a client that is gone: a write that fails there
+                // is the client's hang-up, not this test's error.
+                for (var i = 0; i < 3; i++) {
+                  for (final l in collected) {
+                    c.write('$l\n');
+                  }
+                  await Future<void>.delayed(const Duration(milliseconds: 10));
+                }
+                if (!hungUp.isCompleted) hungUp.complete();
+              },
+            );
       });
-      final r = await client().send(AiLinkWriteBox(code: codeW, session: 'SQ-SESSION', app: 'App', box: 'aiA', mode: AiLinkMode.append, content: 'x'));
-      await Future<void>.delayed(const Duration(milliseconds: 200));
+      // Not a test of the deadline: a slow machine must get as far as the proof.
+      final patient = AiLinkClient(data, session: 'S', app: 'App', greetingTimeout: const Duration(seconds: 30));
+      final r = await patient.send(AiLinkWriteBox(code: codeW, session: 'SQ-SESSION', app: 'App', box: 'aiA', mode: AiLinkMode.append, content: 'x'));
+      // All the client sent has arrived once it hung up.
+      await hungUp.future.timeout(const Duration(seconds: 20));
       expect((r as AiLinkError).code, AiLinkCode.notRunning);
       expect(received, hasLength(1), reason: 'only the hello reached the squatter');
       for (final line in received) {
