@@ -1,0 +1,33 @@
+# TEMPORARY, on lane/app-stops only: never merged. Does X always save first?
+name: App stops close
+on:
+  push:
+    branches: [lane/app-stops]
+    paths: ['.github/workflows/app-stops-close.yml']
+permissions:
+  contents: read
+env:
+  FLUTTER_VERSION: 3.47.8
+  OUT: C:\stops
+jobs:
+  close:
+    name: Close
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: subosito/flutter-action@v2
+        with: { flutter-version: '${{ env.FLUTTER_VERSION }}', channel: stable, cache: true }
+      - run: flutter pub get
+      - run: flutter build windows --release
+        working-directory: app
+      - name: Run
+        shell: powershell
+        run: |
+          New-Item -ItemType Directory $env:OUT -Force | Out-Null
+          $csc = "$env:WINDIR\Microsoft.NET\Framework64\v4.0.30319\csc.exe"
+          & $csc /nologo /platform:x64 "/out:$env:OUT\Close.exe" "/lib:$env:WINDIR\Microsoft.NET\Framework64\v4.0.30319\WPF" /r:UIAutomationClient.dll /r:UIAutomationTypes.dll /r:WindowsBase.dll .github\app-stops\Close.cs
+          $exe = (Resolve-Path app/build/windows/x64/runner/Release/noted.exe).Path
+          $n = 0
+          foreach ($m in 'plain', 'plain', 'uia', 'uia', 'menu', 'uia-menu', 'plain') { $n++; "===== $m"; & "$env:OUT\Close.exe" $exe "$env:OUT\d$n" $m }
+          exit 0
