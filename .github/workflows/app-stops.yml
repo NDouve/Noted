@@ -2,7 +2,7 @@
 name: App stops
 on:
   push:
-    branches: [lane/app-stops-off]
+    branches: [lane/app-stops]
     paths: ['.github/workflows/app-stops.yml', '.github/app-stops/**']
 permissions:
   contents: read
@@ -11,7 +11,7 @@ env:
   OUT: C:\stops
 jobs:
   monkey:
-    name: Release build under UI Automation (seed ${{ matrix.seed }})
+    name: Release build under UI Automation (seed ${{ matrix.seed }}, tooltips fixed)
     runs-on: windows-latest
     timeout-minutes: 45
     strategy:
@@ -48,49 +48,3 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with: { name: 'monkey-${{ matrix.seed }}', path: 'C:\stops', retention-days: 7 }
-
-  walked:
-    name: Checklist, walked (leg ${{ matrix.leg }})
-    runs-on: windows-latest
-    timeout-minutes: 150
-    strategy:
-      fail-fast: false
-      matrix:
-        leg: [1, 2, 3]
-    steps:
-      - uses: actions/checkout@v4
-      - uses: subosito/flutter-action@v2
-        with: { flutter-version: '${{ env.FLUTTER_VERSION }}', channel: stable, cache: true }
-      - run: flutter pub get
-      - name: Prepare
-        shell: powershell
-        run: .github/app-stops/prepare.ps1 -Out $env:OUT
-      - name: Run
-        shell: pwsh
-        working-directory: app
-        run: |
-          $watch = Start-Process "$env:OUT\Watch.exe" "$env:OUT\watch.log","$env:OUT\stop" -PassThru
-          Start-Process "$env:OUT\Monkey.exe" attach,"$env:OUT\stop","$env:OUT\walk.log",3
-          foreach ($i in 1..3) {
-            $since = Get-Date
-            # Even legs with the tool's own trace.
-            $v = @(); if (${{ matrix.leg }} % 2 -eq 0) { $v = @('-v') }
-            & flutter @v test integration_test/checklist_test.dart -d windows --reporter=expanded *> "$env:OUT\run-$i.log"
-            $code = $LASTEXITCODE
-            $last = Select-String -Path "$env:OUT\run-$i.log" -Pattern '\+\d+.*(All tests passed|Some tests failed|did not complete)' | Select-Object -First 1
-            "run $i exit $code from $($since.ToUniversalTime().ToString('HH:mm:ss')) to $((Get-Date).ToUniversalTime().ToString('HH:mm:ss')) $($last.Line)" | Tee-Object -Append "$env:OUT\summary.txt"
-            Start-Sleep 5
-            ../.github/app-stops/events.ps1 -Since $since | Tee-Object "$env:OUT\events-$i.txt"
-          }
-          New-Item "$env:OUT\stop" | Out-Null; $watch.WaitForExit(5000) | Out-Null
-          Get-Content "$env:OUT\watch.log" | Select-Object -Last 60
-          Get-Content "$env:OUT\walk.log"
-          Select-String -Path "$env:OUT\run-*.log" -Pattern 'ui::AXTree' | Select-Object -First 20 | ForEach-Object { $_.Line }
-          exit 0
-      - name: Read the dumps
-        if: always()
-        shell: powershell
-        run: .github/app-stops/dumps.ps1 -Out $env:OUT -Mode debug
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with: { name: 'walked-${{ matrix.leg }}', path: 'C:\stops', retention-days: 7 }
