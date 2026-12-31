@@ -440,6 +440,30 @@ void main() {
       expect(records(), hasLength(1));
     });
 
+    test("a closed page, and the correction's own read fails: busy, and the next try replaces (R-4)", () async {
+      await boot();
+      final box = await note();
+      final rev = revision(p1, box);
+      await openAnother();
+      final folder = File(nb.pageFileForTest(p1)!).absolute.parent.path;
+      final store = gates.lastWhere((g) => g.directory.absolute.path == folder);
+      var failed = 0;
+      Future<void> read() async {
+        if (!'${StackTrace.current}'.contains('_stewardCorrect')) {
+          store.beforeReadOnce = read;
+          return;
+        }
+        failed++;
+        throw const FileSystemException('held for a moment');
+      }
+
+      store.beforeReadOnce = read;
+      refused(await replace(p1, box, rev: rev), AiLinkCode.busy, p1, box);
+      expect(failed, 1);
+      expect((await replace(p1, box, rev: rev)).ok, isTrue);
+      expect(textOf(inFile(p1, box)), newText);
+    });
+
     for (final open in [true, false]) {
       test('the level is no longer confirmed when the job starts, page ${open ? 'open' : 'closed'}: busy, and the next try asks (R-23)', () async {
         await boot();

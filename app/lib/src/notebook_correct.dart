@@ -301,11 +301,11 @@ extension NotebookCorrect on Notebook {
       }
       saved = readPage(text);
     } on Object catch (e) {
-      // A closed page that can't be read is answered as without the setting.
+      // The next try may read the file. Any other closed page that can't be read is answered as without the setting.
+      if (e is FileSystemException) return AiLinkResponse.error(AiLinkCode.busy);
       if (c == null) return null;
       if (e is NotebookException) return AiLinkResponse.error(AiLinkCode.locked, e.message);
       if (e is PageFormatException) return failed("This page's file can't be read");
-      if (e is FileSystemException) return AiLinkResponse.error(AiLinkCode.busy);
       rethrow;
     }
     if (c == null && (saved.id != pageId || !ours(saved))) return null;
