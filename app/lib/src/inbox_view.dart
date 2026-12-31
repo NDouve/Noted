@@ -42,7 +42,7 @@ String? inboxTotalText(InboxPageData data) {
 }
 
 /// Under the total: where the handled entries go.
-const String inboxCleanupText = 'Handled entries leave Inbox.md after 30 days.';
+const String inboxCleanupText = 'Handled entries leave Inbox.md after 30 days; repeated ones stay.';
 
 /// Opens the Inbox page of binder [binderPath].
 Future<void> showInboxPage(

@@ -824,14 +824,14 @@ void main() {
       expect((await nb.refreshInbox(binderPath)).items, isEmpty);
     });
 
-    testWidgets('T13 the page says where handled entries go', (t) async {
+    testWidgets('T13 the page says where handled entries go, and that repeated ones stay (T5)', (t) async {
       await t.runAsync(() async {
         await nb.refreshInbox(binderPath);
         await nb.stewardView(binderPath);
       });
       await t.pumpWidget(MaterialApp(home: Scaffold(body: InboxPage(notebook: nb, binderPath: binderPath))));
       await t.pump();
-      expect(find.text(inboxCleanupText), findsOneWidget);
+      expect(t.widget<Text>(find.byKey(const ValueKey('inbox-cleanup'))).data, 'Handled entries leave Inbox.md after 30 days; repeated ones stay.');
       await leave(t);
     });
   });
