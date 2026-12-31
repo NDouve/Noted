@@ -176,6 +176,9 @@ class ParentWorld {
   Future<void> run(String name, Future<void> Function() what, {bool checked = true}) async {
     step = name;
     await what();
+    // The files of a binder that is gone are not looked at (and AI reads none).
+    final at = file.parent.path;
+    checked = checked && nb.binders.any((b) => b.path == at && (b.available || b.readOnly));
     if (checked) _unseen = false;
     if (_onDisk case final m? when _opens(m)) unsavedOpen = false;
     look('the end');
@@ -223,12 +226,20 @@ class ParentWorld {
   /// The binder's own file.
   File get binderFile => File('$binder${Platform.pathSeparator}$binderFileName');
   String? _binderText;
+  bool get binderSpoiled => _binderText != null;
 
   /// The binder's file is damaged, or [another] binder's takes its place.
   void spoilBinder({required bool another}) {
     final f = binderFile;
+    if (_binderText == null && !f.existsSync()) return; // its folder is away
     _binderText ??= f.readAsStringSync();
     f.writeAsStringSync(another ? Binder.create(title: 'Another', color: binderPalette.first).write() : 'not a binder');
+  }
+
+  void removeBinderFile() {
+    if (!binderFile.existsSync()) return;
+    _binderText ??= binderFile.readAsStringSync();
+    binderFile.deleteSync();
   }
 
   void returnBinder() {

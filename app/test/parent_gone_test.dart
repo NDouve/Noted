@@ -625,6 +625,28 @@ void main() {
           await w.nb.checkFolders();
           await w.check();
         }),
+        'spoil the binder': (n) async {
+          final how = r.nextInt(3), checked = r.nextInt(4) > 0;
+          await w.run('$n, ${['damaged', 'another\'s', 'gone'][how]}${checked ? ', checked' : ''}', () async {
+            how == 2 ? w.removeBinderFile() : w.spoilBinder(another: how == 1);
+            if (checked) await w.nb.checkBinderFile(w.binderFile.path);
+          }, checked: false);
+        },
+        'return the binder': (n) async {
+          final folders = r.nextBool(), change = r.nextInt(4), bad = Bad.values[r.nextInt(Bad.readFails.index)];
+          final how = '${folders ? ', folders' : ''}${change < 2 ? ', ${bad.name}' : change == 2 ? ', guarded' : ''}';
+          await w.run('$n$how', () async {
+            if (!w.binderSpoiled) {
+              w.spoilBinder(another: r.nextBool());
+              await w.nb.checkBinderFile(w.binderFile.path);
+            }
+            if (change < 2) await w.spoil(bad);
+            if (change == 2) await w.put(AiAccess.guarded);
+            w.returnBinder();
+            if (folders) await w.nb.checkFolders();
+            await w.nb.checkBinderFile(w.binderFile.path);
+          }, checked: false);
+        },
         'move': (n) => w.run(n, () => tryIt(() => w.nb.moveToLocation(w.parent, binderPath: r.nextBool() ? w.other : w.binder)), checked: false),
         'delete and Undo': (n) => w.run(n, () => tryIt(() async {
           if (!w.file.existsSync()) w.readable(); // Undo writes a file that is there
@@ -646,6 +668,8 @@ void main() {
       // Not too strict: with the file there and Open, a check opens the child.
       w.stop = false;
       w.pullOnly = false;
+      w.returnBinder();
+      await w.nb.checkBinderFile(w.binderFile.path);
       w.nb.mergeOpenFailsForTest = null;
       await tryIt(() => w.nb.open(w.grandchild));
       await w.put(AiAccess.open);
@@ -657,6 +681,6 @@ void main() {
       expect(w.childOpen, isTrue, reason: 'seed $seed, settled: ${done.join('; ')}');
     }
     printOnFailure('$sequences sequences of $steps steps: $kinds');
-    expect(kinds.length, 17, reason: 'every step was tried');
+    expect(kinds.length, 19, reason: 'every step was tried');
   }, timeout: const Timeout(Duration(minutes: 3)));
 }
