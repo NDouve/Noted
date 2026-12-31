@@ -2,6 +2,7 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
+import 'dart:convert';
 import 'dart:io';
 
 /// What one cell of an access table says. A table is a map from a state to a map
@@ -55,10 +56,24 @@ List<String> tableGaps<S extends Enum, A extends Enum>(Map<S, Map<A, Cell>> tabl
 ];
 
 /// Every file under [root] with its bytes, but those whose name is in [but].
-Map<String, List<int>> filesUnder(Directory root, {Set<String> but = const {}}) => {
-  for (final f in root.listSync(recursive: true, followLinks: false).whereType<File>())
-    if (!but.contains(f.uri.pathSegments.last)) f.path.substring(root.path.length + 1).replaceAll(r'\', '/'): f.readAsBytesSync(),
-};
+///
+/// [held] is the path of the running-lock file while the test holds it: Windows
+/// lets no other process read it then, so only its size counts, and that it is
+/// there. Any other file that can't be read fails the test.
+Map<String, List<int>> filesUnder(Directory root, {Set<String> but = const {}, String? held}) {
+  String named(String path) => path.replaceAll(r'\', '/');
+  final lock = held == null ? null : named(held);
+  final files = <String, List<int>>{};
+  var locked = false;
+  for (final f in root.listSync(recursive: true, followLinks: false).whereType<File>()) {
+    if (but.contains(f.uri.pathSegments.last)) continue;
+    final isLock = named(f.path) == lock;
+    if (isLock) locked = true;
+    files[named(f.path.substring(root.path.length + 1))] = isLock ? utf8.encode('held, ${f.lengthSync()} bytes') : f.readAsBytesSync();
+  }
+  if (lock != null && !locked) throw StateError('The held lock file is not there: $lock');
+  return files;
+}
 
 /// The paths that aren't the same in [a] and [b].
 Set<String> changedBetween(Map<String, List<int>> a, Map<String, List<int>> b) => {
