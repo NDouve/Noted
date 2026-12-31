@@ -1651,20 +1651,13 @@ Row -OldCopies 'O3 a link keeps the copy; a user''s file keeps its folder' {
   } finally { Remove-Link $ownCopy }
 }
 
-Row -OldCopies 'O4 a removal stopped at noted.exe is found again and finished' {
+# How a removal gets there, and that it stops, is old-copies.tests.ps1's: no
+# program can hold noted.exe so that it passes for not running and yet stays.
+Row -OldCopies 'O4 what a removal stopped at noted.exe leaves is found again and finished' {
   New-OldSetUp
-  # A view of noted.exe as data, with no handle left open: it can be opened for
-  # writing, so it passes for not running, but it can't be deleted.
-  $map = [IO.MemoryMappedFiles.MemoryMappedFile]::CreateFromFile((Join-Path $ownCopy 'noted.exe'), [IO.FileMode]::Open, [NullString]::Value, 0, [IO.MemoryMappedFiles.MemoryMappedFileAccess]::Read)
-  $view = $map.CreateViewAccessor(0, 0, [IO.MemoryMappedFiles.MemoryMappedFileAccess]::Read)
-  $map.Dispose()
-  try {
-    $answer = Move-OldCopies
-    Assert (@('open', 'failed') -contains (Get-LeftWhy $answer $ownCopy)) 'the removal stops'
-    Assert (Test-Path -LiteralPath (Join-Path $ownCopy 'noted.exe')) 'noted.exe is still there'
-    Assert (-not (Test-Path -LiteralPath (Join-Path $ownCopy 'flutter_windows.dll'))) 'flutter_windows.dll is gone'
-    Assert (@((Invoke-OldCopies '-List').copies).Count -eq 1) 'what is left is found again'
-  } finally { $view.Dispose() }
+  Get-ChildItem -LiteralPath $ownCopy -Recurse -File -Force | Where-Object { $_.FullName -ne (Join-Path $ownCopy 'noted.exe') } | Remove-Item -Force
+  Assert ((@((Get-Tree $ownCopy).Keys) -join ',') -eq 'noted.exe') 'only noted.exe is left, in its folders'
+  Assert (@((Invoke-OldCopies '-List').copies).Count -eq 1) 'it is found again'
   $answer = Move-OldCopies
   Assert (@($answer.removed).Count -eq 1 -and -not (Test-Path -LiteralPath $ownCopy)) 'the rerun finishes it'
 }
