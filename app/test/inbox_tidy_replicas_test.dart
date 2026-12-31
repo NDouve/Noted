@@ -97,6 +97,7 @@ void main() {
       bindersFile: File('${data.path}/binders.json'),
       aiAccess: service,
       deviceName: d.name,
+      tidyInbox: true,
     )..now = () => clock;
     await n.load();
     await n.addBinder(d.folder);

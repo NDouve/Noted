@@ -35,6 +35,7 @@ void main() {
   late DateTime clock;
   final sep = Platform.pathSeparator;
 
+  // Tidy is off in the app (inbox_tidy_off_test.dart).
   Future<Notebook> make(String name, {bool recovery = false, List<String> readOnlyRoots = const []}) async {
     final data = await Directory('${root.path}/$name').create();
     final n = Notebook(
@@ -44,6 +45,7 @@ void main() {
       bindersFile: File('${data.path}/binders.json'),
       aiAccess: service,
       deviceName: name,
+      tidyInbox: true,
       readOnlyRoots: readOnlyRoots,
       recoveryDirectory: recovery ? await Directory('${data.path}/recovery').create() : null,
     );

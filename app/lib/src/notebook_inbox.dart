@@ -8,8 +8,9 @@ part of 'notebook.dart';
 // the read for the Inbox page, Create Inbox.md, Use Inbox.md as the inbox,
 // File to page… and Dismiss.
 //
-// `Inbox.md` is made once, by the user's Create, and changed only by [_inboxTidy]
-// (design lane-binder-files-inbox): it merges the file's conflict copies at a
+// `Inbox.md` is made once, by the user's Create, and never written after that
+// (invariant 4). Only [_inboxTidy] would, and it is off ([Notebook.tidyInbox];
+// design lane-binder-files-inbox): it merges the file's conflict copies at a
 // quiet moment, removes a copy it has merged a day later, and removes an entry
 // 30 days after the user handled it. The binder file's `inboxState` is written only on the user's
 // click, through [_binderMemberUpdate] (0165); a filed entry's box goes through
@@ -63,43 +64,6 @@ bool inboxListFailsForTest = false;
 /// Test seam: how many note-box data values the inbox decoded (a note box of a
 /// type the page doesn't allow is never decoded, 0166).
 int inboxDecodeCountForTest = 0;
-
-/// What Dismiss and File say when the binder file's `inboxState` is from a
-/// newer Noted.
-const String inboxStateNewerText =
-    'The inbox state is from a newer Noted. Update Noted.';
-
-/// What Dismiss and File say when the `inboxState` member can't be used.
-const String inboxStateUnreadableText =
-    "The binder's inbox state can't be read, so Noted leaves it as it is.";
-
-/// What a job says when its binder is gone or the notebook was disposed.
-const String inboxUnavailableText = 'That binder is not available.';
-
-/// What a refused page write says when the page's settings can't be read.
-const String inboxSettingsUnreadableText =
-    "The page's settings can't be read now. Try again.";
-
-/// What the page says while `Inbox.md` is set aside (0131).
-const String inboxPutBackText = 'Inbox.md is being put back.';
-
-/// What the page says when File's box was not found again.
-const String inboxBoxGoneText = 'The box is gone; nothing was filed.';
-
-/// What File says when the page can't be read right after the box was written.
-const String inboxFiledUnconfirmedText =
-    'The box is on the page, but the page could not be read to confirm it. '
-    'File it to the same page again when the page can be read.';
-
-/// What File says when the save failed after it may have put the box on the page.
-const String inboxFiledUnsureText =
-    "The box may be on the page, but the save couldn't be confirmed. "
-    'File it to the same page again when the page can be read.';
-
-/// What "Use Inbox.md as the inbox" says when the file is no longer the one it
-/// was offered for.
-const String inboxAdoptStaleText =
-    'Inbox.md has changed, so it was not set as the inbox. Look at it again.';
 
 /// One open entry of the Inbox page, by hash.
 final class InboxItem {
@@ -1042,7 +1006,7 @@ extension NotebookInbox on Notebook {
       if (type == FileSystemEntityType.notFound) {
         if (_inboxSetAside(files)) {
           exists = true;
-          notice = inboxPutBackText;
+          notice = tidyInbox ? inboxPutBackText : inboxSetAsideText;
         } else if (pullOnly) {
           notice = "Inbox.md isn't synced to this device yet.";
         } else {
@@ -1239,7 +1203,7 @@ extension NotebookInbox on Notebook {
       final length = File(path).lengthSync();
       if (length > inboxFileMaxBytes) {
         return no(
-          '$name is too large to merge (${(length / (1024 * 1024)).ceil()} MB), so Noted leaves it as it is.',
+          '$name is too large to ${tidyInbox ? 'merge' : 'read'} (${(length / (1024 * 1024)).ceil()} MB), so Noted leaves it as it is.',
         );
       }
     } on FileSystemException {
@@ -1403,6 +1367,7 @@ extension NotebookInbox on Notebook {
     required bool mixed,
   }) {
     final lines = <String>[];
+    final yet = tidyInbox ? ' yet' : ''; // off, nothing merges a copy: no line says so
     var retry = false;
     for (final name in _inboxCopyNames(files)) {
       final kind = inboxCopyKindOf(name)!;
@@ -1430,12 +1395,12 @@ extension NotebookInbox on Notebook {
         InboxCopyVerdict.notUtf8 =>
           "$name isn't UTF-8, so Noted leaves it as it is.",
         InboxCopyVerdict.tooLarge =>
-          '$name is too large to merge (${copy.megabytes} MB), so Noted leaves it as it is.',
+          '$name is too large to ${tidyInbox ? 'merge' : 'read'} (${copy.megabytes} MB), so Noted leaves it as it is.',
         InboxCopyVerdict.newer => '$name is from a newer Noted. Update Noted.',
         InboxCopyVerdict.looseText =>
           '$name has text outside its entries, so Noted leaves it as it is.',
         InboxCopyVerdict.foreign =>
-          "$name may belong to another binder, so it isn't merged.",
+          "$name may belong to another binder${tidyInbox ? ", so it isn't merged" : ''}.",
         InboxCopyVerdict.other => null,
         InboxCopyVerdict.mergeable => () {
           final pages = <String, _TargetPage>{};
@@ -1457,7 +1422,8 @@ extension NotebookInbox on Notebook {
                 ? 'Everything in $name is in Inbox.md or handled. You can delete $name.'
                 : null;
           }
-          if (mainBytes != null &&
+          if (tidyInbox &&
+              mainBytes != null &&
               !main!.newerVersion &&
               mainBytes.length + read.bytes!.length > inboxFileMaxBytes &&
               planInboxTidy(
@@ -1471,8 +1437,8 @@ extension NotebookInbox on Notebook {
             return "Inbox.md would be too large with $name, so $name isn't merged.";
           }
           return missing == 1
-              ? "$name has 1 entry that isn't in Inbox.md yet."
-              : "$name has $missing entries that aren't in Inbox.md yet.";
+              ? "$name has 1 entry that isn't in Inbox.md$yet."
+              : "$name has $missing entries that aren't in Inbox.md$yet.";
         }(),
       };
       if (line != null) lines.add(line);
@@ -1708,7 +1674,7 @@ extension NotebookInbox on Notebook {
     }
     try {
       if (_inboxSetAside(_inboxFolderFiles(binderPath))) {
-        throw const NotebookException(inboxPutBackText);
+        throw NotebookException(tidyInbox ? inboxPutBackText : inboxSetAsideText);
       }
     } on FileSystemException {
       throw const NotebookException("The inbox can't be written now.");
@@ -2166,8 +2132,10 @@ extension NotebookInbox on Notebook {
 
   // Tidy ----------------------------------------------------------------------
 
-  // Tidies the inbox of every binder this device may write, one at a time.
+  // Tidies the inbox of every binder this device may write, one at a time, if
+  // tidy is on: the one way to every write of `Inbox.md` after Create.
   Future<void> _inboxTidyAll() async {
+    if (!tidyInbox) return;
     for (final b in binders.toList()) {
       if (_disposed) return;
       if (!b.available || b.missing || b.other != null || _isLocked(b.path)) {

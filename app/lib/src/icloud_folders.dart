@@ -1501,7 +1501,7 @@ class IcloudFolders extends ChangeNotifier {
   }
 
   // `<stem>-icloud-<h>.canvas`, `noted-binder-icloud-<h>.json` or
-  // `Inbox-icloud-<h>.md` (an explicit copy, merged by the inbox), with the
+  // `Inbox-icloud-<h>.md` (an explicit copy, which the inbox lists), with the
   // first 8 hex of the hash, then the first 16.
   List<String> _copyNames(String dir, String targetName, _VKind kind, String hash) {
     final ext = switch (kind) {

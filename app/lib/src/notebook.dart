@@ -31,6 +31,7 @@ import 'device_storage.dart';
 import 'export/exclusive_create.dart';
 import 'find_wait.dart';
 import 'icloud_folders.dart';
+import 'inbox_texts.dart';
 import 'kept_edits_hold.dart';
 import 'known_copies.dart';
 import 'page_attachments.dart';
@@ -43,6 +44,7 @@ import 'steward_history.dart';
 import 'storage_check.dart';
 import 'working_copies.dart';
 
+export 'inbox_texts.dart';
 export 'kept_edits_hold.dart' show KeptEditsHold;
 
 part 'notebook_correct.dart';
@@ -1222,6 +1224,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     Map<String, String> readOnlyRootNames = const {},
     this.icloud,
     this.stewardHistory,
+    this.tidyInbox = false,
   }) : folderLocks = folderLocks ?? FolderLocks(),
        _readOnlyRoots = [for (final r in readOnlyRoots) _normalizePath(r)],
        _readOnlyRootNamesIn = readOnlyRootNames {
@@ -2866,6 +2869,11 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   /// isn't there). [Duration.zero] turns the timer off; [checkFolders] still
   /// works.
   final Duration folderCheckInterval;
+
+  /// Whether a tick may change `Inbox.md` after Create (merge its conflict
+  /// copies, remove handled entries, put it back). Off: invariant 4 says Noted
+  /// never does, and only the maintainer changes that. Tests turn it on.
+  final bool tidyInbox;
 
   /// The folder of app-wide templates. Null: `templates` next to
   /// [bindersFile]; with neither, templates can't be saved.
@@ -27015,7 +27023,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
 
   // The inbox read again when the files it depends on moved on (a tick on
   // `Inbox.md`, its stub, the binder file or its copies, or a target page), then
-  // tidied (the only write of a tick).
+  // tidied when [tidyInbox] is on (the only write of a tick).
   Future<void> _inboxTick() => Future.wait([
     for (final b in binders)
       if (b.available && !b.missing && b.other == null)
