@@ -259,6 +259,28 @@ void main() {
         }
       }
 
+      // VIS-02.
+      for (final scale in [1.0, 1.5, 2.0]) {
+        testWidgets('the label tag holds its text at $scale, on the line of the chip', (t) async {
+          t.platformDispatcher.textScaleFactorTestValue = scale;
+          addTearDown(t.platformDispatcher.clearTextScaleFactorTestValue);
+          await pump(t, conflictedBox('a').withLabel(BoxLabel.digest));
+          final tag = find.byKey(const ValueKey('box-label-a'));
+          final text = t.renderObject<RenderParagraph>(
+            find.descendant(of: tag, matching: find.byType(RichText)),
+          );
+          final need = text.getMaxIntrinsicHeight(double.infinity);
+          expect(need, moreOrLessEquals(type.small.fontSize! * scale, epsilon: 0.5));
+          expect(text.size.height, greaterThanOrEqualTo(need - 0.5));
+          final rect = t.getRect(tag);
+          final chip = t.getRect(find.byKey(const ValueKey('issue-chip')));
+          expect(rect.height, chip.height);
+          expect(rect.center.dy, chip.center.dy);
+          if (scale == 1) expect(rect.height, 20);
+          expect(t.takeException(), isNull);
+        });
+      }
+
       List<String> handles() => [
         'left',
         'right',
