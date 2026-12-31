@@ -4,14 +4,18 @@
 
 <#
 .SYNOPSIS
-  Makes the two keys that updates are signed with. Run once, on Windows, by the
-  maintainer (docs/testing/signing.md).
+  Makes the two keys that updates are signed with, or with -FromSpare switches
+  to the spare. Run on Windows by the maintainer (docs/testing/signing.md).
 
 .DESCRIPTION
   The key in use goes to GitHub as the secret UPDATE_SIGNING_KEY of the
   release-signing environment. The spare goes to -SparePath, protected with
   DPAPI for this Windows account. The two public keys go into
   app/lib/src/update/update_keys.dart, which is then committed.
+
+  With -FromSpare, for a key in use that is lost or leaked: the old spare
+  replaces the secret and becomes the key in use, and a new spare goes to
+  -SparePath. The old spare's file is left as it is.
 
   A private key is only ever held in memory and sent to a program's stdin. It is
   never an argument, a readable file or part of a message.
@@ -22,15 +26,22 @@
   Where the spare goes: a new file in an existing folder outside any Git
   repository.
 
+.PARAMETER FromSpare
+  The spare file of an earlier run: the spare named in update_keys.dart.
+
 .PARAMETER Tool
   The compiled app/tool/update_sign.dart. Compiled here when not given.
 
 .EXAMPLE
   .\app\scripts\update-keys.ps1 -SparePath D:\Keys\noted-spare.key
+
+.EXAMPLE
+  .\app\scripts\update-keys.ps1 -FromSpare D:\Keys\noted-spare.key -SparePath D:\Keys\noted-spare-2.key
 #>
 [CmdletBinding()]
 param(
   [Parameter(Mandatory = $true)][string]$SparePath,
+  [string]$FromSpare,
   [string]$Repo = 'NDouve/noted',
   [string]$Tool
 )
@@ -119,7 +130,12 @@ function Get-FromGitHub([string]$Gh, [string]$Path, [string]$Refusal) {
 
 if ($Repo -cnotmatch '^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$') { Stop-Keys '-Repo is not like owner/name.' }
 
-# The keys file: two placeholders, and nothing but comments beside them.
+# A path as PowerShell reads it, in full.
+function Get-FullPath([string]$Path) {
+  [IO.Path]::GetFullPath($ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Path))
+}
+
+# The keys file: the two key lines, and nothing but comments beside them.
 if (-not (Test-Path -LiteralPath $keysFile -PathType Leaf)) { Stop-Keys "$keysFile is missing." }
 $keysText = [IO.File]::ReadAllText($keysFile)
 $code = @($keysText -split '\r?\n' | Where-Object { $_ -notmatch '^\s*(//.*)?$' })
@@ -128,12 +144,25 @@ if ($code.Count -ne 2 -or
   $code[1] -cnotmatch "^const String updateKeySpare = '[^']*';$") {
   Stop-Keys "$keysFile does not hold exactly the two key lines."
 }
-if ($code[0] -cnotmatch "'PLACEHOLDER'" -or $code[1] -cnotmatch "'PLACEHOLDER'") {
-  Stop-Keys "$keysFile holds keys already. With new ones, installed copies would never update again."
+$inUseNow = $code[0].Split("'")[1]
+$spareNow = $code[1].Split("'")[1]
+$oldFile = $null
+if ($FromSpare) {
+  # The switch needs both: the key to replace, and the one the spare must be.
+  $zero = 'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA='
+  if ($inUseNow -cnotmatch $keyForm -or $spareNow -cnotmatch $keyForm -or
+    $inUseNow -ceq $zero -or $spareNow -ceq $zero -or $inUseNow -ceq $spareNow) {
+    Stop-Keys "$keysFile does not hold two real keys. -FromSpare is for after the first run."
+  }
+  $oldFile = Get-FullPath $FromSpare
+  if (-not (Test-Path -LiteralPath $oldFile -PathType Leaf)) { Stop-Keys "there is no spare file $oldFile." }
+} elseif ($inUseNow -cne 'PLACEHOLDER' -or $spareNow -cne 'PLACEHOLDER') {
+  Stop-Keys ("$keysFile holds keys already. With new ones, installed copies would never update again. " +
+    "To switch to the spare, give -FromSpare.")
 }
 
 # The spare's path: new, and nowhere Git could pick it up.
-$spareFile = [IO.Path]::GetFullPath($ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($SparePath))
+$spareFile = Get-FullPath $SparePath
 if (Test-Path -LiteralPath $spareFile) { Stop-Keys "$spareFile exists already. Nothing is overwritten." }
 $folder = Split-Path -Parent $spareFile
 if (-not $folder -or -not (Test-Path -LiteralPath $folder -PathType Container)) {
@@ -153,7 +182,8 @@ $command = @(Get-Command gh -CommandType Application -ErrorAction SilentlyContin
 if ($command.Count -eq 0) { Stop-Keys 'gh is not installed.' }
 $gh = $command[0].Source
 
-# The environment exists, only main can use it, and it holds no key yet.
+# The environment exists, only main can use it, and the first run finds no key
+# there. A switch may: the key in use can be lost with its secret.
 $base = "repos/$Repo/environments/$environmentName"
 $only = "Set it under Settings, Environments, $environmentName, Deployment branches: selected branches, main only."
 $found = Get-FromGitHub $gh $base "the environment $environmentName was not found, or gh can't read it. Make it first. $only"
@@ -167,7 +197,8 @@ if ($rules.Count -ne 1 -or $rules[0].name -cne 'main' -or
   Stop-Keys "the environment $environmentName is open to more than main. $only"
 }
 $secrets = @((Get-FromGitHub $gh "$base/secrets" 'gh could not list the secrets.').secrets)
-if (@($secrets | Where-Object { $_.name -eq $secretName }).Count -ne 0) {
+$held = @($secrets | Where-Object { $_.name -eq $secretName }).Count -ne 0
+if (-not $FromSpare -and $held) {
   Stop-Keys ("$environmentName already holds $secretName. If a run of this script that failed left it there: " +
     "gh secret delete $secretName --env $environmentName --repo $Repo")
 }
@@ -184,11 +215,29 @@ try {
     if ($LASTEXITCODE -ne 0) { Stop-Keys 'the signing tool did not compile.' }
   }
 
-  $inUse = New-KeyPair $Tool
+  if ($FromSpare) {
+    # The old spare, which must be the one installed copies know as the spare.
+    try {
+      $opened = Unprotect-SpareKey ([IO.File]::ReadAllBytes($oldFile))
+    } catch {
+      Stop-Keys "$oldFile cannot be opened. It opens only for the Windows account that made it, on that PC."
+    }
+    $inUse = @{ Private = [Text.Encoding]::ASCII.GetString($opened) }
+    if ($inUse.Private -cnotmatch $keyForm) { Stop-Keys "$oldFile does not hold a key." }
+    $derived = Invoke-Program $Tool 'public' $opened
+    if ($derived.Code -ne 0) { Stop-Keys "$oldFile does not hold a key." }
+    $inUse.Public = $derived.Out.Trim()
+    if ($inUse.Public -ceq $inUseNow) {
+      Stop-Keys "$oldFile holds the key that is already the key in use in $keysFile. Commit that file."
+    }
+    if ($inUse.Public -cne $spareNow) { Stop-Keys "$oldFile is not the spare named in $keysFile." }
+  } else {
+    $inUse = New-KeyPair $Tool
+  }
   $spare = New-KeyPair $Tool
-  if ($inUse.Public -ceq $spare.Public) { Stop-Keys 'both pairs came out the same.' }
+  if ($spare.Public -ceq $inUse.Public -or $spare.Public -ceq $inUseNow) { Stop-Keys 'two pairs came out the same.' }
 
-  # The spare first: a key in use without its spare must never be stored.
+  # The new spare first: a key in use without its spare must never be stored.
   $plain = [Text.Encoding]::ASCII.GetBytes($spare.Private)
   $sealed = Protect-SpareKey $plain
   $stream = New-Object IO.FileStream($spareFile, [IO.FileMode]::CreateNew, [IO.FileAccess]::Write)
@@ -202,16 +251,20 @@ try {
     # gh's own messages are not repeated: it had the key on its stdin.
     $set = Invoke-Program $gh "secret set $secretName --env $environmentName --repo $Repo" (
       [Text.Encoding]::ASCII.GetBytes($inUse.Private))
-    if ($set.Code -ne 0) { Stop-Keys "gh could not store the secret (exit $($set.Code)). Nothing was changed." }
+    if ($set.Code -ne 0) {
+      $state = 'Nothing was changed.'
+      if ($FromSpare) { $state = 'The secret may or may not be replaced: run the same command again.' }
+      Stop-Keys "gh could not store the secret (exit $($set.Code)). $state"
+    }
     $stored = $true
   } finally {
-    # Without a stored key in use this spare belongs to nothing.
+    # Without a stored key in use this new spare belongs to nothing.
     if (-not $stored) { Remove-Item -LiteralPath $spareFile -Force }
   }
 
   try {
-    $written = $keysText.Replace("updateKeyInUse = 'PLACEHOLDER'", "updateKeyInUse = '$($inUse.Public)'")
-    $written = $written.Replace("updateKeySpare = 'PLACEHOLDER'", "updateKeySpare = '$($spare.Public)'")
+    $written = $keysText.Replace("updateKeyInUse = '$inUseNow'", "updateKeyInUse = '$($inUse.Public)'")
+    $written = $written.Replace("updateKeySpare = '$spareNow'", "updateKeySpare = '$($spare.Public)'")
     [IO.File]::WriteAllText($keysFile, $written, (New-Object Text.UTF8Encoding($false)))
   } catch {
     Write-Host "Public key in use: $($inUse.Public)"
@@ -226,3 +279,7 @@ Write-Host "Public key in use: $($inUse.Public)"
 Write-Host "Public spare key:  $($spare.Public)"
 Write-Host "Stored: $secretName in $environmentName, and the spare in $spareFile (opens only for this Windows account)."
 Write-Host "Now commit $keysFile."
+if ($FromSpare) {
+  Write-Host 'Then publish a higher build. Until a copy has it, that copy still accepts the old key in use.'
+  Write-Host "Keep $oldFile until a release with these keys is published and your PCs have updated to it; then delete it."
+}
