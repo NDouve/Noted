@@ -8,6 +8,8 @@ name: CI
 
 on:
   push:
+    # TEMPORARY, lane/app-stops only: its probe pushes don't run CI.
+    branches-ignore: [lane/app-stops]
   pull_request:
   workflow_dispatch:
 
