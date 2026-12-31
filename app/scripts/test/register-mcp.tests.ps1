@@ -2367,6 +2367,7 @@ Describe 'package-windows.ps1' {
     # The real registration script: the test below runs what the zip carries.
     Copy-Item (Join-Path $scripts 'register-mcp.ps1') $s
     Copy-Item (Join-Path $scripts 'mcp-install.ps1') $s
+    Copy-Item (Join-Path $scripts 'old-copies.ps1') $s
     Set-Content (Join-Path $script:app 'pubspec.yaml') 'version: 1.2.3'
     New-Item -ItemType Directory -Force (Join-Path $script:tree 'packages\noted_mcp') | Out-Null
     Set-Content (Join-Path $script:tree 'packages\noted_mcp\pubspec.yaml') "name: noted_mcp`nversion: 0.7.0"
@@ -2429,6 +2430,12 @@ Describe 'package-windows.ps1' {
     $stage = Join-Path $script:app 'build\package\Noted'
     (Get-FileHash (Join-Path $stage 'mcp-install.ps1')).Hash | Should Be (Get-FileHash (Join-Path $scripts 'mcp-install.ps1')).Hash
     Test-Path (Join-Path $stage 'register-mcp.ps1') | Should Be $true
+  }
+
+  It 'puts old-copies.ps1 into the package, for the installed app' {
+    Run-Pkg @{ SkipBuild = $true } | Out-Null
+    $stage = Join-Path $script:app 'build\package\Noted'
+    (Get-FileHash (Join-Path $stage 'old-copies.ps1')).Hash | Should Be (Get-FileHash (Join-Path $scripts 'old-copies.ps1')).Hash
   }
 
   It 'replaces the copy a running server holds, and still builds the zip' {

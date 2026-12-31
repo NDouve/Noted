@@ -391,8 +391,13 @@ public static class NotedHeldFile {
 
   // The folder, held so it cannot be renamed or removed; its final path is the
   // boundary every other hold is checked against. Refuses a reparse point.
-  public static NotedHold HoldFolder(string dir) {
-    SafeFileHandle h = CreateFileW(dir, FILE_LIST_DIRECTORY | FILE_READ_ATTRIBUTES, SHARE_READ | SHARE_WRITE, IntPtr.Zero, OPEN_EXISTING, FLAG_BACKUP | FLAG_REPARSE, IntPtr.Zero);
+  public static NotedHold HoldFolder(string dir) { return Folder(dir, 0); }
+
+  // The same, with DELETE access, so RemoveFolder can remove it through the hold.
+  public static NotedHold HoldFolderToRemove(string dir) { return Folder(dir, DELETE); }
+
+  static NotedHold Folder(string dir, uint more) {
+    SafeFileHandle h = CreateFileW(dir, FILE_LIST_DIRECTORY | FILE_READ_ATTRIBUTES | more, SHARE_READ | SHARE_WRITE, IntPtr.Zero, OPEN_EXISTING, FLAG_BACKUP | FLAG_REPARSE, IntPtr.Zero);
     if (h.IsInvalid) throw Last();
     try {
       ByHandleInfo info = Info(h);
@@ -441,6 +446,26 @@ public static class NotedHeldFile {
       ByHandleInfo info = Info(h);
       if ((info.Attributes & ATTR_DIR) != 0) throw new NotedRefusedException(path + " is a directory");
       return Wrap(h, System.IO.Path.GetDirectoryName(path), System.IO.Path.GetFileName(path), path, false, info);
+    } catch {
+      h.Dispose();
+      throw;
+    }
+  }
+
+  // A program, held for writing with no sharing, so this fails while it runs (a
+  // running program can be opened to delete). Held to act from the start.
+  public static NotedHold HoldProgram(NotedHold folder, string name) {
+    CheckName(name);
+    string path = folder.Path + "\\" + name;
+    SafeFileHandle h = CreateFileW(path, GENERIC_READ | GENERIC_WRITE | DELETE, 0, IntPtr.Zero, OPEN_EXISTING, FLAG_REPARSE, IntPtr.Zero);
+    if (h.IsInvalid) throw Last();
+    try {
+      ByHandleInfo info = Info(h);
+      string fp;
+      CheckAct(h, info, folder.Path, name, out fp);
+      NotedHold r = Wrap(h, folder.Path, name, fp, true, info);
+      r.Acting = true;
+      return r;
     } catch {
       h.Dispose();
       throw;
@@ -553,6 +578,17 @@ public static class NotedHeldFile {
   // at once; the classic delete when that is not supported), then closes it.
   public static void Delete(NotedHold h) {
     EnsureActing(h);
+    Unlink(h);
+  }
+
+  // Removes a folder held by HoldFolderToRemove, only if it is empty (else
+  // error 145), then closes it.
+  public static void RemoveFolder(NotedHold h) {
+    if (!h.IsFolder) throw new NotedRefusedException("not a held folder");
+    Unlink(h);
+  }
+
+  static void Unlink(NotedHold h) {
     int err = 0;
     bool ok = false;
     IntPtr buf = Marshal.AllocHGlobal(4);
@@ -704,6 +740,22 @@ function Get-McpExpectedVersion([string]$Exe, [string]$Expect, [string]$Pubspec,
 }
 
 # --- The installer ------------------------------------------------------
+# -1, 0 or 1: how server version $A compares with $B (major.minor.patch, a
+# pre-release before its release, build metadata ignored).
+function Compare-McpVersion([string]$A, [string]$B) {
+  $x = ($A -split '\+')[0] -split '-', 2
+  $y = ($B -split '\+')[0] -split '-', 2
+  $p = $x[0] -split '\.'
+  $q = $y[0] -split '\.'
+  for ($i = 0; $i -lt 3; $i++) {
+    $c = ([decimal]$p[$i]).CompareTo([decimal]$q[$i])
+    if ($c) { return [Math]::Sign($c) }
+  }
+  if ($x.Count -ne $y.Count) { return $(if ($x.Count -gt $y.Count) { -1 } else { 1 }) }
+  if ($x.Count -eq 1) { return 0 }
+  [Math]::Sign([string]::CompareOrdinal($x[1], $y[1]))
+}
+
 # Installs the MCP server $Source as $Root\Noted\mcp\noted_mcp.exe, which is
 # what Claude sessions run (a self-contained `dart compile exe` output;
 # nothing else is needed beside it), even while sessions run it: Windows
@@ -720,9 +772,14 @@ function Get-McpExpectedVersion([string]$Exe, [string]$Expect, [string]$Pubspec,
 # $SourceHold is the caller's hold-to-read on $Source (kept by the caller);
 # $SourceError is why the caller found none: the install then only repairs a
 # missing copy from an aside and returns nothing.
+# With -UpgradeOnly (old-copies.ps1) only an installed copy that answers as the
+# server with a version below $ExpectVersion is replaced; none is made. When
+# nothing is replaced for that reason, $Status.Result says why: 'none',
+# 'current' (that version or a higher one) or 'left' (it doesn't answer,
+# something else is in its place, or another install runs).
 # Never throws. $script:InstallHook, when set (tests only), is called with the
 # name of each step after it ran.
-function Install-McpServer([string]$Source, [string]$Root = $env:LOCALAPPDATA, [string]$ExpectVersion, [int]$LockWait = 60, [string]$ProbeRoot = [IO.Path]::GetTempPath(), [int]$ProbeTimeout = 10, [hashtable]$Status, $SourceHold, [string]$SourceError) {
+function Install-McpServer([string]$Source, [string]$Root = $env:LOCALAPPDATA, [string]$ExpectVersion, [int]$LockWait = 60, [string]$ProbeRoot = [IO.Path]::GetTempPath(), [int]$ProbeTimeout = 10, [hashtable]$Status, $SourceHold, [string]$SourceError, [switch]$UpgradeOnly) {
   if (-not $Root) { return $null }
   # A root was given: a caller that gets no path back must not register
   # anything in its place (no lock, a failed check, a lost race).
@@ -939,10 +996,28 @@ function Install-McpServer([string]$Source, [string]$Root = $env:LOCALAPPDATA, [
       }
     }
     if (-not $lock) {
+      if ($UpgradeOnly -and $Status) { $Status.Result = 'left'; return $null }
       Write-Host "Another install of the MCP server is running; this one was skipped (the MCP copy was not changed): $stable"
       return (Get-KeptHanded)
     }
     Step '0'
+
+    # -UpgradeOnly: whether there is a copy, and its version, are settled here,
+    # under the lock, and the copy stays held. A missing copy is not made, not
+    # even from an aside.
+    if ($UpgradeOnly) {
+      if (-not [IO.File]::Exists($stable)) { if ($Status) { $Status.Result = 'none' }; return $null }
+      if (-not $eOk) { return $null }
+      if ($Status) { $Status.Result = 'left' }
+      $r = Request-McpHold $folder 'noted_mcp.exe' $true
+      if (-not $r.Hold) { return $null }
+      $ctx.G = $r.Hold
+      $ctx.HOld = $ctx.G.Hash()
+      $u = Probe $stable
+      if (-not ($u.Ok -and $u.Name -ceq 'noted' -and $u.Version -cmatch $reVersion)) { return $null }
+      if ((Compare-McpVersion $u.Version $ExpectVersion) -ge 0) { if ($Status) { $Status.Result = 'current' }; return $null }
+      if ($Status) { $Status.Result = $null }
+    }
 
     # I2. A missing copy with a previous copy aside (a kill or a failed step
     # left it) is put back first, before any source or version is needed.

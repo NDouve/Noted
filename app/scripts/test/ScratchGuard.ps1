@@ -59,20 +59,21 @@ $script:ScriptTargets = @{
   'mcp-install.ps1'           = @()
   'install-shortcuts.ps1'     = @('LocalAppData', 'StartMenu', 'Desktop', 'RegistryRoot')
   'run-integration-tests.ps1' = @()
+  'old-copies.ps1'            = @('LocalAppData', 'Desktop', 'Programs', 'Taskbar', 'ClassesKey', 'SetupMutex')
 }
 # Never passed in a test: it stops Explorer.
 $script:Forbidden = @{ 'install-shortcuts.ps1' = @('ResetIconCache') }
 $script:EnvTargets = 'APPDATA', 'LOCALAPPDATA', 'USERPROFILE', 'CLAUDE_CONFIG_DIR'
 
 function Get-FullPath([string]$Path) {
-  [IO.Path]::GetFullPath($Path).TrimEnd('\')
+  [IO.Path]::GetFullPath($Path).TrimEnd([IO.Path]::DirectorySeparatorChar)
 }
 
 function Test-UnderPath([string]$Path, [string]$Root) {
   if (-not $Root) { return $false }
   $p = Get-FullPath $Path
   $r = Get-FullPath $Root
-  $p.Equals($r, 'OrdinalIgnoreCase') -or $p.StartsWith($r + '\', 'OrdinalIgnoreCase')
+  $p.Equals($r, 'OrdinalIgnoreCase') -or $p.StartsWith($r + [IO.Path]::DirectorySeparatorChar, 'OrdinalIgnoreCase')
 }
 
 # The real folders and files a test must never use.
@@ -82,6 +83,7 @@ function Get-RealRoots {
   if ($r.AppData) { $roots += $r.AppData }
   if ($r.LocalAppData) {
     $roots += (Join-Path $r.LocalAppData 'Noted'), (Join-Path $r.LocalAppData 'Packages'), (Join-Path $r.LocalAppData 'AnthropicClaude')
+    $roots += (Join-Path $r.LocalAppData 'Noted-app'), (Join-Path $r.LocalAppData 'Programs')
   }
   if ($r.UserProfile) { $roots += (Join-Path $r.UserProfile '.claude'), (Join-Path $r.UserProfile '.claude.json') }
   if ($r.ClaudeConfigDir) { $roots += $r.ClaudeConfigDir }
@@ -277,7 +279,8 @@ function Assert-ScriptArguments([string]$Script, [hashtable]$Params, [string[]]$
     if ($k -eq 'RegistryRoot') { Assert-ScratchRegistryRoot ([string]$Params[$k]) }
     # An empty -LocalAppData means none: nothing to point at, so nothing real.
     elseif ($k -eq 'LocalAppData' -and -not [string]$Params[$k]) { }
-    elseif ($k -in 'AppData', 'LocalAppData', 'ClaudeCommand', 'ClaudeConfigDir', 'DesktopConfig', 'StartMenu', 'Desktop') { Assert-ScratchPath ([string]$Params[$k]) "-$k" }
+    elseif ($k -eq 'ClassesKey') { Assert-ScratchRegistryRoot "HKCU:\$($Params[$k])" }
+    elseif ($k -in 'AppData', 'LocalAppData', 'ClaudeCommand', 'ClaudeConfigDir', 'DesktopConfig', 'StartMenu', 'Desktop', 'Programs', 'Taskbar') { Assert-ScratchPath ([string]$Params[$k]) "-$k" }
   }
 }
 
@@ -393,6 +396,22 @@ function Remove-StaleTestKey([timespan]$OlderThan = (New-TimeSpan -Hours 1), [st
   } finally { $sw.Close() }
 }
 
+# Makes a shortcut in a scratch folder (a COM call kept out of the suites).
+function New-ScratchShortcut([string]$Lnk, [string]$Target, [string]$Arguments = '') {
+  Assert-ScratchPath $Lnk 'shortcut'
+  $s = (New-Object -ComObject WScript.Shell).CreateShortcut($Lnk)
+  $s.TargetPath = $Target
+  $s.Arguments = $Arguments
+  $s.Save()
+}
+
+# @{ Target; Arguments; WorkingDirectory; Icon } of a scratch shortcut.
+function Get-ScratchShortcut([string]$Lnk) {
+  Assert-ScratchPath $Lnk 'shortcut'
+  $s = (New-Object -ComObject WScript.Shell).CreateShortcut($Lnk)
+  @{ Target = $s.TargetPath; Arguments = $s.Arguments; WorkingDirectory = $s.WorkingDirectory; Icon = $s.IconLocation }
+}
+
 # Reads the target of a shortcut (a COM call kept out of the suites).
 function Get-ShortcutTarget([string]$Lnk) {
   $shell = New-Object -ComObject WScript.Shell
@@ -461,6 +480,8 @@ public static class FakeServer {
     # Add-Type -OutputType ConsoleApplication writes a DLL in Windows
     # PowerShell 5.1, so the .NET Framework's own compiler is run.
     $csc = Join-Path ([Runtime.InteropServices.RuntimeEnvironment]::GetRuntimeDirectory()) 'csc.exe'
+    # PowerShell 7 runs on a runtime without it.
+    if (-not (Test-Path -LiteralPath $csc)) { $csc = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\csc.exe' }
     $id = [guid]::NewGuid().ToString('N')
     $part = Join-Path $cache "$id.exe"
     $cs = Join-Path $cache "$id.cs"
@@ -608,6 +629,7 @@ $script:GuardedFunctions = @{
   'write-desktopconfig'      = @('Path', 'Name', 'Exe')
   'test-mcpentry'            = @('Path', 'Name')
   'read-configbytes'         = @('Path')
+  'new-oldroots'             = @('LocalAppData', 'Desktop', 'Programs', 'Taskbar', 'ClassesKey', 'SetupMutex', 'Self')
 }
 # Further named parameters of a guarded function that name no real target (a
 # version, a wait, the folder the probe makes its empty folder in), allowed.

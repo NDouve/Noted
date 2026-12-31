@@ -1,0 +1,726 @@
+# This Source Code Form is subject to the terms of the Mozilla Public
+# License, v. 2.0. If a copy of the MPL was not distributed with this
+# file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+<#
+.SYNOPSIS
+  Pester tests (written for Pester 3.4) for old-copies.ps1.
+
+.DESCRIPTION
+  Everything is scratch: every root the script looks at is a folder under
+  $TestDrive, the classes key is HKCU:\Software\Noted-Test-<guid>\Classes and
+  the setup mutexes have names of their own.
+
+  On Windows the tests run the real held files, shortcuts and registry. On
+  another system (no Win32, COM or registry) the script's functions for those
+  are replaced, so only the rules are tested; the server refresh and the run
+  of the script itself are Windows only.
+
+  Run: Invoke-Pester app\scripts\test\old-copies.tests.ps1
+#>
+$scripts = Split-Path -Parent $PSScriptRoot
+. (Join-Path $PSScriptRoot 'ScratchGuard.ps1')
+$script:onWindows = [IO.Path]::DirectorySeparatorChar -eq '\'
+if ($script:onWindows) {
+  $script:realBefore = Get-RealTargetSnapshot
+  Remove-StaleTestKey
+}
+
+# Stands in for the Windows calls where there are none.
+function Set-PortableCalls {
+  function global:Initialize-OldNative { }
+  function global:New-PortableHold($Stream, [string]$Path) {
+    $Stream | Add-Member -NotePropertyName Path -NotePropertyValue $Path
+    $Stream | Add-Member -NotePropertyName Name -NotePropertyValue ([IO.Path]::GetFileName($Path)) -Force -PassThru
+  }
+  function global:Open-OldRootFolder([string]$Path) {
+    if (Test-OldLink $Path) { throw "$Path is a link" }
+    New-PortableHold (New-Object IO.MemoryStream) $Path
+  }
+  function global:Open-OldSubFolder($Parent, [string]$Name) { Open-OldRootFolder (Join-Path $Parent.Path $Name) }
+  function global:Open-OldFile($Folder, [string]$Name, [bool]$Program) {
+    $path = Join-Path $Folder.Path $Name
+    try { $s = New-Object IO.FileStream($path, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::None) }
+    catch { throw (New-Object ComponentModel.Win32Exception 32) }
+    New-PortableHold $s $path
+  }
+  function global:Get-OldHoldBytes($Hold) {
+    $m = New-Object IO.MemoryStream
+    $Hold.CopyTo($m)
+    , $m.ToArray()
+  }
+  function global:Remove-OldHold($Hold) { $Hold.Dispose(); [IO.File]::Delete($Hold.Path); 0 }
+  function global:Remove-OldFolderHold($Hold) {
+    if (@([IO.Directory]::GetFileSystemEntries($Hold.Path)).Count) { return 145 }
+    [IO.Directory]::Delete($Hold.Path); 0
+  }
+  function global:Get-OldShortcutTarget([string]$Lnk) { ([IO.File]::ReadAllText($Lnk) | ConvertFrom-Json).Target }
+  function global:Set-OldShortcutTarget([string]$Lnk, [string]$Exe) {
+    $s = [IO.File]::ReadAllText($Lnk) | ConvertFrom-Json
+    $s.Target = $Exe
+    $s.WorkingDirectory = Split-Path -Parent $Exe
+    $s.Icon = "$Exe,0"
+    [IO.File]::WriteAllText($Lnk, (ConvertTo-Json $s))
+  }
+  function global:Get-OldClassValue($Roots, [string]$SubKey, [string]$Name) { $global:OldTestRegistry["$SubKey|$Name"] }
+  function global:Set-OldClassValue($Roots, [string]$SubKey, [string]$Name, [string]$Value) { $global:OldTestRegistry["$SubKey|$Name"] = $Value }
+  function global:Send-OldAssociationsChanged { }
+}
+
+function Import-OldCopies {
+  Import-ScriptFunction (Join-Path $scripts 'mcp-install.ps1')
+  Import-ScriptFunction (Join-Path $scripts 'old-copies.ps1')
+  if (-not $script:onWindows) { Set-PortableCalls }
+}
+
+function Remove-OldCopiesFunctions {
+  Remove-ImportedScriptFunction
+  foreach ($n in 'New-PortableHold', 'Remove-OldHoldReal') { Remove-Item -LiteralPath "function:\$n" -ErrorAction SilentlyContinue }
+}
+
+# A file a program check accepts and nothing ever starts: on Windows a fake
+# server exe, elsewhere the headers of an x64 image.
+function New-Image([string]$Path) {
+  if ($script:onWindows) { New-FakeMcpServer $Path '0.1.0' 'copy'; return }
+  $b = New-Object byte[] 1024
+  $b[0] = 0x4D; $b[1] = 0x5A
+  $b[0x3C] = 64
+  $b[64] = 0x50; $b[65] = 0x45
+  $b[68] = 0x64; $b[69] = 0x86    # AMD64
+  $b[70] = 1                      # one section
+  $b[84] = 240                    # optional header size
+  $b[86] = 0x22                   # executable
+  $b[88] = 0x0B; $b[89] = 0x02    # PE32+
+  New-File $Path $b
+}
+
+function New-File([string]$Path, $Content = 'x') {
+  [void][IO.Directory]::CreateDirectory((Split-Path -Parent $Path))
+  if ($Content -is [byte[]]) { [IO.File]::WriteAllBytes($Path, $Content) } else { [IO.File]::WriteAllText($Path, [string]$Content) }
+}
+
+function New-DirectoryLink([string]$Path, [string]$Target) {
+  [void][IO.Directory]::CreateDirectory((Split-Path -Parent $Path))
+  $kind = if ($script:onWindows) { 'Junction' } else { 'SymbolicLink' }
+  [void](New-Item -ItemType $kind -Path $Path -Value $Target)
+}
+
+# The README.txt package-windows.ps1 writes, for a version and commit.
+function Get-ShippedReadme([string]$Version = '0.1.0+1', [string]$Commit = 'abc1234') {
+  $text = [IO.File]::ReadAllText((Join-Path $scripts 'package-windows.ps1')).Replace("`r`n", "`n")
+  $body = [regex]::Match($text, '(?s)\n@"\n(.*?)\n"@ \| Set-Content').Groups[1].Value
+  $rest = $body.Substring($body.IndexOf("`n"))
+  ("Noted $Version ($Commit) for Windows x64" + $rest + "`n").Replace("`n", "`r`n")
+}
+
+# $Path with no 8.3 name in it, as the known folders are (a runner's TEMP has one).
+function Get-LongPath([string]$Path) {
+  $at = New-Object IO.DirectoryInfo $Path
+  if (-not $at.Parent) { return $at.FullName }
+  $match = @($at.Parent.GetDirectories($at.Name))
+  Join-Path (Get-LongPath $at.Parent.FullName) $(if ($match.Count -eq 1) { $match[0].Name } else { $at.Name })
+}
+
+# Every root, under one scratch folder, with an installed Noted in it.
+function New-World {
+  $root = Join-Path $TestDrive ([guid]::NewGuid().ToString('N'))
+  [void][IO.Directory]::CreateDirectory($root)
+  if ($script:onWindows) { $root = Get-LongPath $root }
+  $key = 'Noted-Test-' + [guid]::NewGuid().ToString('N')
+  $w = @{
+    Root = $root; Key = $key
+    Local = Join-Path $root 'local'; Desktop = Join-Path $root 'desktop'
+    Programs = Join-Path $root 'programs'; Taskbar = Join-Path $root 'taskbar'
+    ClassesKey = "Software\$key\Classes"
+    Mutexes = @("Noted.Test.$key", "Noted.Test2.$key")
+  }
+  foreach ($d in $w.Local, $w.Desktop, $w.Programs, $w.Taskbar) { [void][IO.Directory]::CreateDirectory($d) }
+  $w.A = Join-Path (Join-Path $w.Local 'Programs') 'Noted'
+  $w.P = Join-Path $w.Local 'Noted-app'
+  New-Image (Join-Path $w.A 'noted.exe')
+  New-File (Join-Path $w.A 'flutter_windows.dll')
+  New-File (Join-Path $w.A 'installed-files.txt') "# Noted 9.9.9.1`r`nnoted.exe`r`ndata\only-in-this-list.bin`r`n"
+  $w.Roots = New-OldRoots -LocalAppData $w.Local -Desktop $w.Desktop -Programs $w.Programs -Taskbar $w.Taskbar -ClassesKey $w.ClassesKey -SetupMutex $w.Mutexes -Self $w.A
+  $global:OldTestRegistry = @{}
+  $w
+}
+
+function New-Copy($World, [string]$Name = 'Noted') {
+  $d = Join-Path $World.P $Name
+  New-Image (Join-Path $d 'noted.exe')
+  New-Image (Join-Path $d 'noted_mcp.exe')
+  foreach ($f in 'flutter_windows.dll', 'desktop_drop_plugin.dll', 'noted_mcp.version', 'data\app.so', 'data\icudtl.dat',
+    'data\flutter_assets\AssetManifest.bin', 'data\flutter_assets\fonts\MaterialIcons-Regular.otf',
+    'data\flutter_assets\packages\appflowy_editor\assets\images\check.svg') { New-File (Join-Path $d (Get-Native $f)) }
+  New-File (Join-Path $d 'README.txt') (Get-ShippedReadme)
+  # As installed: the same script in A and in the copy.
+  foreach ($to in $d, $World.A) { Copy-Item -LiteralPath (Join-Path $scripts 'register-mcp.ps1') (Join-Path $to 'register-mcp.ps1') }
+  $d
+}
+
+function Get-Native([string]$Relative) { $Relative.Replace('\', [string][IO.Path]::DirectorySeparatorChar) }
+
+# Every file and folder under $Folder, with the files' hashes.
+function Get-Snapshot([string]$Folder) {
+  @(Get-ChildItem -LiteralPath $Folder -Recurse -Force | Sort-Object FullName | ForEach-Object {
+      if ($_.PSIsContainer) { $_.FullName } else { "$($_.FullName) $((Get-FileHash -LiteralPath $_.FullName).Hash)" }
+    }) -join "`n"
+}
+
+function New-Link($World, [string]$Lnk, [string]$Target, [string]$Arguments = '') {
+  [void][IO.Directory]::CreateDirectory((Split-Path -Parent $Lnk))
+  if ($script:onWindows) { New-ScratchShortcut $Lnk $Target $Arguments; return }
+  [IO.File]::WriteAllText($Lnk, (ConvertTo-Json @{ Target = $Target; Arguments = $Arguments; WorkingDirectory = ''; Icon = '' }))
+}
+
+function Read-Link([string]$Lnk) {
+  if ($script:onWindows) { return Get-ScratchShortcut $Lnk }
+  [IO.File]::ReadAllText($Lnk) | ConvertFrom-Json
+}
+
+function Set-Class($World, [string]$SubKey, [string]$Value, [string]$Name = '') {
+  if (-not $script:onWindows) { $global:OldTestRegistry["$SubKey|$Name"] = $Value; return }
+  $k = [Microsoft.Win32.Registry]::CurrentUser.CreateSubKey("$($World.ClassesKey)\$SubKey")
+  $k.SetValue($Name, $Value); $k.Close()
+}
+
+function Get-Class($World, [string]$SubKey, [string]$Name = '') { Get-OldClassValue $World.Roots $SubKey $Name }
+
+function Remove-World($World) {
+  if (-not $World) { return }
+  # Links go first, not what they point to: the clean-up must not follow them.
+  $todo = New-Object Collections.Generic.Stack[string]
+  if (Test-Path -LiteralPath $World.Root) { $todo.Push($World.Root) }
+  while ($todo.Count) {
+    foreach ($d in (New-Object IO.DirectoryInfo $todo.Pop()).GetDirectories()) {
+      if ($d.Attributes -band [IO.FileAttributes]::ReparsePoint) { [IO.Directory]::Delete($d.FullName) } else { $todo.Push($d.FullName) }
+    }
+  }
+  if ($script:onWindows) { [Microsoft.Win32.Registry]::CurrentUser.DeleteSubKeyTree("Software\$($World.Key)", $false) }
+}
+
+# -List, then -Move with its token.
+function Invoke-ListAndMove($World) {
+  Invoke-OldMove $World.Roots (Invoke-OldList $World.Roots).token
+}
+
+function Get-Why($Answer, [string]$Path) { @($Answer.left | Where-Object { $_.path -eq $Path } | ForEach-Object { $_.why }) -join ',' }
+
+Describe 'what counts as an old copy' {
+  BeforeEach { Import-OldCopies; $script:w = New-World }
+  AfterEach { Remove-World $script:w; Remove-OldCopiesFunctions }
+
+  function Get-Listed {
+    $names = [string[]]@((Invoke-OldList $script:w.Roots).copies | ForEach-Object { [IO.Path]::GetFileName($_.path) })
+    [Array]::Sort($names, [StringComparer]::OrdinalIgnoreCase)
+    $names -join ','
+  }
+
+  It 'lists Noted, Noted.* and Noted-* directly in Noted-app, and no other name' {
+    foreach ($n in 'Noted', 'Noted.old', 'noted-2', 'NotedX', 'Other', 'My Noted') { [void](New-Copy $script:w $n) }
+    [void](New-Copy $script:w 'Other\Noted')
+    Get-Listed | Should Be 'Noted,noted-2,Noted.old'
+  }
+
+  It 'needs a noted.exe that is a program image for this machine' {
+    $d = New-Copy $script:w
+    [IO.File]::WriteAllBytes((Join-Path $d 'noted.exe'), (New-Object byte[] 512))
+    Get-Listed | Should Be ''
+    [IO.File]::Delete((Join-Path $d 'noted.exe'))
+    Get-Listed | Should Be ''
+  }
+
+  It 'needs flutter_windows.dll or data\flutter_assets' {
+    $d = New-Copy $script:w
+    [IO.File]::Delete((Join-Path $d 'flutter_windows.dll'))
+    Get-Listed | Should Be 'Noted'
+    Remove-Item -LiteralPath (Join-Path (Join-Path $d 'data') 'flutter_assets') -Recurse -Force
+    Get-Listed | Should Be ''
+    New-File (Join-Path $d 'flutter_windows.dll')
+    Get-Listed | Should Be 'Noted'
+  }
+
+  foreach ($mark in 'noted-binder.json', 'settings.json', 'binders.json', 'pages', '.git', 'pubspec.yaml', 'CMakeLists.txt', 'CMakeCache.txt', 'My page.canvas') {
+    It "does not list a folder with $mark in it" {
+      $d = New-Copy $script:w
+      Get-Listed | Should Be 'Noted'
+      New-File (Join-Path $d $mark)
+      Get-Listed | Should Be ''
+    }
+  }
+
+  It 'does not list a copy that is a link' {
+    $real = New-Copy $script:w
+    $away = Join-Path $script:w.Root 'away'
+    Move-Item -LiteralPath $real $away
+    New-DirectoryLink $real $away
+    Get-Listed | Should Be ''
+  }
+
+  It 'does not list anything when Noted-app is a link' {
+    [void](New-Copy $script:w)
+    $away = Join-Path $script:w.Root 'away'
+    Move-Item -LiteralPath $script:w.P $away
+    New-DirectoryLink $script:w.P $away
+    Get-Listed | Should Be ''
+  }
+
+  It 'does not list the folder the script runs from' {
+    $d = New-Copy $script:w
+    $script:w.Roots.Self = $d
+    Get-Listed | Should Be ''
+  }
+
+  It 'lists nothing when there is no installed noted.exe' {
+    [void](New-Copy $script:w)
+    [IO.File]::Delete((Join-Path $script:w.A 'noted.exe'))
+    Get-Listed | Should Be ''
+  }
+
+  It '-List changes nothing and gives the same token twice' {
+    $d = New-Copy $script:w
+    New-Link $script:w (Join-Path $script:w.Desktop 'Noted.lnk') (Join-Path $d 'noted.exe')
+    $before = Get-Snapshot $script:w.Root
+    $a = Invoke-OldList $script:w.Roots
+    $b = Invoke-OldList $script:w.Roots
+    $a.token | Should Be $b.token
+    $a.token | Should Match '^[0-9a-f]{64}$'
+    Get-Snapshot $script:w.Root | Should Be $before
+  }
+
+  It 'gives empty lists when nothing is found' {
+    $json = ConvertTo-Json -InputObject (Invoke-OldList $script:w.Roots) -Compress
+    $json | Should Match '"copies":\[\],"opens":\[\]'
+  }
+}
+
+Describe 'what is removed from an old copy' {
+  BeforeEach { Import-OldCopies; $script:w = New-World; $script:d = New-Copy $script:w; $script:held = $null }
+  AfterEach {
+    if ($script:held) { $script:held.Dispose() }
+    Remove-World $script:w; Remove-OldCopiesFunctions
+  }
+
+  function In-Copy([string]$Relative) { Join-Path $script:d (Get-Native $Relative) }
+
+  It 'removes a whole copy of a package' {
+    $a = Invoke-ListAndMove $script:w
+    $a.result | Should Be 'done'
+    @($a.removed) -join ',' | Should Be $script:d
+    @($a.left).Count | Should Be 0
+    Test-Path -LiteralPath $script:d | Should Be $false
+    Test-Path -LiteralPath $script:w.P | Should Be $true
+    Test-Path -LiteralPath (Join-Path $script:w.A 'noted.exe') | Should Be $true
+  }
+
+  It 'removes what A''s installed-files.txt names, without regard to case' {
+    New-File (In-Copy 'data\ONLY-in-this-list.bin')
+    @((Invoke-ListAndMove $script:w).removed).Count | Should Be 1
+  }
+
+  foreach ($case in @('notes.txt', 'data\my drawing.png', 'data\flutter_assets\mine.json', 'my.dll', 'mine.ps1')) {
+    It "leaves a user's $case with its folder, and says so" {
+      New-File (In-Copy $case) 'mine'
+      $a = Invoke-ListAndMove $script:w
+      Get-Why $a $script:d | Should Be 'files'
+      @($a.removed).Count | Should Be 0
+      [IO.File]::ReadAllText((In-Copy $case)) | Should Be 'mine'
+      Test-Path -LiteralPath (In-Copy 'noted.exe') | Should Be $false
+      Test-Path -LiteralPath (In-Copy 'data\app.so') | Should Be $false
+    }
+  }
+
+  foreach ($case in 'README.txt', 'register-mcp.ps1', 'LICENSE') {
+    It "leaves an edited $case" {
+      New-File (In-Copy $case) ((Get-ShippedReadme) + 'my note')
+      Get-Why (Invoke-ListAndMove $script:w) $script:d | Should Be 'files'
+      Test-Path -LiteralPath (In-Copy $case) | Should Be $true
+    }
+  }
+
+  It 'removes a README.txt of another version and commit, with a byte order mark' {
+    $bytes = [byte[]](0xEF, 0xBB, 0xBF) + [Text.Encoding]::UTF8.GetBytes((Get-ShippedReadme '0.0.3+7' '1234567890ab'))
+    [IO.File]::WriteAllBytes((In-Copy 'README.txt'), [byte[]]$bytes)
+    @((Invoke-ListAndMove $script:w).removed).Count | Should Be 1
+  }
+
+  It 'leaves a README.txt whose first line was changed' {
+    New-File (In-Copy 'README.txt') ((Get-ShippedReadme).Replace('for Windows x64', 'is mine'))
+    Get-Why (Invoke-ListAndMove $script:w) $script:d | Should Be 'files'
+  }
+
+  It 'removes a script that is byte for byte the one installed in A' {
+    New-File (In-Copy 'mcp-install.ps1') 'a later version'
+    New-File (Join-Path $script:w.A 'mcp-install.ps1') 'a later version'
+    @((Invoke-ListAndMove $script:w).removed).Count | Should Be 1
+  }
+
+  It 'knows the shipped versions of the scripts and LICENSE by their hashes' {
+    Copy-Item -LiteralPath (Join-Path $scripts 'install-shortcuts.ps1') (In-Copy 'install-shortcuts.ps1')
+    Copy-Item -LiteralPath (Join-Path (Split-Path -Parent (Split-Path -Parent $scripts)) 'LICENSE') (In-Copy 'LICENSE')
+    @((Invoke-ListAndMove $script:w).removed).Count | Should Be 1
+  }
+
+  It 'leaves a read-only file' {
+    [IO.File]::SetAttributes((In-Copy 'data\icudtl.dat'), [IO.FileAttributes]::ReadOnly)
+    $a = Invoke-ListAndMove $script:w
+    Get-Why $a $script:d | Should Be 'readonly'
+    Test-Path -LiteralPath (In-Copy 'data\icudtl.dat') | Should Be $true
+    Test-Path -LiteralPath (In-Copy 'noted.exe') | Should Be $false
+    [IO.File]::SetAttributes((In-Copy 'data\icudtl.dat'), [IO.FileAttributes]::Normal)
+  }
+
+  It 'leaves the whole copy when a program in it is read-only' {
+    [IO.File]::SetAttributes((In-Copy 'flutter_windows.dll'), [IO.FileAttributes]::ReadOnly)
+    $before = Get-Snapshot $script:d
+    Get-Why (Invoke-ListAndMove $script:w) $script:d | Should Be 'readonly'
+    Get-Snapshot $script:d | Should Be $before
+    [IO.File]::SetAttributes((In-Copy 'flutter_windows.dll'), [IO.FileAttributes]::Normal)
+  }
+
+  It 'leaves the whole copy when it has a link in it, and does not follow it' {
+    $away = Join-Path $script:w.Root 'away'
+    New-File (Join-Path $away 'app.so') 'not in the copy'
+    New-DirectoryLink (In-Copy 'data\flutter_assets\linked') $away
+    $a = Invoke-ListAndMove $script:w
+    Get-Why $a $script:d | Should Be 'link'
+    Test-Path -LiteralPath (In-Copy 'noted.exe') | Should Be $true
+    Test-Path -LiteralPath (In-Copy 'data\app.so') | Should Be $true
+    [IO.File]::ReadAllText((Join-Path $away 'app.so')) | Should Be 'not in the copy'
+    [IO.Directory]::Delete((In-Copy 'data\flutter_assets\linked'))
+  }
+
+  foreach ($case in 'noted.exe', 'noted_mcp.exe', 'flutter_windows.dll', 'data\flutter_assets\some.dll') {
+    It "leaves the whole copy while $case is in use" {
+      if (-not (Test-Path -LiteralPath (In-Copy $case))) { New-File (In-Copy $case) }
+      $token = (Invoke-OldList $script:w.Roots).token
+      $before = Get-Snapshot $script:d
+      $script:held = New-Object IO.FileStream((In-Copy $case), [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::None)
+      if ($case -eq 'noted.exe') {
+        # A running copy shares its image for reading and deleting.
+        $script:held.Dispose()
+        $script:held = New-Object IO.FileStream((In-Copy $case), [IO.FileMode]::Open, [IO.FileAccess]::Read, ([IO.FileShare]'Read, Delete'))
+      }
+      $a = Invoke-OldMove $script:w.Roots $token
+      $script:held.Dispose()
+      Get-Why $a $script:d | Should Be 'open'
+      Get-Snapshot $script:d | Should Be $before
+    }
+  }
+
+  It 'removes what a copy is found by last: the assets, flutter_windows.dll, then noted.exe' {
+    Set-Item function:global:Remove-OldHoldReal (Get-Item function:Remove-OldHold).ScriptBlock
+    $global:OldTestOrder = New-Object Collections.ArrayList
+    function global:Remove-OldHold($Hold) { [void]$global:OldTestOrder.Add($Hold.Name); Remove-OldHoldReal $Hold }
+    [void](Invoke-ListAndMove $script:w)
+    $order = @($global:OldTestOrder)
+    $order[-1] | Should Be 'noted.exe'
+    $order[-2] | Should Be 'flutter_windows.dll'
+    (@($order[-5..-3] | Sort-Object) -join ',') | Should Be 'AssetManifest.bin,check.svg,MaterialIcons-Regular.otf'
+  }
+
+  foreach ($at in 'app.so', 'check.svg', 'flutter_windows.dll', 'noted.exe') {
+    It "finds a copy stopped at $at again, and a rerun finishes it" {
+      Set-Item function:global:Remove-OldHoldReal (Get-Item function:Remove-OldHold).ScriptBlock
+      $global:OldTestStop = $at
+      function global:Remove-OldHold($Hold) { if ($Hold.Name -eq $global:OldTestStop) { return 1 }; Remove-OldHoldReal $Hold }
+      $a = Invoke-ListAndMove $script:w
+      Get-Why $a $script:d | Should Be 'failed'
+      @((Invoke-OldList $script:w.Roots).copies).Count | Should Be 1
+      $global:OldTestStop = ''
+      $b = Invoke-ListAndMove $script:w
+      @($b.removed).Count | Should Be 1
+      Test-Path -LiteralPath $script:d | Should Be $false
+    }
+  }
+
+  It 'does nothing when the list is no longer the one with that token' {
+    $token = (Invoke-OldList $script:w.Roots).token
+    [void](New-Copy $script:w 'Noted-2')
+    $before = Get-Snapshot $script:w.Root
+    $a = Invoke-OldMove $script:w.Roots $token
+    $a.result | Should Be 'changed'
+    Get-Snapshot $script:w.Root | Should Be $before
+  }
+
+  foreach ($i in 0, 1) {
+    It "does nothing while setup mutex $($i + 1) is held" {
+      $token = (Invoke-OldList $script:w.Roots).token
+      $before = Get-Snapshot $script:w.Root
+      $script:held = New-Object Threading.Mutex($false, $script:w.Mutexes[$i])
+      (Invoke-OldMove $script:w.Roots $token).result | Should Be 'busy'
+      Get-Snapshot $script:w.Root | Should Be $before
+    }
+  }
+
+  It 'holds both setup mutexes while it works, and lets them go' {
+    Set-Item function:global:Remove-OldHoldReal (Get-Item function:Remove-OldHold).ScriptBlock
+    $global:OldTestMutexes = $script:w.Mutexes
+    $global:OldTestSeen = @()
+    function global:Remove-OldHold($Hold) {
+      foreach ($name in $global:OldTestMutexes) {
+        $new = $false
+        (New-Object Threading.Mutex($false, $name, [ref]$new)).Dispose()
+        $global:OldTestSeen += $new
+      }
+      Remove-OldHoldReal $Hold
+    }
+    (Invoke-ListAndMove $script:w).result | Should Be 'done'
+    @($global:OldTestSeen | Where-Object { $_ }).Count | Should Be 0
+    $global:OldTestSeen.Count | Should BeGreaterThan 0
+    $new = $false
+    (New-Object Threading.Mutex($false, $script:w.Mutexes[0], [ref]$new)).Dispose()
+    $new | Should Be $true
+  }
+
+  It 'changes nothing, shortcuts included, when Add-Type is not allowed' {
+    New-Link $script:w (Join-Path $script:w.Desktop 'Noted.lnk') (Join-Path $script:d 'noted.exe')
+    $token = (Invoke-OldList $script:w.Roots).token
+    $before = Get-Snapshot $script:w.Root
+    function global:Initialize-OldNative { throw 'no Add-Type' }
+    (Invoke-OldMove $script:w.Roots $token).result | Should Be 'failed'
+    Get-Snapshot $script:w.Root | Should Be $before
+  }
+}
+
+Describe 'shortcuts' {
+  BeforeEach {
+    Import-OldCopies; $script:w = New-World; $script:d = New-Copy $script:w
+    $script:old = Join-Path $script:d 'noted.exe'
+    $script:new = Join-Path $script:w.A 'noted.exe'
+  }
+  AfterEach { Remove-World $script:w; Remove-OldCopiesFunctions }
+
+  function Get-Opens { @((Invoke-OldList $script:w.Roots).opens) }
+
+  It 'finds them on the Desktop, in the Start menu, Startup and the taskbar, and moves them' {
+    $links = @(
+      @((Join-Path $script:w.Desktop 'One.lnk'), 'desktop'),
+      @((Join-Path (Join-Path $script:w.Programs 'Sub') 'Two.lnk'), 'startmenu'),
+      @((Join-Path (Join-Path $script:w.Programs 'Startup') 'Three.lnk'), 'startup'),
+      @((Join-Path $script:w.Taskbar 'Four.lnk'), 'taskbar'))
+    foreach ($l in $links) { New-Link $script:w $l[0] $script:old '--a "b c"' }
+    $opens = Get-Opens
+    (@($opens | ForEach-Object { "$($_.name):$($_.where)" } | Sort-Object) -join ' ') | Should Be 'Four:taskbar One:desktop Three:startup Two:startmenu'
+    $a = Invoke-ListAndMove $script:w
+    @($a.moved).Count | Should Be 4
+    foreach ($l in $links) {
+      $s = Read-Link $l[0]
+      $s.Target | Should Be $script:new
+      $s.WorkingDirectory | Should Be $script:w.A
+      $s.Icon | Should Be "$($script:new),0"
+      $s.Arguments | Should Be '--a "b c"'
+    }
+    @($a.removed).Count | Should Be 1
+  }
+
+  It 'does not look into subfolders of the Desktop or the taskbar folder, or through a link' {
+    New-Link $script:w (Join-Path (Join-Path $script:w.Desktop 'Sub') 'a.lnk') $script:old
+    New-Link $script:w (Join-Path (Join-Path $script:w.Taskbar 'Sub') 'b.lnk') $script:old
+    $away = Join-Path $script:w.Root 'away'
+    New-Link $script:w (Join-Path $away 'c.lnk') $script:old
+    New-DirectoryLink (Join-Path $script:w.Programs 'linked') $away
+    @(Get-Opens).Count | Should Be 0
+  }
+
+  It 'leaves another program''s noted.exe, A''s own and other names alone' {
+    $other = Join-Path (Join-Path $script:w.Root 'other') 'noted.exe'
+    New-Image $other
+    New-Link $script:w (Join-Path $script:w.Desktop 'other.lnk') $other
+    New-Link $script:w (Join-Path $script:w.Desktop 'own.lnk') $script:new
+    New-Link $script:w (Join-Path $script:w.Desktop 'name.lnk') (Join-Path $script:d 'noted_mcp.exe')
+    @(Get-Opens).Count | Should Be 0
+  }
+
+  It 'lists one whose noted.exe is gone, and one into a build elsewhere, which stays' {
+    $build = Join-Path $script:w.Root 'build'
+    New-Image (Join-Path $build 'noted.exe')
+    New-File (Join-Path $build 'flutter_windows.dll')
+    New-Link $script:w (Join-Path $script:w.Desktop 'build.lnk') (Join-Path $build 'noted.exe')
+    New-Link $script:w (Join-Path $script:w.Desktop 'gone.lnk') (Join-Path (Join-Path $script:w.Root 'gone') 'noted.exe')
+    (@(Get-Opens | ForEach-Object { $_.name }) -join ',') | Should Be 'build,gone'
+    @((Invoke-ListAndMove $script:w).moved).Count | Should Be 2
+    Test-Path -LiteralPath (Join-Path $build 'noted.exe') | Should Be $true
+  }
+
+  It 'names one that cannot be read, and leaves it' {
+    $lnk = Join-Path $script:w.Desktop 'bad.lnk'
+    New-File $lnk 'not json'
+    $a = Invoke-ListAndMove $script:w
+    Get-Why $a $lnk | Should Be 'failed'
+    [IO.File]::ReadAllText($lnk) | Should Be 'not json'
+  }
+
+  It 'keeps a copy that a shortcut still opens, and names both' {
+    $lnk = Join-Path $script:w.Desktop 'Noted.lnk'
+    New-Link $script:w $lnk $script:old
+    function global:Set-OldShortcutTarget([string]$Lnk, [string]$Exe) { throw 'read-only' }
+    $a = Invoke-ListAndMove $script:w
+    Get-Why $a $lnk | Should Be 'failed'
+    Get-Why $a $script:d | Should Be 'opened'
+    Test-Path -LiteralPath $script:old | Should Be $true
+  }
+}
+
+Describe 'file associations' {
+  BeforeEach {
+    Import-OldCopies; $script:w = New-World; $script:d = New-Copy $script:w
+    $script:old = Join-Path $script:d 'noted.exe'
+    $script:new = Join-Path $script:w.A 'noted.exe'
+    $script:verb = 'SystemFileAssociations\.json\shell\Noted.OpenBinder'
+  }
+  AfterEach { Remove-World $script:w; Remove-OldCopiesFunctions }
+
+  foreach ($case in @(
+      @{ n = 'Noted.Page'; command = 'Noted.Page\shell\open\command'; icon = 'Noted.Page\DefaultIcon'; value = ''; name = '.canvas pages' },
+      @{ n = 'Applications\noted.exe'; command = 'Applications\noted.exe\shell\open\command'; icon = 'Applications\noted.exe\DefaultIcon'; value = ''; name = 'Open with' },
+      @{ n = 'the binder verb'; command = 'SystemFileAssociations\.json\shell\Noted.OpenBinder\command'; icon = 'SystemFileAssociations\.json\shell\Noted.OpenBinder'; value = 'Icon'; name = 'Open in Noted (binders)' })) {
+    It "rewrites the command and icon of $($case.n)" {
+      Set-Class $script:w $case.command ('"' + $script:old + '" "%1"')
+      Set-Class $script:w $case.icon "$($script:old),0" $case.value
+      $o = @((Invoke-OldList $script:w.Roots).opens)
+      "$($o[0].kind)|$($o[0].name)|$($o[0].where)|$($o[0].target)" | Should Be "association|$($case.name)||$($script:old)"
+      $a = Invoke-ListAndMove $script:w
+      @($a.moved).Count | Should Be 1
+      @($a.removed).Count | Should Be 1
+      Get-Class $script:w $case.command | Should Be ('"' + $script:new + '" "%1"')
+      Get-Class $script:w $case.icon $case.value | Should Be "$($script:new),0"
+    }
+  }
+
+  It 'makes no value that was not there, and leaves who opens .canvas alone' {
+    Set-Class $script:w 'Noted.Page\shell\open\command' ('"' + $script:old + '" "%1"')
+    Set-Class $script:w '.canvas' 'Other.App'
+    [void](Invoke-ListAndMove $script:w)
+    Get-Class $script:w 'Noted.Page\DefaultIcon' | Should BeNullOrEmpty
+    Get-Class $script:w 'Applications\noted.exe\shell\open\command' | Should BeNullOrEmpty
+    Get-Class $script:w '.canvas' | Should Be 'Other.App'
+  }
+
+  It 'leaves a command that opens A, or another program''s noted.exe' {
+    $other = Join-Path (Join-Path $script:w.Root 'other') 'noted.exe'
+    New-Image $other
+    Set-Class $script:w 'Noted.Page\shell\open\command' ('"' + $script:new + '" "%1"')
+    Set-Class $script:w 'Applications\noted.exe\shell\open\command' ('"' + $other + '" "%1"')
+    @((Invoke-OldList $script:w.Roots).opens).Count | Should Be 0
+  }
+
+  It 'reads a command without quotes' {
+    $c = Split-OldCommand 'C:\a b\noted.exe %1'
+    $c.Program | Should Be 'C:\a b\noted.exe'
+    $c.Rest | Should Be ' %1'
+    Split-OldCommand '' | Should BeNullOrEmpty
+  }
+}
+
+Describe 'server versions' {
+  BeforeEach { Import-OldCopies }
+  AfterEach { Remove-OldCopiesFunctions }
+
+  foreach ($case in @(@('0.1.0', '0.2.0', -1), @('0.10.0', '0.9.0', 1), @('1.0.0', '1.0.0+5', 0), @('1.0.0-beta', '1.0.0', -1),
+      @('1.0.0', '1.0.0-beta', 1), @('1.0.0-b', '1.0.0-a', 1), @('2.0.0', '2.0.0', 0))) {
+    It "compares $($case[0]) with $($case[1])" {
+      Compare-McpVersion $case[0] $case[1] | Should Be $case[2]
+    }
+  }
+
+  It '-RefreshServer says none, and makes nothing, without an installed server' {
+    $script:w = New-World
+    (Invoke-OldRefresh $script:w.Roots).result | Should Be 'none'
+    Test-Path -LiteralPath (Join-Path $script:w.Local 'Noted') | Should Be $false
+    Remove-World $script:w
+  }
+}
+
+Describe '-RefreshServer with an installed server' {
+  BeforeEach {
+    if ($script:onWindows) {
+      Import-OldCopies; $script:w = New-World; $script:procs = @()
+      $script:dir = Join-Path $script:w.Local 'Noted\mcp'
+      $script:stable = Join-Path $script:dir 'noted_mcp.exe'
+      New-FakeMcpServer (Join-Path $script:w.A 'noted_mcp.exe') '0.2.0' 'new'
+      New-File (Join-Path $script:w.A 'noted_mcp.version') '0.2.0'
+    }
+  }
+  AfterEach {
+    if ($script:onWindows) {
+      foreach ($p in @($script:procs)) { Stop-ScratchExe $p }
+      Remove-World $script:w; Remove-OldCopiesFunctions
+    }
+  }
+
+  function Get-Result { (Invoke-OldRefresh $script:w.Roots).result }
+  function Test-Same([string]$A, [string]$B) { (Get-FileHash -LiteralPath $A).Hash -eq (Get-FileHash -LiteralPath $B).Hash }
+
+  It 'replaces an older one, also while a session runs it' -Skip:(-not $script:onWindows) {
+    New-FakeMcpServer $script:stable '0.1.0' 'old'
+    $script:procs += Start-ScratchExe $script:stable
+    Get-Result | Should Be 'updated'
+    Test-Same $script:stable (Join-Path $script:w.A 'noted_mcp.exe') | Should Be $true
+    $script:procs[0].HasExited | Should Be $false
+  }
+
+  foreach ($case in @(
+      @{ n = 'the same version'; version = '0.2.0'; mode = 'answer'; result = 'current' },
+      @{ n = 'a newer version'; version = '0.3.0'; mode = 'answer'; result = 'current' },
+      @{ n = 'a server that does not answer'; version = '0.1.0'; mode = 'silent'; result = 'left' },
+      @{ n = 'another program in its place'; version = '0.1.0'; mode = 'wrongName'; result = 'left' })) {
+    It "leaves $($case.n)" -Skip:(-not $script:onWindows) {
+      New-FakeMcpServer $script:stable $case.version 'installed' $case.mode
+      $before = (Get-FileHash -LiteralPath $script:stable).Hash
+      Get-Result | Should Be $case.result
+      (Get-FileHash -LiteralPath $script:stable).Hash | Should Be $before
+      @(Get-ChildItem -LiteralPath $script:dir -Force).Count | Should Be 1
+    }
+  }
+
+  It 'says none for a folder with only a previous copy aside, which stays aside' -Skip:(-not $script:onWindows) {
+    $aside = Join-Path $script:dir ('noted_mcp.old-' + ('0' * 32) + '.exe')
+    New-FakeMcpServer $aside '0.1.0' 'old'
+    Get-Result | Should Be 'none'
+    Test-Path -LiteralPath $script:stable | Should Be $false
+    Test-Path -LiteralPath $aside | Should Be $true
+  }
+
+  It 'says failed when A''s server is not the version beside it, and keeps the old one' -Skip:(-not $script:onWindows) {
+    New-FakeMcpServer $script:stable '0.1.0' 'old'
+    [IO.File]::WriteAllText((Join-Path $script:w.A 'noted_mcp.version'), '0.4.0')
+    $before = (Get-FileHash -LiteralPath $script:stable).Hash
+    Get-Result | Should Be 'failed'
+    (Get-FileHash -LiteralPath $script:stable).Hash | Should Be $before
+  }
+}
+
+Describe 'the script as the app runs it' {
+  It 'writes one JSON object and nothing else, and moves with its token' -Skip:(-not $script:onWindows) {
+    Import-OldCopies
+    $w = New-World
+    try {
+      $d = New-Copy $w
+      # A copy of the script and its library in A, as installed.
+      foreach ($n in 'old-copies.ps1', 'mcp-install.ps1') { Copy-Item -LiteralPath (Join-Path $scripts $n) (Join-Path $w.A $n) }
+      $lnk = Join-Path $w.Desktop 'Noted.lnk'
+      New-ScratchShortcut $lnk (Join-Path $d 'noted.exe')
+      $roots = @('-LocalAppData', $w.Local, '-Desktop', $w.Desktop, '-Programs', $w.Programs, '-Taskbar', $w.Taskbar, '-ClassesKey', $w.ClassesKey, '-SetupMutex', $w.Mutexes[0])
+      $script = Join-Path $w.A 'old-copies.ps1'
+      $out = @(Invoke-ScratchPowerShell $script (@('-List') + $roots) $w.Root) -join "`n"
+      $out.Substring(0, 1) | Should Be '{'
+      $list = $out | ConvertFrom-Json
+      @($list.copies).Count | Should Be 1
+      $out = @(Invoke-ScratchPowerShell $script (@('-Move', '-Token', $list.token) + $roots) $w.Root) -join "`n"
+      $answer = $out | ConvertFrom-Json
+      $answer.result | Should Be 'done'
+      @($answer.moved).Count | Should Be 1
+      @($answer.removed).Count | Should Be 1
+      (Get-ScratchShortcut $lnk).Target | Should Be (Join-Path $w.A 'noted.exe')
+      $out = @(Invoke-ScratchPowerShell $script (@('-RefreshServer') + $roots) $w.Root) -join "`n"
+      $out | Should Be '{"result":"none"}'
+    } finally { Remove-World $w; Remove-OldCopiesFunctions }
+  }
+}
+
+Describe 'the real targets' {
+  It 'were not touched by this suite' -Skip:(-not $script:onWindows) {
+    Assert-RealTargetsUntouched $script:realBefore
+  }
+}

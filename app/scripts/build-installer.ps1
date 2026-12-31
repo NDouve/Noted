@@ -89,7 +89,7 @@ function Get-RelativeFile([string]$Folder) {
 # files, when the stage is incomplete or has a name Setup uses itself.
 function New-InstallerPayload([string]$Stage, [string]$Payload, [string]$License, [string]$FileVersion) {
   $needed = 'noted.exe', 'noted_mcp.exe', 'noted_mcp.version', 'flutter_windows.dll', 'data\app.so', 'data\icudtl.dat',
-    'msvcp140.dll', 'vcruntime140.dll', 'vcruntime140_1.dll', 'register-mcp.ps1', 'mcp-install.ps1'
+    'msvcp140.dll', 'vcruntime140.dll', 'vcruntime140_1.dll', 'register-mcp.ps1', 'mcp-install.ps1', 'old-copies.ps1'
   $zipOnly = 'install-shortcuts.ps1', 'README.txt'
   if (-not (Test-Path -LiteralPath $Stage -PathType Container)) { throw "No staged folder at $Stage. Run package-windows.ps1 first." }
   $files = @(Get-RelativeFile $Stage)
