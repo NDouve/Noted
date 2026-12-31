@@ -458,6 +458,14 @@ void main() {
       }
     });
 
+    test('a run that never rests still tells what one device misses', () async {
+      final w = await VersionsWorld.start(const Plan(steps: []), fakes());
+      final word = await w.type(0, VersionsWorld.noteBox);
+      final r = await w.verdict(cameToRest: false);
+      expect(r.kinds, {Kind.neverRests, Kind.goneOnOne}, reason: r.describe());
+      expect(r.findings.last.finding.word, word);
+    });
+
     test('a broken run is made shorter and still breaks', () async {
       Future<bool> fails(Plan p) async => (await runPlan(p, fakes(FakeFault.dropsLosingVersion))).breaksRule;
       late Plan plan;

@@ -495,7 +495,9 @@ void main() {
     }
   });
 
-  group('(g) kept edits of one page, and the page moved', () {
+  // These never have more than one kept edit of a page, so nothing here says what
+  // happens to two.
+  group('(g) in part: one kept edit of a page, and the page moved', () {
     for (final (name, byOther) in [('here', false), ('on another device', true)]) {
       keeps('typed twice while nothing can be saved, moved $name', plan: const Plan(hasBinder: true, steps: []), (w) async {
         await w.block(0, isBlocked: true);
