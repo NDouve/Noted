@@ -9,12 +9,15 @@
 //
 //   VERSIONS_FROM      the first seed (1)
 //   VERSIONS_DEVICES   2 or 3 (2)
-//   VERSIONS_PROFILE   `copies` (a real drive makes conflict copies) or
-//                      `overwrites` (the last upload wins) (copies)
+//   VERSIONS_PROFILE   `copies` (a real drive makes conflict copies),
+//                      `overwrites` (the last upload wins) or `alone` (one
+//                      person, who waits for the drive before changing device:
+//                      nothing may be asked) (copies)
 //   VERSIONS_SHORT     how many broken runs to make shorter, one per group (3)
 //
 // Prints a line for each run that isn't clean, the counts of each kind, and the
-// groups the losses fall into. Fails when a run breaks the rule.
+// groups the losses fall into. Fails when a run breaks the rule, can't be judged
+// (an operation threw, or the devices never came to rest) or asks for nothing.
 
 import 'dart:io';
 
@@ -41,10 +44,10 @@ void main() {
     Future<RunResult> run(Plan p) => runPlan(p, devices.make, open: keys.open);
 
     final runs = <Kind, int>{}, words = <Kind, int>{}, groups = <String, List<int>>{}, did = <String, int>{};
-    var contested = 0;
+    var contested = 0, listed = 0;
     void say(String s) => stdout.writeln('VERSIONS $s');
     for (var seed = _from; seed < _from + _seeds; seed++) {
-      final plan = Plan.ofSeed(seed, devices: _devices, overwrites: _profile == 'overwrites');
+      final plan = Plan.ofSeed(seed, devices: _devices, overwrites: _profile == 'overwrites', isAlone: _profile == 'alone');
       final r = await run(plan);
       for (final k in r.kinds) {
         runs[k] = (runs[k] ?? 0) + 1;
@@ -52,18 +55,19 @@ void main() {
       }
       r.did.forEach((k, n) => did[k] = (did[k] ?? 0) + n);
       if (r.kinds.isEmpty) continue;
-      final first = r.firstLoss;
+      final first = r.firstFault;
       say('seed $seed: ${r.kinds.map((k) => k.name).join(' ')}${first == null ? '' : ' :: ${first.group}${r.isContested ? ' (contested)' : ''}'}');
-      for (final f in r.findings.where((f) => f.finding.kind == Kind.refused)) {
-        say('  refused ${f.finding.note.split('\n').take(3).join(' / ')}');
+      for (final f in r.findings.where((f) => const {Kind.refused, Kind.asked}.contains(f.finding.kind))) {
+        say('  ${f.finding.kind.name} ${f.finding.note.split('\n').take(3).join(' / ')}');
       }
       if (first == null) continue;
       if (r.isContested) contested++;
+      if (r.findings.any((f) => f.finding.note == onlyInListed)) listed++;
       (groups[first.group] ??= []).add(seed);
       if (groups[first.group]!.length > 1 || groups.length > _short) continue;
       final short = await shrink(plan, (p) async {
         final x = await run(p);
-        return x.breaksRule && x.firstLoss!.finding.kind == first.finding.kind;
+        return x.fails && x.firstFault!.finding.kind == first.finding.kind;
       });
       say('  short: $short\n${(await run(short)).describe()}');
     }
@@ -72,10 +76,11 @@ void main() {
       say('kind ${k.name}: ${runs[k] ?? 0} runs, ${words[k] ?? 0} findings');
     }
     say('lost only what one chose while another took it away: $contested runs');
+    say('lost what only a listed second file has: $listed runs');
     for (final e in groups.entries.toList()..sort((a, b) => b.value.length - a.value.length)) {
       say('group ${e.value.length} | ${e.key} | seeds ${e.value.take(12).join(' ')}');
     }
     did.forEach((k, n) => say('did $k: $n'));
-    expect(groups.values.expand((s) => s), isEmpty, reason: 'runs that broke the rule');
+    expect(groups.values.expand((s) => s), isEmpty, reason: 'runs that broke the rule, or could not be judged');
   }, skip: _seeds == 0 ? 'asked for with --dart-define=VERSIONS_SEEDS' : false, timeout: Timeout.none);
 }

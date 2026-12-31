@@ -69,6 +69,22 @@ final class VersionsKeys {
   }
 }
 
+/// [text], the text of a file in the folder [root], with that folder's path left
+/// out; [withRoot] puts one in. JSON writes a path with its backslashes doubled.
+String withoutRoot(String text, String root) {
+  final quoted = _quoted(root);
+  final out = quoted == root ? text : text.replaceAll(quoted, '<root in JSON>');
+  return out.replaceAll(root, '<root>');
+}
+
+String withRoot(String text, String root) =>
+    text.replaceAll('<root in JSON>', _quoted(root)).replaceAll('<root>', root);
+
+String _quoted(String path) {
+  final json = jsonEncode(path);
+  return json.substring(1, json.length - 1);
+}
+
 String _path(List<String> parts) => parts.join(Platform.pathSeparator);
 
 Map<String, Object?> _paragraph(String text) => {
@@ -94,7 +110,7 @@ final class NotebookDevices {
   final VersionsKeys keys;
 
   // The files of a device that has the home page and, with a binder, that; by
-  // whether there is a binder. The folder's own path is `<root>` in them.
+  // whether there is a binder. The folder's own path is left out ([withoutRoot]).
   final Map<bool, Map<String, String>> _empty = {};
 
   Future<List<VersionsDevice>> make(Plan plan, Map<String, List<StartBox>> pages) async {
@@ -112,9 +128,16 @@ final class NotebookDevices {
       for (final MapEntry(key: path, value: text) in empty.entries) {
         File(_path([dir.path, path]))
           ..parent.createSync(recursive: true)
-          ..writeAsStringSync(text.replaceAll('<root>', dir.path));
+          ..writeAsStringSync(withRoot(text, dir.path));
       }
-      final d = NotebookDevice('ABC'[i], dir, clock, keys, () => sealed++);
+      final d = NotebookDevice(
+        'ABC'[i],
+        dir,
+        clock,
+        keys,
+        () => sealed++,
+        ahead: Duration(seconds: i < plan.clocks.length ? plan.clocks[i] : 0),
+      );
       texts.forEach(d.put);
       devices.add(d);
     }
@@ -131,7 +154,7 @@ final class NotebookDevices {
     final out = {
       for (final f in dir.listSync(recursive: true).whereType<File>())
         if (!f.path.endsWith('.lock'))
-          f.path.substring(dir.path.length + 1): f.readAsStringSync().replaceAll(dir.path, '<root>'),
+          f.path.substring(dir.path.length + 1): withoutRoot(f.readAsStringSync(), dir.path),
     };
     await d.end();
     return out;
@@ -153,7 +176,10 @@ final class NotebookDevices {
       _ => BoxKind.note,
     };
     // One below the other, so none lands on another.
-    final box = newBox(b.id, kind, b.words, keys, nextSealed, y: 40 + 200.0 * int.parse(b.id.substring(15)));
+    BoxRecord make(List<String> words) =>
+        newBox(b.id, kind, words, keys, nextSealed, y: 40 + 200.0 * int.parse(b.id.substring(15)));
+    final box = make(b.words);
+    if (b.other.isNotEmpty) return box.withConflicts([BoxConflict.other(node: make(b.other).toRaw(), at: 1)]);
     if (!b.isSealed) return box;
     return buildArchiveCopy(
       live: box,
@@ -200,7 +226,7 @@ final class NotebookDevices {
 }
 
 final class NotebookDevice implements VersionsDevice {
-  NotebookDevice(this.name, this.root, this._clock, this._keys, this._nextSealed) {
+  NotebookDevice(this.name, this.root, this._clock, this._keys, this._nextSealed, {this.ahead = Duration.zero}) {
     _pages.createSync(recursive: true);
   }
 
@@ -208,6 +234,12 @@ final class NotebookDevice implements VersionsDevice {
   final String name;
   final Directory root;
   final HeldClock _clock;
+
+  /// How far this device's clock is ahead: for what Noted asks the time of, and
+  /// for the times of the page files it writes. The times it takes from the
+  /// machine itself (`DateTime.now()`) stay right.
+  final Duration ahead;
+  DateTime get _now => _clock.now.add(ahead);
   final VersionsKeys _keys;
   final int Function() _nextSealed;
 
@@ -247,7 +279,7 @@ final class NotebookDevice implements VersionsDevice {
         settings: AppSettings(File(_path([root.path, 'settings.json'])))..defaultBinderFolder = _binders.path,
         deviceName: 'PC$name',
       )
-      ..now = (() => _clock.now)
+      ..now = (() => _now)
       ..questioner = (question, title) async {
         _errors.add('Noted asked "${question.name}" of "$title"');
         return true;
@@ -261,6 +293,7 @@ final class NotebookDevice implements VersionsDevice {
   bool isHung = false;
 
   VersionsProcess _newProcess() => VersionsProcess(_clock)
+    ..timeOfWrite = ((path) => _isInPages(path) ? _now : null)
     ..hangsWrite = ((path) => isHung && _isInPages(path))
     ..refusesWrite = (path) =>
         _isBlocked && _isInPages(path) || isRecoveryBlocked && path.startsWith(_path([root.path, 'recovery']));
@@ -401,27 +434,39 @@ final class NotebookDevice implements VersionsDevice {
     _ => null,
   };
 
-  // Changes the paragraphs or lines of box [id], as one editing session that ends.
-  bool _edit(String id, List<String> Function(List<String> lines) change) {
+  // Changes the paragraphs or lines of box [id], as one editing session that ends:
+  // [change] is given how much of the word is there, in [commits] parts.
+  bool _edit(String id, String word, int commits, List<String> Function(List<String> lines, String word) change) {
     final box = _box(id);
     if (box == null) return false;
+    final parts = [for (var i = 1; i <= commits; i++) word.substring(0, (word.length * i / commits).ceil())];
     return _p.sync(() {
       switch (box.typeId) {
         case 'noted.note':
           final data = box.data!.decode()! as Map<String, Object?>;
-          final next = {...data, 'document': _note(change(_paragraphs(data)))['document']};
           final codec = _c.modules.codecs.codecFor(box.typeId)!;
-          if (_c.commit(id, codec.decode(next, box.dataVersion)) == null) return false;
+          for (final part in parts) {
+            final next = {...data, 'document': _note(change(_paragraphs(data), part))['document']};
+            if (_c.commit(id, codec.decode(next, box.dataVersion)) == null) return false;
+          }
           return _c.recordContentStep(id, NoteDocumentEdit(plainNotePageUndo, box.data!));
         case 'noted.code':
           final data = _c.modules.codecs.codecFor(box.typeId)!.decode(box.data!.decode(), 1)! as CodeData;
-          final next = CodeData(language: data.language, text: change(data.text.split('\n')).join('\n'), extra: data.extra);
-          return _c.editBox(id, next, undo: CodeEdit(data)) != null;
+          CodeData next(String part) =>
+              CodeData(language: data.language, text: change(data.text.split('\n'), part).join('\n'), extra: data.extra);
+          if (parts.length == 1) return _c.editBox(id, next(word), undo: CodeEdit(data)) != null;
+          for (final part in parts) {
+            if (_c.commit(id, next(part)) == null) return false;
+          }
+          return _c.recordContentStep(id, CodeEdit(data));
         case 'noted.encrypted':
           final data = EncryptedBoxData.read(box.data!.decode());
           // The words are the note; an encrypted box keeps no page undo.
           final words = wordsIn(_keys.open(data.json) ?? '');
-          return _c.commit(id, _keys.again(data, change(words).join(' '))) != null;
+          for (final part in parts) {
+            if (_c.commit(id, _keys.again(data, change(words, part).join(' '))) == null) return false;
+          }
+          return true;
       }
       return false;
     });
@@ -439,14 +484,14 @@ final class NotebookDevice implements VersionsDevice {
   }
 
   @override
-  bool typeAtEnd(String box, String word, int how) => _edit(box, (lines) {
+  bool typeAtEnd(String box, String word, int how, {int commits = 1}) => _edit(box, word, commits, (lines, word) {
     if (lines.length == 1 && lines.first.isEmpty) return [word];
     if (how.isEven || lines.isEmpty) return [...lines, word];
     return [...lines.take(lines.length - 1), '${lines.last} $word'];
   });
 
   @override
-  bool typeOver(String box, String word, int how) => _edit(box, (lines) {
+  bool typeOver(String box, String word, int how, {int commits = 1}) => _edit(box, word, commits, (lines, word) {
     if (how % 3 == 0 || lines.isEmpty) return [word];
     return [...lines]..[how % lines.length] = word;
   });
@@ -615,6 +660,26 @@ final class NotebookDevice implements VersionsDevice {
   });
 
   @override
+  Future<bool> rename(String page, String title) async {
+    try {
+      await _p.run(() => notebook.rename(page, title));
+      return true;
+    } on NotebookException {
+      return false; // as for a move
+    } on FileSystemException {
+      if (!_isBlocked) rethrow;
+      return false; // the folder can't be written, and Noted says so
+    }
+  }
+
+  @override
+  String withOutsideText(String text, String box, String word) {
+    final page = jsonDecode(text) as Map<String, Object?>;
+    (page['nodes']! as List<Object?>).add({'id': box, 'type': 'text', 'text': word, 'x': 700, 'y': 40, 'width': 200, 'height': 60});
+    return jsonEncode(page);
+  }
+
+  @override
   Future<bool> moveAcross(String page) async {
     if (_binder == null) return false;
     final from = notebook.binderOfPage(page);
@@ -660,7 +725,10 @@ final class NotebookDevice implements VersionsDevice {
   }
 
   @override
-  void put(String path, String? text) {
+  DateTime? timeOf(String path) => File(_abs(path)).lastModifiedSync();
+
+  @override
+  void put(String path, String? text, {DateTime? time}) {
     final f = File(_abs(path));
     if (text == null) {
       if (f.existsSync()) f.deleteSync();
@@ -669,6 +737,7 @@ final class NotebookDevice implements VersionsDevice {
     // As a sync client does: beside it, then in its place.
     File(_path([root.path, 'incoming.tmp']))
       ..writeAsStringSync(text)
+      ..setLastModifiedSync(time ?? _now)
       ..renameSync(f.path);
   }
 

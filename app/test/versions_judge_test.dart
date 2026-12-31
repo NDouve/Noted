@@ -46,9 +46,6 @@ class _Story {
   List<String> all(Seen seen) => verdict({'A': seen, 'B': seen, 'drive': seen});
 }
 
-// A version behind another version is rare, and needs a third device.
-int _tries(FakeFault fault) => fault == FakeFault.settlesNestedUnseen ? 400 : 100;
-
 void main() {
   late _Story s;
   setUp(() => s = _Story());
@@ -296,6 +293,55 @@ void main() {
     expect(s.judge.isContested('two'), isTrue);
   });
 
+  group('a word in two boxes', () {
+    // "one" of box X was placed in box Y too.
+    void place({bool leaves = false}) {
+      s.judge.act('A', typed: ['one'], box: 'X');
+      final by = s.judge.act('A', chosen: ['one'], box: 'X');
+      s.judge
+        ..copied(['one'], from: 'X', to: 'Y', by: by, leaves: leaves)
+        ..quiet('A');
+      s.sync('A', 'B');
+    }
+
+    void deletes(String device, String box) => s.judge
+      ..act(device, removed: ['one'], box: box)
+      ..quiet(device);
+
+    test('deleting one does not excuse losing the other', () {
+      place();
+      deletes('A', 'X');
+      expect(s.all(_nothing), ['gone one']);
+      deletes('A', 'Y');
+      expect(s.all(_nothing), isEmpty);
+    });
+
+    test('each deleted on another device, neither knowing: both went by a choice', () {
+      place();
+      deletes('A', 'X');
+      deletes('B', 'Y');
+      expect(s.all(_nothing), isEmpty);
+    });
+
+    test('moved to another box: deleting that is enough, and Undo of the move brings the first back', () {
+      place(leaves: true);
+      s.judge.undid('A', box: 'Y', away: ['one'], back: const [], gone: ['one']);
+      s.judge.undid('A', box: 'X', away: const [], back: const [], gone: const [], moved: ['one']);
+      expect(s.all(_nothing), ['gone one']);
+      deletes('A', 'X');
+      expect(s.all(_nothing), isEmpty);
+    });
+
+    test('a copy lost in a crash leaves the first', () {
+      s.typed('A', 'one');
+      s.judge.copied(['one'], from: 'X', to: 'Y', by: s.judge.act('A'), leaves: true);
+      s.judge.crashed('A', live: {}, offered: {});
+      expect(s.all(_nothing), ['gone one']);
+      deletes('A', 'X');
+      expect(s.all(_nothing), isEmpty);
+    });
+  });
+
   group('the kinds', () {
     test('missing on one device, or in the drive\'s file', () {
       s.typed('A', 'one');
@@ -311,8 +357,9 @@ void main() {
     test('only in a second file of the page that is listed', () {
       s.typed('A', 'one');
       final seen = {'A': const Seen(listed: {'one'}), 'B': _nothing};
-      expect(s.verdict(seen), ['onlyListed one on A']);
-      expect(s.judge.verdict(seen).single.kind.breaksRule, isFalse);
+      expect(s.verdict(seen), ['gone one ($onlyInListed)']);
+      expect(s.judge.verdict(seen).single.kind.breaksRule, isTrue);
+      expect(s.verdict({...seen, 'B': _on(['one'])}), ['onlyListed one on A'], reason: 'B still shows it');
     });
 
     test('only in the list of kept edits', () {
@@ -321,10 +368,26 @@ void main() {
       expect(s.judge.verdict({'A': _on([], kept: ['one'])}).single.kind.breaksRule, isFalse);
     });
 
+    test('a run also fails for what cannot be judged, not for what is only counted', () {
+      expect(Kind.values.where((k) => k.failsRun), [
+        Kind.gone, Kind.goneOnOne, Kind.neverRests, Kind.refused, Kind.asked, //
+      ]);
+    });
+
+    test('a title nobody replaced has a kind of its own', () {
+      s.judge
+        ..act('A', typed: ['one'], isTitle: true, box: 'title')
+        ..quiet('A');
+      expect(s.verdict({'A': _nothing, 'B': _nothing}), ['goneTitle one']);
+      expect(s.verdict({'A': _on(['one']), 'B': _nothing}), ['goneTitle one on B']);
+      s.judge.act('A', typed: ['two'], removed: ['one'], isTitle: true, box: 'title');
+      expect(s.verdict({'A': _on(['two'])}), isEmpty);
+    });
+
     test('twice on the page, unless someone placed both', () {
       s.typed('A', 'one');
       expect(s.verdict({'A': _on(['one', 'one'])}), ['doubled one on A']);
-      s.judge.copied(['one']);
+      s.judge.mayStandTwice(['one']);
       expect(s.verdict({'A': _on(['one', 'one'])}), isEmpty);
     });
 
@@ -351,11 +414,11 @@ void main() {
       return [for (var d = 0; d < plan.devices; d++) FakeDevice('ABC'[d], ids, files, fault: fault)];
     };
 
-    for (final (devices, overwrites) in [(2, false), (3, false), (2, true), (3, true)]) {
-      test('$devices devices that keep every version, ${overwrites ? 'last upload wins' : 'conflict copies'}: '
+    for (final (devices, profile) in [(2, 'copies'), (3, 'copies'), (2, 'overwrites'), (3, 'overwrites'), (2, 'alone')]) {
+      test('$devices devices that keep every version, $profile: '
           'nothing is found in 500 seeds', () async {
         for (var seed = 1; seed <= 500; seed++) {
-          final plan = Plan.ofSeed(seed, devices: devices, overwrites: overwrites);
+          final plan = Plan.ofSeed(seed, devices: devices, overwrites: profile == 'overwrites', isAlone: profile == 'alone');
           final r = await runPlan(plan, fakes());
           final wrong = r.kinds.difference({Kind.askedAgain});
           expect(wrong, isEmpty, reason: 'seed $seed\n$plan\n${r.describe()}');
@@ -364,16 +427,36 @@ void main() {
     }
 
     for (final fault in FakeFault.values) {
-      test('a device that ${fault.name} is found within ${_tries(fault)} seeds', () async {
+      test('a device that ${fault.name} is found within 100 seeds', () async {
+        // A version behind another version needs a third device.
         final devices = fault == FakeFault.settlesNestedUnseen ? 3 : 2;
         var found = 0;
-        for (var seed = 1; seed <= _tries(fault) && found == 0; seed++) {
-          final plan = Plan.ofSeed(seed, devices: devices);
-          if ((await runPlan(plan, fakes(fault))).breaksRule) found = seed;
+        for (var seed = 1; seed <= 100 && found == 0; seed++) {
+          final plan = Plan.ofSeed(seed, devices: devices, isAlone: fault == FakeFault.asksForNothing);
+          final r = await runPlan(plan, fakes(fault));
+          final isFound = switch (fault) {
+            FakeFault.asksForNothing => r.has(Kind.asked),
+            FakeFault.losesTitle => r.has(Kind.goneTitle),
+            _ => r.breaksRule,
+          };
+          if (isFound) found = seed;
         }
         expect(found, isNot(0));
+        printOnFailure('found at seed $found');
       });
     }
+
+    test('an Undo that takes more than its step is not excused by what the person typed before', () async {
+      for (final fault in [null, FakeFault.undoTakesMore]) {
+        final w = await VersionsWorld.start(const Plan(steps: []), fakes(fault));
+        final word = await w.type(0, VersionsWorld.noteBox);
+        await w.type(0, VersionsWorld.codeBox);
+        await w.undo(0);
+        final r = await w.verdict(cameToRest: await w.finish());
+        // The step before is ended with what it was made from.
+        expect(r.findings.map((f) => f.finding.word), fault == null ? isEmpty : contains(word), reason: r.describe());
+      }
+    });
 
     test('a broken run is made shorter and still breaks', () async {
       Future<bool> fails(Plan p) async => (await runPlan(p, fakes(FakeFault.dropsLosingVersion))).breaksRule;

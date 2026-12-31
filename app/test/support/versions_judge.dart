@@ -27,9 +27,14 @@
 //    its box, or turned its version down where it was offered.
 //  - Two people at once. A removal doesn't count while somebody *chose* to keep
 //    the word without the remover knowing: at the same time, or after it. To
-//    choose is to pick the version that holds it, or to bring it back with Undo.
+//    choose is to pick the version that holds it, or to bring it back with Undo
+//    once another device knows it was gone.
 //    Having it on the page is not a choice. What a person knew is a version
 //    vector that travels with the files.
+//  - A word can stand in several boxes: Place both, sealing and encrypting make
+//    another ([VersionsJudge.copied]). Each is judged apart, so deleting one
+//    doesn't excuse losing the other. But the word is lost only when it shows
+//    nowhere: while one is there, the loss of another isn't seen.
 
 /// What one person did at one moment, on one device.
 final class Act {
@@ -56,13 +61,44 @@ final class Act {
   String toString() => '$device$n';
 }
 
-final class _Word {
-  _Word(this.typed);
+// One of the boxes a word stands in.
+final class _Home {
+  _Home(this.madeBy);
 
-  final Act typed;
-  bool isOwed = false;
+  final Act madeBy;
   final Set<Act> keepers = {};
   final Set<Act> removers = {};
+
+  // Removals that Undo took back, with the Undo.
+  final Map<Act, Act> undone = {};
+
+  void takeBack(bool Function(Act removal) which, Act by) {
+    for (final r in removers.where(which).toList()) {
+      removers.remove(r);
+      undone[r] = by;
+    }
+  }
+
+  // Nobody took it away, or some choice to keep it stands that nobody took back
+  // knowing of it.
+  bool get isOwed => removers.isEmpty || keepers.any((k) => removers.every((r) => !r.knows(k)));
+
+  // Owed, and no choice to keep it was made knowing of every removal.
+  bool get isContested =>
+      removers.isNotEmpty && isOwed && !keepers.any((k) => removers.every((r) => k.knows(r) && !r.knows(k)));
+}
+
+final class _Word {
+  _Word(this.typed, {required this.isTitle});
+
+  final Act typed;
+  final bool isTitle;
+  bool isOwed = false;
+
+  // By box; one under '' until somebody copies it, wherever it stands.
+  late final Map<String, _Home> homes = {'': _Home(typed)};
+
+  Iterable<_Home> at(String box) => homes.containsKey(box) ? [homes[box]!] : homes.values;
 }
 
 /// What can be seen in one place at the end of a run: on a device, or in the
@@ -86,7 +122,7 @@ final class Seen {
   final Set<String> kept;
 
   /// The words of a second file of the page, which the app lists as a duplicate
-  /// and leaves as it is.
+  /// and leaves as it is. For the drive: of a file every device lists so.
   final Set<String> listed;
 
   /// The own words of each offered version, to tell a question asked again.
@@ -95,9 +131,11 @@ final class Seen {
   bool shows(String word) => live.containsKey(word) || offered.contains(word);
 }
 
-/// What the end of a run can show. Only [gone] and [goneOnOne] break the rule.
+/// What the end of a run can show. Only [gone] and [goneOnOne] break the rule;
+/// a run also fails when it can't be judged, or asked for nothing.
 enum Kind {
-  /// Owed, and nowhere.
+  /// Owed, and nowhere, or nowhere but in a second file of the page that the app
+  /// lists as a duplicate.
   gone(breaksRule: true),
 
   /// Owed, and missing in one place while another has it.
@@ -106,24 +144,32 @@ enum Kind {
   /// Nowhere but in the list of kept edits.
   onlyKept,
 
-  /// Nowhere but in a second file of the page that the app lists as a duplicate.
+  /// On this device only in a second file of the page that the app lists as a
+  /// duplicate, while another place shows it.
   onlyListed,
+
+  /// A title somebody gave the page that nobody replaced, and it is nowhere.
+  goneTitle,
 
   /// Typed once and twice on the page, though nobody placed both or copied it.
   doubled,
 
   /// The devices never came to rest.
-  neverRests,
+  neverRests(failsRun: true),
 
   /// An operation threw, or a page can't be opened.
-  refused,
+  refused(failsRun: true),
+
+  /// A question where one person used one device after the other.
+  asked(failsRun: true),
 
   /// Not a fault: a version somebody turned down is offered again.
   askedAgain;
 
-  const Kind({this.breaksRule = false});
+  const Kind({this.breaksRule = false, bool failsRun = false}) : failsRun = failsRun || breaksRule;
 
   final bool breaksRule;
+  final bool failsRun;
 }
 
 final class Finding {
@@ -140,6 +186,9 @@ final class Finding {
   String toString() => [kind.name, ?word, if (place != null) 'on $place', if (note.isNotEmpty) '($note)'].join(' ');
 }
 
+/// The note of a lost word that a listed second file still holds.
+const onlyInListed = 'only in a listed second file';
+
 /// Judges one page. See the top of the file.
 final class VersionsJudge {
   final Map<String, _Word> _words = {};
@@ -150,15 +199,18 @@ final class VersionsJudge {
 
   Iterable<String> get words => _words.keys;
 
-  /// A person on [device] did something: they typed [typed], took away
+  /// A person on [device] did something to [box]: they typed [typed], took away
   /// [removed] and picked [chosen]. A word both removed and chosen was moved:
   /// it is chosen. [inDialog]: [removed] was turned down where it was offered.
+  /// [isTitle]: [typed] is the page's title.
   Act act(
     String device, {
     Iterable<String> typed = const [],
     Iterable<String> removed = const [],
     Iterable<String> chosen = const [],
     bool inDialog = false,
+    String box = '',
+    bool isTitle = false,
   }) {
     final mine = _acts[device] ??= [];
     final knows = _knows[device] ??= {};
@@ -167,34 +219,81 @@ final class VersionsJudge {
     knows[device] = a.n;
     for (final w in typed) {
       assert(!_words.containsKey(w), 'a word is typed once: $w');
-      _words[w] = _Word(a);
+      _words[w] = _Word(a, isTitle: isTitle);
     }
     final kept = chosen.toSet();
     for (final w in kept) {
-      _words[w]?.keepers.add(a);
+      for (final h in _at(w, box)) {
+        h.keepers.add(a);
+      }
     }
     for (final w in removed) {
       if (kept.contains(w)) continue;
-      _words[w]?.removers.add(a);
+      for (final h in _at(w, box)) {
+        h.removers.add(a);
+      }
       if (inDialog) _refusedInDialog.add(w);
     }
     return a;
   }
 
-  /// A person on [device] pressed Undo or Redo: [away] left the page, [back]
-  /// came onto it, or back among the offered versions. What this device had
-  /// chosen of [away] isn't chosen any more. Of [away], [gone] is what is
-  /// neither on the page nor offered now, and what this device's own steps had
-  /// put there: the person took it away.
-  Act undid(String device, {required Iterable<String> away, required Iterable<String> back, required Iterable<String> gone}) {
+  Iterable<_Home> _at(String word, String box) => _words[word]?.at(box) ?? const [];
+
+  /// A person on [device] pressed Undo or Redo: [away] left [box], [back] came
+  /// into it, or back among the versions it offers. What this device had chosen
+  /// of [away] isn't chosen any more. Of [away], [gone] is what the box neither
+  /// shows nor offers now, and what the step itself had put there: the person took
+  /// it away. [moved] came into the box from another one, where the step had put
+  /// it: this device's taking it out of here is undone, but nobody chose it.
+  /// Neither did they choose what they took away and brought back before any other
+  /// device heard of it: the page is as it was, and nobody could ever tell.
+  Act undid(
+    String device, {
+    required Iterable<String> away,
+    required Iterable<String> back,
+    required Iterable<String> gone,
+    Iterable<String> moved = const [],
+    String box = '',
+  }) {
     for (final w in away) {
-      _words[w]?.keepers.removeWhere((k) => k.device == device);
+      for (final h in _at(w, box)) {
+        h.keepers.removeWhere((k) => k.device == device);
+      }
     }
-    return act(device, removed: gone, chosen: back);
+    // A removal of its own that no other device has heard of never was.
+    bool isSecret(Act r) => r.device == device && !_knows.entries.any((e) => e.key != device && (e.value[device] ?? 0) >= r.n);
+    final by = act(device, removed: gone, box: box);
+    for (final w in moved) {
+      for (final h in _at(w, box)) {
+        h.takeBack((r) => r.device == device, by);
+      }
+    }
+    for (final w in back) {
+      for (final h in _at(w, box)) {
+        h.removers.any(isSecret) ? h.takeBack(isSecret, by) : h.keepers.add(by);
+      }
+    }
+    return by;
   }
 
   /// Someone placed both versions or made a copy: [words] may stand twice.
-  void copied(Iterable<String> words) => _mayDouble.addAll(words);
+  void mayStandTwice(Iterable<String> words) => _mayDouble.addAll(words);
+
+  /// With [by], [words] of the box [from] came to stand in the box [to] too, or
+  /// only there now ([leaves]).
+  void copied(Iterable<String> words, {required String from, required String to, required Act by, bool leaves = false}) {
+    mayStandTwice(words);
+    for (final w in words) {
+      final homes = _words[w]?.homes;
+      if (homes == null) continue;
+      if (homes.remove('') case final only?) homes[from] = only;
+      final there = homes[to] ??= _Home(by);
+      if (!leaves) continue;
+      // What was chosen of it was chosen there.
+      if (homes[from]?.keepers.remove(by) ?? false) there.keepers.add(by);
+      homes[from]?.removers.add(by);
+    }
+  }
 
   /// The version vector of [device] now, for a file it wrote.
   Map<String, int> vectorOf(String device) => Map.of(_knows[device] ?? const {});
@@ -226,21 +325,45 @@ final class VersionsJudge {
   }
 
   /// [device] ended without saving and was started again; [live] and
-  /// [offered] is what it shows now. What was done after the last [quiet] moment
+  /// [offered] is what it shows now, in [boxes]. What was done after the last [quiet] moment
   /// may be lost with it:
   ///  - a word typed then is owed only if it shows;
   ///  - a choice made then counts only if the word is on the page;
   ///  - a removal made then doesn't count if the word shows again, unless
   ///    [hasKept] edits still wait and may bring the removal back. A version
-  ///    turned down in the dialog stays turned down: somebody made that choice.
-  void crashed(String device, {required Set<String> live, required Set<String> offered, bool hasKept = false}) {
-    final lost = _open(device).toSet();
+  ///    turned down in the dialog stays turned down: somebody made that choice;
+  ///  - a copy made then counts only if its box is there.
+  void crashed(
+    String device, {
+    required Set<String> live,
+    required Set<String> offered,
+    Set<String> boxes = const {},
+    bool hasKept = false,
+  }) {
+    final all = _open(device).toSet();
+    final lost = {...all};
+    for (final w in _words.values) {
+      w.homes.forEach((box, h) {
+        if (boxes.contains(box)) lost.remove(h.madeBy);
+      });
+    }
     for (final MapEntry(key: name, value: w) in _words.entries) {
       final shows = live.contains(name) || offered.contains(name);
-      if (!live.contains(name)) w.keepers.removeWhere(lost.contains);
-      if (shows && !hasKept) w.removers.removeWhere((r) => !r.inDialog && lost.contains(r));
+      final unmade = {
+        for (final MapEntry(key: box, value: h) in w.homes.entries)
+          if (h.madeBy != w.typed && lost.contains(h.madeBy)) box: h.madeBy,
+      };
+      w.homes.removeWhere((box, _) => unmade.containsKey(box));
+      for (final h in w.homes.values) {
+        h.removers.removeWhere(unmade.values.contains);
+        if (!live.contains(name)) {
+          h.keepers.removeWhere(lost.contains);
+          h.removers.addAll([for (final e in h.undone.entries) if (lost.contains(e.value)) e.key]);
+        }
+        if (shows && !hasKept) h.removers.removeWhere((r) => !r.inDialog && lost.contains(r));
+      }
     }
-    for (final a in lost) {
+    for (final a in all) {
       a.isSafe = true;
     }
     shown(live);
@@ -253,10 +376,7 @@ final class VersionsJudge {
   /// Whether [word] must be on the page or offered.
   bool isOwed(String word) {
     final w = _words[word];
-    if (w == null || !w.isOwed) return false;
-    if (w.removers.isEmpty) return true;
-    // Some choice to keep it that nobody took back knowing of it.
-    return w.keepers.any((k) => w.removers.every((r) => !r.knows(k)));
+    return w != null && w.isOwed && w.homes.values.any((h) => h.isOwed);
   }
 
   /// Whether [word] is owed only by the rule for two people at once: one chose
@@ -264,8 +384,7 @@ final class VersionsJudge {
   /// it was taken away knew.
   bool isContested(String word) {
     final w = _words[word];
-    if (w == null || !isOwed(word) || w.removers.isEmpty) return false;
-    return !w.keepers.any((k) => w.removers.every((r) => k.knows(r) && !r.knows(k)));
+    return isOwed(word) && !w!.homes.values.any((h) => h.isOwed && !h.isContested);
   }
 
   /// Whether somebody turned [word] down in the conflict dialog.
@@ -280,8 +399,9 @@ final class VersionsJudge {
         final having = [for (final e in places.entries) if (e.value.shows(w)) e.key];
         final kept = [for (final e in places.entries) if (!e.value.shows(w) && e.value.kept.contains(w)) e.key];
         final listed = [for (final e in places.entries) if (!e.value.shows(w) && e.value.listed.contains(w)) e.key];
-        if (having.isEmpty && kept.isEmpty && listed.isEmpty) {
-          out.add(Finding(Kind.gone, word: w));
+        final isTitle = _words[w]!.isTitle;
+        if (having.isEmpty && kept.isEmpty) {
+          out.add(Finding(isTitle ? Kind.goneTitle : Kind.gone, word: w, note: listed.isEmpty ? '' : onlyInListed));
         } else {
           for (final p in places.keys) {
             if (having.contains(p)) continue;
@@ -293,7 +413,7 @@ final class VersionsJudge {
               // A kept edit doesn't travel, so no other place can have it yet.
               continue;
             } else {
-              out.add(Finding(Kind.goneOnOne, word: w, place: p));
+              out.add(Finding(isTitle ? Kind.goneTitle : Kind.goneOnOne, word: w, place: p));
             }
           }
         }

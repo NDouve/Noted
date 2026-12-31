@@ -56,8 +56,10 @@ abstract interface class VersionsDevice {
 
   /// Each does what a person does to box [box] of the open page and says
   /// whether anything was done. [how] picks among the ways there are.
-  bool typeAtEnd(String box, String word, int how);
-  bool typeOver(String box, String word, int how);
+  /// The word is typed in [commits] changes of the box, as an editor hands on
+  /// what is typed, and one step for Undo.
+  bool typeAtEnd(String box, String word, int how, {int commits = 1});
+  bool typeOver(String box, String word, int how, {int commits = 1});
   bool insert(String box, BoxKind kind, String word);
   bool delete(String box);
   bool move(String box, int how);
@@ -69,6 +71,13 @@ abstract interface class VersionsDevice {
   /// The question the dialog asks about [box] now, or null.
   Question? questionOf(String box);
   bool settle(String box, Choice choice, String word);
+
+  /// Gives [page], open or not, the title [title].
+  Future<bool> rename(String page, String title);
+
+  /// The page file [text] as another program leaves it that adds a text of its
+  /// own.
+  String withOutsideText(String text, String box, String word);
 
   /// Moves [page] to the other folder.
   Future<bool> moveAcross(String page);
@@ -84,8 +93,12 @@ abstract interface class VersionsDevice {
   List<String> get paths;
   String? read(String path);
 
+  /// The time of a file by the clock of the device that wrote it.
+  DateTime? timeOf(String path);
+
   /// What the drive does: writes or removes a file; [arrived] then tells Noted.
-  void put(String path, String? text);
+  /// Its time is [time], or now.
+  void put(String path, String? text, {DateTime? time});
   Future<void> arrived(List<String> paths);
 
   /// The texts of the pages in the lists of kept edits and unfinished saves, as

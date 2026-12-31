@@ -50,6 +50,14 @@ final class VersionsProcess {
   /// that went away.
   bool Function(String path)? hangsWrite;
 
+  /// The time a file written in the process gets; null: the machine's own.
+  DateTime? Function(String path)? timeOfWrite;
+
+  void _stamp(File f) {
+    final time = timeOfWrite?.call(f.path);
+    if (time != null && f.existsSync()) f.setLastModifiedSync(time);
+  }
+
   /// Ends the process [operations] file operations from now. [doesLast]: the
   /// last one is done, though its answer never comes.
   void dieAfter(int operations, {required bool doesLast}) {
@@ -269,16 +277,20 @@ class _File implements File {
 
   Future<T> _write<T>(T Function() job, [String? target]) {
     if (_p.hangsWrite?.call(target ?? _f.path) ?? false) return Completer<T>().future;
-    return _p._ask(() {
-      _p._checkWrite(target ?? _f.path);
-      return job();
-    });
+    return _p._ask(() => _writeSync(job, target));
   }
 
   T _writeSync<T>(T Function() job, [String? target]) {
     _p._checkWrite(target ?? _f.path);
     return job();
   }
+
+  // As [_writeSync], for a job that writes the text of a file.
+  T _fillSync<T>(T Function() job, [File? target]) => _writeSync(() {
+    final out = job();
+    _p._stamp(target ?? _f);
+    return out;
+  }, target?.path);
 
   @override
   String get path => _f.path;
@@ -312,9 +324,10 @@ class _File implements File {
   );
   @override
   Future<RandomAccessFile> open({FileMode mode = FileMode.read}) =>
-      mode == FileMode.read ? _p._ask(() => _Open(_f.openSync(mode: mode), _p)) : _write(() => _Open(_f.openSync(mode: mode), _p));
+      mode == FileMode.read ? _p._ask(() => _Open(_f.openSync(mode: mode), _p)) : _write(() => _Open(_f.openSync(mode: mode), _p, _f));
   @override
-  RandomAccessFile openSync({FileMode mode = FileMode.read}) => _Open(_f.openSync(mode: mode), _p);
+  RandomAccessFile openSync({FileMode mode = FileMode.read}) =>
+      _Open(_f.openSync(mode: mode), _p, mode == FileMode.read ? null : _f);
 
   @override
   Future<File> writeAsString(
@@ -324,6 +337,7 @@ class _File implements File {
     bool flush = false,
   }) => _write(() {
     _f.writeAsStringSync(contents, mode: mode, encoding: encoding);
+    _p._stamp(_f);
     return this;
   });
   @override
@@ -332,24 +346,29 @@ class _File implements File {
     FileMode mode = FileMode.write,
     Encoding encoding = utf8,
     bool flush = false,
-  }) => _writeSync(() => _f.writeAsStringSync(contents, mode: mode, encoding: encoding));
+  }) => _fillSync(() => _f.writeAsStringSync(contents, mode: mode, encoding: encoding));
   @override
   Future<File> writeAsBytes(List<int> bytes, {FileMode mode = FileMode.write, bool flush = false}) => _write(() {
     _f.writeAsBytesSync(bytes, mode: mode);
+    _p._stamp(_f);
     return this;
   });
   @override
   void writeAsBytesSync(List<int> bytes, {FileMode mode = FileMode.write, bool flush = false}) =>
-      _writeSync(() => _f.writeAsBytesSync(bytes, mode: mode));
+      _fillSync(() => _f.writeAsBytesSync(bytes, mode: mode));
 
   @override
   Future<File> rename(String newPath) => _write(() => _File(_f.renameSync(newPath), _p), newPath);
   @override
   File renameSync(String newPath) => _writeSync(() => _File(_f.renameSync(newPath), _p), newPath);
   @override
-  Future<File> copy(String newPath) => _write(() => _File(_f.copySync(newPath), _p), newPath);
+  Future<File> copy(String newPath) => _write(() {
+    final to = _f.copySync(newPath);
+    _p._stamp(to);
+    return _File(to, _p);
+  }, newPath);
   @override
-  File copySync(String newPath) => _writeSync(() => _File(_f.copySync(newPath), _p), newPath);
+  File copySync(String newPath) => _fillSync(() => _File(_f.copySync(newPath), _p), File(newPath));
   @override
   Future<File> create({bool recursive = false, bool exclusive = false}) => _write(() {
     _f.createSync(recursive: recursive, exclusive: exclusive);
@@ -465,9 +484,12 @@ class _Folder implements Directory {
 }
 
 class _Open implements RandomAccessFile {
-  _Open(this._f, this._p);
+  _Open(this._f, this._p, [this._written]);
 
   final RandomAccessFile _f;
+
+  // The file, when this can write it.
+  final File? _written;
   final VersionsProcess _p;
 
   Future<RandomAccessFile> _self(void Function() job) => _p._ask(() {
@@ -478,9 +500,12 @@ class _Open implements RandomAccessFile {
   @override
   String get path => _f.path;
   @override
-  Future<void> close() => _p._ask(_f.closeSync);
+  Future<void> close() => _p._ask(closeSync);
   @override
-  void closeSync() => _f.closeSync();
+  void closeSync() {
+    _f.closeSync();
+    if (_written case final f?) _p._stamp(f);
+  }
   @override
   Future<Uint8List> read(int count) => _p._ask(() => _f.readSync(count));
   @override

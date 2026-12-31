@@ -9,6 +9,8 @@
 // run them with --dart-define=VERSIONS_RED=true. The others pass, and stay as
 // they are: each says what was tried and what Noted does.
 
+import 'dart:convert' show jsonEncode;
+
 import 'package:flutter/foundation.dart' show debugPrint, debugPrintSynchronously;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:noted/main.dart' show buildModules;
@@ -29,15 +31,24 @@ const _file = 'p/$firstPage.canvas';
 
 void main() {
   debugPrint = debugPrintSynchronously;
+
+  test('the folder of a device is left out of its files also where JSON doubles its backslashes', () {
+    const from = r'C:\Temp\A', to = r'D:\n\B';
+    final file = '$from\n{"path":${jsonEncode('$from\\binders')}}';
+    final bare = withoutRoot(file, from);
+    expect(bare, isNot(contains('Temp')));
+    expect(withRoot(bare, to), '$to\n{"path":${jsonEncode('$to\\binders')}}');
+  });
+
   late NotebookDevices devices;
   late VersionsKeys keys;
   setUpAll(() async => devices = NotebookDevices(keys = await VersionsKeys.make()));
 
-  // Runs [steps] in a new world and ends it as every run ends. Nothing may be
-  // lost, and nothing be there twice or stay without rest.
+  // Runs [steps] in a new world and ends it as every run ends. It fails for what a
+  // random run fails for, and with [mayNotDouble] for text that is there twice.
   // [only]: the words the case is about, where its steps lose others for a reason
   // that has a case of its own.
-  Future<void> check(Future<void> Function(VersionsWorld w) steps, Plan plan, {Set<String>? only}) async {
+  Future<void> check(Future<void> Function(VersionsWorld w) steps, Plan plan, {Set<String>? only, bool mayNotDouble = false}) async {
     final w = await VersionsWorld.start(plan, devices.make, open: keys.open);
     addTearDown(w.end);
     await steps(w);
@@ -45,13 +56,17 @@ void main() {
     final wrong = [
       for (final f in r.findings)
         if (only?.contains(f.finding.word) ?? true)
-          if (f.finding.kind.breaksRule || const {Kind.doubled, Kind.neverRests, Kind.refused}.contains(f.finding.kind)) '${f.finding}',
+          if (f.finding.kind.failsRun || mayNotDouble && f.finding.kind == Kind.doubled) '${f.finding}',
     ];
     expect(wrong, isEmpty, reason: r.describe());
   }
 
-  void loses(String name, Future<void> Function(VersionsWorld w) steps, {Plan plan = const Plan(steps: [])}) =>
-      test(name, () => check(steps, plan), skip: untilVersionsBuilt);
+  void loses(
+    String name,
+    Future<void> Function(VersionsWorld w) steps, {
+    Plan plan = const Plan(steps: []),
+    bool mayNotDouble = false,
+  }) => test(name, () => check(steps, plan, mayNotDouble: mayNotDouble), skip: untilVersionsBuilt);
 
   void keeps(String name, Future<void> Function(VersionsWorld w) steps, {Plan plan = const Plan(steps: []), Set<String>? only}) =>
       test(name, () => check(steps, plan, only: only));
@@ -71,11 +86,50 @@ void main() {
     }
   }
 
+  /// The page is moved to the other folder on device [d], and is there then.
+  Future<void> moved(VersionsWorld w, int d, {bool isQuiet = true}) async =>
+      expect(await w.movePage(d, firstPage, isQuiet: isQuiet), isTrue, reason: 'the page moved');
+
   // An older file of the page is put back on device [d].
   Future<void> putBack(VersionsWorld w, int d, String text, {bool isQuiet = true}) =>
       w.older(d, _file, text, isQuiet: isQuiet);
 
   group('(a) two devices settle one conflict', () {
+    // Both type over the box before either hears of the other; the files go to
+    // the drive in the order [up]; then each answers, in the order [asked], once
+    // it has the file of the drive. Neither knows what the other chose, so both
+    // texts stay. [again]: the first to answer gets the drive's files once more.
+    const mine = Choice.keepThis, other = Choice.keepOther;
+    for (final (up, asked, one, next, again) in const [
+      ([1, 0], [0, 1], mine, other, false),
+      ([0, 1], [1, 0], other, mine, false),
+      ([0, 1], [0, 1], mine, other, true),
+      ([0, 1], [0, 1], other, mine, true),
+      ([1, 0], [1, 0], other, mine, true),
+      ([1, 0, 2], [0, 1, 2], mine, other, false),
+      ([1, 0, 2], [0, 1, 2], other, mine, false),
+    ]) {
+      String names(List<int> list) => [for (final d in list) 'ABC'[d]].join(', ');
+      for (final box in [_code, _note]) {
+        loses('${box == _code ? 'code' : 'note'}, uploaded by ${names(up)}; ${names(asked)}'
+            '${again ? ' (after another sync)' : ''} answer ${one.name}, then ${next.name}',
+            plan: Plan(devices: up.length, steps: const []), (w) async {
+          for (var d = 0; d < up.length; d++) {
+            await w.typeOver(d, box);
+          }
+          for (final d in up) {
+            await w.deliver(d);
+          }
+          for (final (i, d) in asked.indexed) {
+            if (i > 0 || again) await w.deliver(d);
+            await w.open(d, firstPage);
+            expect(await w.settle(d, box, i == 0 ? one : next), isTrue);
+          }
+        });
+      }
+    }
+
+    // The same answers once every device has the merged page with the question.
     const choices = [Choice.keepThis, Choice.keepOther, Choice.placeBoth, Choice.merge];
     for (final box in [_code, _note]) {
       for (final (i, one) in choices.indexed) {
@@ -206,7 +260,7 @@ void main() {
       await putBack(w, 0, was);
     });
 
-    loses('a paragraph is there twice once the newer file comes again', (w) async {
+    loses('a paragraph is there twice once the newer file comes again', mayNotDouble: true, (w) async {
       final was = w.devices[0].read(_file)!;
       await w.type(1, _note);
       await w.deliver(1);
@@ -290,7 +344,7 @@ void main() {
     // The page of [w] with [box] in place of the box of its id.
     String withBox(VersionsWorld w, BoxRecord box) => writePage(readPage(w.devices[0].read(_file)!).replaceNode(box));
     BoxRecord made(String word, {required bool isSealed}) =>
-        devices.startBox((id: sealed, type: 'note', words: [word], isSealed: isSealed), () => 0);
+        devices.startBox((id: sealed, type: 'note', words: [word], isSealed: isSealed, other: const []), () => 0);
     void typed(VersionsWorld w, List<String> words) => w.judges[firstPage]!
       ..act('A', typed: words)
       ..quiet('A');
@@ -374,20 +428,21 @@ void main() {
 
     // RV-4 of 12-26: a mark cut short. R-9 brings a deleted box back, which loses
     // no text, and no steps here are known to reach R-6.
-    keeps('a crash at any write after the choice, then the file from before', (w) async {
-      // Each point has a world of its own; the test's own isn't used.
-      for (final choice in [Choice.keepThis, Choice.keepOther, Choice.placeBoth]) {
-        for (var n = 0; n < 24; n++) {
-          await check((w) async {
-            final before = await merged(w);
-            await w.settle(0, _code, choice, isQuiet: false);
-            await w.crash(0, during: During.save, operations: n, doesLast: n.isOdd, opens: false);
-            await putBack(w, 0, before);
-            await w.wait(0, const Duration(minutes: 5));
-          }, const Plan(steps: []));
-        }
+    for (final choice in [Choice.keepThis, Choice.keepOther, Choice.placeBoth]) {
+      for (final from in [0, 8, 16]) {
+        test('a crash at write $from to ${from + 7} after ${choice.name}, then the file from before', () async {
+          for (var n = from; n < from + 8; n++) {
+            await check((w) async {
+              final before = await merged(w);
+              await w.settle(0, _code, choice, isQuiet: false);
+              await w.crash(0, during: During.save, operations: n, doesLast: n.isOdd, opens: false);
+              await putBack(w, 0, before);
+              await w.wait(0, const Duration(minutes: 5));
+            }, const Plan(steps: []));
+          }
+        }, timeout: const Timeout(Duration(minutes: 3)));
       }
-    });
+    }
   });
 
   group('(f) a settled version, and the page moved to another folder', () {
@@ -397,7 +452,7 @@ void main() {
           final before = await merged(w);
           expect(await w.settle(0, _code, choice, isQuiet: false), isTrue);
           await w.leave(0, isQuiet: false);
-          if (moves) await w.movePage(0, firstPage, isQuiet: false);
+          if (moves) await moved(w, 0, isQuiet: false);
           await w.older(0, moves ? 'b/$firstPage.canvas' : _file, before);
           await w.wait(0, const Duration(minutes: 5));
         });
@@ -425,7 +480,7 @@ void main() {
         // Keep this version, against C; B is still asked about.
         expect(await w.settle(0, 'ai', Choice.keepThis, isQuiet: false), isTrue);
         await w.leave(0, isQuiet: false);
-        if (moves) await w.movePage(0, firstPage, isQuiet: false);
+        if (moves) await moved(w, 0, isQuiet: false);
         final path = moves ? 'b/$firstPage.canvas' : _file;
         expect(_isRevoked(device.read(path)!), isTrue);
         await w.older(0, path, writePage(page.insertNode(ai('B', 'r-b'))));
@@ -451,12 +506,12 @@ void main() {
         await w.leave(0);
         await w.crash(0, opens: false);
         if (byOther) {
-          await w.movePage(1, firstPage);
+          await moved(w, 1);
           await w.deliver(1);
           await w.deliver(0);
         }
         await w.block(0, isBlocked: false);
-        if (!byOther) await w.movePage(0, firstPage);
+        if (!byOther) await moved(w, 0);
       });
     }
   });

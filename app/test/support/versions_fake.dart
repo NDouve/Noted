@@ -15,6 +15,7 @@
 import 'dart:convert';
 
 import 'versions_device.dart';
+import 'versions_world.dart' show StartBox;
 
 /// A fault put into [FakeDevice].
 enum FakeFault {
@@ -25,6 +26,9 @@ enum FakeFault {
   dropsSealedVersion,
   losesWordsOfMovedBox,
   settlesNestedUnseen,
+  asksForNothing,
+  losesTitle,
+  undoTakesMore,
 }
 
 /// Numbers for the ids made in a run.
@@ -34,7 +38,7 @@ final class FakeIds {
 }
 
 final class _Version {
-  const _Version(this.id, this.box, this.type, this.words, this.place, {this.isSealed = false});
+  const _Version(this.id, this.box, this.type, this.words, this.place, {this.isSealed = false, String? rank}) : rank = rank ?? id;
 
   factory _Version.read(Map<String, Object?> m) => _Version(
     m['v']! as String,
@@ -43,16 +47,21 @@ final class _Version {
     [for (final w in m['w']! as List<Object?>) '$w'],
     m['p']! as int,
     isSealed: m['s'] == true,
+    rank: m['r']! as String,
   );
 
   final String id;
+
+  /// Which of a box's versions is shown: the lowest. What a version is changed
+  /// into comes in its place.
+  final String rank;
   final String box;
   final String type;
   final List<String> words;
   final int place;
   final bool isSealed;
 
-  Map<String, Object?> get raw => {'v': id, 'b': box, 't': type, 'w': words, 'p': place, if (isSealed) 's': true};
+  Map<String, Object?> get raw => {'v': id, 'r': rank, 'b': box, 't': type, 'w': words, 'p': place, if (isSealed) 's': true};
 
   Map<String, Object?> node(List<_Version> others) => {
     'id': box,
@@ -73,38 +82,60 @@ final class _Version {
 
 /// What one page is: every version seen, and those that ended.
 final class _Page {
-  _Page(this.all, this.ended);
+  _Page(this.all, this.ended, this.titles);
 
   factory _Page.read(String text) {
     final fake = (jsonDecode(text) as Map<String, Object?>)['fake']! as Map<String, Object?>;
     final list = [for (final v in fake['all']! as List<Object?>) _Version.read(v! as Map<String, Object?>)];
-    return _Page({for (final v in list) v.id: v}, {for (final e in fake['ended']! as List<Object?>) '$e'});
+    return _Page({for (final v in list) v.id: v}, {for (final e in fake['ended']! as List<Object?>) '$e'}, {
+      for (final t in fake['titles']! as List<Object?>) '$t',
+    });
   }
 
   final Map<String, _Version> all;
   final Set<String> ended;
 
-  _Page copy() => _Page(Map.of(all), Set.of(ended));
+  /// Every title given at once, for want of a question about titles.
+  final Set<String> titles;
+
+  _Page copy() => _Page(Map.of(all), Set.of(ended), Set.of(titles))
+    .._text = _text
+    .._textOf = _textOf;
 
   void add(_Page o) {
     all.addAll(o.all);
     ended.addAll(o.ended);
+    titles.addAll(o.titles);
   }
 
   /// The versions left of each box, the shown one first.
   Map<String, List<_Version>> get boxes {
     final out = <String, List<_Version>>{};
-    for (final id in all.keys.toList()..sort()) {
+    for (final id in all.keys.toList()..sort((a, b) => '${all[a]!.rank} $a'.compareTo('${all[b]!.rank} $b'))) {
       if (!ended.contains(id)) (out[all[id]!.box] ??= []).add(all[id]!);
     }
     return out;
   }
 
-  String text() => jsonEncode({
+  // Versions and endings are only added, but for some faults: their number says
+  // whether the text is still the same.
+  String? _text;
+  (int, int, String)? _textOf;
+
+  String text() {
+    final now = (all.length, ended.length, titles.join(' '));
+    if (_text case final text? when now == _textOf) return text;
+    _textOf = now;
+    return _text = _write();
+  }
+
+  String _write() => jsonEncode({
+    'noted': {'title': (titles.toList()..sort()).join(' ')},
     'nodes': [for (final v in boxes.values) v.first.node(v.sublist(1))],
     'fake': {
       'all': [for (final id in all.keys.toList()..sort()) all[id]!.raw],
       'ended': ended.toList()..sort(),
+      'titles': titles.toList()..sort(),
     },
   });
 }
@@ -190,7 +221,8 @@ final class FakeDevice implements VersionsDevice {
   }
 
   _Version _like(_Version v, {List<String>? words, int? place, String? box}) =>
-      _Version(_ids.next, box ?? v.box, v.type, words ?? v.words, place ?? v.place, isSealed: v.isSealed && box == null);
+      _Version(_ids.next, box ?? v.box, v.type, words ?? v.words, place ?? v.place,
+          isSealed: v.isSealed && box == null, rank: box == null ? '${v.rank} ${v.id}' : null);
 
   bool _edit(String box, _Version? Function(_Version shown) next) {
     final v = _page.boxes[box]?.first;
@@ -201,10 +233,10 @@ final class FakeDevice implements VersionsDevice {
   }
 
   @override
-  bool typeAtEnd(String box, String word, int how) => _edit(box, (v) => _like(v, words: [...v.words, word]));
+  bool typeAtEnd(String box, String word, int how, {int commits = 1}) => _edit(box, (v) => _like(v, words: [...v.words, word]));
 
   @override
-  bool typeOver(String box, String word, int how) => _edit(box, (v) {
+  bool typeOver(String box, String word, int how, {int commits = 1}) => _edit(box, (v) {
     if (v.words.isEmpty || how % 3 == 0) return _like(v, words: [word]);
     return _like(v, words: [...v.words]..[how % v.words.length] = word);
   });
@@ -235,7 +267,9 @@ final class FakeDevice implements VersionsDevice {
   bool encrypt(String box, String newBox) {
     final v = _page.boxes[box];
     if (v == null || v.length > 1 || v.first.type != 'note' || v.first.isSealed) return false;
-    _do(v, [_Version(_ids.next, newBox, 'encrypted', v.first.words, v.first.place)]);
+    // Two steps, as a person does it.
+    _do(const [], [_Version(_ids.next, newBox, 'encrypted', v.first.words, v.first.place)]);
+    _do(v, const []);
     return true;
   }
 
@@ -247,6 +281,7 @@ final class FakeDevice implements VersionsDevice {
       _like(v.first, words: const []),
       _Version(_ids.next, newBox, 'note', v.first.words, v.first.place, isSealed: true),
     ]);
+    _undo.removeLast(); // no step of the person's
     return true;
   }
 
@@ -254,23 +289,32 @@ final class FakeDevice implements VersionsDevice {
   bool _back(List<_Change> from, List<_Change> to) {
     if (from.isEmpty) return false;
     final last = from.removeLast();
-    final gone = [
-      for (final id in last.made)
-        if (!_page.ended.contains(id)) _page.all[id]!,
-    ];
+    // What it made was changed since by somebody else.
+    if (last.made.any(_page.ended.contains)) return false;
+    final gone = [for (final id in last.made) _page.all[id]!];
     final again = [
-      for (final v in last.ended) _Version(_ids.next, v.box, v.type, v.words, v.place, isSealed: v.isSealed),
+      for (final v in last.ended) _Version(_ids.next, v.box, v.type, v.words, v.place, isSealed: v.isSealed, rank: '${v.rank} ${v.id}'),
     ];
     _page.ended.addAll(gone.map((v) => v.id));
     for (final v in again) {
       _page.all[v.id] = v;
+    }
+    // The steps before it made these.
+    final now = {for (final (i, v) in last.ended.indexed) v.id: again[i].id};
+    for (final (i, c) in from.indexed) {
+      from[i] = (ended: c.ended, made: [for (final id in c.made) now[id] ?? id]);
     }
     to.add((ended: gone, made: [for (final v in again) v.id]));
     return true;
   }
 
   @override
-  bool undo() => _back(_undo, _redo);
+  bool undo() {
+    if (!_back(_undo, _redo)) return false;
+    // The word typed before that goes too.
+    if (fault == FakeFault.undoTakesMore && _undo.isNotEmpty) _page.ended.addAll(_undo.last.made);
+    return true;
+  }
 
   @override
   bool redo() => _back(_redo, _undo);
@@ -296,6 +340,23 @@ final class FakeDevice implements VersionsDevice {
       _ => [_like(mine)],
     });
     return true;
+  }
+
+  @override
+  Future<bool> rename(String page, String title) async {
+    final p = _now[page];
+    if (p == null) return false;
+    p.titles
+      ..clear()
+      ..add(title);
+    return true;
+  }
+
+  @override
+  String withOutsideText(String text, String box, String word) {
+    final p = _Page.read(text);
+    final v = _Version(_ids.next, box, 'foreign', [word], 0);
+    return (p..all[v.id] = v).text();
   }
 
   @override
@@ -336,7 +397,10 @@ final class FakeDevice implements VersionsDevice {
   String? read(String path) => _files[path];
 
   @override
-  void put(String path, String? text) => text == null ? _files.remove(path) : _files[path] = text;
+  DateTime? timeOf(String path) => null;
+
+  @override
+  void put(String path, String? text, {DateTime? time}) => text == null ? _files.remove(path) : _files[path] = text;
 
   @override
   Future<void> arrived(List<String> paths) async {
@@ -364,7 +428,15 @@ final class FakeDevice implements VersionsDevice {
       if (had == null || (fault == FakeFault.takesOlderFile && had.all.length > file.all.length)) {
         _now[page] = file;
       } else {
+        final before = {for (final e in had.boxes.entries) e.key: e.value.first.id};
         had.add(file);
+        if (fault == FakeFault.losesTitle) had.titles.clear();
+        // What a newer version was made from is offered beside it.
+        if (fault == FakeFault.asksForNothing) {
+          had
+            ..ended.removeWhere(before.values.contains)
+            .._text = null;
+        }
       }
       if (fault == FakeFault.dropsLosingVersion) {
         for (final v in _now[page]!.boxes.values) {
@@ -387,8 +459,9 @@ final class FakeDevice implements VersionsDevice {
   Future<void> end() async {}
 
   /// A page file as this device writes it, holding [boxes].
-  static String file(FakeIds ids, List<({String id, String type, List<String> words, bool isSealed})> boxes) => _Page({
+  static String file(FakeIds ids, List<StartBox> boxes) => _Page({
     for (final b in boxes)
-      if (_Version(ids.next, b.id, b.type, b.words, 0, isSealed: b.isSealed) case final v) v.id: v,
-  }, {}).text();
+      for (final words in [b.words, if (b.other.isNotEmpty) b.other])
+        if (_Version(ids.next, b.id, b.type, words, 0, isSealed: b.isSealed) case final v) v.id: v,
+  }, {}, {'Shared'}).text();
 }

@@ -33,7 +33,7 @@ final class VersionView {
   final List<VersionView> inside;
   final bool isDeletion;
 
-  Set<String> get all => {...own, for (final v in inside) ...v.all};
+  late final Set<String> all = {...own, for (final v in inside) ...v.all};
 }
 
 final class BoxView {
@@ -48,14 +48,23 @@ final class BoxView {
   final bool isSealed;
 
   /// Every word the box shows or offers.
-  Set<String> get all => {...words, for (final v in versions) ...v.all};
+  late final Set<String> all = {...words, for (final v in versions) ...v.all};
 }
+
+/// What stands for the page's title where a box is meant.
+const titleBox = 'title';
 
 /// One page as its text shows it.
 final class PageView {
-  PageView(this.boxes);
+  PageView(this.boxes, {this.title = const {}});
 
   final List<BoxView> boxes;
+
+  /// The words of the page's title.
+  final Set<String> title;
+
+  /// What each box shows or offers, and the title under [titleBox].
+  late final Map<String, Set<String>> byBox = {for (final b in boxes) b.id: b.all, titleBox: title};
 
   static final empty = PageView(const []);
 
@@ -66,7 +75,7 @@ final class PageView {
       if (nodes is List)
         for (final (i, n) in nodes.indexed)
           if (n is Map) _box(n, '#$i', open),
-    ]);
+    ], title: wordsInside(page is Map && page['noted'] is Map ? (page['noted'] as Map)['title'] : null).toSet());
   }
 
   static BoxView _box(Map<dynamic, dynamic> node, String place, OpenSealed? open) {
@@ -104,22 +113,25 @@ final class PageView {
   }
 
   /// How often each word stands on the page.
-  Map<String, int> get live {
+  late final Map<String, int> live = () {
     final out = <String, int>{};
     for (final b in boxes) {
       for (final w in b.words) {
         out[w] = (out[w] ?? 0) + 1;
       }
     }
+    for (final w in title) {
+      out[w] = (out[w] ?? 0) + 1;
+    }
     return out;
-  }
+  }();
 
-  Set<String> get offered => {
+  late final Set<String> offered = {
     for (final b in boxes)
       for (final v in b.versions) ...v.all,
   };
 
-  Set<String> get all => {for (final b in boxes) ...b.all};
+  late final Set<String> all = {for (final b in boxes) ...b.all, ...title};
 
   /// Every offered version, at any depth.
   Iterable<VersionView> get versions sync* {
