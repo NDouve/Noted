@@ -4,28 +4,38 @@
 
 part of 'closed_access.dart';
 
-/// Whether a refused code is one this build can't use because of something
-/// newer. It decides who may be told to update, so it says yes only for the
-/// holder of a key: a record with the code's id and a readable hash that the
-/// key matches, revoked nowhere and not expired. It reads and writes nothing
-/// else than a call with a code does, and never decodes an encrypted box, a box
-/// of another data version or one its page disallows.
+/// Where a token's key was found ([NewerRecords.keyProof]): an AI code's record
+/// ([ai]), a steward's ([steward]), and whether something in one is newer than
+/// this build.
+typedef KeyProof = ({bool newer, bool ai, bool steward});
+
+/// Who may be told that Noted must be updated: only the holder of a key.
 extension NewerRecords on ClosedAccess {
-  Future<bool> provenNewer(String token) async {
+  /// The records that hold the key of [token], approved or not; null without a
+  /// record with its id and a hash its key matches, or when one is revoked or
+  /// expired. It only chooses the text of a refusal: it grants, records and
+  /// logs nothing. An encrypted box or one its page disallows is never decoded;
+  /// of a newer data version, only a steward box is, for its codes and
+  /// tombstones by the shape known here.
+  Future<KeyProof?> keyProof(String token) async {
     final parsed = parseAiToken(token);
-    if (parsed == null) return false;
+    if (parsed == null) return null;
     final id = parsed.id;
     final now = _clock();
     var newer = false;
+    var ai = false;
+    var steward = false;
     var refused = false;
     // Whether [e] is a record of this key.
     bool mine(Object? e) => e is Map && e['id'] == id && e['hash'] is String && aiKeyMatches(parsed.key, e['hash'] as String);
     // A record of this key, [unknown] when something in it is newer.
-    void proven(Map<Object?, Object?> e, bool unknown) {
+    void proven(Map<Object?, Object?> e, bool unknown, {bool ofSteward = false}) {
       final expires = e['expires'];
       final until = expires is String ? DateTime.tryParse(expires) : null;
       if (e['revoked'] != null || (expires != null && (until == null || !now.isBefore(until)))) refused = true;
       newer = newer || unknown;
+      steward = steward || ofSteward;
+      ai = ai || !ofSteward;
     }
 
     // ---- ai-access.json ----
@@ -36,10 +46,10 @@ extension NewerRecords on ClosedAccess {
       final Object? codes;
       try {
         final bytes = await (await LockIdentity.of(dataDir)).readBytes(file.path);
-        if (bytes == null) return false;
+        if (bytes == null) return null;
         codes = parseAiAccessJson(utf8.decode(bytes))['codes'];
       } on Object {
-        return false; // what it revokes can't be told
+        return null; // what it revokes can't be told
       }
       for (final e in codes is List ? codes : const <Object?>[]) {
         if (e is! Map || e['id'] != id) continue;
@@ -60,7 +70,7 @@ extension NewerRecords on ClosedAccess {
         if (n is! BoxRecord || n.typeId != aiBoxTypeId) continue;
         final allowed = _typeAllowed(library, p, aiBoxTypeId);
         // Its tombstones can't be seen.
-        if (n.id == legacyBox && (!allowed || _aiBoxJson(n) == null)) return false;
+        if (n.id == legacyBox && (!allowed || _aiBoxJson(n) == null)) return null;
         if (!allowed) continue;
         final settings = _settingsOf(n);
         if (revokedOver(settingsVersions(n, _settingsOf)).contains(id)) refused = true;
@@ -74,7 +84,7 @@ extension NewerRecords on ClosedAccess {
           final m = e as Map;
           // Bound to another record: a copy, which grants nothing.
           if ((m['box'] is String && m['box'] != n.id) || (m['page'] is String && m['page'] != p.id)) continue;
-          if (n.hasRepeatingConflict) return false;
+          if (n.hasRepeatingConflict) return null;
           proven(m, AiCodeRole.fromWire(m['role']) == null || BoxSettingsCode.fromJson(m) == null);
         }
       }
@@ -102,27 +112,48 @@ extension NewerRecords on ClosedAccess {
           final m = e as Map;
           if ((m['binder'] is String && m['binder'] != b.id) || (m['box'] is String && json['id'] is String && m['box'] != json['id'])) continue;
           // Revocations in an unknown shape, or in a copy that can't be read.
-          if ((revoked != null && revoked is! List) || copies.any((c) => c.binder == null)) return false;
-          proven(m, StewardSettings.tryRead(json) == null || StewardCode.fromJson(m) == null);
+          if ((revoked != null && revoked is! List) || copies.any((c) => c.binder == null)) return null;
+          proven(m, StewardSettings.tryRead(json) == null || StewardCode.fromJson(m) == null, ofSteward: true);
         }
       }
     }
 
     // ---- steward boxes ----
     for (final b in _stewardBoxes(library)) {
-      final data = b.data;
+      final box = b.box;
+      // Of a newer version: its own data and its recorded versions, as stored.
+      final later = b.data == null && box.dataVersion > stewardBoxVersion && !stewardBoxIsEncrypted(box) && _typeAllowed(library, b.page, stewardBoxTypeId);
+      final data = later ? _boxJson(box, stewardBoxTypeId, box.dataVersion) : b.data?.json;
       if (data == null) continue;
-      if (data.revoked.contains(id)) refused = true;
+      final revoked = data['revoked'];
+      if (revoked is List && revoked.contains(id)) refused = true;
+      if (later) {
+        for (final c in box.conflictsAtEveryDepth) {
+          final raw = c.node;
+          if (raw == null) continue;
+          final CanvasNode other;
+          try {
+            other = readNode(raw, fallbackId: box.id);
+          } on Object {
+            continue;
+          }
+          final theirs = other is BoxRecord ? _boxJson(other, stewardBoxTypeId, other.dataVersion) : null;
+          final gone = theirs?['revoked'];
+          if (gone is List && gone.contains(id)) refused = true;
+        }
+      }
       final binder = b.page.location.binder!.id;
       if (inFile.contains(binder)) continue; // foreign
-      final codes = data.json['codes'];
+      final codes = data['codes'];
       for (final e in codes is List ? codes : const <Object?>[]) {
         if (!mine(e)) continue;
         final m = e as Map;
-        if ((m['binder'] is String && m['binder'] != binder) || (m['box'] is String && m['box'] != b.box.id)) continue;
-        proven(m, StewardCode.fromJson(m) == null);
+        if ((m['binder'] is String && m['binder'] != binder) || (m['box'] is String && m['box'] != box.id)) continue;
+        // Its tombstones can't be told.
+        if (box.hasRepeatingConflict || (revoked != null && revoked is! List)) return null;
+        proven(m, later || StewardCode.fromJson(m) == null, ofSteward: true);
       }
     }
-    return newer && !refused;
+    return refused || !(ai || steward) ? null : (newer: newer, ai: ai, steward: steward);
   }
 }

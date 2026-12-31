@@ -1553,10 +1553,6 @@ final class ClosedAccess {
       }
     }
     if (hit == null) {
-      // A steward box of a version this build doesn't read grants nothing.
-      if (boxes.any((b) => b.data == null && b.box.dataVersion > stewardBoxVersion)) {
-        return AiLinkError(AiLinkCode.notWritable, stewardNeedsUpdateText);
-      }
       return _error(AiLinkCode.badCode);
     }
     final binderId = hit.page.location.binder!.id;

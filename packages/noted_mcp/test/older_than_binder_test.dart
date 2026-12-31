@@ -153,6 +153,56 @@ void main() {
     file.writeAsStringSync(writePage(page));
   }
 
+  // The binder file as the fixture wrote it.
+  late String plainBinder;
+  setUp(() => plainBinder = File('$trips/$binderFileName').readAsStringSync());
+
+  // A steward code this build reads, in the binder file, not approved here.
+  void stewardCode() {
+    store();
+    final file = File('$trips/$binderFileName');
+    final json = (jsonDecode(file.readAsStringSync()) as Map).cast<String, Object?>();
+    json['steward'] = StewardSettings.fresh('stw')
+        .withCode(StewardCode.entry(id: _id, label: 'S', hash: aiKeyHash(_key), created: DateTime.utc(2026), binder: binderId(), box: 'stw'))
+        .json;
+    file.writeAsStringSync(jsonEncode(json));
+  }
+
+  // A steward box of a newer data version on the binder's page, its codes in
+  // the shape this build knows unless [shape] says otherwise.
+  void newerVersionBox({
+    List<String> revoked = const [],
+    bool revokedInConflict = false,
+    String? expires,
+    bool encrypted = false,
+    String? binder,
+    String shape = 'codes',
+  }) {
+    store();
+    final record = {
+      ...StewardCode.entry(id: _id, label: 'S', hash: aiKeyHash(_key), created: DateTime.utc(2026), binder: binder ?? binderId(), box: 'stw'),
+      'expires': ?expires,
+    };
+    BoxRecord of(List<String> gone, String rev) => BoxRecord.create(
+      id: 'stw',
+      typeId: stewardBoxTypeId,
+      dataVersion: stewardBoxVersion + 1,
+      bounds: const Bounds(0, 200, 300, 100),
+      data: RawJson.encode({shape: [record], 'revoked': gone, 'more': true}),
+      snapshotText: '',
+      rev: rev,
+    );
+    var box = of(revoked, 'r-stw');
+    if (revokedInConflict) box = box.withConflict(BoxConflict.other(node: of([_id], 'r-other').toRaw(), at: 5));
+    if (encrypted) {
+      final fields = box.fields.set('noted', box.noted.set('encrypted', const RawJson.trusted('true')).toRaw());
+      box = BoxRecord.tryRead(fields, fields.toRaw())!;
+    }
+    final file = File('$trips/${Ids.binderPage}.canvas');
+    final page = readPage(file.readAsStringSync());
+    file.writeAsStringSync(writePage(page.node('stw') == null ? page.insertNode(box) : page.replaceNode(box)));
+  }
+
   // The calls a code holder can make, by the tool.
   Future<List<String>> answers(String code) async {
     final t = toolbox();
@@ -327,7 +377,6 @@ void main() {
       await fake(AiLinkCode.badCode, features: const [aiLinkFeatureRevision]);
       final t = toolbox();
       expect((await t.listPages(code: token(_id))).text, _older);
-      expect((await t.describeCode(token(_id))).text, _older);
       expect((await t.listPages(code: _wrongKey)).text, badCodeText);
       expect((await t.listPages(code: token(_unknownId))).text, badCodeText);
     });
@@ -344,6 +393,111 @@ void main() {
       store([entry()]);
       await fake(AiLinkCode.badCode);
       expect((await toolbox().listPages(code: token(_id))).text, badCodeText);
+    });
+
+    // A second computer with an old build: the code was never approved here.
+    final unapproved = <String, void Function()>{
+      'a page code': () => store([entry()..remove('approved')]),
+      'a steward code in the binder file': () => stewardCode(),
+    };
+    for (final MapEntry(key: name, value: install) in unapproved.entries) {
+      test('an older app refuses $name never approved here: told to update, and nothing is recorded', () async {
+        install();
+        final saved = File('${data.path}/ai-access.json').readAsStringSync();
+        await fake(AiLinkCode.badCode, features: const []);
+        expect((await toolbox().listPages(code: token(_id))).text, _older);
+        expect((await toolbox().listPages(code: _wrongKey)).text, badCodeText);
+        expect(File('${data.path}/ai-access.json').readAsStringSync(), saved);
+      });
+    }
+
+    test('an older app refuses what a current app refuses too: the bad-code answer', () async {
+      stewardCode();
+      await fake(AiLinkCode.badCode, features: const []);
+      var t = toolbox();
+      expect((await t.describeCode(token(_id))).text, badCodeText);
+      expect((await t.mergeRequests(token(_id))).text, badCodeText);
+      expect((await t.proposeMerge(code: token(_id), requestId: 'r', content: 'x')).text, badCodeText);
+      expect((await t.writeBox(boxId: 'aiA', code: token(_id), mode: 'append', content: 'x')).text, badCodeText);
+      expect((await t.steward('steward_info', code: token(_id))).text, _older);
+
+      store([entry()]);
+      File('$trips/$binderFileName').writeAsStringSync(plainBinder);
+      t = toolbox();
+      expect((await t.describeCode(token(_id))).text, badCodeText);
+      expect((await t.mergeRequests(token(_id))).text, badCodeText);
+      expect((await t.steward('steward_info', code: token(_id))).text, badCodeText);
+      expect((await t.writeBox(boxId: 'aiA', code: token(_id), mode: 'append', content: 'x')).text, _older);
+    });
+  });
+
+  group('a steward box of a newer version', () {
+    // Every tool that takes a code, with what it needs to reach the check.
+    Future<Map<String, String>> everyTool(String code) async {
+      final t = toolbox();
+      return {
+        'list_pages': (await t.listPages(code: code)).text,
+        'read_page': (await t.readPage(Ids.binderPage, code: code)).text,
+        'read_box': (await t.readBox('aiA', code: code)).text,
+        'search': (await t.search('a', code: code)).text,
+        'write_box': (await t.writeBox(boxId: 'aiA', code: code, mode: 'append', content: 'x')).text,
+        'describe_code': (await t.describeCode(code)).text,
+        'merge_requests': (await t.mergeRequests(code)).text,
+        'propose_merge': (await t.proposeMerge(code: code, requestId: 'r', content: 'x')).text,
+        for (final op in aiLinkStewardOps) op: (await t.steward(op, code: code, args: {'page_id': Ids.binderPage})).text,
+      };
+    }
+
+    // Answered alike for any code while Noted is closed: they need it running.
+    const needRunning = ['describe_code', 'merge_requests', 'propose_merge', 'request_writer_code'];
+
+    Future<Map<String, String>> viaAlias(String code) => runZoned(() => everyTool(code), zoneValues: {viaAliasKey: true});
+
+    test('its code holder is told to update, by code and by alias', () async {
+      store();
+      final ordinary = await everyTool(_wrongKey);
+      newerVersionBox();
+      for (final answers in [await everyTool(token(_id)), await viaAlias(token(_id))]) {
+        for (final MapEntry(key: tool, value: text) in answers.entries) {
+          expect(text, needRunning.contains(tool) ? ordinary[tool] : _older, reason: tool);
+        }
+      }
+    });
+
+    final others = <String, (void Function(), String)>{
+      'a wrong key': (() => newerVersionBox(), _wrongKey),
+      'an unknown id': (() => newerVersionBox(), token(_unknownId)),
+      'a revoked code': (() => newerVersionBox(revoked: [_id]), token(_id)),
+      'a code revoked in a version of its conflicts': (() => newerVersionBox(revokedInConflict: true), token(_id)),
+      'an expired code': (() => newerVersionBox(expires: '2026-01-02T00:00:00Z'), token(_id)),
+      'an encrypted box': (() => newerVersionBox(encrypted: true), token(_id)),
+      'a code bound to another binder': (() => newerVersionBox(binder: 'other'), token(_id)),
+      'a record of another shape': (() => newerVersionBox(shape: 'keys'), token(_id)),
+    };
+    for (final MapEntry(key: name, value: (install, code)) in others.entries) {
+      test('$name is answered as if the box were not there', () async {
+        store();
+        final ordinary = await everyTool(code);
+        final ordinaryAlias = await viaAlias(code);
+        expect(ordinary['list_pages'], badCodeText);
+        expect(ordinary['steward_info'], badCodeText);
+        install();
+        expect(await everyTool(code), ordinary);
+        expect(await viaAlias(code), ordinaryAlias);
+      });
+    }
+
+    test('while Noted runs: the holder is told to update, others get the bad-code answer', () async {
+      newerVersionBox();
+      final f = await FakeNoted.start(data, features: aiLinkFeatures);
+      f.answer = (_) => AiLinkResponse.error(AiLinkCode.badCode).encode();
+      addTearDown(f.close);
+      final holder = await everyTool(token(_id));
+      final other = await everyTool(_wrongKey);
+      for (final tool in holder.keys) {
+        expect(holder[tool], _older, reason: tool);
+        expect(other[tool], badCodeText, reason: tool);
+      }
     });
   });
 }

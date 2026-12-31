@@ -236,15 +236,16 @@ final class NotedToolbox {
 
   // The app's or the saved files' answer [r] to a call with [code], told as
   // [olderThanBinderText] where that is why it was refused. Only the holder of
-  // the code's key is told: [NewerRecords.provenNewer] for a record this build
-  // can't use, or, for an app older than this server, a code the server itself
-  // would take. Every other answer is [r] itself.
-  Future<AiLinkResponse> _told(String code, AiLinkResponse r, {required bool byApp}) async {
+  // the code's key is told ([NewerRecords.keyProof]): of a record this build
+  // can't use, or, when an app older than this server says bad_code, of one of
+  // the kind a current app takes for this call ([aiCodes], [stewardCodes]),
+  // approved or not. Every other answer is [r] itself.
+  Future<AiLinkResponse> _told(String code, AiLinkResponse r, {required bool byApp, bool aiCodes = false, bool stewardCodes = false}) async {
     if (r is! AiLinkError || !_refusedCode.contains(r.code)) return r;
-    final access = quietAccess;
+    final proof = await quietAccess.keyProof(code);
+    if (proof == null) return r;
     final older =
-        await access.provenNewer(code) ||
-        byApp && _appOlder && r.code == AiLinkCode.badCode && await access.probe(code, '', await _load()) != null;
+        proof.newer || byApp && _appOlder && r.code == AiLinkCode.badCode && (aiCodes && proof.ai || stewardCodes && proof.steward);
     return older ? AiLinkError(AiLinkCode.notSupported, olderThanBinderText) : r;
   }
 
@@ -498,7 +499,7 @@ final class NotedToolbox {
     final response = byApp
         ? _ifNoAnswer(await _client.send(AiLinkAccess(code: code, session: session, app: app, action: action, target: target)))
         : await _closed.grant(code, action, target: target);
-    return (await _told(code, response, byApp: byApp), byApp);
+    return (await _told(code, response, byApp: byApp, aiCodes: true, stewardCodes: true), byApp);
   }
 
   // ---------------------------------------------------------------------------
@@ -619,7 +620,7 @@ final class NotedToolbox {
       byApp = r.runningNow != null;
       response = byApp ? await _sendWrite(request, r.runningNow!) : r.response!;
     }
-    response = await _told(c, response, byApp: byApp);
+    response = await _told(c, response, byApp: byApp, aiCodes: true);
     return switch (response) {
       AiLinkWritten(duplicate: true, :final revision) => (
         text: 'Already written.${revision == null ? '' : ' revision: $revision'}',
@@ -680,7 +681,7 @@ final class NotedToolbox {
     // ([_stewardCall]), so a refused label (no Organize, an older app) writes
     // no content either.
     var (:response, :viaApp, :labelRefused, :labelledFirst) = await _stewardCall(c, op, args, running);
-    response = await _told(c, _unexpire(response), byApp: viaApp);
+    response = await _told(c, _unexpire(response), byApp: viaApp, stewardCodes: true);
     if (labelRefused) {
       final e = response as AiLinkError;
       if (_isUnknownOp(e)) return _error(stewardLabelsOlderText);
