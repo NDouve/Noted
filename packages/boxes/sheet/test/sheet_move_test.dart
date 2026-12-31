@@ -154,6 +154,16 @@ void main() {
         expect(w.cell('B2'), '20');
       });
     }
+
+    testWidgets('with HTML, copied before the number of the first copy was read', (t) async {
+      final w = await open(t, numbers);
+      await select(w, 'B1');
+      // Noted never writes HTML.
+      SheetClipboard.readHtml = () async => '<b>20</b>';
+      await w.key(LogicalKeyboardKey.keyC, ctrl: true);
+      await paste(w, 'B2');
+      expect(w.cell('B2'), '20');
+    });
   });
 
   group('a paste that waits for the clipboard', () {

@@ -1305,6 +1305,12 @@ void main() {
       expect(textAt(r.editor as EditorState, 1, 1), '=A1*2');
     });
 
+    testWidgets('and with HTML, copied before the number of the first copy was read', (t) async {
+      NoteClipboard.readHtml = () async => '<b>=A1*2</b>'; // Noted never writes HTML
+      final r = await delayedPaste(t, during: (editor, select) async {});
+      expect(textAt(r.editor as EditorState, 1, 1), '=A1*2');
+    });
+
     testWidgets('and while another program owns the clipboard', (t) async {
       final r = await delayedPaste(
         t,

@@ -190,9 +190,19 @@ void main() {
     }, variant: onWindows);
 
     group('the same text copied by another program is that copy:', () {
-      Future<NotePage> copied(WidgetTester t, {bool hasNumber = true}) async {
+      /// [before] runs between the write of the copy and the first read of the
+      /// clipboard's number.
+      Future<NotePage> copied(WidgetTester t, {bool hasNumber = true, void Function()? before}) async {
         useClipboard(t);
         if (!hasNumber) NoteClipboard.changeCount = null;
+        if (before != null) {
+          final count = NoteClipboard.changeCount!;
+          NoteClipboard.changeCount = () {
+            before();
+            NoteClipboard.changeCount = count;
+            return count();
+          };
+        }
         final p = NotePage(t);
         await p.pump([
           block(
@@ -220,6 +230,13 @@ void main() {
         await paste(p);
         expect(shape([p.blocks[1]]), ['paragraph: Open{https://b.example/}']);
         expect(NoteClipboard.debugCopied, isNull, reason: 'no longer kept');
+      }, variant: onWindows);
+
+      testWidgets('with its link, copied before the number of the first copy was read', (t) async {
+        final p = await copied(t, before: () => copyElsewhere('Open', '<a href="https://b.example/">Open</a>'));
+        expect(NoteClipboard.debugCopied, isNull, reason: "Noted never writes HTML: that isn't its copy");
+        await paste(p);
+        expect(shape([p.blocks[1]]), ['paragraph: Open{https://b.example/}']);
       }, variant: onWindows);
 
       testWidgets('as plain text', (t) async {

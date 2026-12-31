@@ -135,11 +135,13 @@ abstract final class NoteClipboard {
     Future<bool> put() async {
       final isTaken = await AppFlowyClipboard.put(copy.text);
       final change = isTaken ? await _changeCount() : null;
+      // The number can be that of a copy another program made since: with HTML
+      // it surely is.
+      final isOurs = changeCount == null || (change != null && await html() == null);
       // A later copy says itself what is kept.
       if (!identical(_copying?.done, copying)) return isTaken;
       _copying = null;
       if (isTaken) {
-        final isOurs = changeCount == null || change != null;
         _copied = isOurs ? (text: copy.text, blocks: copy.blocks, change: change) : null;
       }
       return isTaken;
