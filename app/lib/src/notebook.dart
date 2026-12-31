@@ -3,7 +3,6 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 import 'dart:async';
-import 'dart:collection' show MapBase;
 import 'dart:convert' show jsonDecode, jsonEncode, utf8;
 import 'dart:io';
 import 'dart:math' show Random;
@@ -515,37 +514,6 @@ class _AskGate {
     if (!asks()) return false;
     refused = true;
     return true;
-  }
-}
-
-/// A map that tells its owner which key changed, so [Notebook._fileStamps] can drop
-/// the stamp of any file whose `_known` or `_pathId` entry changed.
-class _TrackedMap extends MapBase<String, String> {
-  _TrackedMap(this._changed);
-  final void Function(String key) _changed;
-  final Map<String, String> _m = {};
-
-  @override
-  String? operator [](Object? key) => _m[key];
-  @override
-  void operator []=(String key, String value) {
-    // The same text again is no change: the stamp of the file it describes stays.
-    if (_m[key] != value) _changed(key);
-    _m[key] = value;
-  }
-
-  @override
-  void clear() {
-    _m.keys.toList().forEach(_changed);
-    _m.clear();
-  }
-
-  @override
-  Iterable<String> get keys => _m.keys;
-  @override
-  String? remove(Object? key) {
-    if (key is String) _changed(key);
-    return _m.remove(key);
   }
 }
 
@@ -2932,7 +2900,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   bool _baseMarked = false;
   // The exact text last written or read for each page file (by path key), so
   // the app's own writes aren't taken for outside changes.
-  late final Map<String, String> _known = _TrackedMap((k) {
+  late final Map<String, String> _known = TrackedMap((k) {
     _fileStamps.remove(k);
     _baseText.remove(k);
     _stewardFileChanged(k);
@@ -2947,7 +2915,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   // for want of their text: the next read of the file tells it.
   final Map<String, String> _movePublish = {}; // key to path
   // Page id of each page file (by path key).
-  late final Map<String, String> _pathId = _TrackedMap((k) => _fileStamps.remove(k));
+  late final PagePaths _pathId = PagePaths((k) => _fileStamps.remove(k));
   // The pages whose file could not be read when last looked at, or whose header
   // in use may not be their file's. A page keeps its last readable header, but the
   // pages under it are held as under any parent that can't be read (0109, see
@@ -2955,7 +2923,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   final UnreadPages _unread = UnreadPages();
   // The file stamp of each page file Noted last classified (by path key): what a
   // check skips by when the file is unchanged (0157, rule P). Any change of the
-  // file's `_known` or `_pathId` entry drops it (see [_TrackedMap]); it is set
+  // file's `_known` or `_pathId` entry drops it (see [TrackedMap]); it is set
   // after those, where a scan, a read or Noted's own publish says so.
   final Map<String, FileStamp> _fileStamps = {};
   // The place of a moved root that wasn't downloaded, written when it is next
@@ -4291,12 +4259,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   bool _owned(String id) => id == currentId || _isBusy(id) || _deleteHolds(id);
 
   // The path [id] is registered at ([_pathId]), if any.
-  String? _registeredKeyOf(String id) {
-    for (final e in _pathId.entries) {
-      if (e.value == id) return e.key;
-    }
-    return null;
-  }
+  String? _registeredKeyOf(String id) => _pathId.keyOf(id);
 
   /// Test seam: the file page [id] is registered at in the notebook (not the
   /// store's file), as a key (lower case on Windows); null if not registered.
@@ -4395,6 +4358,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     _metas[id] = e.meta;
     _refusedOpen.remove(id);
     _loc[id] = loc;
+    if (_pathId[_key(e.path)] != id) _known.remove(_key(e.path)); // an earlier text of the file, not a page of this id
     _pathId[_key(e.path)] = id;
     _recordStamp(_key(e.path), e.stamp);
     id == currentId ? _unread.block(id) : _unread.release(id);
@@ -4688,23 +4652,31 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     var whole = refused.isEmpty;
     for (var i = 1; whole && i < chain.length; i++) {
       final p = chain[i];
-      whole = chain[i - 1].parentId == p.id && !_holdsUnder(p.id);
+      whole = p.id != _preview?.id && chain[i - 1].parentId == p.id && !_holdsUnder(p.id);
     }
     if (whole) return chain;
     return chainAsRead(id, chain, refused: refused, holds: _holdsUnder, headers: _headersOf, parentOf: _treeOf(place).parentIdOf);
   }
 
   // Whether page [id] counts as Guarded for the pages under it (0109), by what
-  // is known now: its file didn't read when last looked at, or the header in use
-  // is not its file's yet.
-  bool _holdsUnder(String id) =>
-      _unread.has(id) && (_unread.blocked(id) || !_unread.settle(id, {..._headersOf(id), ?_metas[id]}, _fileHeaderOf(id)));
+  // is known now: no file is registered for it, its file didn't read when last
+  // looked at, or the header in use is not its file's yet. A preview counts
+  // with its file's header too ([_headersOf]), so it needs one.
+  bool _holdsUnder(String id) {
+    if (!_pathId.containsValue(id)) return true;
+    if (_preview?.id == id) return _unread.blocked(id) || _fileHeaderOf(id) == null;
+    return _unread.has(id) && (_unread.blocked(id) || !_unread.settle(id, {..._headersOf(id), ?_metas[id]}, _fileHeaderOf(id)));
+  }
 
   // The header of page [id] in the text its file was last read or written with.
-  PageMeta? _fileHeaderOf(String id) => _unread.headerIn(id, _known[_registeredKeyOf(id)]);
+  PageMeta? _fileHeaderOf(String id) => _unread.headerIn(id, _known[_pathId.keyOf(id)]);
 
-  // The header page [id] counts with: the screen's or the listed one.
-  List<PageMeta> _headersOf(String id) => [?(id == currentId ? _current?.page.meta : null) ?? _metas[id]];
+  // The headers page [id] counts with: the screen's or the listed one, and a
+  // preview's file's.
+  List<PageMeta> _headersOf(String id) => [
+    ?(id == currentId ? _current?.page.meta : null) ?? _metas[id],
+    if (_preview?.id == id) ?_fileHeaderOf(id),
+  ];
 
   // The pages of the tree [loc] is in whose file was refused for a field that
   // is there twice, by id, each with the headers it can be read with (maybe
@@ -13278,6 +13250,10 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
 
   // What the page tree and the in-memory binder hold of [page]'s gating fields.
   String _indexSigOf(NotedPage page) => _gateSig([page.meta, ..._metaChain(page.id).skip(1)], _aiBinderOf(page.id));
+
+  /// The gating fields a snapshot of page [id] is compared by.
+  @visibleForTesting
+  String gateSigForTest(String id) => _gateSig(_metaChain(id), _aiBinderOf(id));
 
   // The box record without its place and size: what a move or a resize of it
   // on the screen leaves alone.
@@ -27019,6 +26995,8 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     for (final e in _loc.entries.where((e) => e.value == path && e.key != currentId).toList()) {
       _forgetPage(e.key);
     }
+    // The open page stays registered, until its file is read below ([_resumeOpenPage]).
+    if (currentId case final id? when _loc[id] == path) _unread.block(id);
     // The folder is usable again: the wait of its marks starts now, before the
     // reading below, which may re-check a page.
     _usableAgain(path);
@@ -27470,7 +27448,8 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
 
   // Closes the page on screen without saving it.
   void _disposeCurrent() {
-    if (_current case final c?) _unread.left(c.page.id);
+    // A preview counted with its kept edit: held until its file is read again.
+    if (_current case final c?) _preview == null ? _unread.left(c.page.id) : _unread.block(c.page.id);
     _session?.ended = true;
     _session = null;
     _preview = null;

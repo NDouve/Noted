@@ -40,11 +40,17 @@ class ParentWorld {
   /// The user chose Open for the parent on screen and it is not saved yet.
   bool unsavedOpen = false;
 
+  /// The file was changed and the notebook has not looked at it since.
+  bool _unseen = false;
+
   /// What each callback saw that the rule doesn't allow.
   final List<String> loose = [];
   String step = 'setup';
   bool _watching = false;
   bool _wasOpen = false;
+
+  /// The binder is read-only on this device, from the next restart.
+  bool pullOnly = false;
 
   /// Runs at the points of the notebook's sync hook, after the look.
   Future<void> Function(String point, String path)? onPoint;
@@ -95,6 +101,7 @@ class ParentWorld {
       cacheDirectory: Directory('${root.path}/cache'),
       folderCheckInterval: Duration.zero,
       busyReadWindow: Duration.zero,
+      readOnlyRoots: [if (pullOnly) binder],
     );
     n.syncHook = (point, path) async {
       if (identical(n, _nb)) look('hook $point');
@@ -142,8 +149,8 @@ class ParentWorld {
   /// What the rule allows the child now, by the parent's file.
   bool get mayBeOpen {
     final m = _onDisk;
-    if (m == null) return false;
-    return _opens(m) || unsavedOpen && nb.currentId == parent && nb.trouble.kind != TroubleKind.preview;
+    if (m != null && _opens(m)) return true;
+    return (m != null || _unseen) && unsavedOpen && nb.currentId == parent && nb.trouble.kind != TroubleKind.preview;
   }
 
   bool get _isOpen =>
@@ -166,6 +173,7 @@ class ParentWorld {
   Future<void> run(String name, Future<void> Function() what, {bool checked = true}) async {
     step = name;
     await what();
+    if (checked) _unseen = false;
     if (_onDisk case final m? when _opens(m)) unsavedOpen = false;
     look('the end');
     if (checked && _isOpen && !mayBeOpen) loose.add('$name: open at the end');
@@ -178,6 +186,7 @@ class ParentWorld {
   /// Puts the parent's file in state [b].
   Future<void> spoil(Bad b) async {
     readable();
+    _unseen = true;
     final f = file;
     switch (b) {
       case Bad.gone:
@@ -206,6 +215,7 @@ class ParentWorld {
   Future<void> put(AiAccess a) async {
     final f = file;
     readable();
+    _unseen = true;
     f.writeAsStringSync(a == AiAccess.open ? openText : guardedText);
   }
 

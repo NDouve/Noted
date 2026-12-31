@@ -5,7 +5,78 @@
 // What the notebook knows of its page files, and what follows from it for the
 // pages under a page whose file can't be read (0109).
 
+import 'dart:collection';
+
 import 'package:noted_core/noted_core.dart';
+
+/// A map by path key that tells its owner which key changed, so that the stamp
+/// of any file whose text or page changed can be dropped.
+class TrackedMap extends MapBase<String, String> {
+  TrackedMap(this._changed);
+  final void Function(String key) _changed;
+  final Map<String, String> _m = {};
+
+  @override
+  String? operator [](Object? key) => _m[key];
+  @override
+  void operator []=(String key, String value) {
+    // The same text again is no change: the stamp of the file it describes stays.
+    if (_m[key] != value) _changed(key);
+    _m[key] = value;
+  }
+
+  @override
+  void clear() {
+    _m.keys.toList().forEach(_changed);
+    _m.clear();
+  }
+
+  @override
+  Iterable<String> get keys => _m.keys;
+  @override
+  String? remove(Object? key) {
+    if (key is String) _changed(key);
+    return _m.remove(key);
+  }
+}
+
+/// The page id of each page file, by path key, which also tells without a
+/// search whether a file is registered for a page, and which.
+class PagePaths extends TrackedMap {
+  PagePaths(super.changed);
+  final Map<String, Set<String>> _keys = {};
+
+  void _drop(Object? key) {
+    final id = _m[key];
+    final keys = _keys[id];
+    if (keys != null && keys.remove(key) && keys.isEmpty) _keys.remove(id);
+  }
+
+  @override
+  void operator []=(String key, String value) {
+    _drop(key);
+    super[key] = value;
+    (_keys[value] ??= {}).add(key);
+  }
+
+  @override
+  void clear() {
+    super.clear();
+    _keys.clear();
+  }
+
+  @override
+  String? remove(Object? key) {
+    _drop(key);
+    return super.remove(key);
+  }
+
+  @override
+  bool containsValue(Object? value) => _keys.containsKey(value);
+
+  /// The key [id] is registered at, if any.
+  String? keyOf(String id) => _keys[id]?.first;
+}
 
 /// The pages that count as unreadable for the pages under them (0109) though a
 /// file is registered for them, by id.
