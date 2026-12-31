@@ -564,11 +564,14 @@ final class VersionsWorld {
     ];
     if (all.isEmpty) return;
     final (path, text) = all[pick % all.length];
-    await putBack(d, path, text);
+    await _putBack(d, path, text);
   }
 
-  /// Puts [text], an earlier file of its page, at [path] on device [d].
-  Future<void> putBack(int d, String path, String text) async {
+  /// [text], an earlier file of its page, is put at [path] on device [d].
+  Future<void> older(int d, String path, String text, {bool isQuiet = true}) =>
+      _happens(d, 'deliver', delivery: Delivery.older, isQuiet: isQuiet, () => _putBack(d, path, text));
+
+  Future<void> _putBack(int d, String path, String text) async {
     if (!_had[d].contains(text)) log.last.isForeign = true;
     log.last.detail += ' older $path (${_read(text).all.join(' ')})';
     _put(d, path, text);
@@ -722,8 +725,8 @@ final class VersionsWorld {
   static const _mostRounds = 12;
 
   /// The drive delivers everything until nothing changes, and each device opens
-  /// the pages, saves, restarts and opens them again, at least twice. False
-  /// when it never comes to rest.
+  /// the pages, saves, restarts, has them closed for a while and opens them
+  /// again, at least twice. False when it never comes to rest.
   Future<bool> finish() async {
     for (var d = 0; d < devices.length; d++) {
       _onItsWay[d] = null;
@@ -744,7 +747,10 @@ final class VersionsWorld {
           await open(d, page);
         }
         await wait(d, const Duration(minutes: 2));
-        await restart(d);
+        // Noted also gets time with no page open: what it still has to put back
+        // on a page waits while that page is open.
+        await restart(d, opens: false);
+        await wait(d, const Duration(minutes: 5));
         await deliver(d);
       }
       same = state() == before ? same + 1 : 0;

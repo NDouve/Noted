@@ -251,6 +251,13 @@ void main() {
       expect(s.all(_nothing), ['gone two']);
     });
 
+    test('a version turned down in the dialog stays turned down', () {
+      s.typed('A', 'one');
+      s.judge.act('A', removed: ['one'], inDialog: true);
+      s.judge.crashed('A', live: {}, offered: {'one'});
+      expect(s.all(_nothing), isEmpty);
+    });
+
     test('a choice that did not last is none', () {
       s.typed('A', 'one');
       s.typed('B', 'two');

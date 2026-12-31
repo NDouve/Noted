@@ -104,7 +104,7 @@ final class NotebookDevices {
     var sealed = 0;
     final texts = {
       for (final e in pages.entries)
-        e.key: writePage(_page(pageOfPath(e.key), 'Shared', [for (final b in e.value) _start(b, () => sealed++)])),
+        e.key: writePage(_page(pageOfPath(e.key), 'Shared', [for (final b in e.value) startBox(b, () => sealed++)])),
     };
     final devices = <VersionsDevice>[];
     for (var i = 0; i < plan.devices; i++) {
@@ -145,7 +145,8 @@ final class NotebookDevices {
     return p;
   }
 
-  BoxRecord _start(StartBox b, int Function() nextSealed) {
+  /// The box [b] describes, as Noted makes one.
+  BoxRecord startBox(StartBox b, int Function() nextSealed) {
     final kind = switch (b.type) {
       'code' => BoxKind.code,
       'encrypted' => BoxKind.encrypted,
@@ -253,7 +254,16 @@ final class NotebookDevice implements VersionsDevice {
       };
   });
 
-  VersionsProcess _newProcess() => VersionsProcess(_clock)..refusesWrite = (path) => _isBlocked && _isInPages(path);
+  /// Whether nothing can be written in the recovery folder.
+  bool isRecoveryBlocked = false;
+
+  /// Whether a write in the page folders never gets an answer, until Noted ends.
+  bool isHung = false;
+
+  VersionsProcess _newProcess() => VersionsProcess(_clock)
+    ..hangsWrite = ((path) => isHung && _isInPages(path))
+    ..refusesWrite = (path) =>
+        _isBlocked && _isInPages(path) || isRecoveryBlocked && path.startsWith(_path([root.path, 'recovery']));
 
   bool _isInPages(String path) => path.startsWith(_pages.path) || (_binder != null && path.startsWith(_binder!));
 
@@ -279,6 +289,9 @@ final class NotebookDevice implements VersionsDevice {
     await _gone();
   }
 
+  /// Starts [job], which may never end, and waits for nothing.
+  void begin(Future<void> Function() job) => _p.sync(() => job().ignore());
+
   // The process ended: nothing of it does anything more.
   Future<void> _gone() async {
     final p = _p;
@@ -297,7 +310,7 @@ final class NotebookDevice implements VersionsDevice {
   @override
   Future<void> crash(During during, int operations, {required bool doesLast}) async {
     final nb = notebook;
-    void begin(Future<void> Function() job) {
+    void beginAndDie(Future<void> Function() job) {
       _p.sync(() => job().ignore());
       _p.dieAfter(operations, doesLast: doesLast);
     }
@@ -306,14 +319,14 @@ final class NotebookDevice implements VersionsDevice {
       case During.nothing:
         break;
       case During.save:
-        begin(nb.flush);
+        beginAndDie(nb.flush);
       case During.leave:
         // The save fails, so leaving keeps the edits in recovery.
         final was = _p.refusesWrite!;
         _p.refusesWrite = (path) => _isInPages(path) || was(path);
-        begin(() => nb.open(homePage));
+        beginAndDie(() => nb.open(homePage));
       case During.arrival:
-        begin(() => nb.filesChanged([for (final p in paths) _abs(p)]));
+        beginAndDie(() => nb.filesChanged([for (final p in paths) _abs(p)]));
       case During.start:
         await _gone();
         final p = _process = _newProcess()..dieAfter(operations * 4, doesLast: doesLast);
@@ -617,7 +630,7 @@ final class NotebookDevice implements VersionsDevice {
   @override
   Future<String?> quiet() async {
     if (_notebook == null) return null;
-    if (!_isBlocked) return _p.settle(() => notebook.inFlightForTest);
+    if (!_isBlocked && !isHung) return _p.settle(() => notebook.inFlightForTest);
     // What can't be saved is tried again for as long as it takes.
     await _p.pass(const Duration(seconds: 10));
     return null;

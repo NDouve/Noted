@@ -46,6 +46,10 @@ final class VersionsProcess {
   /// Whether a write to a path fails, as in a folder that can't be written.
   bool Function(String path)? refusesWrite;
 
+  /// Whether a write to a path never gets an answer, as in a folder on a server
+  /// that went away.
+  bool Function(String path)? hangsWrite;
+
   /// Ends the process [operations] file operations from now. [doesLast]: the
   /// last one is done, though its answer never comes.
   void dieAfter(int operations, {required bool doesLast}) {
@@ -263,10 +267,13 @@ class _File implements File {
   final File _f;
   final VersionsProcess _p;
 
-  Future<T> _write<T>(T Function() job, [String? target]) => _p._ask(() {
-    _p._checkWrite(target ?? _f.path);
-    return job();
-  });
+  Future<T> _write<T>(T Function() job, [String? target]) {
+    if (_p.hangsWrite?.call(target ?? _f.path) ?? false) return Completer<T>().future;
+    return _p._ask(() {
+      _p._checkWrite(target ?? _f.path);
+      return job();
+    });
+  }
 
   T _writeSync<T>(T Function() job, [String? target]) {
     _p._checkWrite(target ?? _f.path);

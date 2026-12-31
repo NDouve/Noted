@@ -33,7 +33,7 @@
 
 /// What one person did at one moment, on one device.
 final class Act {
-  Act._(this.device, this.n, this.knew);
+  Act._(this.device, this.n, this.knew, {this.inDialog = false});
 
   final String device;
 
@@ -42,6 +42,9 @@ final class Act {
 
   /// The last act of each device that [device] had received.
   final Map<String, int> knew;
+
+  /// Whether it answered a question in the conflict dialog.
+  final bool inDialog;
 
   /// Whether the save it needs could have ended ([VersionsJudge.quiet]), or a
   /// crash already said what is left of it.
@@ -159,7 +162,7 @@ final class VersionsJudge {
   }) {
     final mine = _acts[device] ??= [];
     final knows = _knows[device] ??= {};
-    final a = Act._(device, mine.length + 1, Map.of(knows));
+    final a = Act._(device, mine.length + 1, Map.of(knows), inDialog: inDialog);
     mine.add(a);
     knows[device] = a.n;
     for (final w in typed) {
@@ -228,13 +231,14 @@ final class VersionsJudge {
   ///  - a word typed then is owed only if it shows;
   ///  - a choice made then counts only if the word is on the page;
   ///  - a removal made then doesn't count if the word shows again, unless
-  ///    [hasKept] edits still wait and may bring the removal back.
+  ///    [hasKept] edits still wait and may bring the removal back. A version
+  ///    turned down in the dialog stays turned down: somebody made that choice.
   void crashed(String device, {required Set<String> live, required Set<String> offered, bool hasKept = false}) {
     final lost = _open(device).toSet();
     for (final MapEntry(key: name, value: w) in _words.entries) {
       final shows = live.contains(name) || offered.contains(name);
       if (!live.contains(name)) w.keepers.removeWhere(lost.contains);
-      if (shows && !hasKept) w.removers.removeWhere(lost.contains);
+      if (shows && !hasKept) w.removers.removeWhere((r) => !r.inDialog && lost.contains(r));
     }
     for (final a in lost) {
       a.isSafe = true;
