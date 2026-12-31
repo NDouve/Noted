@@ -443,6 +443,30 @@ void main() {
     });
   });
 
+  // Each folder check reads the file again, once, and tells nobody when it is as
+  // it was.
+  for (final stand in Stand.values) {
+    for (final bad in Bad.values) {
+      test('folder checks of a file that stays ${bad.name} come to rest, ${stand.name}', () async {
+        await w.stand(stand);
+        await w.spoil(bad);
+        await w.check();
+        await w.nb.checkFolders();
+        var told = 0, reads = 0;
+        w.nb.addListener(() => told++);
+        w.onPoint = (point, path) async {
+          if (point == 'check-start' && path.endsWith('${w.parent}.canvas')) reads++;
+        };
+        for (var i = 1; i <= 4; i++) {
+          await w.nb.checkFolders();
+          expect(told, 0, reason: 'folder check $i');
+          expect(reads, lessThanOrEqualTo(i), reason: 'folder check $i');
+        }
+        expectHeld('at rest');
+      });
+    }
+  }
+
   group('not too strict:', () {
     test('a new page, a rename, a restart', () async {
       final a = await w.nb.createPage(binderPath: w.binder);

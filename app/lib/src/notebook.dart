@@ -23883,7 +23883,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     // it is taken in below.
     final at = isOpen ? openId : _pathId[key];
     final held = _unread.has(at);
-    if (_known[key] == text && !wasBlocked) _unread.reads(at);
+    if (held && !wasBlocked && _known[key] == text && _unread.headerIn(at!, _known[key]) != null) _unread.reads(at);
     if (_known[key] == text && !wasBlocked && (isOpen ? _pathId.containsValue(openId) : at == null || !held || !_holdsUnder(at))) {
       _refusedOpen.remove(at);
       if (_pathId[key] != null) _recordStamp(key, readStamp);
