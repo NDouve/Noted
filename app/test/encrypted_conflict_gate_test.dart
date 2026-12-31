@@ -18,7 +18,6 @@ import 'package:noted_canvas/noted_canvas.dart';
 import 'package:noted_core/noted_core.dart';
 
 import 'support/page_save.dart';
-import 'support/real_io.dart';
 import 'support/settle_saves.dart';
 import 'support/notebook_folder.dart';
 
@@ -67,10 +66,11 @@ void main() {
         home: Home(notebook: nb),
       ),
     );
-    for (var i = 0; i < 6; i++) {
-      await t.pump(const Duration(milliseconds: 100));
-      await t.runAsync(() => realIoPause(30));
-    }
+    await pumpUntil(
+      t,
+      () => find.byKey(const ValueKey('conflict-keep-blocked')).evaluate().isNotEmpty && t.widget<PageCanvas>(find.byType(PageCanvas)).unlockToKeep != null,
+      'the blocked Keep mine',
+    );
     expect(t.widget<PageCanvas>(find.byType(PageCanvas)).unlockToKeep, isNotNull);
     expect(find.byKey(const ValueKey('conflict-keep-mine')), findsOneWidget);
     // Wired to the module: the reason comes from it, not "needs the module".

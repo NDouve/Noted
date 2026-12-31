@@ -15,6 +15,7 @@ import 'package:noted/main.dart';
 import 'package:noted/src/notebook.dart';
 import 'package:noted_core/noted_core.dart';
 import 'support/notebook_folder.dart';
+import 'support/real_io.dart';
 import 'support/page_reads.dart';
 
 void main() {
@@ -205,10 +206,15 @@ void main() {
       f.writeAsStringSync(writePage(page.withMeta(page.meta.withTitle('Changed on the way'))));
     };
     await expectLater(nb.move(a, parentId: x), throwsA(isA<NotebookException>()));
-    await Future<void>.delayed(const Duration(milliseconds: 100));
     final source = '${pages.path}/$a.canvas';
-    expect(has(pages, a), isTrue);
     String norm(String p) => p.replaceAll(r'\', '/');
+    await realIoUntil(
+      () =>
+          feed.any((c) => c.kind == LocalChangeKind.deleted && norm(c.path) == norm('${extra.path}/$a.canvas')) &&
+          feed.where((c) => norm(c.path) == norm(source)).lastOrNull?.kind == LocalChangeKind.published,
+      'the changes of the rollback',
+    );
+    expect(has(pages, a), isTrue);
     expect(
       feed.any((c) => c.kind == LocalChangeKind.deleted && norm(c.path) == norm('${extra.path}/$a.canvas')),
       isTrue,
