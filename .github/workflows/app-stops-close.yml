@@ -36,6 +36,6 @@ jobs:
           $n = 0
           foreach ($build in 'without the fix', 'with the fix') {
             $e = if ($n) { $exe } else { "$old\noted.exe" }
-            foreach ($m in 'plain', 'picker', 'picker', 'uia-picker') { $n++; "===== $build, $m"; & "$env:OUT\Close.exe" $e "$env:OUT\d$n" $m 'Open binder' }
+            foreach ($m in 'plain', 'picker', 'picker', 'uia-picker') { $n++; "===== $build, $m"; & "$env:OUT\Close.exe" $e "$env:OUT\d$n" $m 'Open binder|New binder in another|Import' }
           }
           exit 0

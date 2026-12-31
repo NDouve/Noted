@@ -51,7 +51,7 @@ public static class CloseApp {
         try {
           if ((e.Current.Name ?? "").StartsWith(start, StringComparison.Ordinal) && e.Current.BoundingRectangle.Width > 0 && e.Current.BoundingRectangle.Width < 700) {
             var b = e.Current.BoundingRectangle; Say("   click '" + e.Current.Name + "'");
-            SetCursorPos((int)(b.Left + b.Width / 2), (int)(b.Top + b.Height / 2)); mouse_event(2, 0, 0, 0, IntPtr.Zero); mouse_event(4, 0, 0, 0, IntPtr.Zero); Thread.Sleep(700); return true;
+            SetCursorPos((int)(b.Left + b.Width / 2), (int)(b.Top + b.Height / 2)); Thread.Sleep(250); mouse_event(1, 1, 0, 0, IntPtr.Zero); Thread.Sleep(250); mouse_event(2, 0, 0, 0, IntPtr.Zero); Thread.Sleep(60); mouse_event(4, 0, 0, 0, IntPtr.Zero); Thread.Sleep(900); return true;
           }
           for (var k = TreeWalker.RawViewWalker.GetFirstChild(e); k != null; k = TreeWalker.RawViewWalker.GetNextSibling(k)) q.Enqueue(k);
         } catch (Exception) { }
@@ -71,7 +71,11 @@ public static class CloseApp {
       if (found) { Say("   file dialog closed"); Thread.Sleep(1500); return; }
       Thread.Sleep(250);
     }
-    Say("   no file dialog");
+    Say("   no file dialog; the process's windows:");
+    EnumWindows(delegate(IntPtr h, IntPtr l) {
+      uint q; GetWindowThreadProcessId(h, out q); if (q != pid) return true;
+      var s = new StringBuilder(128); GetClassName(h, s, 128); Say("   window '" + s + "' visible " + IsWindowVisible(h) + " parent " + GetParent(h)); return true;
+    }, IntPtr.Zero);
   }
   public static int Main(string[] a) {
     string exe = a[0], data = a[1], mode = a[2];
@@ -87,7 +91,7 @@ public static class CloseApp {
     Thread.Sleep(4000);
     if (mode.Contains("uia")) Say("walked " + Walk(AutomationElement.FromHandle(h), 0));
     SetForegroundWindow(h); Thread.Sleep(300);
-    if (mode.Contains("picker")) { ClickNamed(h, "File"); if (ClickNamed(h, a[3])) ClosePicker(p.Id); SetForegroundWindow(h); Thread.Sleep(300); }
+    if (mode.Contains("picker")) { foreach (var item in a[3].Split('|')) { ClickNamed(h, "File"); if (ClickNamed(h, item)) ClosePicker(p.Id); SetForegroundWindow(h); keybd_event(0x1B, 0, 0, IntPtr.Zero); keybd_event(0x1B, 0, 2, IntPtr.Zero); Thread.Sleep(400); } SetForegroundWindow(h); Thread.Sleep(300); }
     if (mode.Contains("menu")) { Key(0x12, false); Thread.Sleep(600); Key(0x1B, false); Thread.Sleep(300); }
     Key(0x4E, true); Thread.Sleep(2500);
     foreach (char c in "QZXWVK") { Key((byte)c, false); Thread.Sleep(15); }
