@@ -3,6 +3,7 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 import 'package:flutter/material.dart';
+import 'package:noted_canvas/noted_canvas.dart' show NotedTooltip;
 import 'package:noted_core/noted_core.dart';
 
 import 'tracker_support.dart';
@@ -167,7 +168,7 @@ class _TrackerItemDialogState extends State<TrackerItemDialog> {
     runSpacing: 4,
     children: [
       for (final (v, label, tip) in entries)
-        Tooltip(
+        NotedTooltip(
           message: tip,
           child: ChoiceChip(
             key: ValueKey('$keyPrefix-${v ?? 'none'}'),
@@ -256,7 +257,7 @@ class _TrackerItemDialogState extends State<TrackerItemDialog> {
         _label('Phase'),
         Align(
           alignment: Alignment.centerLeft,
-          child: Tooltip(
+          child: NotedTooltip(
             message: 'Turn this top-level item into a Later phase. Unsaved edits above stay in this dialog.',
             child: OutlinedButton(
               key: const ValueKey('flow-make-phase'),

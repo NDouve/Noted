@@ -22,7 +22,7 @@ class SidebarChevron extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final m = NotedMetrics.of(context);
-    return Tooltip(
+    return NotedTooltip(
       message: collapsed ? 'Expand' : 'Collapse',
       child: InkResponse(
         onTap: onPressed,

@@ -12,6 +12,7 @@ import 'package:noted_core/noted_core.dart';
 import 'canvas_controller.dart';
 import 'noted_colors.dart';
 import 'noted_theme.dart';
+import 'noted_tooltip.dart';
 import 'page_ai_merge.dart';
 
 /// Formats [ms] (since the epoch) as local `YYYY-MM-DD HH:MM`.
@@ -458,7 +459,7 @@ class _PageIssuesDialogState extends State<PageIssuesDialog> {
             TextButton(
               key: const ValueKey('issues-silence'),
               onPressed: _silence,
-              child: Tooltip(
+              child: NotedTooltip(
                 message: 'Take notes now. The issues stay until you settle them.',
                 child: Text(_single ? 'Close' : 'Silence'),
               ),

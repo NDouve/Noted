@@ -314,7 +314,7 @@ class _SettingsPanelState extends State<SettingsPanel> {
       selected: selected,
       onSelected: onTap == null ? null : (_) => onTap(),
     );
-    return tooltip == null ? chip : Tooltip(message: tooltip, child: chip);
+    return tooltip == null ? chip : NotedTooltip(message: tooltip, child: chip);
   }
 
   String _sourceName(ConfigSource s) => switch (s.kind) {

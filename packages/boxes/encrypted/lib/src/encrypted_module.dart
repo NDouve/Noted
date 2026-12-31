@@ -1234,7 +1234,7 @@ class _EncryptedBoxState extends State<_EncryptedBox> {
                     ),
                   ),
           ),
-          Tooltip(
+          NotedTooltip(
             message: 'Lock this box',
             child: IconButton(
               key: const ValueKey('enc-lock'),
