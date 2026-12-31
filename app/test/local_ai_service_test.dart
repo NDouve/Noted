@@ -2,6 +2,7 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -327,6 +328,21 @@ void main() {
       expect(w.onDisk, isEmpty);
     });
   }
+
+  test('a refresh that began before Disconnect all and ends after it does not bring the old rows back', () async {
+    await w.allow([w.first, w.second]);
+    final (reached, go) = (Completer<void>(), Completer<void>());
+    final late = IOOverrides.runZoned(
+      () => w.ai.refresh(),
+      createDirectory: (path) => _HeldFolder(Zone.root.run(() => Directory(path)), reached, go.future),
+    );
+    await reached.future;
+    expect(await w.ai.disconnectAll(), isNull);
+    expect(w.ai.rows.map((r) => r.grant), everyElement(isNull));
+    go.complete();
+    await late;
+    expect(w.ai.rows.map((r) => r.grant), everyElement(isNull));
+  });
 
   test('a folder renamed in its parent keeps its grant, and opening the screen writes the new path', () async {
     await w.allow([w.first, w.second], fallback: LocalGrantFallback.nothing, phrase: 'p1');
@@ -689,4 +705,20 @@ void main() {
     expect(await said(), unconfirmed, reason: 'nothing to compare it with');
     expect((await findLocalServer(null)).state, LocalServerState.missing);
   });
+}
+
+/// A folder whose real path isn't told before [_go].
+class _HeldFolder extends Fake implements Directory {
+  _HeldFolder(this._folder, this._reached, this._go);
+
+  final Directory _folder;
+  final Completer<void> _reached;
+  final Future<void> _go;
+
+  @override
+  Future<String> resolveSymbolicLinks() async {
+    if (!_reached.isCompleted) _reached.complete();
+    await _go;
+    return _folder.resolveSymbolicLinks();
+  }
 }
