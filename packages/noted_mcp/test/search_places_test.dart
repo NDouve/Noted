@@ -286,6 +286,21 @@ void main() {
         }
       });
 
+      test('and one whose formula ran out of work is told of too', () async {
+        put([
+          _sheet('s1', {
+            'A': [
+              for (var i = 0; i < 2000; i++)
+                [i, if (i == 0) {..._formula('=${List.filled(300, 'COUNTIF(A1:A2000,1)').join('+')}'), 'c': 'okapi'}],
+            ],
+          }),
+        ]);
+        const rest = 'box s1 (sheet): the result of 1 formula was not searched, they take too much work';
+        expect(await find('okapi'), [startsWith('box s1 (sheet, A!B1): okapi (from the imported file) =COUNTIF'), rest]);
+        expect(await find('zebu'), [rest]);
+        expect((await tools()).readBox('s1').text, contains('1 formula shows the imported file\'s value: it takes more work'));
+      });
+
       test('or, in a stored snapshot that can\'t tell, said to be possible', () async {
         put([
           _sheet(
