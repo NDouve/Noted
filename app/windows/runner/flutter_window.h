@@ -61,7 +61,7 @@ class FlutterWindow : public Win32Window {
   HWND view_hwnd_ = nullptr;
   // Set by Dart ("takeClose"): WM_CLOSE goes to Dart, which saves and then
   // quits. Flutter asks Dart itself only when it counts one top-level window
-  // in the process, and it counts hidden ones that Windows adds.
+  // in the process, and Windows leaves a hidden one after a file dialog.
   bool dart_takes_close_ = false;
 
   // The "noted/document_render" channel: PDF pages as images.
