@@ -542,6 +542,7 @@ Describe 'the verdict of a file' {
     @{ n = 'the app closed before "All tests passed!"'; lines = $passed; code = 0; watch = (New-Watch 0); want = 'APP CLOSED' }
     @{ n = 'the app closed and flutter stopped without results'; lines = $cut; code = 0; watch = (New-Watch 0); want = 'APP CLOSED' }
     @{ n = 'tests not complete, ended by the tool'; lines = $appDied; code = 1; watch = (New-Watch $tool); want = 'CONNECTION LOST' }
+    @{ n = 'tests not complete, ended by the tool while the app answered a close'; lines = @($appDied[0], 'Noted: window close requested; saving before exit.') + @($appDied | Select-Object -Skip 1); code = 1; watch = (New-Watch $tool); want = 'APP CLOSED' }
     @{ n = 'tests not complete, the app still running'; lines = $appDied; code = 1; watch = (New-Watch @(, $null)); want = 'CONNECTION LOST' }
     @{ n = 'tests not complete, the app''s end unknown'; lines = $appDied; code = 1; watch = (New-Watch @(, $null) -Problem 'broke off'); want = 'UNKNOWN' }
     @{ n = 'tests not complete, no app seen'; lines = $appDied; code = 1; watch = (New-Watch); want = 'UNKNOWN' }
