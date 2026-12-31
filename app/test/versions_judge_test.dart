@@ -46,6 +46,9 @@ class _Story {
   List<String> all(Seen seen) => verdict({'A': seen, 'B': seen, 'drive': seen});
 }
 
+// A version behind another version is rare, and needs a third device.
+int _tries(FakeFault fault) => fault == FakeFault.settlesNestedUnseen ? 400 : 100;
+
 void main() {
   late _Story s;
   setUp(() => s = _Story());
@@ -261,11 +264,35 @@ void main() {
     });
   });
 
+  test('a choice to keep that the same person took back later protects nothing', () {
+    s.typed('A', 'one');
+    s.sync('A', 'B');
+    // Each of them keeps it, and then takes it away, without the other knowing.
+    s.did('A', chosen: 'one');
+    s.did('B', chosen: 'one');
+    s.did('A', removed: 'one');
+    expect(s.all(_nothing), ['gone one']);
+    s.did('B', removed: 'one');
+    expect(s.all(_nothing), isEmpty);
+  });
+
   group('the kinds', () {
     test('missing on one device, or in the drive\'s file', () {
       s.typed('A', 'one');
       expect(s.verdict({'A': _on(['one']), 'B': _nothing, 'drive': _on([], offered: ['one'])}), ['goneOnOne one on B']);
       expect(s.verdict({'A': _on(['one']), 'B': _on(['one']), 'drive': _nothing}), ['goneOnOne one on drive']);
+    });
+
+    test('only in the list of kept edits of one device: the others are not blamed', () {
+      s.typed('A', 'one');
+      expect(s.verdict({'A': _on([], kept: ['one']), 'B': _nothing, 'drive': _nothing}), ['onlyKept one on A']);
+    });
+
+    test('only in a second file of the page that is listed', () {
+      s.typed('A', 'one');
+      final seen = {'A': const Seen(listed: {'one'}), 'B': _nothing};
+      expect(s.verdict(seen), ['onlyListed one on A']);
+      expect(s.judge.verdict(seen).single.kind.breaksRule, isFalse);
     });
 
     test('only in the list of kept edits', () {
@@ -317,11 +344,10 @@ void main() {
     }
 
     for (final fault in FakeFault.values) {
-      test('a device that ${fault.name} is found within 100 seeds', () async {
-        // A version behind another one needs a third device now and then.
+      test('a device that ${fault.name} is found within ${_tries(fault)} seeds', () async {
         final devices = fault == FakeFault.settlesNestedUnseen ? 3 : 2;
         var found = 0;
-        for (var seed = 1; seed <= 100 && found == 0; seed++) {
+        for (var seed = 1; seed <= _tries(fault) && found == 0; seed++) {
           final plan = Plan.ofSeed(seed, devices: devices);
           if ((await runPlan(plan, fakes(fault))).breaksRule) found = seed;
         }

@@ -65,7 +65,13 @@ final class _Word {
 /// What can be seen in one place at the end of a run: on a device, or in the
 /// drive's file.
 final class Seen {
-  const Seen({this.live = const {}, this.offered = const {}, this.kept = const {}, this.turnedDown = const []});
+  const Seen({
+    this.live = const {},
+    this.offered = const {},
+    this.kept = const {},
+    this.listed = const {},
+    this.turnedDown = const [],
+  });
 
   /// How often each word stands on the page itself.
   final Map<String, int> live;
@@ -75,6 +81,10 @@ final class Seen {
 
   /// The words only the list of kept edits holds, as the app shows it.
   final Set<String> kept;
+
+  /// The words of a second file of the page, which the app lists as a duplicate
+  /// and leaves as it is.
+  final Set<String> listed;
 
   /// The own words of each offered version, to tell a question asked again.
   final List<Set<String>> turnedDown;
@@ -92,6 +102,9 @@ enum Kind {
 
   /// Nowhere but in the list of kept edits.
   onlyKept,
+
+  /// Nowhere but in a second file of the page that the app lists as a duplicate.
+  onlyListed,
 
   /// Typed once and twice on the page, though nobody placed both or copied it.
   doubled,
@@ -237,7 +250,9 @@ final class VersionsJudge {
   bool isOwed(String word) {
     final w = _words[word];
     if (w == null || !w.isOwed) return false;
-    return w.removers.every((r) => w.keepers.any((k) => !r.knows(k)));
+    if (w.removers.isEmpty) return true;
+    // Some choice to keep it that nobody took back knowing of it.
+    return w.keepers.any((k) => w.removers.every((r) => !r.knows(k)));
   }
 
   /// Whether somebody turned [word] down in the conflict dialog.
@@ -251,13 +266,19 @@ final class VersionsJudge {
       if (isOwed(w)) {
         final having = [for (final e in places.entries) if (e.value.shows(w)) e.key];
         final kept = [for (final e in places.entries) if (!e.value.shows(w) && e.value.kept.contains(w)) e.key];
-        if (having.isEmpty && kept.isEmpty) {
+        final listed = [for (final e in places.entries) if (!e.value.shows(w) && e.value.listed.contains(w)) e.key];
+        if (having.isEmpty && kept.isEmpty && listed.isEmpty) {
           out.add(Finding(Kind.gone, word: w));
         } else {
           for (final p in places.keys) {
             if (having.contains(p)) continue;
             if (kept.contains(p)) {
               out.add(Finding(Kind.onlyKept, word: w, place: p));
+            } else if (listed.contains(p)) {
+              out.add(Finding(Kind.onlyListed, word: w, place: p));
+            } else if (having.isEmpty) {
+              // A kept edit doesn't travel, so no other place can have it yet.
+              continue;
             } else {
               out.add(Finding(Kind.goneOnOne, word: w, place: p));
             }

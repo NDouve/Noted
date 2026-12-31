@@ -378,6 +378,9 @@ final class FakeDevice implements VersionsDevice {
   Future<List<String>> kept() async => const [];
 
   @override
+  List<String> get listed => const [];
+
+  @override
   List<String> takeErrors() => const [];
 
   @override

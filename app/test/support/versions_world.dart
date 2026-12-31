@@ -40,6 +40,9 @@ final class Happened {
   final bool isOpen;
   String detail;
 
+  /// Whether the older file that came was one this device never had.
+  bool isForeign = false;
+
   @override
   String toString() =>
       '${'ABC'[device]} $what${delivery == null ? '' : ' [${delivery!.name}]'}${detail.isEmpty ? '' : ': $detail'}';
@@ -71,6 +74,17 @@ final class RunResult {
 
   final List<Attributed> findings;
   final List<Happened> log;
+
+  /// How often each thing was done, for what the runs cover.
+  Map<String, int> get did {
+    final out = <String, int>{};
+    for (final h in log) {
+      if (h.detail == 'nothing') continue;
+      final what = h.delivery == null ? h.what : '${h.what} ${h.delivery!.name}';
+      out[what] = (out[what] ?? 0) + 1;
+    }
+    return out;
+  }
 
   bool has(Kind kind) => findings.any((f) => f.finding.kind == kind);
   bool get breaksRule => findings.any((f) => f.finding.kind.breaksRule);
@@ -108,6 +122,9 @@ final class VersionsWorld {
   late final List<Map<String, String>?> _onItsWay = [for (final _ in devices) null];
   // What each file's writer knew.
   final Map<String, Map<String, int>> _vectors = {};
+
+  // The files each device had at some time.
+  late final List<Set<String>> _had = [for (final _ in devices) {}];
 
   late final List<Set<String>> _mine = [for (final _ in devices) {}];
   late final List<bool> _blocked = [for (final _ in devices) false];
@@ -223,18 +240,24 @@ final class VersionsWorld {
     }
   }
 
-  // Notes what device [d] has now: each word's last step there, and who knew
-  // what when a file was written.
+  // Notes who knew what when the files of device [d] were written.
+  void _noteFiles(int d) {
+    for (final path in devices[d].paths) {
+      final judge = judges[pageOfPath(path)];
+      if (judge == null) continue;
+      final text = devices[d].read(path)!;
+      _had[d].add(text);
+      _vectors[text] ??= judge.vectorOf(devices[d].name);
+    }
+  }
+
+  // Notes what device [d] has now, and each word's last step there.
   Future<void> _look(int d) async {
     final device = devices[d];
     for (final e in device.takeErrors()) {
       _refused(e, d);
     }
-    for (final path in device.paths) {
-      final judge = judges[pageOfPath(path)];
-      final text = device.read(path)!;
-      if (judge != null) _vectors[text] ??= judge.vectorOf(device.name);
-    }
+    _noteFiles(d);
     final now = log.length - 1;
     void saw(PageView v) {
       for (final b in v.boxes) {
@@ -398,7 +421,8 @@ final class VersionsWorld {
         _judgeOn(d)!.undid(
           devices[d].name,
           away: a.difference(b),
-          back: {...b.difference(a), ...now.all.difference(was.all)},
+          // What was offered all along and is on the page now wasn't brought back.
+          back: now.all.difference(was.all),
           // Only what this window's own steps typed, took away or settled: an
           // Undo that takes anything else with it lost it.
           gone: lost.intersection(_mine[d]),
@@ -502,7 +526,7 @@ final class VersionsWorld {
       _happens(d, 'deliver', delivery: delivery, isQuiet: isQuiet, () => _deliver(d, delivery, pick));
 
   Future<void> _deliver(int d, Delivery delivery, int pick) async {
-    await _look(d); // who knew what, for the files written since
+    _noteFiles(d);
     switch (delivery) {
       case Delivery.current:
         await _sync(d);
@@ -519,7 +543,7 @@ final class VersionsWorld {
         final before = Map.of(_agreed[d]);
         final came = await _sync(d);
         await quietly(d);
-        await _look(d);
+        _noteFiles(d);
         // The client doesn't remember that it brought these.
         for (final path in came) {
           _agreed[d][path] = before[path];
@@ -545,6 +569,7 @@ final class VersionsWorld {
 
   /// Puts [text], an earlier file of its page, at [path] on device [d].
   Future<void> putBack(int d, String path, String text) async {
+    if (!_had[d].contains(text)) log.last.isForeign = true;
     log.last.detail += ' older $path (${_read(text).all.join(' ')})';
     _put(d, path, text);
     if (devices[d].isRunning) await devices[d].arrived([path]);
@@ -557,6 +582,7 @@ final class VersionsWorld {
   }
 
   void _upload(int d, String path, String? text) {
+    log.last.detail += ' up:${path.replaceFirst('00000000000000', '..')}';
     if (text == null) {
       drive.remove(path);
     } else {
@@ -739,7 +765,9 @@ final class VersionsWorld {
         if (device.openPage != page) _refused('the page does not open', d);
         if (views.isEmpty) views = [PageView.empty];
         final kept = [for (final t in await device.kept()) _read(t)];
-        places[device.name] = _seen(views, kept);
+        places[device.name] = _seen(views, kept, [
+          for (final p in device.listed) if (pageOfPath(p) == page) _read(device.read(p)!),
+        ]);
       }
       places['drive'] = _seen([for (final e in drive.entries) if (pageOfPath(e.key) == page) _read(e.value)], const []);
       for (final f in judge.verdict(places)) {
@@ -751,7 +779,7 @@ final class VersionsWorld {
     return RunResult([..._faults, ...out], log);
   }
 
-  static Seen _seen(List<PageView> views, List<PageView> kept) {
+  static Seen _seen(List<PageView> views, List<PageView> kept, [List<PageView> listed = const []]) {
     final live = <String, int>{};
     for (final v in views) {
       v.live.forEach((w, n) => live[w] = n > (live[w] ?? 0) ? n : live[w]!);
@@ -760,6 +788,7 @@ final class VersionsWorld {
       live: live,
       offered: {for (final v in views) ...v.offered},
       kept: {for (final v in kept) ...v.all},
+      listed: {for (final v in listed) ...v.all},
       turnedDown: [
         for (final v in views)
           for (final o in v.versions)
@@ -781,21 +810,43 @@ final class VersionsWorld {
     }
     final t = _traces[d][word]!;
     if (!f.kind.breaksRule) return Attributed(f, t.first, '${t.type}, ${log[t.first].what}');
-    final step = t.last + 1;
-    if (step >= log.length) return Attributed(f, null, 'still on its device');
+    // The next thing that happened there; before it, nobody looked.
+    final step = log.indexWhere((h) => h.device == d, t.last + 1);
+    if (step < 0) return Attributed(f, null, 'still on its device');
     final at = log[step];
     final acts = [...?_touched[t.box]].where((x) => x.$1 <= step);
     return Attributed(
       f,
       step,
       [
-        at.delivery == null ? at.what : '${at.what} ${at.delivery!.name}',
+        at.what,
+        _worstDelivery(d, [for (final x in _traces) ?x[word]?.first].reduce((a, b) => a < b ? a : b), step),
         if (at.isOpen) 'open' else 'closed',
         if (_restarts[d].any((r) => r > t.first && r <= step)) 'after a restart' else 'same run',
         t.type,
         if (acts.isEmpty) 'untouched' else 'last act ${acts.last.$2}',
       ].join(' | '),
     );
+  }
+
+  // What the drive did to device [d] between two steps, by the least ordinary
+  // delivery there was; an older file on another device travels too.
+  String _worstDelivery(int d, int from, int to) {
+    var worst = 0;
+    const names = [
+      'no delivery', 'current files', 'a late file', 'a file twice', //
+      'an older file elsewhere', 'an older file it never had', 'an older file of its own',
+    ];
+    for (final h in log.sublist(from, to + 1)) {
+      final n = switch (h.delivery) {
+        null => 0,
+        Delivery.older => h.device != d ? 4 : (h.isForeign ? 5 : 6),
+        final x when h.device == d => 1 + x.index,
+        _ => 0,
+      };
+      if (n > worst) worst = n;
+    }
+    return names[worst];
   }
 
   Future<void> end() async {
@@ -813,6 +864,9 @@ Future<RunResult> runPlan(Plan plan, MakeDevices make, {OpenSealed? open}) async
       await world.step(s);
     }
     return await world.verdict(cameToRest: await world.finish());
+  } on Object catch (e, s) {
+    // The run itself broke, not a step of it: say where.
+    Error.throwWithStackTrace(StateError('$e\n$plan\n${world.log.join('\n')}'), s);
   } finally {
     await world.end();
   }

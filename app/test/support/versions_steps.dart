@@ -95,13 +95,19 @@ final class Plan {
   factory Plan.ofSeed(int seed, {int devices = 2, bool overwrites = false}) {
     final r = Random(seed * 1000003 + devices * 31 + (overwrites ? 7 : 0));
     final hasBinder = r.nextInt(10) < 4;
+    // An older file put back drowns what else goes wrong, so half the runs have
+    // none; and in half the people quarrel: they keep to two boxes, type over
+    // what is there and settle a lot.
+    final hasOlder = r.nextBool();
+    final isQuarrel = r.nextBool();
+    final boxes = isQuarrel ? 2 : 64;
     final weights = <StepKind, int>{
       StepKind.type: 14,
-      StepKind.typeOver: 9,
-      StepKind.insert: 4,
+      StepKind.typeOver: isQuarrel ? 24 : 9,
+      StepKind.insert: isQuarrel ? 1 : 4,
       StepKind.delete: 3,
       StepKind.move: 4,
-      StepKind.settle: 15,
+      StepKind.settle: isQuarrel ? 22 : 15,
       StepKind.undo: 6,
       StepKind.redo: 3,
       StepKind.encrypt: 1,
@@ -114,7 +120,7 @@ final class Plan {
       StepKind.block: 1,
       StepKind.restart: 5,
       StepKind.crash: 4,
-      StepKind.deliver: 26,
+      StepKind.deliver: isQuarrel ? 34 : 26,
     };
     final total = weights.values.reduce((x, y) => x + y);
     StepKind kind() {
@@ -129,7 +135,7 @@ final class Plan {
       < 6 => Delivery.current,
       6 => Delivery.late,
       7 => Delivery.twice,
-      _ => Delivery.older,
+      _ => hasOlder ? Delivery.older : Delivery.current,
     };
 
     return Plan(
@@ -145,7 +151,7 @@ final class Plan {
             return Step(
               r.nextInt(devices),
               k,
-              a: r.nextInt(64),
+              a: k == StepKind.settle || k.index >= StepKind.open.index ? r.nextInt(64) : r.nextInt(boxes),
               b: r.nextInt(64),
               c: r.nextInt(64),
               delivery: switch (k) {

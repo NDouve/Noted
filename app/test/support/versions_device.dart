@@ -92,6 +92,10 @@ abstract interface class VersionsDevice {
   /// Noted shows them.
   Future<List<String>> kept();
 
+  /// The page files Noted lists as ones it can't use, such as a second file of
+  /// a page, and leaves alone.
+  List<String> get listed;
+
   /// What threw since the last call.
   List<String> takeErrors();
 
