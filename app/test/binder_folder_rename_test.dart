@@ -142,7 +142,7 @@ void main() {
       expect(folders(), ['Work'], reason: 'the old folder is not made again');
     });
 
-    test('a taken name gets the next number, whatever its case, and a later title leaves the name', () async {
+    test('a taken name gets the next number, whatever its case, and the folder follows a later title', () async {
       final nb = await started();
       final a = await nb.createBinder();
       expect(await title(nb, a.path, 'Work'), 'Work');
@@ -151,15 +151,17 @@ void main() {
       await nb.updateBinder(b.path, title: 'work');
       await settled(nb);
       expect(folders(), ['WORK 2', 'Work', 'work 3']);
-      expect(await title(nb, at('Work'), 'Travel'), 'Work', reason: 'the name is the user\'s title now');
+      expect(await title(nb, at('Work'), 'Travel'), 'Travel');
     });
 
-    test('a folder the user named, or that is somewhere else, is never renamed; one named by a template is', () async {
+    test('a folder the user named is never renamed; one with a default name is, wherever it is, and one named by a template', () async {
       final nb = await started();
-      final mine = await nb.addBinder((Directory(at('Mine'))..createSync(recursive: true)).path);
+      Directory(at('Mine')).createSync(recursive: true);
+      File('${at('Mine')}$sep$binderFileName').writeAsStringSync(Binder.create(id: 'aaaaaaaaaaaaaaaa', title: 'Nought', color: 'blue').write());
+      final mine = await nb.addBinder(at('Mine'));
       final away = await nb.addBinder((Directory('${root.path}${sep}Shelf${sep}New binder')..createSync(recursive: true)).path);
       expect(await title(nb, mine.path, 'One'), 'Mine');
-      expect(await title(nb, away.path, 'Two'), 'New binder');
+      expect(await title(nb, away.path, 'Two'), 'Two');
       final src = await nb.addBinder((Directory('${root.path}${sep}Src')..createSync()).path);
       await nb.createPage(binderPath: src.path);
       final t = await nb.saveBinderAsTemplate(src.path, name: 'Plan');
@@ -958,7 +960,8 @@ void main() {
           listing.complete();
           await list.future;
         }
-        if (point == 'candidate-read' && path.contains('Zoo') && !reading.isCompleted) {
+        // The pass's read: a rename looks at the folders beside it too.
+        if (point == 'candidate-read' && path.contains('Zoo') && list.isCompleted && !reading.isCompleted) {
           reading.complete();
           await read.future;
         }
@@ -975,6 +978,7 @@ void main() {
       await listing.future; // the pass took the binders listed now
       expect(await nb.updateBinder(b.path, title: 'Work'), isTrue);
       await nb.renameBinderFolderToTitle(b.path);
+      File('${zoo.path}$sep$binderFileName').setLastModifiedSync(DateTime(2020)); // read again
       list.complete();
       await reading.future; // it has read the folder under its second name
       expect(await nb.updateBinder(at('Work'), title: 'Plans'), isTrue);
@@ -1030,7 +1034,7 @@ void main() {
   });
 
   group('refused by the system', () {
-    test('the name stays, no look tries again by itself, and the next start does', () async {
+    test('the name stays, no look tries again by itself; opening the binder and the next start do', () async {
       final nb = await started();
       final b = await nb.createBinder();
       final page = await nb.createPage(binderPath: b.path);
@@ -1057,9 +1061,10 @@ void main() {
       final box = nb.current!.createBoxAt(const Bounds(10, 10, 0, 0)).id;
       await nb.flush();
       expect(File('${b.path}$sep$page.canvas').readAsStringSync(), contains(box));
+      expect(asked, 1);
       await nb.open(standalone(nb));
       await settled(nb);
-      expect(asked, 1);
+      expect(asked, 2, reason: 'a page of it was left');
       unregisterCoordinator(root.path);
       await close(nb);
       final again = await started();
@@ -1117,11 +1122,21 @@ void main() {
       final page = await nb.createPage(binderPath: b.path);
       await nb.open(standalone(nb));
       expect(await title(nb, b.path, 'Work'), 'Work');
-      await title(nb, at('Work'), 'Travel');
+      // Titles from another device, which the folder doesn't follow by itself.
+      Future<void> titledElsewhere(String folder, String title) async {
+        final file = File('$folder$sep$binderFileName');
+        file.writeAsStringSync(Binder.parse(file.readAsStringSync()).withTitle(title).write());
+        await nb.checkBinderFile(file.path);
+        await nb.flush();
+        expect(nb.binders.single.title, title);
+        expect(nb.binders.single.path, folder);
+      }
+
+      await titledElsewhere(at('Work'), 'Travel');
       expect(nb.binderFolderRenameReason(at('Work')), isNull);
       await nb.renameBinderFolderToTitle(at('Work'));
       expect(folders(), ['Travel']);
-      await title(nb, at('Travel'), 'Work');
+      await titledElsewhere(at('Travel'), 'Work');
       await nb.renameBinderFolderToTitle(at('Travel'));
       expect(folders(), ['Work'], reason: 'its own old name is free for it');
       await nb.open(page);

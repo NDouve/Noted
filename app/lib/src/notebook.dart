@@ -27,6 +27,8 @@ import 'app_settings.dart';
 import 'attachment_copy.dart';
 import 'autosave_timer.dart';
 import 'binder_folder_name.dart';
+import 'binder_names.dart';
+import 'cover_change.dart';
 import 'device_storage.dart';
 import 'export/exclusive_create.dart';
 import 'find_wait.dart';
@@ -44,6 +46,7 @@ import 'steward_history.dart';
 import 'storage_check.dart';
 import 'working_copies.dart';
 
+export 'cover_change.dart';
 export 'inbox_texts.dart';
 export 'kept_edits_hold.dart' show KeptEditsHold;
 
@@ -845,106 +848,6 @@ enum BinderStatus {
   /// The folder's binder file is damaged or from a newer app. It is never
   /// overwritten.
   unreadable,
-}
-
-/// A change to a binder's settings that is queued to be written (AI access, a
-/// box type or attachment storage). Until it lands the screen shows it; the
-/// AI-facing view never loosens because of it.
-final class BinderSetting {
-  BinderSetting(this.delta, this.what);
-
-  /// Replaced only to rebase [BinderField.base] when an earlier change was
-  /// refused.
-  BinderDelta delta;
-
-  /// What it changes, for a notice.
-  final String what;
-}
-
-/// The three text fields of a binder cover.
-typedef CoverText = ({String title, String description, String owner});
-
-/// What an open cover has typed and not sent, with the values its fields were
-/// last brought in line with (`applied`) and the id of the binder it showed.
-typedef CoverTyping = ({CoverText text, CoverText applied, String? shownId});
-
-/// A cover change that is not in the binder file yet (D1, D3). It lives in the
-/// notebook, outside the binder section, so it survives damage, unavailability,
-/// another binder's file and reopening.
-final class CoverChange {
-  CoverChange(this.delta, this.fields, this.shownId);
-
-  final BinderDelta delta;
-
-  /// The text of each field it sets: `title`, `description`, `owner`, `color`.
-  final Map<String, String> fields;
-
-  /// The id of the binder the cover showed when this was typed.
-  final String? shownId;
-
-  /// A try at writing it was refused or couldn't be made: the cover says "Not
-  /// saved yet" and offers Discard.
-  bool stuck = false;
-
-  /// How many removals of the binder have its loss confirmed and may still be
-  /// declined at the open page: it is not written, nor any change after it.
-  int discarding = 0;
-
-  /// The binder it is for: the recorded id, else the one the cover showed.
-  String? get forId => delta.binderId ?? shownId;
-
-  /// Names the fields, for a question.
-  String get what => fields.keys.join(', ');
-}
-
-/// A file beside a binder's file that holds a copy of it or part of it (P).
-final class BinderCopyRow {
-  const BinderCopyRow({
-    required this.path,
-    required this.name,
-    required this.label,
-    required this.canPutBack,
-    required this.canReadAsBinder,
-    this.canDelete = true,
-    this.forOtherBinder = false,
-    this.bytes,
-  });
-
-  final String path;
-  final String name;
-
-  /// What it is: same as saved, an interrupted change, an older copy, or a file
-  /// this version can't read.
-  final String label;
-
-  /// The binder file is missing and this is a complete copy of it.
-  final bool canPutBack;
-
-  /// It is a copy of another binder's file.
-  final bool forOtherBinder;
-
-  /// Delete is offered (not in a pull-only folder).
-  final bool canDelete;
-
-  /// It reads as a binder file.
-  final bool canReadAsBinder;
-
-  /// What it held when it was listed.
-  final List<int>? bytes;
-}
-
-/// Why a binder folder is held: seen to hold something other than this
-/// binder's file. While held nothing in the folder is written or deleted, and
-/// the open page's unsaved edits are kept in recovery (held edits).
-enum BinderHold {
-  /// Another binder's file, with another id than the one recorded.
-  otherBinder,
-
-  /// A binder file that can't be read.
-  damaged,
-
-  /// No binder file (and no aside of one being replaced).
-  missing,
 }
 
 /// A write or delete in a binder folder refused at its turn because the folder
@@ -3077,13 +2980,13 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   // Binders found in a folder recovery keeps edits for, by folder key (see [keptEditsHolds]).
   final Map<String, ({String id, String path, String title, String? why})> _keptHolds = {};
   // Titles typed for pages whose folder is away, by binder (see [binderKeyOf]) and page id (see [holdTitle]).
-  final Map<(String, String), ({String title, String was})> _heldTitles = {};
+  final Map<(String, String), ({String title, String was, bool gone})> _heldTitles = {};
 
   // The giving of them, one run after another.
   Future<void> _givingTitles = Future<void>.value();
 
-  // The binder folders the OS can't rename, by key: not tried again by themselves.
-  final Set<String> _cantRenameAt = {};
+  // The folder names that follow their title, and why a folder kept its name.
+  final BinderNames _names = BinderNames();
 
   // The title field of the open page, and whether a missing binder waits for a draft (see [_waitForDraft]).
   String? _titleTypingPage;
@@ -10678,9 +10581,10 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   /// Whether a page of binder [path] has edits that aren't on disk: a save
   /// still waiting for the autosave timer, save trouble on the open page (its
   /// edits held in the editor or recovery), kept edits in recovery that
-  /// haven't landed, or a title kept for a page ([holdTitle]), also one that isn't
-  /// back yet. Memory only: no file is read, so a binder .zip check job may ask it.
-  bool binderHasUnsavedEdits(String path) {
+  /// haven't landed, or a title kept for a page ([holdTitle]) that isn't known to be
+  /// gone; without [titles] none counts. Memory only: no file is read, so a binder .zip
+  /// check job may ask it.
+  bool binderHasUnsavedEdits(String path, {bool titles = true}) {
     final key = _key(_normalizePath(path));
     bool inBinder(String? id) {
       final loc = id == null ? null : _loc[id];
@@ -10692,7 +10596,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     // The binder file's own edits: cover changes not written yet ("Not saved
     // yet"), and queued settings.
     final listed = _binders.keys.where((p) => _key(p) == key).firstOrNull;
-    if (listed != null && _heldTitles.keys.any((k) => k.$1 == binderKeyOf(listed))) return true;
+    if (titles && listed != null && _heldTitles.entries.any((h) => h.key.$1 == binderKeyOf(listed) && !h.value.gone)) return true;
     if (listed != null && (coverPendingFor(listed).isNotEmpty || (_binders[listed]?.pending.isNotEmpty ?? false))) {
       return true;
     }
@@ -11939,6 +11843,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     final s = _binders[path];
     if (s == null || !s.available) return;
     _coverPath = path;
+    _binderOpened(_binderIds[_key(path)]);
     notifyListeners();
   }
 
@@ -12164,6 +12069,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     var refused = false;
     var halted = false;
     var reached = false; // a change is in the file
+    String? was; // the title before one changed it
     for (final c in List<CoverChange>.of(_coverPending[key] ?? const [])) {
       if (_disposed) return false;
       if (c.discarding > 0) break;
@@ -12210,6 +12116,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
             list.remove(c);
             // (After a discard the key may hold a newer list, which stays.)
             if (list.isEmpty && identical(_coverPending[key], list)) _coverPending.remove(key);
+            if (c.fields.containsKey('title')) was ??= s.saved?.title;
             if (s.available) {
               s.saved = r.binder;
               _recompute(s);
@@ -12255,6 +12162,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
         _scheduleCoverRetry(path);
       }
     }
+    if (was case final was?) await _titleChangedFrom(path, was);
     if (reached) _wantRename(_binderIds[key]);
     return !(_coverPending[key]?.isNotEmpty ?? false);
   }
@@ -27830,6 +27738,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     _blockKeep = null;
     _setTrouble(TroubleState.saved);
     final closing = _current?.page.id;
+    final left = _binderIds[_key(_loc[closing] ?? '')];
     _current?.dispose();
     _current = null;
     _noteShown(null);
@@ -27861,6 +27770,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       }
     }
     pageDraftChanged();
+    _binderOpened(left);
     _askRenames();
   }
 

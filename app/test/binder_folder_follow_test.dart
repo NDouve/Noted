@@ -312,11 +312,70 @@ void main() {
       });
     }
 
+    test('once its page is deleted on another device it is said once, and the rename and a .zip go through', () async {
+      final t = await kept();
+      final said = <String>[];
+      final sub = t.nb.attachmentNotices.listen(said.add);
+      addTearDown(sub.cancel);
+      final file = File('${root.path}${sep}gone$sep${t.page}.canvas');
+      final text = file.readAsStringSync();
+      file.deleteSync();
+      Directory('${root.path}${sep}gone').renameSync(at('Old'));
+      await t.nb.checkFolders();
+      await realIoUntil(() => said.isNotEmpty, 'the notice');
+      await t.nb.checkFolders();
+      await t.nb.flush();
+      expect(said, [allOf(contains('The title "Typed" wasn\'t used'), contains("isn't in the binder any more"))]);
+      expect(t.nb.binderHasUnsavedEdits(at('Old')), isFalse);
+      await t.nb.updateBinder(at('Old'), title: 'Garden plans');
+      await t.nb.renameBinderFolderToTitle(byId(t.nb, t.id).path);
+      expect(last(byId(t.nb, t.id).path), 'Garden plans');
+      final work = Directory('${root.path}${sep}zip')..createSync();
+      await BinderZipShare(t.nb, at('Garden plans'), topName: 'Garden plans', workDir: work).run();
+      // Still the page's title if it comes back, and asked about when Noted closes.
+      final asked = <String>[];
+      t.nb.questioner = (q, title) async {
+        asked.add(title);
+        return false;
+      };
+      expect(await t.nb.prepareToExit(), isFalse);
+      expect(asked, ['Typed']);
+      final arrived = File('${at('Garden plans')}$sep${t.page}.canvas')..writeAsStringSync(text);
+      await t.nb.filesChanged({arrived.path});
+      await realIoUntil(() => t.nb.binderOfPage(t.page) != null, 'the page');
+      await t.nb.checkFolders();
+      await realIoUntil(() => t.nb.heldTitleOf(t.page) == null, 'the title');
+      await t.nb.flush();
+      expect(titleIn(at('Garden plans'), t.page), 'Typed');
+      expect(said, hasLength(1));
+    });
+
+    test('while its page is there and not read it stops a .zip but no rename, which keeps it', () async {
+      final t = await kept();
+      final file = File('${root.path}${sep}gone$sep${t.page}.canvas');
+      final text = file.readAsStringSync();
+      file.writeAsStringSync('no page');
+      Directory('${root.path}${sep}gone').renameSync(at('Old'));
+      await t.nb.checkFolders();
+      await realIoUntil(() => byId(t.nb, t.id).available, 'the folder');
+      expect(t.nb.binderHasUnsavedEdits(at('Old')), isTrue);
+      await t.nb.updateBinder(at('Old'), title: 'Garden plans');
+      await t.nb.renameBinderFolderToTitle(byId(t.nb, t.id).path);
+      expect(last(byId(t.nb, t.id).path), 'Garden plans');
+      final arrived = File('${at('Garden plans')}$sep${t.page}.canvas')..writeAsStringSync(text);
+      await t.nb.filesChanged({arrived.path});
+      await realIoUntil(() => t.nb.binderOfPage(t.page) != null, 'the page');
+      await t.nb.checkFolders();
+      await realIoUntil(() => t.nb.heldTitleOf(t.page) == null, 'the title');
+      await t.nb.flush();
+      expect(titleIn(at('Garden plans'), t.page), 'Typed');
+    });
+
     test('until it is given, its binder has unsaved edits: a .zip of it is refused, and no other binder has them', () async {
       final t = await kept();
       final file = File('${root.path}${sep}gone$sep${t.page}.canvas');
       final text = file.readAsStringSync();
-      file.deleteSync();
+      file.writeAsStringSync('no page'); // there, and not read yet
       Directory('${root.path}${sep}gone').renameSync(at('Old'));
       await t.nb.checkFolders();
       await realIoUntil(() => byId(t.nb, t.id).available, 'the folder');

@@ -79,7 +79,9 @@ void main() {
         await w.act(w.b, second, same: same);
         // On a share the first device's rename took the folder from where the second has it.
         final gone = join == Join.share && !seen && first != 'title';
-        if (second == 'command' && !gone) expect(w.commandsRun, before + 1, reason: w.report());
+        // After the first device's command, seen here, the folder follows the title by itself.
+        final follows = first == 'command' && seen;
+        if (second == 'command' && !gone) expect(w.commandsRun, follows ? before : before + 1, reason: w.report());
         await w.settle(partial: 4);
       });
     });
@@ -120,18 +122,36 @@ void main() {
   });
 
   for (final join in [Join.ids, Join.share]) {
-    test('${join.name}: typing in an open page after its folder got another name and before the next look', () async {
-      final w = TwoDevices(root, join);
-      await holds('typing as it is renamed', w, () async {
-        await w.act(w.b, 'editOpen');
-        await w.act(w.a, 'title', same: true);
-        w.step(w.a);
-        while (w.step(w.b)) {}
-        await w.act(w.b, 'editOpen');
-        expect(w.typed, hasLength(4), reason: 'B could type');
+    for (final shelf in [false, true]) {
+      test('${join.name}: typing in an open page after its folder got another name and before the next look${shelf ? ', outside the default folder' : ''}', () async {
+        final w = TwoDevices(root, join, shelf: shelf);
+        await holds('typing as it is renamed', w, () async {
+          await w.act(w.b, 'editOpen');
+          await w.act(w.a, 'title', same: true);
+          expect(w.a.binder(w.binderId)!.path, endsWith('Work'));
+          w.step(w.a);
+          while (w.step(w.b)) {}
+          await w.act(w.b, 'editOpen');
+          expect(w.typed, hasLength(4), reason: 'B could type');
+        });
       });
-    });
+    }
   }
+
+  test('a renamed folder outside the default folder is found by its id on the second device, with no click', () async {
+    for (final join in Join.values) {
+      await root.create(recursive: true);
+      final w = TwoDevices(root, join, shelf: true);
+      await holds('found by id, ${join.name}', w, () async {
+        await w.act(w.a, 'title', same: true);
+        expect(w.a.binder(w.binderId)!.path, endsWith('Work'), reason: join.name);
+        await w.syncAll();
+        await w.b.look();
+        expect(w.b.binder(w.binderId)!.path, endsWith('Work'), reason: join.name);
+        expect(w.b.binder(w.binderId)!.available, isTrue);
+      });
+    }
+  });
 
   // Longer sequences, with syncing, looks and starts at random between.
   for (final join in [Join.ids, Join.share]) {

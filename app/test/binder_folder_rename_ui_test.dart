@@ -186,7 +186,14 @@ void main() {
     expect(t.widget<SelectableText>(find.byKey(const ValueKey('settings-binder-folder'))).data, path);
     expect(t.widget<ButtonStyleButton>(command).onPressed, isNull);
     expect(reason().data, "The folder has the binder's title.");
-    await t.runAsync(() => nb.updateBinder(path, title: 'Work'));
+    // A title from another device: the folder doesn't follow it by itself.
+    await t.runAsync(() async {
+      final file = File('$path$sep$binderFileName');
+      file.writeAsStringSync(Binder.parse(file.readAsStringSync()).withTitle('Work').write());
+      await nb.checkBinderFile(file.path);
+      await nb.flush();
+    });
+    await pumpUntil(t, () => nb.binders.single.title == 'Work' && !nb.renamingForTest, 'the title');
     await t.pump();
     expect(find.byKey(const ValueKey('settings-rename-folder-reason')), findsNothing);
     // Something came up between the last look and the tap: the reason is said.
@@ -212,6 +219,29 @@ void main() {
     expect(t.widget<SelectableText>(find.byKey(const ValueKey('settings-binder-folder'))).data, to);
     expect(find.text('This is no longer available.'), findsNothing);
     expect(reason().data, "The folder has the binder's title.");
+    await end(t);
+  });
+
+  testWidgets('Binder settings says what stopped the rename that Noted tried by itself, and the command stays', (t) async {
+    await start(t);
+    late String path;
+    await t.runAsync(() async {
+      path = (await nb.addBinder((Directory('${root.path}${sep}Shelf${sep}New binder 7')..createSync(recursive: true)).path)).path;
+      await nb.flush();
+    });
+    await t.pumpWidget(MaterialApp(home: Scaffold(body: SettingsPanel.binder(notebook: nb, binderPath: path))));
+    await t.pump();
+    registerCoordinator(root.path, _Locked(path));
+    addTearDown(() => unregisterCoordinator(root.path));
+    await t.runAsync(() async {
+      await nb.updateBinder(path, title: 'Garden plans');
+      await nb.flush();
+    });
+    await pumpUntil(t, () => !nb.renamingForTest, 'the try');
+    await t.pump();
+    expect(t.widget<Text>(find.byKey(const ValueKey('settings-rename-folder-reason'))).data, contains('in use'));
+    expect(t.widget<ButtonStyleButton>(find.byKey(const ValueKey('settings-rename-folder'))).onPressed, isNotNull);
+    unregisterCoordinator(root.path);
     await end(t);
   });
 
@@ -437,4 +467,17 @@ void main() {
     expect(nb.current!.page.meta.title, 'Typed title');
     await end(t);
   });
+}
+
+// The folder [path] can't be moved, as while a sync client holds it.
+class _Locked implements StorageCoordinator {
+  _Locked(this.path);
+
+  final String path;
+
+  @override
+  Future<T> coordinate<T>(CoordinatedWrite write, Future<T> Function() body) {
+    if (write.intents.any((i) => i.kind == CoordinationKind.move && i.path == path)) throw StorageBusy(StorageBusyReason.coordination, const []);
+    return body();
+  }
 }

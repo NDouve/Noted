@@ -47,12 +47,12 @@ String? binderFolderNameForTitle(String title, {int number = 1, int? maxUnits}) 
 int _min(int a, int b) => a < b ? a : b;
 
 /// Whether the folder name [folder] is the one for [title], with or without a
-/// number, ignoring case.
-bool folderNameFits(String folder, String title) {
+/// number, ignoring case. [maxUnits] as for [binderFolderNameForTitle].
+bool folderNameFits(String folder, String title, {int? maxUnits}) {
   final name = folder.toLowerCase();
-  if (binderFolderNameForTitle(title)?.toLowerCase() == name) return true;
+  if (binderFolderNameForTitle(title, maxUnits: maxUnits)?.toLowerCase() == name) return true;
   final n = int.tryParse(RegExp(r' (\d{1,3})$').firstMatch(name)?[1] ?? '') ?? 0;
-  return n > 1 && binderFolderNameForTitle(title, number: n)?.toLowerCase() == name;
+  return n > 1 && binderFolderNameForTitle(title, number: n, maxUnits: maxUnits)?.toLowerCase() == name;
 }
 
 // The cut at [limit] units, never inside a surrogate pair.

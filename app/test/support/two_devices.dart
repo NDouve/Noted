@@ -69,7 +69,8 @@ class Device {
   final TwoDevices world;
   final String name;
 
-  /// The default binder folder, which the client keeps in step.
+  /// The folder the client keeps in step: the default binder folder, or not
+  /// with [TwoDevices.shelf].
   final Directory root;
   final Directory home;
   late AppSettings settings;
@@ -89,7 +90,8 @@ class Device {
   Directory get elsewhere => Directory('${home.path}${_sep}Elsewhere');
 
   Future<void> start() async {
-    settings = AppSettings(File('${home.path}${_sep}app${_sep}settings.json'))..defaultBinderFolder = root.path;
+    settings = AppSettings(File('${home.path}${_sep}app${_sep}settings.json'))
+      ..defaultBinderFolder = world.shelf ? '${home.path}${_sep}Default' : root.path;
     nb = Notebook(
       PageStore(Directory('${home.path}${_sep}pages')),
       buildModules(),
@@ -236,7 +238,7 @@ class Typed {
 }
 
 class TwoDevices {
-  TwoDevices(this.root, this.join, {this.seed = 0, this.order = Order.newFirst, this.firstRenameWins = false}) : rng = Random(seed) {
+  TwoDevices(this.root, this.join, {this.seed = 0, this.order = Order.newFirst, this.firstRenameWins = false, this.shelf = false}) : rng = Random(seed) {
     a = Device(this, 'A', Directory('${root.path}${_sep}A'));
     b = Device(this, 'B', join == Join.share ? a.root : Directory('${root.path}${_sep}B'));
   }
@@ -248,6 +250,10 @@ class TwoDevices {
   /// Of two renames of one folder ([Join.ids]), whether the first to reach the
   /// cloud wins, or the last.
   final bool firstRenameWins;
+
+  /// The folder in step isn't the default binder folder on either device: each
+  /// lists the binder because its user opened it.
+  final bool shelf;
   final int seed;
   final Random rng;
   late final Device a, b;
@@ -283,7 +289,8 @@ class TwoDevices {
     return name;
   }
 
-  /// The binder's folder began with a name the user gave it, which only the command changes.
+  /// The binder's folder began with a name the user gave it, which isn't its title:
+  /// only the command changes it.
   bool namedByHand = false;
 
   /// How many times the command renamed the folder.
@@ -299,7 +306,10 @@ class TwoDevices {
       d.elsewhere.createSync(recursive: true);
     }
     await a.start();
-    final made = await a.nb.createBinder(name: folder);
+    final here = '${a.root.path}$_sep$folder';
+    if (shelf || byHand) Directory(here).createSync();
+    if (byHand) File('$here$_sep$binderFileName').writeAsStringSync(Binder.create(id: 'aaaaaaaaaaaaaaaa', title: 'Orchard', color: 'blue').write());
+    final made = shelf || byHand ? await a.nb.addBinder(here) : await a.nb.createBinder(name: folder);
     binderId = made.binder!.id;
     for (var i = 0; i < 2; i++) {
       pages.add(await a.nb.createPage(binderPath: made.path));
@@ -309,6 +319,7 @@ class TwoDevices {
     await a.leave();
     await syncAll();
     await b.start();
+    if (shelf) await b.nb.addBinder('${b.root.path}$_sep$folder');
     await b.look();
     await a.look();
     await syncAll();
@@ -398,11 +409,12 @@ class TwoDevices {
         case 'title':
           await d.nb.updateBinder(path, title: title);
         case 'command':
+          final named = !folderNameFits(_last(path), section.title);
           await d.nb.updateBinder(path, title: title);
           await d.idle();
           final now = d.binder(binderId)!.path;
-          // A folder the user named keeps its name until the command.
-          if (namedByHand && there && now != path) problems.add('command: ${d.name} renamed "${_last(path)}" before the command');
+          // A folder the user named keeps its name until the command, and follows after it.
+          if (namedByHand && named && there && now != path) problems.add('command: ${d.name} renamed "${_last(path)}" before the command');
           if (folderNameFits(_last(now), title)) {
             skip('the folder has the title');
           } else {
