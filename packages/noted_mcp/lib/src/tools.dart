@@ -732,7 +732,8 @@ final class NotedTools {
   }
 
   // A sheet that is too large, or that the search has no room for, is searched
-  // by its stored snapshot, without a place, and says so, match or not.
+  // by its stored snapshot, without a place, and says so, match or not. So does
+  // one whose data can't be read, of which nothing is searched.
   List<String> _sheetMatches(BoxRecord box, SearchQuery q) {
     final length = box.data?.length ?? 0;
     SheetSearchTexts? texts;
@@ -741,7 +742,7 @@ final class NotedTools {
         _sheetCharacters + sheetSearchCharacters <= sheetSearchMaxCharacters) {
       _sheetsSearched += length;
       texts = sheetSearchPlaces(_decodeSafe(box), budget: _sheetWork, filter: _withoutHiddenAddresses);
-      if (texts == null) return const [];
+      if (texts == null) return ['box ${box.id} (sheet): it can\'t be read, so nothing in it was searched'];
     }
     if (texts == null || texts.tooLarge) {
       // Cleaned, filtered and cut as a plan's snapshot is.
