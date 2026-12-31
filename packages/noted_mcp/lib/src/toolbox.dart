@@ -139,6 +139,12 @@ bool _uncertainWrite(AiLinkError e) => switch (e.code) {
   _ => false,
 };
 
+/// Whether [e] leaves open what became of the write: as [_uncertainWrite], but a
+/// `save_failed` in words of its own that don't say so gives the reason.
+bool _unsaidWrite(AiLinkError e) => e.code == AiLinkCode.saveFailed
+    ? {e.code.defaultMessage, aiReplaceUnsureText, aiEntryUnsureText, aiPublicationUnsureText}.contains(e.message)
+    : _uncertainWrite(e);
+
 /// The tools of the MCP server for one server process: each call reads the
 /// saved files afresh, and a call with a code asks the running app first
 /// ([AiLinkClient]).
@@ -666,7 +672,8 @@ final class NotedToolbox {
       return _error('The label was set; the content wasn\'t written. $why');
     }
     // A replace went before its label, which is only sent once the content is known to be written.
-    if (hasLabel && viaApp && op == 'edit_box' && response is AiLinkError && _uncertainWrite(response)) {
+    final unlabelled = hasLabel && viaApp && !labelledFirst && op == 'edit_box' && response is! AiLinkStewardDone;
+    if (unlabelled && response is AiLinkError && _unsaidWrite(response)) {
       return _error('The label wasn\'t set. The content may have been saved. Read the box before retrying.');
     }
     // A read the app granted: built from the saved files here (invariant 4).
@@ -706,7 +713,7 @@ final class NotedToolbox {
       };
       if (unplaced && await _boxIsHeld(args['page_id'], args['box_id'])) return _error(stewardPlaceOlderText);
     }
-    return switch (response) {
+    final out = switch (response) {
       AiLinkStewardDone(:final result) => (text: const JsonEncoder.withIndent('  ').convert(result), isError: false),
       // Only the answer to an op the app doesn't know means it is older.
       AiLinkError(code: AiLinkCode.badRequest) when viaApp && _isUnknownOp(response) => _error(
@@ -730,6 +737,7 @@ final class NotedToolbox {
       AiLinkError() => linkErrorOutput(response),
       _ => _error("Noted's answer wasn't understood."),
     };
+    return unlabelled ? _error('${out.text} The label wasn\'t set.') : out;
   }
 
   // `list_binder` without a code: the visible pages of the chosen binders.

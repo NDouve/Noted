@@ -687,15 +687,6 @@ void main() {
         expect(f.requests.cast<AiLinkSteward>().map((r) => r.stewardOp), ['set_box_label', 'edit_box']);
       });
 
-      test('a replace goes before its label and answers $what: the label is said not to be set', () async {
-        final f = await fake();
-        f.answer = (_) => answer;
-        final out = await steward('edit_box', {'page_id': Ids.binderPriv, 'box_id': 'b1', 'content': 'new', 'mode': 'replace', 'label': 'digest'});
-        expect(out.isError, isTrue);
-        expect(out.text, 'The label wasn\'t set. The content may have been saved. Read the box before retrying.');
-        expect(f.requests.cast<AiLinkSteward>().map((r) => r.stewardOp), ['edit_box']);
-      });
-
       test('R-5: the box is created, its label answers $what: the result is kept and the label may have been saved', () async {
         final f = await fake();
         f.answer = (r) => (r as AiLinkSteward).stewardOp == 'set_box_label' ? answer : AiLinkStewardDone({'page': Ids.binderPriv, 'box': 'b1'}).encode();
@@ -713,6 +704,47 @@ void main() {
         expect(out.isError, isTrue);
         expect(out.text, 'The label may have been saved. The content wasn\'t written. Read the box before retrying.');
         expect(f.requests.cast<AiLinkSteward>().map((r) => r.stewardOp), ['set_box_label']);
+      });
+    }
+
+    // A replace goes before its label. What the app says of it is told; only an
+    // answer that doesn't say what happened becomes "may have been saved".
+    const unknown = 'The label wasn\'t set. The content may have been saved. Read the box before retrying.';
+    String told(String why) => '$why The label wasn\'t set.';
+    AiLinkResponse failed(String? why) => AiLinkResponse.error(AiLinkCode.saveFailed, why);
+    final replaced = <String, (String, String)>{
+      for (final text in [aiReplaceUnsureText, aiEntryUnsureText, aiPublicationUnsureText]) 'save_failed: $text': (failed(text).encode(), unknown),
+      'save_failed without its own words': (failed(null).encode(), unknown),
+      'busy: $aiPublicationUnsureText': (AiLinkResponse.error(AiLinkCode.busy, aiPublicationUnsureText).encode(), unknown),
+      'a code this server does not know': (AiLinkError(AiLinkCode.unknown, 'Words of another app.', 'half_saved').encode(), unknown),
+      'no usable answer': ('not an answer', unknown),
+      for (final text in [
+        "The page couldn't be saved, so nothing was replaced.",
+        "Noted couldn't keep the old text, so nothing was replaced.",
+        "The page has changes that couldn't be saved, so nothing was written.",
+        "This page's file can't be read as a page, so it was left as it is.",
+        'That folder was not found.',
+        aiKeptText,
+      ])
+        'save_failed: $text': (failed(text).encode(), told(text)),
+      for (final code in AiLinkCode.values)
+        // Told above, or with its own words only; not_running is the client's.
+        if (!const {AiLinkCode.saveFailed, AiLinkCode.unknown, AiLinkCode.badRequest, AiLinkCode.notRunning}.contains(code))
+          '${code.wire} without its own words': (AiLinkResponse.error(code).encode(), told(linkErrorOutput(AiLinkError(code)).text)),
+      for (final code in [AiLinkCode.busy, AiLinkCode.stale, AiLinkCode.locked, AiLinkCode.notPermitted, AiLinkCode.notWritable, AiLinkCode.noBox, AiLinkCode.badRequest])
+        '${code.wire} in its own words': (AiLinkResponse.error(code, 'Why it was refused.').encode(), told('Why it was refused.')),
+      'an op the app does not know': (
+        AiLinkResponse.error(AiLinkCode.badRequest, aiLinkStewardOpUnknownText).encode(),
+        told('Noted is older than its AI server and has no steward tools. Update Noted.'),
+      ),
+    };
+    for (final MapEntry(key: what, value: (answer, text)) in replaced.entries) {
+      test('a replace goes before its label and is answered $what', () async {
+        final f = await fake();
+        f.answer = (_) => answer;
+        final out = await steward('edit_box', {'page_id': Ids.binderPriv, 'box_id': 'b1', 'content': 'new', 'mode': 'replace', 'label': 'digest'});
+        expect(out, (text: text, isError: true));
+        expect(f.requests.cast<AiLinkSteward>().map((r) => r.stewardOp), ['edit_box']);
       });
     }
 
