@@ -74,7 +74,8 @@
                      any code but 0 after the results, or Windows logged an
                      Application Error for it
     APP CLOSED       the app ended by itself with another code, 0 included,
-                     before the tests were done
+                     before the tests were done, or was asked to close its
+                     window by then
     CONNECTION LOST  tests did not complete, and the app was still running or
                      ended with 0xFFFFFFFF: flutter ends it with that code,
                      after a full pass too
@@ -512,6 +513,9 @@ function Get-RunVerdict($Code, $End, $Watch, $Errors) {
   if ($crashes.Count -gt 0 -or @($byItself | Where-Object { Test-CrashCode $_.Code }).Count -gt 0) { return 'CRASH' }
   $complete = $End.Done -and $End.Unfinished.Count -eq 0
   if (@($byItself | Where-Object { -not $complete -or $null -eq $End.DoneAt -or $_.EndedAt -lt $End.DoneAt }).Count -gt 0) { return 'APP CLOSED' }
+  # The connection ends as the app closes, and flutter may end the app before it
+  # is done closing.
+  if (-not $complete -and $End.CloseRequested) { return 'APP CLOSED' }
   # What is left ended after the results: only a normal end is no crash.
   if (@($byItself | Where-Object { $_.Code -ne 0 }).Count -gt 0) { return 'CRASH' }
   if ($Code -eq 0 -and $null -ne $Code -and $End.Passed -and $complete -and -not $End.Failed) { return 'PASS' }
