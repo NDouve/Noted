@@ -119,10 +119,12 @@ abstract final class SheetClipboard {
       changeCount == null ? !await _hasHtml() : _taken != null && await _count() == _taken;
 
   // The number can be that of a copy another program made since: with HTML it
-  // surely is.
-  static Future<void> _took() async {
+  // surely is. False if a paste can't have the cells themselves.
+  static Future<bool> _took() async {
+    if (changeCount == null) return true;
     final count = await _count();
     _taken = count == null || await _hasHtml() ? null : count;
+    return _taken != null;
   }
 
   static Future<bool> _hasHtml() async {
@@ -162,7 +164,11 @@ Future<SheetClip?> copyToClipboard(
     return refuse("These cells can't be copied: their formulas have no results.");
   }
   if (await _put(clip, isCut: isCut)) {
-    await SheetClipboard._took();
+    // A paste of cells that aren't kept has the text alone: a cut that would
+    // lose more is none.
+    if (!await SheetClipboard._took() && isCut && !clip.textHasAll) {
+      return refuse("The clipboard can't be used now. Nothing was cut.");
+    }
     return clip;
   }
   return refuse("The clipboard can't be used now. Nothing was copied.");

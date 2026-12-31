@@ -78,12 +78,14 @@ abstract final class NoteClipboard {
     final selection = editor.selection?.normalized;
     if (selection == null || selection.isCollapsed) return Future.value(false);
     final copy = _read(editor, selection);
-    return copy == null || copy.text.isEmpty ? Future.value(false) : _put(copy);
+    return copy == null || copy.text.isEmpty ? Future.value(false) : _put(copy).then((on) => on.text);
   }
 
   /// Copies [editor]'s selection, or with only a caret the block it is in and
   /// the blocks inside that, and then deletes it. What the clipboard can't have
   /// (an image alone) or didn't take stays, and so does what changed meanwhile.
+  /// With more than text in it, it goes only if its blocks were kept: the
+  /// clipboard has the text alone.
   static void cutSelection(EditorState editor) {
     final selection = editor.selection;
     final range = selection == null || !selection.isCollapsed
@@ -105,9 +107,10 @@ abstract final class NoteClipboard {
     Selection selection,
     Selection range,
     String blocks,
-    Future<bool> copied,
+    Future<({bool text, bool blocks})> copied,
   ) async {
-    if (!await copied) return;
+    final has = await copied;
+    if (!has.text || !has.blocks && _hasMoreThanText(jsonDecode(blocks) as List<Object?>)) return;
     final editor = weak.target;
     if (editor == null || editor.isDisposed || editor.selection != selection) return;
     if (_read(editor, range)?.blocks != blocks) return;
@@ -128,23 +131,33 @@ abstract final class NoteClipboard {
     return options != null && (options.copyHandler != null || options.privateInput);
   }
 
-  // Puts [copy] on the clipboard, and keeps its blocks for a paste. False if the
-  // clipboard didn't take the text.
-  static Future<bool> _put(({String text, String blocks}) copy) {
-    late final Future<bool> copying;
-    Future<bool> put() async {
+  // Whether the plain text of [blocks] lacks some of their content: a block
+  // without text (an image, an equation, a table, a divider), or a run in it.
+  static bool _hasMoreThanText(List<Object?> blocks) => blocks.any((block) {
+    block as Map;
+    final delta = (block['data'] as Map)['delta'] as List?;
+    return delta == null ||
+        delta.any((run) => ((run as Map)['attributes'] as Map?)?.keys.any(notPlainText.contains) ?? false) ||
+        _hasMoreThanText(block['children'] as List? ?? const []);
+  });
+
+  // Puts [copy] on the clipboard, and keeps its blocks for a paste. Says whether
+  // the clipboard took the text, and whether the blocks were kept.
+  static Future<({bool text, bool blocks})> _put(({String text, String blocks}) copy) {
+    late final Future<({bool text, bool blocks})> copying;
+    Future<({bool text, bool blocks})> put() async {
       final isTaken = await AppFlowyClipboard.put(copy.text);
       final change = isTaken ? await _changeCount() : null;
       // The number can be that of a copy another program made since: with HTML
       // it surely is.
       final isOurs = changeCount == null || (change != null && await html() == null);
       // A later copy says itself what is kept.
-      if (!identical(_copying?.done, copying)) return isTaken;
+      if (!identical(_copying?.done, copying)) return (text: isTaken, blocks: false);
       _copying = null;
       if (isTaken) {
         _copied = isOurs ? (text: copy.text, blocks: copy.blocks, change: change) : null;
       }
-      return isTaken;
+      return (text: isTaken, blocks: isTaken && isOurs);
     }
 
     copying = put();
@@ -185,6 +198,9 @@ final CommandShortcutEvent noteCutCommand = cutCommand.copyWith(
     return KeyEventResult.handled;
   },
 );
+
+/// The attributes of a text run that a cut can't carry through a text copy.
+const Set<String> notPlainText = {NoteFormat.formulaKey, 'mention', 'href'};
 
 /// The data of a block that a copy takes along. Anything else (a mark another
 /// box type puts on its blocks) stays behind.

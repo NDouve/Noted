@@ -117,6 +117,46 @@ void main() {
     });
   });
 
+  // What a cut clears must be on the clipboard, or kept for the paste.
+  group('a cut whose cells were not kept', () {
+    void fail(String how) => how == 'HTML'
+        ? SheetClipboard.readHtml = (() async => '<b>elsewhere</b>')
+        : SheetClipboard.changeCount = (() async => how == 'null' ? null : throw PlatformException(code: '0'));
+
+    for (final how in ['null', 'error', 'HTML']) {
+      testWidgets('leaves a formula, and says so ($how)', (t) async {
+        final w = await open(t, numbers);
+        fail(how);
+        await cut(w, 'A1:B1');
+        expect((w.cell('A1'), w.cell('B1'), w.clipboard), ('10', '=A1*2', '10\t20\r\n'));
+        expect(w.state.notice, "The clipboard can't be used now. Nothing was cut.");
+        await paste(w, 'A3');
+        expect((w.cell('A3'), w.cell('B3')), ('10', '20'));
+      });
+    }
+
+    for (final (what, value) in <(String, Object)>[
+      ('a number with more digits than it shows', {'v': 1 / 3, 's': 0}),
+      ('a text that is typed as a number', '5'),
+    ]) {
+      testWidgets('leaves $what', (t) async {
+        final w = await open(t, box([[value]], styles: [{'n': {'k': 'number', 'p': 2}}]));
+        fail('null');
+        final before = w.json;
+        await cut(w, 'A1');
+        expect(w.json, before);
+      });
+    }
+
+    testWidgets('clears what the text has whole (guard)', (t) async {
+      final w = await open(t, box([['a', 10, true]]));
+      fail('null');
+      await cut(w, 'A1:C1');
+      expect((w.cell('A1'), w.cell('B1'), w.cell('C1'), w.state.notice), ('', '', '', null));
+      expect(w.clipboard, 'a\t10\tTRUE\r\n');
+    });
+  });
+
   group('where the clipboard has no number,', () {
     testWidgets('a copy and a cut keep their formulas', (t) async {
       final w = await open(t, numbers);

@@ -421,6 +421,90 @@ void main() {
         }, variant: onWindows);
       }
 
+      // The formatted copy isn't kept when the number can't be read after the
+      // write, or another program's copy came right after it.
+      if (how == 'Ctrl+X') {
+        Map<String, Object?> run(String text, Map<String, Object?> attributes) => block(
+          'paragraph',
+          data: {
+            'delta': [
+              {'insert': text, 'attributes': attributes},
+            ],
+          },
+        );
+        for (final (what, more) in [
+          ('an image', image()),
+          ('an equation', block('math_equation', data: {'formula': 'x^2'})),
+          ('an inline equation', run(r'$', {'formula': 'x^2'})),
+          ('a link', run('Open', {'href': 'https://a.example/'})),
+          ('a table', tableBlock([['Item', '=1+1']])),
+          ('a divider', block('divider')),
+        ]) {
+          for (final (why, fail) in <(String, void Function())>[
+            ('has no number', () => NoteClipboard.changeCount = () async => null),
+            ('fails to give its number', () => NoteClipboard.changeCount = () async => throw PlatformException(code: '0')),
+            ('has the copy of another program', () => NoteClipboard.readHtml = () async => '<b>elsewhere</b>'),
+          ]) {
+            testWidgets('text with $what stays when the clipboard $why after the write', (t) async {
+              final p = await page(t, [
+                block('paragraph', text: 'above'),
+                more,
+                block('paragraph', text: 'below'),
+              ], Selection(start: at([0], 0), end: at([2], 5)));
+              final before = p.stored;
+              fail();
+              await cut(p);
+              expect(clipboard, contains('below'), reason: 'control: the text is there');
+              expect(NoteClipboard.debugCopied, isNull, reason: 'control');
+              expect(p.stored, before);
+            }, variant: onWindows);
+          }
+        }
+
+        testWidgets('a link in a table cell stays when the clipboard has no number after the write', (t) async {
+          final cell = Selection.single(path: [0, 0, 0], startOffset: 0, endOffset: 4);
+          final p = await page(t, [
+            tableBlock([['Open', 'b']]),
+            block('paragraph', text: ''),
+          ], cell);
+          await p.editor.formatDelta(cell, {'href': 'https://a.example/'});
+          await p.frames();
+          p.editor.selection = cell;
+          NoteClipboard.changeCount = () async => null;
+          await cut(p);
+          expect(clipboard, 'Open', reason: 'control');
+          final run = p.editor.getNodeAtPath([0, 0, 0])!.delta!.single as TextInsert;
+          expect((run.text, run.attributes?['href']), ('Open', 'https://a.example/'));
+        }, variant: onWindows);
+
+        testWidgets('text with an image stays when another copy came before the clipboard answered', (t) async {
+          final p = await page(t, [
+            block('paragraph', text: 'above'),
+            image(),
+            block('paragraph', text: 'below'),
+          ], Selection(start: at([0], 0), end: at([2], 5)));
+          clipboardWait = Completer();
+          await cut(p);
+          // As a copy in another note does: this one's selection stays.
+          unawaited(NoteClipboard.copySelection(
+            EditorState(document: Document(root: pageNode(children: [paragraphNode(text: 'other')])))
+              ..selection = Selection.single(path: [0], startOffset: 0, endOffset: 5),
+          ));
+          clipboardWait!.complete();
+          await p.frames();
+          expect(NoteClipboard.debugCopied!.text, 'other', reason: 'control');
+          expect(shape(p.blocks), ['paragraph: above', 'image: ', 'paragraph: below']);
+        }, variant: onWindows);
+
+        testWidgets('text alone goes, also when the clipboard has no number after the write (guard)', (t) async {
+          final p = await page(t, lines, Selection(start: at([0], 0), end: at([2], 5)));
+          NoteClipboard.changeCount = () async => null;
+          await cut(p);
+          expect(clipboard, 'one\ntwo\nthree');
+          expect(shape(p.blocks), ['paragraph: ']);
+        }, variant: onWindows);
+      }
+
       for (final (what, selection) in [
         ('a selection', Selection(start: at([0], 1), end: at([1], 2))),
         ('a line', Selection.collapsed(at([1], 1))),

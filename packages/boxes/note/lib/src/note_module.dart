@@ -18,6 +18,7 @@ import 'package:noted_core/noted_core.dart';
 import 'math_blocks.dart';
 import 'math_input.dart';
 import 'note_caret.dart';
+import 'note_clipboard.dart' show notPlainText;
 import 'note_codec.dart';
 import 'note_commands.dart';
 import 'note_editor_state.dart';
@@ -1723,9 +1724,6 @@ KeyEventResult _copyTo(
   return KeyEventResult.handled;
 }
 
-/// The attributes of a text run that a Cut can't carry through a text copy.
-const Set<String> _notPlainText = {'formula', 'mention', 'href'};
-
 /// Whether [selection] holds more than text a copy of its plain text keeps: a
 /// node without text (image, block equation, divider, a table's structure), or
 /// an inline equation, a mention or a link, whose content the text loses.
@@ -1743,7 +1741,7 @@ bool _holdsMoreThanText(EditorState editor, Selection selection) {
       final end = at + op.length;
       if (end > from && at < to) {
         final attributes = op.attributes;
-        if (attributes != null && _notPlainText.any(attributes.containsKey)) return true;
+        if (attributes != null && notPlainText.any(attributes.containsKey)) return true;
       }
       at = end;
     }
