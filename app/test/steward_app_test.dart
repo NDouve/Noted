@@ -9,9 +9,13 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:noted/main.dart';
 import 'package:noted/src/ai/ai_access_service.dart';
 import 'package:noted/src/notebook.dart';
+import 'package:noted_box_note/noted_box_note.dart';
+import 'package:noted_box_steward/noted_box_steward.dart';
+import 'package:noted_canvas/noted_canvas.dart';
 import 'package:noted_core/noted_core.dart';
 
 import 'support/notebook_folder.dart';
+import 'support/spy_modules.dart';
 
 // The steward through the running app (0239; design 2026-12-06-lane-steward,
 // revision 2, phase 1): Insert → Steward, connecting a steward, approval per
@@ -198,6 +202,74 @@ void main() {
     expect(r.ok, isTrue, reason: '$r');
     expect(siblingFile.readAsBytesSync(), before);
   });
+
+  // Area invariants R-5: the steward box's page is closed and its file changed.
+  for (final way in ['its own header, as just read', 'a page above', 'the binder']) {
+    test('a steward box whose type is off by $way: its code is not found and it is not decoded', () async {
+      final folder = await Directory('${root.path}/Legacy').create();
+      final counted = Notebook(
+        PageStore(await Directory('${data.path}/counted').create()),
+        ModuleRegistry()
+          ..register(const NoteModule(), alwaysOn: true, isDefault: true)
+          ..register(const StewardBoxModule(codec: SpyCodec<StewardBoxData>(stewardBoxTypeId, StewardBoxCodec())))
+          ..register(StewardInboxModule()),
+        saveDelay: Duration.zero,
+        bindersFile: File('${data.path}/counted.json'),
+        aiAccess: service,
+      );
+      addTearDown(() async {
+        await counted.flush();
+        counted.dispose();
+      });
+      await counted.load();
+      final path = (await counted.addBinder(folder.path)).path;
+      await counted.setBinderAiAccess(path, AiAccess.open);
+      final parent = await counted.createPage(binderPath: path);
+      final page = await counted.createPage(binderPath: path, parentId: parent);
+      await counted.open(page);
+      // As an earlier Noted left it: the code is in the box, not in the binder file.
+      const box = 'stw', id = '3200000000000001';
+      final code = StewardCode.entry(
+        id: id,
+        label: 'Mine',
+        hash: aiKeyHash('abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQ'),
+        created: DateTime.utc(2026),
+        binder: counted.binders.firstWhere((s) => s.path == path).binder!.id,
+        box: box,
+      );
+      counted.current!.insertBox(
+        BoxRecord.create(
+          id: box,
+          typeId: stewardBoxTypeId,
+          dataVersion: 1,
+          bounds: const Bounds(0, 0, 300, 100),
+          data: RawJson.encode(StewardBoxData.empty().withCode(code).json),
+          snapshotText: '',
+          rev: 'r-stw',
+        ),
+      );
+      await counted.flush();
+      await counted.open(parent);
+      final found = await counted.aiFindStewardCode(id);
+      expect((found?.stewardId, found?.inFile), (box, false), reason: 'the code is in the box');
+      expect(SpyCalls.of(stewardBoxTypeId, 'decode'), isPositive);
+      final file = File('$path/$page.canvas');
+      switch (way) {
+        case 'a page above':
+          await counted.setBoxType(parent, stewardBoxTypeId, false);
+        case 'the binder':
+          await counted.setBinderBoxType(path, stewardBoxTypeId, false);
+        default:
+          final p = readPage(file.readAsStringSync());
+          file.writeAsStringSync(writePage(p.withMeta(p.meta.withBoxType(stewardBoxTypeId, false))));
+      }
+      final before = file.readAsBytesSync();
+      SpyCalls.reset();
+      expect(await counted.aiFindStewardCode(id), isNull);
+      expect(SpyCalls.total(stewardBoxTypeId), 0);
+      expect(file.readAsBytesSync(), before);
+    });
+  }
 
   test('move_box on a closed page honours a box-type restriction in the file just read (R-2)', () async {
     final code = await connected();

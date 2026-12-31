@@ -13612,7 +13612,8 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       for (final n in page.nodes) {
         if (n is! BoxRecord || n.typeId != stewardBoxTypeId) continue;
         // Only a steward box this build reads, of a type allowed there (0166).
-        if (disallowedBoxTypesFor(page.id).contains(n.typeId)) continue;
+        // The header of the page as read counts too, as in [_stewardLive].
+        if (disallowedBoxTypesFor(page.id).contains(n.typeId) || page.meta.boxTypeChoice(n.typeId) == false) continue;
         final r = modules.codecs.resolve(n);
         if (r is! LiveBox || r.data is! StewardBoxData) continue;
         var data = r.data! as StewardBoxData;
