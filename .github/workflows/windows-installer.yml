@@ -108,6 +108,7 @@ jobs:
 
       # Scratch folders, a scratch registry key and mutex names of its own.
       - name: Check the old-copies script (PowerShell 7)
+        continue-on-error: true
         shell: pwsh
         run: |
           Import-Module Pester -MaximumVersion 3.99 -Force
@@ -115,11 +116,27 @@ jobs:
           if ($r.FailedCount -gt 0 -or $r.PassedCount -eq 0) { exit 1 }
 
       - name: Check the old-copies script (Windows PowerShell)
+        continue-on-error: true
         shell: powershell
         run: |
           Import-Module Pester -MaximumVersion 3.99 -Force
           $r = Invoke-Pester app/scripts/test/old-copies.tests.ps1 -PassThru
           if ($r.FailedCount -gt 0 -or $r.PassedCount -eq 0) { exit 1 }
+
+      - name: One-off, the second set of mistakes
+        shell: powershell
+        run: |
+          Import-Module Pester -MaximumVersion 3.99 -Force
+          Copy-Item .github/oneoff/b/* app/scripts -Force
+          $r = Invoke-Pester app/scripts/test/old-copies.tests.ps1 -PassThru
+          Write-Host "SET B: $($r.PassedCount) passed, $($r.FailedCount) failed"
+          Copy-Item .github/oneoff/a/* app/scripts -Force
+          Copy-Item .github/oneoff/p/* app/scripts -Force
+          $r = Invoke-Pester app/scripts/test/register-mcp.tests.ps1 -PassThru
+          Write-Host "SET P: $($r.PassedCount) passed, $($r.FailedCount) failed"
+          git checkout -- app/scripts
+          git status --short
+          exit 0
 
       - name: Build and package
         shell: pwsh

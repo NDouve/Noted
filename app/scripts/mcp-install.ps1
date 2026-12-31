@@ -1008,14 +1008,14 @@ function Install-McpServer([string]$Source, [string]$Root = $env:LOCALAPPDATA, [
     if ($UpgradeOnly) {
       if (-not [IO.File]::Exists($stable)) { if ($Status) { $Status.Result = 'none' }; return $null }
       if (-not $eOk) { return $null }
-      if ($Status) { $Status.Result = 'left' }
+      if ($Status) { $Status.Result = 'current' }
       $r = Request-McpHold $folder 'noted_mcp.exe' $true
       if (-not $r.Hold) { return $null }
       $ctx.G = $r.Hold
       $ctx.HOld = $ctx.G.Hash()
       $u = Probe $stable
       if (-not ($u.Ok -and $u.Name -ceq 'noted' -and $u.Version -cmatch $reVersion)) { return $null }
-      if ((Compare-McpVersion $u.Version $ExpectVersion) -ge 0) { if ($Status) { $Status.Result = 'current' }; return $null }
+      if ((Compare-McpVersion $u.Version $ExpectVersion) -le 0) { if ($Status) { $Status.Result = 'current' }; return $null }
       if ($Status) { $Status.Result = $null }
     }
 
