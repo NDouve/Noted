@@ -142,6 +142,21 @@ void main() {
     });
   }
 
+  test('a version from another device put back again and again: both texts are kept', () async {
+    final theirs = (await save('old'))
+        .replaceAll('"old"', '"theirs"')
+        .replaceAll(RegExp(r'"rev"\s*:\s*"[^"]*"'), '"rev": "00000000000000aa"');
+    await save('new');
+    await arrives(theirs);
+    expect(texts(nb.current!.page), ['theirs'], reason: 'control');
+    await save('newest');
+    for (var i = 0; i < 4; i++) {
+      await arrives(theirs);
+      expect(texts(nb.current!.page).toSet(), {'newest', 'theirs'}, reason: 'time $i');
+      await nb.flush();
+    }
+  });
+
   test('the newer file comes back after it: no conflict is left (guard)', () async {
     final old = await save('old');
     final newer = await save('new');

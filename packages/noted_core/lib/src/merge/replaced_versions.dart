@@ -44,8 +44,13 @@ final class ReplacedVersions {
         for (final c in n.conflicts)
           if (_boxIn(c) case final r?) ?_versionOf(r),
       };
-      for (final v in [box.last, if (!recorded.contains(before)) ?before]) {
-        if (v != now) box.replaced.add(v);
+      final replaced = recorded.contains(before) ? null : before;
+      for (final v in [box.last, ?replaced]) {
+        if (v == now) continue;
+        box.replaced.add(v);
+        // One from another device, not seen here before: older than what this
+        // save puts over it.
+        if (!box.order.containsKey(v)) box.order[v] = ++box.count;
       }
       box.replaced.remove(now);
       while (box.replaced.length > limit) {
@@ -53,7 +58,10 @@ final class ReplacedVersions {
       }
       // An older version that is shown again with the last one recorded was put
       // back by sync: it stays older than that one.
-      if (!box.order.containsKey(now) || (box.last != now && !recorded.contains(box.last))) {
+      final place = box.order[now];
+      if (place == null ||
+          (box.last != now && !recorded.contains(box.last)) ||
+          (box.order[replaced] ?? -1) > place) {
         box.order[now] = ++box.count;
       }
       box.last = now;

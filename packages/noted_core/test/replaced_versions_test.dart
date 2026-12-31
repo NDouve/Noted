@@ -131,6 +131,33 @@ void main() {
     expect(_texts(a.page), ['old']);
   });
 
+  test('another device\'s version put back again and again: the newer text stays recorded', () {
+    final theirs = _page([_box('theirs')]);
+    a
+      ..take(theirs)
+      ..type('newest')
+      ..save();
+    for (var i = 1; i <= 5; i++) {
+      a.take(theirs);
+      expect(_texts(a.page).toSet(), {'newest', 'theirs'}, reason: 'time $i');
+      a.save();
+    }
+  });
+
+  test('another device\'s version put back over one that was undone to: the newer stays recorded', () {
+    final undone = a.page;
+    final theirs = _page([_box('theirs')]);
+    a
+      ..take(theirs)
+      ..page = undone
+      ..save();
+    for (var i = 1; i <= 5; i++) {
+      a.take(theirs);
+      expect(_texts(a.page).toSet(), {'new', 'theirs'}, reason: 'time $i');
+      a.save();
+    }
+  });
+
   test('the same file again over something typed: the newer text stays recorded', () {
     a
       ..take(old)
