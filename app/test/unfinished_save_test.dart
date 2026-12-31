@@ -507,6 +507,108 @@ void main() {
       },
     );
 
+    // What the merge can't put on the page (it keeps the page's own title,
+    // lines and fields) goes on a page of its own beside it.
+    final savedAs = <String, String Function(String)>{
+      'title': (t) => t.replaceFirst('"Plan"', '"Plan B"'),
+      'line': (t) => t.replaceFirst(
+        RegExp(r'"edges"\s*:\s*\[\s*\]'),
+        '"edges": [{"id":"e1","fromNode":"00000000000000a1","toNode":"00000000000000b1","label":"why"}]',
+      ),
+      'field of another app': (t) =>
+          t.replaceFirst('{', '{"other": {"x": [1, 2.50]},'),
+    };
+    List<File> beside() => [
+      for (final f in w.pages.listSync().whereType<File>())
+        if (f.path.endsWith('.canvas') && _same(f.path) != _same(page().path))
+          f,
+    ];
+    for (final MapEntry(key: what, value: change) in savedAs.entries) {
+      for (final open in [true, false]) {
+        test('a $what only the save has goes on a page beside the original, the page ${open ? 'open' : 'closed'}', () async {
+          page().writeAsStringSync(_more);
+          temp().writeAsStringSync(change(_more));
+          var nb = await start();
+          if (!open) {
+            final other = await nb.createPage();
+            await nb.open(other);
+            await nb.flush();
+          }
+          final before = beside().map((f) => f.path).toSet();
+          // The copy holds it before the save goes.
+          nb.syncHook = (p, _) async {
+            if (p == 'unfinished-removed') expect(beside().length, before.length + 1);
+          };
+          await nb.keepUnfinishedSave(temp().path);
+          expect(temp().existsSync(), isFalse);
+          expect(onDisk().meta.title, 'Plan');
+          final file = beside().singleWhere((f) => !before.contains(f.path));
+          final kept = readPage(file.readAsStringSync());
+          expect(kept.id, isNot(_id));
+          expect(kept.meta.title, what == 'title' ? 'Plan B' : 'Plan');
+          if (what == 'field of another app') {
+            expect(kept.top['other']!.text, '{"x": [1, 2.50]}');
+          }
+          if (what == 'line') {
+            final line = (kept.top['edges']!.decode()! as List).single as Map;
+            expect(line['label'], 'why');
+            expect(
+              [line['fromNode'], line['toNode']],
+              [for (final n in kept.nodes) n.id],
+            );
+          }
+          expect(nb.tree[kept.id]?.title, kept.meta.title);
+          nb = await restart(nb);
+          expect(nb.unfinishedSaves, isEmpty);
+          expect(nb.tree[kept.id]?.title, kept.meta.title);
+        });
+      }
+    }
+
+    test('the page beside the original gives no more AI access than either', () async {
+      page().writeAsStringSync(
+        _more.replaceFirst('"title"', '"ai": "guarded", "title"'),
+      );
+      temp().writeAsStringSync(
+        _more
+            .replaceFirst('"title"', '"ai": "open", "title"')
+            .replaceFirst('"Plan"', '"Plan B"'),
+      );
+      final nb = await start();
+      await nb.keepUnfinishedSave(temp().path);
+      final kept = readPage(beside().single.readAsStringSync());
+      expect(kept.meta.title, 'Plan B');
+      expect(kept.meta.aiAccess, AiAccess.guarded);
+    });
+
+    test('without the page beside the original the save stays', () async {
+      page().writeAsStringSync(_more);
+      final saved = _more.replaceFirst('"Plan"', '"Plan B"');
+      temp().writeAsStringSync(saved);
+      final nb = await start();
+      nb.syncHook = (p, _) async {
+        if (p == 'new-before-publish') {
+          throw const FileSystemException('disk full');
+        }
+      };
+      await expectLater(
+        nb.keepUnfinishedSave(temp().path),
+        throwsA(isA<NotebookException>()),
+      );
+      expect(temp().readAsStringSync(), saved);
+      expect(page().readAsStringSync(), _more);
+      expect(w.recFiles(), isEmpty);
+      expect(beside(), isEmpty);
+    });
+
+    test('a save with only another box makes no second page', () async {
+      page().writeAsStringSync(_old);
+      temp().writeAsStringSync(_more);
+      final nb = await start();
+      await nb.keepUnfinishedSave(temp().path);
+      expect(beside(), isEmpty);
+    });
+
     test('makes a deleted page again', () async {
       page('aaaaaaaaaaaaaaaa')
           .writeAsStringSync(_page([], id: 'aaaaaaaaaaaaaaaa', title: 'Other'));

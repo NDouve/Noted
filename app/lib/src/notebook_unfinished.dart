@@ -70,8 +70,7 @@ class UnfinishedSave {
     else if (pageDamaged)
       'Keep both makes a page of this save, beside the damaged file. Delete removes this save.'
     else
-      'Keep both adds what was in this save to the page. Where both changed the same box, you choose which to keep. '
-          'Delete removes this save.',
+      'Keep both adds what was in this save to the page. Where both changed the same box, you choose which to keep. '          'Delete removes this save.',
   ].join(' ');
 }
 
@@ -372,17 +371,34 @@ extension NotebookUnfinishedSaves on Notebook {
     }
 
     return {
-      for (final (key, value) in page.top.entries)
-        if (key == 'edges' && value.isArray)
-          for (final edge in value.decode()! as List)
-            _textHash('edge ${jsonEncode(edge)}')
-        else if (key != 'nodes' && key != 'noted')
-          _textHash('top $key ${value.text}'),
-      for (final (key, value) in page.meta.fields.entries)
-        if (key != 'parentId' && key != 'order')
-          _textHash('page $key ${value.text}'),
+      ..._pagePartsOf(page).values,
       for (final node in page.nodes) _textHash('box ${content(node).text}'),
     };
+  }
+
+  // The parts of [_partsOf] that are in no box, each with a name of its own.
+  static Map<String, String> _pagePartsOf(NotedPage page) => {
+    for (final (key, value) in page.top.entries)
+      if (key == 'edges' && value.isArray)
+        for (final (i, edge) in (value.decode()! as List).indexed)
+          'edge $i': _textHash('edge ${jsonEncode(edge)}')
+      else if (key != 'nodes' && key != 'noted')
+        'top $key': _textHash('top $key ${value.text}'),
+    for (final (key, value) in page.meta.fields.entries)
+      if (key != 'parentId' && key != 'order')
+        'page $key': _textHash('page $key ${value.text}'),
+  };
+
+  // Whether [saved] holds a title, a line or another page field that [page] has
+  // not. The merge keeps the page's own, and only the AI access of both.
+  static bool _hasMoreThanBoxes(NotedPage saved, NotedPage page) {
+    final there = _pagePartsOf(page).values.toSet();
+    return _pagePartsOf(saved).entries.any(
+      (e) =>
+          e.key != 'page format' &&
+          e.key != 'page $aiAccessKey' &&
+          !there.contains(e.value),
+    );
   }
 
   // What is known of the file at [path]; null, or not [there]: it is forgotten.
@@ -748,7 +764,8 @@ extension NotebookUnfinishedSaves on Notebook {
   ///
   /// The text is always in the file or in recovery: the entry is written and read
   /// back, the file is deleted while the entry holds its text, and only then is
-  /// the entry merged into the page.
+  /// the entry merged into the page. A title, a line or a page field the page has
+  /// not is not merged: a page of the save is made beside it first.
   ///
   /// Nothing can be merged into a page file that is damaged: the save then becomes
   /// a page file beside it, which the page is shown from; the damaged file stays.
@@ -818,6 +835,7 @@ extension NotebookUnfinishedSaves on Notebook {
       if (_current?.page.id == id) _disposeCurrent();
     }
     try {
+      final beside = await _keepBesidePage(u, page);
       final folder = _normalizePath(_storeOf(_loc[id] ?? u.loc).directory.path);
       final written = await rec.transaction(
         (tx) => tx.write(
@@ -839,7 +857,8 @@ extension NotebookUnfinishedSaves on Notebook {
       await syncHook?.call('unfinished-kept', path);
       if (!await _deleteTemp(
         u,
-        stillRedundant: () => rec.entryHoldsText(entry),
+        stillRedundant: () =>
+            rec.entryHoldsText(entry) && (beside?.call() ?? true),
       )) {
         // Not both: the entry goes again, only while the file holds the text at
         // the unlink.
@@ -871,6 +890,92 @@ extension NotebookUnfinishedSaves on Notebook {
         }
       }
     }
+  }
+
+  // Where [saved] holds a title, a line or a page field its page has not: a new
+  // page of it beside that page, with its files, since the merge adds only boxes.
+  // Made as a page from a template is: new ids, and nothing it grants an AI.
+  // Returns whether the new file still holds it; null: none is needed.
+  Future<bool Function()?> _keepBesidePage(_Unfinished u, NotedPage saved) async {
+    final id = u.pageId;
+    final loc = _loc[id] ?? u.loc;
+    final st = _storeOf(loc);
+    final NotedPage now;
+    switch (await _read(st.pathFor(id))) {
+      case StoredMissing():
+        return null; // the page is made again, with all of it
+      case StoredBytes(:final pageText):
+        now = readPage(pageText);
+      default:
+        throw const NotebookException(
+          "The page's file can't be read right now. Try again in a moment.",
+        );
+    }
+    if (!_hasMoreThanBoxes(saved, now)) return null;
+    final copy =
+        NotedTemplate.forPage(
+          name: saved.meta.title,
+          page: withoutCopiedSettings(
+            saved.withMeta(
+              stricterAiAccess(
+                saved.meta,
+                now.meta,
+                topOfChain: _topOfChain(loc, now),
+              ),
+            ),
+            modules.codecs,
+            skipTypes: disallowedBoxTypesFor(id),
+            dropTypes: const {stewardBoxTypeId, stewardInboxTypeId},
+          ),
+        ).instantiatePage(
+          parentId: now.meta.parentId,
+          order: _treeOf(loc).nextOrder(now.meta.parentId),
+        );
+    // Its files first: they are in the page's folder.
+    final files = AttachmentCopy();
+    final from = {_assetsDir(loc, id).path, _assetsDir(u.loc, id).path};
+    try {
+      for (final dir in from.map(Directory.new)) {
+        if (!dir.existsSync()) continue;
+        final (:held, :unreadable) = _notDownloadedIn([dir]);
+        if (held.isNotEmpty) {
+          throw _downloadRefusal(held, unreadable: unreadable);
+        }
+        await _copyDirNotify(
+          dir,
+          _assetsDir(loc, copy.id),
+          'the new page',
+          'the page',
+          sourceLoc: loc,
+          into: files,
+        );
+      }
+      await _copyRefusal(files);
+      await _writeNewPage(loc, copy);
+    } on Object catch (e) {
+      await removeCreated(files);
+      final out = _keptReport(e, [files]);
+      if (out is NotebookException) throw out;
+      debugPrint('Making a page of an unfinished save failed: $e');
+      throw const NotebookException(
+        "A page for the unfinished save couldn't be written, so it was left as it is.",
+      );
+    }
+    _touch(loc);
+    _metas[copy.id] = copy.meta;
+    _loc[copy.id] = loc;
+    _rebuildTree();
+    final holds = _pageHolds(st.pathFor(copy.id), writePage(copy));
+    if (!holds()) {
+      throw const NotebookException(
+        "The page made of the unfinished save couldn't be read back, so the save was left as it is.",
+      );
+    }
+    _notices.add(
+      'The title, lines or page settings of the unfinished save differ, so it was also added as a page of its own: '
+      '"${Notebook._titleOrUntitled(copy.meta.title)}".',
+    );
+    return holds;
   }
 
   // The text is in the temp until the new file holds it.
