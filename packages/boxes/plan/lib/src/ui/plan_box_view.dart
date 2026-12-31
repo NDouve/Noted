@@ -552,12 +552,16 @@ class PlanBoxViewState extends State<PlanBoxView> {
     final statusHeight = hasStatus ? _statusHeight(context, look, size, lineHeight) : 0.0;
     final drawing = Size(size.width, size.height - statusHeight);
     final frame = _frameOf(drawing, look);
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        Expanded(child: _drawing(frame, hasStatus: hasStatus)),
-        if (hasStatus) SizedBox(height: statusHeight, child: _status(context, frame, size.width)),
-      ],
+    // One semantics node a box: the status line names it and owns its tooltip.
+    return Semantics(
+      container: true,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Expanded(child: _drawing(frame, hasStatus: hasStatus)),
+          if (hasStatus) SizedBox(height: statusHeight, child: _status(context, frame, size.width)),
+        ],
+      ),
     );
   }
 
