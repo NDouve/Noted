@@ -240,7 +240,7 @@ class DesignColors {
   /// Graph and ruled page-background lines, and a floor plan's grid on the canvas. Decoration: stays below text contrast on purpose.
   final Color paperLine;
 
-  /// Every fifth page-background line, for drafting. Decoration.
+  /// Unused: nothing draws it.
   final Color paperLineStrong;
 
   /// Dot-grid page background.

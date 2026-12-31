@@ -8,7 +8,7 @@ Noted's look is **quiet chrome, content first**. The canvas belongs to the user'
 2. **Colour only for meaning.** `conflict` (amber) is for sync conflicts and for read-only and recovery banners. `error` (red) is for errors and for the sync-issue chips and icon (0120). `success` (green) marks what finished well. Binder colours identify binders. Ink colours are the user's. Nothing is coloured for decoration.
 3. **Borders lead.** Boxes sit on the canvas with a hairline (`border-box`) and `radius-lg`; a quiet shadow (`shadow-box`) lifts an idle box, and drawings and pictures have none. Selection adds a 2px `accent` border plus `shadow-selected`. `shadow-popover` is for things that float (menus, dialogs, tooltips).
 4. **Both themes are first-class.** The dark theme is named Precision (its id stays `dark`). Every token has a light and a dark value, and every pairing in this book passes WCAG AA in both. Default ink (`ink-default`) flips with the theme; picked ink colours (`ink-*`) never do. Binder colours keep their stored value and show a lifted shade in dark.
-5. **Dense but touchable.** Desktop controls are `control` (36px); on touch devices every control grows to `touch-target` (44px) and rows to 40px.
+5. **Dense but touchable.** Desktop controls are `control` (36px); on touch devices every control grows to `touch-target` (44px), tree rows too; menu rows to 40px.
 
 ## Colour roles
 
@@ -26,7 +26,7 @@ Noted's look is **quiet chrome, content first**. The canvas belongs to the user'
 | Success | `success` | A done flow item |
 | Ink | `ink-default`, `ink-blue`, `ink-orange`, `ink-green`, `ink-purple` | Pen swatches |
 | Binders | `binder-green`, `binder-orange`, `binder-blue`, `binder-purple`, `binder-teal` | Binder band, spine and icon |
-| Paper | `paper-line`, `paper-line-strong`, `paper-dot`, `paper-margin` | Page backgrounds (decoration, below text contrast on purpose) |
+| Paper | `paper-line`, `paper-line-strong`, `paper-dot`, `paper-margin` | Page backgrounds (decoration, below text contrast on purpose); `paper-line-strong` is unused |
 
 Do: put `accent` text on `accent-soft` for the active row. Don't: use `accent` for headings or decoration, or `conflict` for other warnings.
 

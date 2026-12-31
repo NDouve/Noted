@@ -1,4 +1,4 @@
-<!-- @dsCard group="Navigation" height=300 subtitle="Pages, a binder, divider, selected with conflict" -->
+<!-- @dsCard group="Navigation" height=300 subtitle="Pages actions, a binder, divider, selected with conflict" -->
 <!doctype html>
 <html lang="en">
 <head>
@@ -26,16 +26,27 @@ nav{width:var(--sidebar-width);--b:var(--binder-green);--a:color-mix(in srgb,var
 .dot{margin-left:auto;margin-right:28px;width:8px;height:8px;border-radius:var(--radius-full);background:var(--conflict)}
 .more{margin-left:auto;margin-right:16px;color:var(--text-muted)}
 nav{position:relative;z-index:0}
+.acts{display:flex;margin-left:auto}
+.acts span{display:grid;place-items:center;width:24px;height:24px}
+.bk{margin:0 6px 0 0;color:var(--a)}
+@media (prefers-color-scheme:dark){
+:root:not([data-theme="light"]) nav{--a:color-mix(in srgb,var(--binder-green) 80%,var(--text))}
+:root:not([data-theme="light"]) .band::before{background:color-mix(in srgb,var(--b) 12%,var(--bg-sidebar))}
+:root:not([data-theme="light"]) .on::before{background:color-mix(in srgb,var(--b) 26%,var(--bg-sidebar))}
+}
+:root[data-theme="dark"] nav{--a:color-mix(in srgb,var(--binder-green) 80%,var(--text))}
+:root[data-theme="dark"] .band::before{background:color-mix(in srgb,var(--b) 12%,var(--bg-sidebar))}
+:root[data-theme="dark"] .on::before{background:color-mix(in srgb,var(--b) 26%,var(--bg-sidebar))}
 </style>
 </head>
 <body>
 <nav aria-label="Page tree">
-  <div class="hd">Pages</div>
+  <div class="hd">Pages<span class="acts"><span aria-label="New binder"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round" aria-hidden="true"><path d="M3 6h6l2 2h10v11H3z"/><path d="M12 11v5M9.5 13.5h5"/></svg></span><span aria-label="Open binder…"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round" aria-hidden="true"><path d="M3 19V6h6l2 2h8v3M3 19l3-8h16l-3 8z"/></svg></span><span aria-label="New page"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg></span><span aria-label="Pages options">⋯</span></span></div>
   <a class="row" href="#">Inbox</a>
   <a class="row" href="#">Reading list</a>
   <div class="rule"></div>
   <div class="hd">Binders</div>
-  <div class="band spine"><span style="color:var(--text-muted);margin-right:8px">▾</span>Projects<span class="more">⋯</span></div>
+  <div class="band spine"><span style="color:var(--text-muted);margin-right:8px">▾</span><svg class="bk" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round" aria-hidden="true"><path d="M6 3h13v18H6a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2zM10 3v8l2.5-2 2.5 2V3"/></svg>Projects<span class="more">⋯</span></div>
   <a class="row spine" href="#"><span class="chev">▾</span>Phase 1</a>
   <a class="row l1 on spine" href="#" aria-current="page"><span class="mark"></span>Site survey<span class="dot" role="img" aria-label="Has a conflict"></span></a>
   <a class="row l1 spine" href="#">Meetings</a>

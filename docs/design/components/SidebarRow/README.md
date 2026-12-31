@@ -11,7 +11,8 @@ The page tree: group labels, binder headers, and page and divider rows. Spec: th
 - **Keyboard**: the tree is one tab stop. Up and Down walk the visible rows, Home and End go to the first and last, Right opens a binder or divider or enters its first child, Left closes it or goes to the parent, Enter opens a page or toggles a binder. Moving never changes the open page. A focused row that gets hidden hands the focus to its collapsed ancestor.
 - **Titles**: one line, ellipsized, the full title in a tooltip.
 - **200% text**: rows and bands grow with the text.
-- **Touch**: rows, chevron and menu targets are at least `touch-target`.
+- **Touch**: rows and menu targets are at least `touch-target`; the chevron target is 24 wide, `touch-target` high.
 - **Narrow window**: the tree is a drawer, `sidebar-width` wide.
 - Conflict: an 8px `conflict` dot before the menu slot, labelled "Has a conflict".
-- Unavailable ("On another device", damaged binder file) and "Can't open" rows keep the earlier look: `row` high (40px on touch), `radius-md`, `body`, a `label` group header with a `small` status line, `text-disabled`, opening read-only.
+- An unavailable folder or binder ("On another device", "Binder file can't be read") has the earlier group header: `label` title, `small` status line, `text-disabled`. Its pages are greyed: those of a folder that is away don't open, those of an unreadable binder file open read-only.
+- "Can't open" rows have the earlier look (`row` high, 40px on touch; `radius-md`; `body` in `text-disabled`) and don't open.
