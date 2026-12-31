@@ -100,6 +100,24 @@ final class ClipboardTurns {
   }
 }
 
+/// Whether the clipboard still holds the cells that were last put on it.
+abstract final class SheetClipboard {
+  /// The number of the clipboard's last change, or null where it isn't known.
+  /// The app sets it. Another program can copy the same text, so without the
+  /// number of the last copy a paste is of the clipboard's text.
+  static Future<int?> Function() changeCount = () async => null;
+
+  static int? _taken;
+
+  static Future<int?> _count() async {
+    try {
+      return await changeCount();
+    } on Object {
+      return null;
+    }
+  }
+}
+
 /// Puts [range] on the clipboard, for a cut or a copy; else null, and [onRefused] has why.
 Future<SheetClip?> copyToClipboard(
   ShownValues shown,
@@ -116,10 +134,18 @@ Future<SheetClip?> copyToClipboard(
   final clip = copyCells(shown, range);
   if (clip == null) return refuse('Select fewer cells to copy.');
   // Without results the text would have "…" for each formula.
-  if (!hasResults && clip.cells.values.any((cell) => cell.engineContent is FormulaContent)) {
+  final hasFormulas = clip.cells.values.any((cell) => cell.engineContent is FormulaContent);
+  if (!hasResults && hasFormulas) {
     return refuse("These cells can't be copied: their formulas have no results.");
   }
-  if (await _put(clip, isCut: isCut)) return clip;
+  // A paste would have their results only.
+  if (isCut && hasFormulas && await SheetClipboard._count() == null) {
+    return refuse("These cells can't be cut here: their formulas would be lost.");
+  }
+  if (await _put(clip, isCut: isCut)) {
+    SheetClipboard._taken = await SheetClipboard._count();
+    return clip;
+  }
   return refuse("The clipboard can't be used now. Nothing was copied.");
 }
 
@@ -137,11 +163,14 @@ Future<bool> _put(SheetClip clip, {required bool isCut}) async {
 }
 
 /// The text on the clipboard; empty when there is none, or another program
-/// holds it.
-Future<String> textOnClipboard() async {
+/// holds it. [isOurs] says that the clipboard didn't change since a Sheet box
+/// last put cells on it.
+Future<({String text, bool isOurs})> textOnClipboard() async {
   try {
-    return (await Clipboard.getData(Clipboard.kTextPlain))?.text ?? '';
+    final text = (await Clipboard.getData(Clipboard.kTextPlain))?.text ?? '';
+    final taken = SheetClipboard._taken;
+    return (text: text, isOurs: taken != null && await SheetClipboard._count() == taken);
   } on Exception {
-    return '';
+    return (text: '', isOurs: false);
   }
 }

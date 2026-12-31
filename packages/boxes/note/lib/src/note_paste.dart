@@ -53,7 +53,7 @@ Future<void> _paste(WeakReference<EditorState> weak, WeakReference<NoteCommandTa
   }
   data ??= await AppFlowyClipboard.getData();
   final text = data.text;
-  final copied = NoteClipboard.blocksFor(text);
+  final copied = await NoteClipboard.blocksFor(text);
   if (copied == null) html ??= data.html ?? await _html();
 
   final editor = weak.target;

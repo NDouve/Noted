@@ -17,24 +17,43 @@ abstract final class NoteClipboard {
   /// `FileClipboard.read`; without it only plain text is pasted.
   static Future<String?> Function() readHtml = () async => null;
 
+  /// The number of the clipboard's last change, or null where it isn't known.
+  /// Another program can copy the same text with another link: only an unchanged
+  /// number says that the clipboard still holds the copy of a note. The app sets
+  /// it; without it a paste has the clipboard's own HTML or text.
+  static Future<int?> Function() changeCount = () async => null;
+
   /// The blocks of the last copy from a note that is not encrypted, as JSON,
-  /// and the plain text that went to the clipboard with them.
-  static ({String text, String blocks})? _copied;
+  /// the plain text that went to the clipboard with them, and [changeCount]
+  /// after that.
+  static ({String text, String blocks, int change})? _copied;
+
+  // The last copy, until it is known whether its blocks are kept.
+  static Future<Object?>? _copying;
 
   /// What is kept (tests).
   @visibleForTesting
-  static ({String text, String blocks})? get debugCopied => _copied;
+  static ({String text, String blocks, int change})? get debugCopied => _copied;
 
-  /// The blocks of the last copy if [clipboardText] is still its text; if it is
-  /// not, they are let go.
-  static List<Object?>? blocksFor(String? clipboardText) {
+  /// The blocks of the last copy if the clipboard, whose text is
+  /// [clipboardText], still holds that copy; if not, they are let go.
+  static Future<List<Object?>?> blocksFor(String? clipboardText) async {
+    await _copying;
     final copied = _copied;
     if (copied == null) return null;
-    if (copied.text != clipboardText) {
-      _copied = null;
+    if (copied.text != clipboardText || await _changeCount() != copied.change) {
+      if (identical(_copied, copied)) _copied = null;
       return null;
     }
     return jsonDecode(copied.blocks) as List<Object?>;
+  }
+
+  static Future<int?> _changeCount() async {
+    try {
+      return await changeCount();
+    } on Object {
+      return null;
+    }
   }
 
   /// Copies [editor]'s selection. False if there is nothing to copy, or the
@@ -43,12 +62,13 @@ abstract final class NoteClipboard {
     final selection = editor.selection?.normalized;
     if (selection == null || selection.isCollapsed) return Future.value(false);
     final copy = _read(editor, selection);
-    return copy == null || copy.text.isEmpty ? Future.value(false) : _put(copy);
+    return copy == null || copy.text.isEmpty ? Future.value(false) : _put(copy).then((copied) => copied.text);
   }
 
   /// Copies [editor]'s selection, or with only a caret the block it is in and
   /// the blocks inside that, and then deletes it. What the clipboard can't have
-  /// (an image alone) or didn't take stays, and so does what changed meanwhile.
+  /// (an image, unless the blocks are kept) or didn't take stays, and so does
+  /// what changed meanwhile.
   static void cutSelection(EditorState editor) {
     final selection = editor.selection;
     final range = selection == null || !selection.isCollapsed
@@ -70,27 +90,50 @@ abstract final class NoteClipboard {
     Selection selection,
     Selection range,
     String blocks,
-    Future<bool> copied,
+    Future<({bool text, bool blocks})> copying,
   ) async {
-    if (!await copied) return;
+    final copied = await copying;
+    if (!copied.text) return;
     final editor = weak.target;
     if (editor == null || editor.isDisposed || editor.selection != selection) return;
     if (_read(editor, range)?.blocks != blocks) return;
+    if (!copied.blocks && _hasImage(jsonDecode(blocks))) return;
     await deleteSelectedContent(editor);
   }
 
   static ({String text, String blocks})? _read(EditorState editor, Selection range) {
     // An encrypted box copies through its own handler and never gets here; if
     // it did, nothing of it may be kept (invariant 3).
-    final options = editor is NoteEditorState ? editor.options : null;
-    if (options != null && (options.copyHandler != null || options.privateInput)) return null;
+    if (isPrivate(editor)) return null;
     final blocks = selectedBlocks(editor, range);
     return (text: blocksText(blocks), blocks: jsonEncode(blocks));
   }
 
-  static Future<bool> _put(({String text, String blocks}) copy) {
-    _copied = copy;
-    return AppFlowyClipboard.put(copy.text);
+  /// Whether [editor] is an encrypted box's: its copies are never kept here.
+  static bool isPrivate(EditorState editor) {
+    final options = editor is NoteEditorState ? editor.options : null;
+    return options != null && (options.copyHandler != null || options.privateInput);
+  }
+
+  static bool _hasImage(Object? blocks) => (blocks as List).any(
+    (b) => (b as Map)['type'] == ImageBlockKeys.type || _hasImage(b['children'] ?? const <Object?>[]),
+  );
+
+  // Puts [copy] on the clipboard: whether that has the text, and whether the
+  // blocks are kept for a paste.
+  static Future<({bool text, bool blocks})> _put(({String text, String blocks}) copy) {
+    late final Future<({bool text, bool blocks})> copying;
+    Future<({bool text, bool blocks})> put() async {
+      final isTaken = await AppFlowyClipboard.put(copy.text);
+      final change = isTaken ? await _changeCount() : null;
+      // A later copy says itself what is kept.
+      if (!identical(_copying, copying)) return (text: isTaken, blocks: false);
+      _copying = null;
+      if (isTaken) _copied = change == null ? null : (text: copy.text, blocks: copy.blocks, change: change);
+      return (text: isTaken, blocks: change != null);
+    }
+
+    return _copying = copying = put();
   }
 
   /// All of the block at [path], with the blocks inside it.

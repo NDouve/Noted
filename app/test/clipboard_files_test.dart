@@ -55,6 +55,30 @@ void main() {
     expect(File('lib/main.dart').readAsStringSync(), contains('NoteClipboard.readHtml = readClipboardHtml;'));
   });
 
+  test('the number of the last clipboard change is read, and a failure is no number', () async {
+    const channel = MethodChannel('noted/secure_clipboard');
+    final messenger = TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+    expect(await clipboardChangeCount(), isNull, reason: 'no such channel');
+    messenger.setMockMethodCallHandler(channel, (call) async => call.method == 'changeCount' ? 7 : null);
+    expect(await clipboardChangeCount(), 7);
+    messenger.setMockMethodCallHandler(channel, (call) async => throw PlatformException(code: '0'));
+    expect(await clipboardChangeCount(), isNull);
+    // Without it a paste inside Noted loses its formatting and formulas.
+    expect(
+      File('lib/main.dart').readAsStringSync(),
+      contains('NoteClipboard.changeCount = SheetClipboard.changeCount = clipboardChangeCount;'),
+    );
+    for (final runner in [
+      'windows/runner/flutter_window.cpp',
+      'macos/Runner/MainFlutterWindow.swift',
+      'ios/Runner/AppDelegate.swift',
+      'android/app/src/main/kotlin/io/github/ndouve/noted/MainActivity.kt',
+    ]) {
+      expect(File(runner).readAsStringSync(), contains('"changeCount"'), reason: runner);
+    }
+  });
+
   test('dangerous display names are sanitized', () {
     expect(safeAttachmentName('..\\..\\evil.txt'), 'evil.txt');
     expect(safeAttachmentName('..'), 'Pasted file');

@@ -139,6 +139,17 @@ Future<String?> readClipboardHtml({Future<String?> Function()? reader}) async {
   }
 }
 
+/// The number of the clipboard's last change, which every copy by any program
+/// changes; null where it isn't known (a browser, Linux). On Windows only while
+/// what is on the clipboard is this program's.
+Future<int?> clipboardChangeCount() async {
+  try {
+    return await const MethodChannel('noted/secure_clipboard').invokeMethod<int>('changeCount');
+  } on Object {
+    return null;
+  }
+}
+
 const MethodChannel _contentChannel = MethodChannel('noted/content');
 
 /// Reads a `content://` URI through the Android content resolver. Null when

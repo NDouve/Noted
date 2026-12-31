@@ -106,6 +106,31 @@ void main() {
       await w.key(LogicalKeyboardKey.keyV, ctrl: true);
       expect(w.cell('B2'), 'a');
     });
+
+    testWidgets('unless a paste would have only the results of their formulas', (t) async {
+      final w = await open(t, numbers);
+      SheetClipboard.changeCount = () async => null;
+      final before = w.json;
+      await cut(w, 'B1');
+      expect((w.json == before, w.clipboard), (true, null));
+      expect(w.state.notice, "These cells can't be cut here: their formulas would be lost.");
+      await cut(w, 'A2');
+      expect((w.cell('A2'), w.clipboard), ('', '20\r\n'));
+    });
+  });
+
+  group('the same text copied by another program is pasted as text:', () {
+    for (final (what, count) in [('a later copy', 5), ('the number of the clipboard is not known', null)]) {
+      testWidgets(what, (t) async {
+        final w = await open(t, numbers);
+        await select(w, 'B1');
+        await w.key(LogicalKeyboardKey.keyC, ctrl: true);
+        expect(w.clipboard, '20\r\n');
+        SheetClipboard.changeCount = () async => count;
+        await paste(w, 'B2');
+        expect((w.cell('B2'), w.saved.toString().contains('=A2*2')), ('20', false));
+      });
+    }
   });
 
   group('a paste that waits for the clipboard', () {

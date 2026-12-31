@@ -166,6 +166,8 @@ class MainActivity : FlutterFragmentActivity() {
                 }
                 result.success(null)
             }
+            // Null without access to the clipboard (the app isn't focused).
+            "changeCount" -> result.success(clipboard.primaryClipDescription?.timestamp)
             else -> result.notImplemented()
         }
     }

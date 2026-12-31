@@ -82,6 +82,11 @@ Object? valueAt(EditorState editor, int row, int col) =>
     cellAt(editor, row, col).children.first.attributes['formulaValue'];
 
 void main() {
+  /// How often the clipboard changed.
+  var clipboardChanges = 0;
+  setUp(() => NoteClipboard.changeCount = () async => clipboardChanges);
+  tearDown(() => NoteClipboard.changeCount = () async => null);
+
   group('codec', () {
     test('a formula cell reads as its stored value in the snapshot', () {
       final data = doc([
@@ -958,13 +963,15 @@ void main() {
         end: Position(path: para(0, 1).path, offset: 10),
       );
       await frames(t);
-      await chord(t, LogicalKeyboardKey.keyC);
       // The platform clipboard channel does not answer inside the test's
       // fake-async zone: stand in for it.
-      AppFlowyClipboard.mockSetData(
-        const AppFlowyClipboardData(text: r'=A1*2+$A$1'),
+      final messenger = t.binding.defaultBinaryMessenger;
+      messenger.setMockMethodCallHandler(
+        SystemChannels.platform,
+        (call) async => call.method == 'Clipboard.getData' ? {'text': r'=A1*2+$A$1'} : null,
       );
-      addTearDown(() => AppFlowyClipboard.mockSetData(null));
+      addTearDown(() => messenger.setMockMethodCallHandler(SystemChannels.platform, null));
+      await chord(t, LogicalKeyboardKey.keyC);
       editor.selection = Selection.collapsed(Position(path: para(1, 1).path));
       await frames(t);
       await chord(t, LogicalKeyboardKey.keyV);
@@ -1289,6 +1296,11 @@ void main() {
     },
     );
     }
+
+    testWidgets('the same formula copied by another program is pasted as it is', (t) async {
+      final r = await delayedPaste(t, during: (editor, select) async => clipboardChanges++);
+      expect(textAt(r.editor as EditorState, 1, 1), '=A1*2');
+    });
 
     testWidgets('a clipboard that no longer holds the copied formula still pastes as usual', (t) async {
       final r = await delayedPaste(t, during: (editor, select) async {}, answer: '=Z9');
