@@ -936,11 +936,11 @@ void main() {
       nb.undoDelete(deleted),
       throwsA(
         isA<PagesNotRestoredException>().having(
-          (e) => e.message,
+          (e) => e.message.replaceAll(r'\', '/'), // Windows mixes the two
           'message',
           allOf(
             startsWith('"${title.isEmpty ? 'Untitled' : title}" could not be written back. The attachments of one page could not be restored completely. '),
-            contains('What could not be restored is still saved in ${trash.path}'),
+            contains('What could not be restored is still saved in ${trash.path.replaceAll(r'\', '/')}'),
             isNot(contains('brought back')),
           ),
         ),
