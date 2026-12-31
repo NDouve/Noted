@@ -21,18 +21,15 @@ Commit `update_keys.dart`. Until then no release can be made outside a dry run.
 Publish a higher build number. Installed copies never go back to an older one, and removing the release doesn't reach those that have it. Don't delete its tag, so that the number isn't used again.
 
 ### Changing to the spare
-If the key in use is lost or leaked, store the spare as the secret, on the PC that holds it:
+If the key in use is lost or leaked, run this on the PC that holds the spare, with `update_keys.dart` as on `main`:
 
 ```powershell
-Add-Type -AssemblyName System.Security
-$spare = [Text.Encoding]::ASCII.GetString([Security.Cryptography.ProtectedData]::Unprotect([IO.File]::ReadAllBytes('<spare file>'), $null, 'CurrentUser'))
-$spare | gh secret set UPDATE_SIGNING_KEY --env release-signing --repo NDouve/noted
-Remove-Variable spare
+.\app\scripts\update-keys.ps1 -FromSpare <spare file> -SparePath <a new file outside any repository>
 ```
 
-Then publish a higher build. Installed copies accept it.
+The spare replaces the secret and becomes the key in use, and a new spare is made. Commit `update_keys.dart` and publish a higher build: installed copies accept it. If the script stops, run it again; if it then says the new file exists, name another.
 
-A leaked key stays accepted until a copy has a build without it. That build needs a new spare beside the old one, now in use; no script makes one yet.
+Copies installed before the change still accept a leaked key until they are updated.
 
 ## Windows signing
 Not set up: the installer and the programs are unsigned, so Windows shows "unknown publisher". This page says what signing through the SignPath Foundation, free for open-source projects, needs. The conditions are those of [signpath.org/terms](https://signpath.org/terms), read on 2026-12-24 (the page calls its code of conduct a draft).

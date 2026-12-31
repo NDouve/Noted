@@ -103,7 +103,7 @@ function New-Case {
 
 # Runs the script in its own process. The stand-in for DPAPI flips every byte,
 # and notes the spare's text so that the output can be searched for it.
-function Invoke-Keys([string]$Spare = $script:spare, [string]$With = $Tool, [string]$Unprotect = '', [switch]$Real) {
+function Invoke-Keys([string]$Spare = $script:spare, [string]$With = $Tool, [string]$Unprotect = '', [string]$From = '', [switch]$Real) {
   if (-not $Unprotect) { $Unprotect = ', [byte[]]($Bytes | ForEach-Object { $_ -bxor 0x5A })' }
   $standIn = @"
 function Protect-SpareKey([byte[]]`$Bytes) {
@@ -113,11 +113,12 @@ function Protect-SpareKey([byte[]]`$Bytes) {
 function Unprotect-SpareKey([byte[]]`$Bytes) { $Unprotect }
 "@
   if ($Real) { $standIn = '' }
+  $fromSpare = if ($From) { "-FromSpare '$From'" } else { '' }
   $command = @"
 $standIn
 [Console]::InputEncoding = [Text.Encoding]::UTF8
 `$VerbosePreference = 'Continue'; `$DebugPreference = 'Continue'
-& '$case/app/scripts/update-keys.ps1' -SparePath '$Spare' -Tool '$With'
+& '$case/app/scripts/update-keys.ps1' -SparePath '$Spare' -Tool '$With' $fromSpare
 exit `$LASTEXITCODE
 "@
   $env:FAKE_GH = "$case/gh"
@@ -181,6 +182,20 @@ if ($onWindows) {
   $public = [regex]::Matches([IO.File]::ReadAllText($keys), "updateKey\w+ = '([^']*)'") | ForEach-Object { $_.Groups[1].Value }
   Check 'DPAPI opens the spare, and it belongs to the spare key' ($plain -and ($plain | & $Tool public) -ceq $public[1])
   Check 'the spare is not readable in its file' ($plain -and -not (Read-Ascii $spare).Contains($plain))
+  Set-Content "$case/gh/secrets" '{"total_count":1,"secrets":[{"name":"UPDATE_SIGNING_KEY"}]}'
+  Remove-Item "$case/gh/stdin" -ErrorAction SilentlyContinue
+  $sealed = [Convert]::ToBase64String([IO.File]::ReadAllBytes($spare))
+  Invoke-Keys -Real -From $spare -Spare "$case/keys/next.key"
+  Check 'the switch with DPAPI succeeds' ($code -eq 0) "exit ${code}: $out"
+  Check 'with DPAPI the old spare becomes the secret' ((Test-Path "$case/gh/stdin") -and (Read-Ascii "$case/gh/stdin") -ceq $plain)
+  $next = if (Test-Path "$case/keys/next.key") {
+    [Text.Encoding]::ASCII.GetString([Security.Cryptography.ProtectedData]::Unprotect([IO.File]::ReadAllBytes("$case/keys/next.key"), $null, 'CurrentUser'))
+  } else { '' }
+  $after = [regex]::Matches([IO.File]::ReadAllText($keys), "updateKey\w+ = '([^']*)'") | ForEach-Object { $_.Groups[1].Value }
+  Check 'with DPAPI the new keys are the old spare and the new one' ($next -and $after[0] -ceq $public[1] -and ($next | & $Tool public) -ceq $after[1])
+  Check 'with DPAPI the old spare file is kept' ([Convert]::ToBase64String([IO.File]::ReadAllBytes($spare)) -ceq $sealed)
+  Check 'with DPAPI no private key is shown' ($plain -and $next -and -not $out.Contains($plain) -and -not $out.Contains($next))
+  $next = $null
   $plain = $null
 }
 
@@ -277,6 +292,121 @@ New-Case
 $env:FAKE_DART_FAILS = '1'
 Test-Refused 'the tool does not compile' 'did not compile' -With ''
 $env:FAKE_DART_FAILS = ''
+
+# -FromSpare: the spare becomes the key in use, and a new spare is made.
+$first = @(& $Tool keygen)
+$second = @(& $Tool keygen)
+$stranger = @(& $Tool keygen)
+function Get-Sealed([string]$Text) { , [byte[]]([Text.Encoding]::ASCII.GetBytes($Text) | ForEach-Object { $_ -bxor 0x5A }) }
+function Get-Keys([string]$InUse, [string]$Spare) {
+  $placeholderFile.Replace("InUse = 'PLACEHOLDER'", "InUse = '$InUse'").Replace("Spare = 'PLACEHOLDER'", "Spare = '$Spare'")
+}
+function Read-Keys { [regex]::Matches([IO.File]::ReadAllText($keys), "updateKey\w+ = '([^']*)'") | ForEach-Object { $_.Groups[1].Value } }
+# A case after the first run: two keys written, the secret set, the spare kept.
+function New-Switch {
+  New-Case
+  [IO.File]::WriteAllText($keys, (Get-Keys $first[1] $second[1]))
+  Set-Content "$case/gh/secrets" '{"total_count":1,"secrets":[{"name":"UPDATE_SIGNING_KEY"}]}'
+  $script:old = "$case/keys/old.key"
+  [IO.File]::WriteAllBytes($old, (Get-Sealed $second[0]))
+}
+function Test-OldKept([string]$Name, [string]$Text = $second[0]) {
+  Check "${Name}: the old spare is kept" ((Test-Path $old) -and [Convert]::ToBase64String([IO.File]::ReadAllBytes($old)) -ceq [Convert]::ToBase64String((Get-Sealed $Text)))
+}
+function Test-Sent([string]$Name) {
+  Check "${Name}: the old spare is the secret" ((Test-Path "$case/gh/stdin") -and [Convert]::ToBase64String([IO.File]::ReadAllBytes("$case/gh/stdin")) -ceq [Convert]::ToBase64String([Text.Encoding]::ASCII.GetBytes($second[0])))
+}
+function Test-Switched([string]$Name, [string]$NewFile) {
+  Check "$Name succeeds" ($code -eq 0) "exit ${code}: $out"
+  Test-Sent $Name
+  $now = @(Read-Keys)
+  Check "${Name}: the old spare is in use, beside a new one" ($now.Count -eq 2 -and $now[0] -ceq $second[1] -and $now[1] -cne $first[1] -and $now[1] -cne $second[1])
+  $plain = if (Test-Path $NewFile) { [Text.Encoding]::ASCII.GetString([byte[]]([IO.File]::ReadAllBytes($NewFile) | ForEach-Object { $_ -bxor 0x5A })) } else { '' }
+  Check "${Name}: the new spare file belongs to the new spare" ($plain -and ($plain | & $Tool public) -ceq $now[1])
+  Test-OldKept $Name
+  Test-NoPrivateKey $Name
+}
+
+New-Switch
+Invoke-Keys -From $old
+Test-Switched 'a switch' $spare
+Check 'a switch: nothing else in the keys file changes' (([IO.File]::ReadAllText($keys) -replace "(updateKey\w+ = )'[^']*'", "`$1'PLACEHOLDER'") -ceq $placeholderFile)
+Check 'a switch says when the old spare file can go' ($out.Contains("Keep $old until"))
+Remove-Item "$case/gh/stdin" -ErrorAction SilentlyContinue
+Test-Refused 'the same switch again' 'already the key in use' -From $old -Spare "$case/keys/third.key"
+Check 'the same switch again: no third spare' (-not (Test-Path "$case/keys/third.key"))
+
+foreach ($bad in @(
+    @('a switch from the key in use', $first[0], 'already the key in use'),
+    @('a switch from another key', $stranger[0], 'is not the spare'),
+    @('a switch from a file with more than a key', "$($second[0])`nmore", 'does not hold a key'))) {
+  New-Switch
+  [IO.File]::WriteAllBytes($old, (Get-Sealed $bad[1]))
+  Test-Refused $bad[0] $bad[2] -From $old
+  Check "$($bad[0]): no new spare" (-not (Test-Path $spare))
+  Test-OldKept $bad[0] $bad[1]
+}
+New-Switch
+Test-Refused 'a switch from a spare that cannot be opened' 'cannot be opened' -From $old -Unprotect "throw 'no'"
+New-Switch
+Test-Refused 'a switch from a missing file' 'there is no spare file' -From "$case/keys/none.key"
+foreach ($bad in @(
+    @('a switch with placeholders', 'PLACEHOLDER', 'PLACEHOLDER'),
+    @('a switch with one placeholder', 'PLACEHOLDER', $second[1]),
+    @('a switch with a zero key', 'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=', $second[1]),
+    @('a switch with the same key twice', $second[1], $second[1]))) {
+  New-Switch
+  [IO.File]::WriteAllText($keys, (Get-Keys $bad[1] $bad[2]))
+  Test-Refused $bad[0] 'two real keys' -From $old
+}
+New-Switch
+Set-Content "$case/gh/secrets" '{"total_count":0,"secrets":[]}'
+Test-Refused 'a switch with no secret' 'holds no UPDATE_SIGNING_KEY' -From $old
+New-Switch
+Set-Content "$case/gh/environment" '{"deployment_branch_policy":null}'
+Test-Refused 'a switch with an open environment' 'open to more than main' -From $old
+New-Switch
+Test-Refused 'a switch onto the old spare' 'exists already' -From $old -Spare $old
+Test-OldKept 'a switch onto the old spare'
+New-Switch
+[void](New-Item -ItemType Directory "$case/repo/.git")
+Test-Refused 'a switch with the new spare in a repository' 'inside a Git repository' -From $old -Spare "$case/repo/spare.key"
+New-Switch
+[void](New-Item -ItemType Directory "$case/repo")
+[void](New-Item -ItemType $link -Path "$case/shortcut" -Target "$case/repo")
+Test-Refused 'a switch with the new spare through a link' 'through a link' -From $old -Spare "$case/shortcut/spare.key"
+
+# Stops on the way.
+New-Switch
+# Right for the old spare, wrong for the new one read back.
+Test-Refused 'a switch whose new spare reads back wrong' 'read back from its file' -From $old -Unprotect 'if (Test-Path variable:global:opened) { , [byte[]](1, 2, 3) } else { $global:opened = 1; , [byte[]]($Bytes | ForEach-Object { $_ -bxor 0x5A }) }'
+Check 'a switch whose new spare reads back wrong: none left' (-not (Test-Path $spare))
+Test-OldKept 'a switch whose new spare reads back wrong'
+
+New-Switch
+Set-Content "$case/gh/set-fails" ''
+Invoke-Keys -From $old
+Check 'a switch when gh fails' ($code -eq 1 -and $out.Contains('run the same command again')) "exit ${code}: $out"
+Check 'a switch when gh fails: no new spare, keys kept' (-not (Test-Path $spare) -and (@(Read-Keys) -join ' ') -ceq "$($first[1]) $($second[1])")
+Test-OldKept 'a switch when gh fails'
+Test-NoPrivateKey 'a switch when gh fails'
+Remove-Item "$case/gh/set-fails", "$case/gh/stdin" -ErrorAction SilentlyContinue
+Invoke-Keys -From $old
+Test-Switched 'the same command after gh failed' $spare
+
+# Stopped after the secret was replaced, before the keys were written.
+New-Switch
+$before = [IO.File]::ReadAllText($keys)
+Invoke-Keys -From $old -Unprotect "if (Test-Path -PathType Leaf '$keys') { Remove-Item '$keys'; [void](New-Item -ItemType Directory '$keys') }; , [byte[]](`$Bytes | ForEach-Object { `$_ -bxor 0x5A })"
+Check 'a switch whose keys cannot be written' ($code -eq 1 -and $out.Contains('by hand') -and (Test-Path $spare)) "exit ${code}: $out"
+Test-OldKept 'a switch whose keys cannot be written'
+Test-NoPrivateKey 'a switch whose keys cannot be written'
+Remove-Item $keys -Recurse
+[IO.File]::WriteAllText($keys, $before)
+Remove-Item "$case/gh/stdin" -ErrorAction SilentlyContinue
+Test-Refused 'the same command after that' 'exists already' -From $old
+Invoke-Keys -From $old -Spare "$case/keys/another.key"
+Test-Switched 'with another file after that' "$case/keys/another.key"
 
 Remove-Item -LiteralPath $work -Recurse -Force
 if ($script:failed) { Write-Host "$($script:failed) failed."; exit 1 }
