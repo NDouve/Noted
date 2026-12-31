@@ -349,7 +349,7 @@ class PageCanvasState extends State<PageCanvas>
   void _focusMoved() {
     final now = FocusManager.instance.primaryFocus;
     // The window is behind another one: the focus comes back where it was.
-    if (FocusRef.of(now) == _focusSeen || now ==FocusManager.instance.rootScope) return;
+    if (FocusRef.of(now) == _focusSeen || now == FocusManager.instance.rootScope) return;
     if (_handingOver && now == _focus.enclosingScope) return;
     final was = _pageHadFocus;
     _focusSeen = FocusRef.of(now);
@@ -1698,7 +1698,7 @@ class PageCanvasState extends State<PageCanvas>
   // has: a new editor takes the keyboard itself.
   bool _wentOn(_Keyboard? start) {
     final field = _field;
-    if (start == null) return _place is FocusRef &&field != null;
+    if (start == null) return _place is FocusRef && field != null;
     final place = _place;
     final box = place is String ? _c.page.node(place) : null;
     return place != start.place ||
