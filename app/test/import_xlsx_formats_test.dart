@@ -84,6 +84,13 @@ void main() {
       isNamed(spelled('2026-03-14T15:30:01.900Z'), ['2026-03-14 15:30:01', '1']);
     });
 
+    // The file's own digits: no rounding to allow for.
+    for (final digits in ['001', '002', '000001', '0' * 400 + '1']) {
+      test('a date the file spells out, however small the fraction: .${digits.length > 9 ? '0…1' : digits}', () {
+        isNamed(spelled('2026-03-14T15:30:01.${digits}Z'), ['2026-03-14 15:30:01', '1']);
+      });
+    }
+
     test('a date that is a number', () {
       isNamed(row([('${46095 + 55801.4 / 86400}', 'yyyy-mm-dd hh:mm:ss')]), ['2026-03-14 15:30:01']);
     });

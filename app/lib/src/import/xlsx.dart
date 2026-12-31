@@ -243,7 +243,8 @@ class _SheetReader implements XmlHandler {
       case 'd':
         final end = _secondFraction.firstMatch(v.trim())!;
         final date = DateValue.tryParse(v.trim().substring(0, end.start));
-        if (date != null) _cutFraction(double.parse(end[1] ?? '0'));
+        // The file's own digits, so nothing here is rounding.
+        if (date != null && (end[1] ?? '').contains(RegExp('[1-9]'))) fractionsCut = true;
         t = date == null ? v : formatValue(date, _dateFormat(_styles.at(_style)?.number));
       case null || 'n':
         t = _numberText(v);
