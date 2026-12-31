@@ -8,6 +8,7 @@ import 'dart:math';
 import 'package:flutter/foundation.dart' show listEquals;
 import 'package:noted/main.dart' show buildModules;
 import 'package:noted/src/app_settings.dart';
+import 'package:noted/src/binder_folder_name.dart';
 import 'package:noted/src/notebook.dart';
 import 'package:noted_core/noted_core.dart';
 
@@ -282,9 +283,17 @@ class TwoDevices {
     return name;
   }
 
-  /// Both devices running, with one binder of two pages that both list. It has
-  /// the folder name [folder]; "New binder" is a name Noted gave it.
-  Future<void> start({String folder = 'New binder'}) async {
+  /// The binder's folder began with a name the user gave it, which only the command changes.
+  bool namedByHand = false;
+
+  /// How many times the command renamed the folder.
+  int commandsRun = 0;
+
+  /// Both devices running, with one binder of two pages that both list. Its folder has
+  /// a name Noted gave it, or with [byHand] one the user did.
+  Future<void> start({bool byHand = false}) async {
+    namedByHand = byHand;
+    final folder = byHand ? 'Shelf seven' : 'New binder';
     for (final d in devices) {
       d.root.createSync(recursive: true);
       d.elsewhere.createSync(recursive: true);
@@ -371,8 +380,8 @@ class TwoDevices {
   }
 
   /// The user of [d] does [what] to the binder. A title is "Work" with [same], else the
-  /// device's own. What can't be done now
-  /// (the binder isn't there) is noted in the trace and skipped.
+  /// device's own. What can't be done now (the binder isn't there) is noted in the
+  /// trace and skipped; the command refused while the folder is there is a problem.
   Future<void> act(Device d, String what, {bool same = false}) async {
     final section = d.binder(binderId);
     final before = d._files();
@@ -382,6 +391,7 @@ class TwoDevices {
     if (section == null) return skip('the binder is not listed');
     final path = section.path;
     if (!section.available && what != 'remove') return skip('the binder is not available');
+    final there = Directory(path).existsSync();
     final page = pages[identical(d, a) ? 0 : pages.length - 1];
     try {
       switch (what) {
@@ -390,7 +400,20 @@ class TwoDevices {
         case 'command':
           await d.nb.updateBinder(path, title: title);
           await d.idle();
-          await d.nb.renameBinderFolderToTitle(d.binder(binderId)!.path);
+          final now = d.binder(binderId)!.path;
+          // A folder the user named keeps its name until the command.
+          if (namedByHand && there && now != path) problems.add('command: ${d.name} renamed "${_last(path)}" before the command');
+          if (folderNameFits(_last(now), title)) {
+            skip('the folder has the title');
+          } else {
+            await d.nb.renameBinderFolderToTitle(now);
+            await d.idle();
+            commandsRun++;
+            final to = d.binder(binderId)?.path;
+            if (to == null || !folderNameFits(_last(to), title) || !Directory(to).existsSync() || Directory(now).existsSync()) {
+              problems.add('command: ${d.name} left the binder in "${to == null ? null : _last(to)}", not "$title"');
+            }
+          }
         case 'outside':
           final to = '${d.root.path}$_sep$title';
           if (Directory(to).existsSync()) return skip('the name is taken');
@@ -433,6 +456,7 @@ class TwoDevices {
       }
     } on NotebookException catch (e) {
       skip(e.message);
+      if (what == 'command' && there) problems.add('refused: ${d.name}: ${e.message}');
     } on FileSystemException catch (e) {
       skip(e.message);
     }

@@ -33,17 +33,17 @@ import 'support/two_devices.dart';
 //    hears of the other: the client joins the two folders, or gives one of them
 //    another name;
 //  - with a client that knows files by path only, a rename while the other device
-//    changed the binder or renamed it to something else: files stay at the old
-//    name, or there are two folders;
+//    changed the binder (also only its title, to the same one) or renamed it to
+//    something else: files stay at the old name, or there are two folders;
 //  - an open page that another device deleted keeps its row until the next start.
 void main() {
   late Directory root;
 
   setUp(() async => root = await Directory.systemTemp.createTemp('noted_two_devices'));
 
-  Future<void> holds(String what, TwoDevices w, Future<void> Function() body) async {
+  Future<void> holds(String what, TwoDevices w, Future<void> Function() body, {bool byHand = false}) async {
     try {
-      await w.start();
+      await w.start(byHand: byHand);
       await body();
       final problems = await w.finish();
       expect(problems, isEmpty, reason: '$what, seed ${w.seed}\n${w.report()}');
@@ -66,13 +66,20 @@ void main() {
     ].join(', ');
     test('$first and $second, $how', () async {
       final w = TwoDevices(root, join, seed: seed, order: Order.values[seed % Order.values.length], firstRenameWins: firstRenameWins);
-      await holds('$first and $second', w, () async {
+      // The command is for a folder the user named: one Noted named follows the title by itself.
+      final command = first == 'command' || second == 'command';
+      await holds('$first and $second', w, byHand: command, () async {
         await w.act(w.a, first, same: same);
+        if (first == 'command') expect(w.commandsRun, 1, reason: w.report());
         if (seen) {
           await w.syncAll();
           await w.b.look();
         }
+        final before = w.commandsRun;
         await w.act(w.b, second, same: same);
+        // On a share the first device's rename took the folder from where the second has it.
+        final gone = join == Join.share && !seen && first != 'title';
+        if (second == 'command' && !gone) expect(w.commandsRun, before + 1, reason: w.report());
         await w.settle(partial: 4);
       });
     });
@@ -83,7 +90,10 @@ void main() {
       var seed = 0;
       for (final x in renames) {
         for (final y in renames) {
-          pair(join, x, y, seed: ++seed);
+          ++seed;
+          // A title changed in a folder the user named changes the binder file there (see above).
+          final stays = join == Join.paths && {x, y}.containsAll(const ['title', 'command']);
+          if (!stays) pair(join, x, y, seed: seed);
           pair(join, x, y, seed: ++seed, seen: true, same: false);
           if (join != Join.paths) pair(join, x, y, seed: ++seed, same: false);
           if (join == Join.ids) pair(join, x, y, seed: ++seed, same: false, firstRenameWins: true);
@@ -126,10 +136,12 @@ void main() {
   // Longer sequences, with syncing, looks and starts at random between.
   for (final join in [Join.ids, Join.share]) {
     for (var seed = 1; seed <= 8; seed++) {
-      test('${join.name}: six things at random, seed $seed', () async {
-        final w = TwoDevices(root, join, seed: seed, firstRenameWins: seed.isEven);
-        await holds('at random', w, () => w.walk(6, const ['title', 'command', 'outside', 'edit', 'editSame', 'newPage', 'movePage', 'deletePage', 'remove', 'deleteFolder']));
-      });
+      for (final byHand in [false, true]) {
+        test('${join.name}: six things at random${byHand ? ' in a folder the user named' : ''}, seed $seed', () async {
+          final w = TwoDevices(root, join, seed: seed, firstRenameWins: seed.isEven);
+          await holds('at random', w, byHand: byHand, () => w.walk(6, const ['title', 'command', 'outside', 'edit', 'editSame', 'newPage', 'movePage', 'deletePage', 'remove', 'deleteFolder']));
+        });
+      }
     }
   }
 }
