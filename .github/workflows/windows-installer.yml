@@ -17,6 +17,7 @@ on:
       - app/tool/update_sign.dart
       - app/scripts/update-keys.ps1
       - app/scripts/test/update-keys.tests.ps1
+      - app/lib/main.dart
       - app/lib/src/update/**
       - LICENSE
       - .github/workflows/windows-installer.yml
@@ -33,6 +34,7 @@ on:
       - app/tool/update_sign.dart
       - app/scripts/update-keys.ps1
       - app/scripts/test/update-keys.tests.ps1
+      - app/lib/main.dart
       - app/lib/src/update/**
       - LICENSE
       - .github/workflows/windows-installer.yml
