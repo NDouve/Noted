@@ -166,9 +166,16 @@ final class PlanFieldKey {
 
   /// Types it in [field], which began with the text [start], moves the caret
   /// there, or does the field's command. What ends the field is for the caller.
-  /// A paste is done with the future, unless the field isn't [isOpen] by then;
-  /// the keys after it wait for that.
+  /// A paste or a cut is done with the future, unless the field isn't [isOpen]
+  /// by then; the keys after it wait for that.
   Future<void>? edit(TextEditingController field, {required String start, required bool Function() isOpen}) {
+    if (_isCommand && key == LogicalKeyboardKey.keyX && !isShift) {
+      final value = field.value, selection = _selectionOf(field);
+      if (selection.isCollapsed) return null;
+      return _copied(selection.textInside(value.text)).then((isCopied) {
+        if (isCopied && isOpen() && field.value == value) _replace(field, selection, '');
+      });
+    }
     if (_isCommand && key == LogicalKeyboardKey.keyV && !isShift) {
       return _pasted().then((pasted) {
         if (pasted.isNotEmpty && isOpen()) _replace(field, _selectionOf(field), pasted);
@@ -185,6 +192,17 @@ final class PlanFieldKey {
       // Another program holds it: as in a field, nothing is pasted.
       return '';
     }
+  }
+
+  // Whether the clipboard took [text]: not while another program holds it.
+  static Future<bool> _copied(String text) async {
+    try {
+      await Clipboard.setData(ClipboardData(text: text));
+    } on Exception {
+      return false;
+    }
+    // Flutter's macOS side says that it wrote also when it couldn't.
+    return defaultTargetPlatform != TargetPlatform.macOS || await _pasted() == text;
   }
 
   static TextSelection _selectionOf(TextEditingController field) =>
@@ -223,9 +241,8 @@ final class PlanFieldKey {
         moveTo(text.length);
       case LogicalKeyboardKey.keyA when _isCommand:
         field.selection = TextSelection(baseOffset: 0, extentOffset: text.length);
-      case LogicalKeyboardKey.keyC || LogicalKeyboardKey.keyX when _isCommand && !isShift && !selection.isCollapsed:
-        unawaited(Clipboard.setData(ClipboardData(text: selection.textInside(text))));
-        if (key == LogicalKeyboardKey.keyX) replace(selection.start, selection.end, '');
+      case LogicalKeyboardKey.keyC when _isCommand && !isShift && !selection.isCollapsed:
+        unawaited(_copied(selection.textInside(text)));
       // All that was typed is one step, and there is none to redo after it.
       case LogicalKeyboardKey.keyZ when _isCommand && !isShift && text != began:
         field.value = TextEditingValue(

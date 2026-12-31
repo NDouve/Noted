@@ -70,6 +70,9 @@ void main() {
     await t.enterText(k('enc-passphrase'), pass);
     await t.tap(k('enc-ok'));
     await t.pumpAndSettle();
+    // Unlocking puts the caret in an editable note: it goes elsewhere first.
+    FocusManager.instance.primaryFocus?.unfocus();
+    await t.pumpAndSettle();
     expect(find.byType(NoteLightView), findsOneWidget);
     expect(find.byType(AppFlowyEditor), findsNothing);
     return c;

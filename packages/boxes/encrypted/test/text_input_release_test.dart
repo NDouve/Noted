@@ -333,7 +333,8 @@ void main() {
         // The next visit's caret, before the time is up.
         editor.selection = Selection.collapsed(Position(path: [0]));
         await t.pump(const Duration(milliseconds: 20));
-        expect(editor.document.root.children.first.delta!.toPlainText(), 'plain');
+        // It went in where the caret was as the focus left.
+        expect(editor.document.root.children.first.delta!.toPlainText(), 'plain!');
         await t.pump(const Duration(seconds: 2));
       } finally {
         debugDefaultTargetPlatformOverride = null;
@@ -418,6 +419,28 @@ void main() {
         expect(editor.target, isNull, reason: 'something still holds the editor state');
       });
     }
+
+    testWidgets('a lock while a phone key waits leaves nothing of the line in the input service', (t) async {
+      NonDeltaTextInputService.debugPlatform = TargetPlatform.android;
+      addTearDown(() => NonDeltaTextInputService.debugPlatform = null);
+      final (_, editor) = await typed(t, pin: true);
+      final service = _pinned! as NonDeltaTextInputService;
+      final sent = t.testTextInput.editingState!['text'] as String;
+      t.testTextInput.updateEditingValue(
+        TextEditingValue(text: '${sent}WAITING', selection: TextSelection.collapsed(offset: sent.length + 7)),
+      );
+      // Its 10 ms are not over: the key is not in the note yet.
+      expect(editor.target!.document.root.children.first.delta!.toPlainText(), isNot(contains('WAITING')));
+      expect(service.debugHoldsText, isTrue);
+      access.lockAllNow();
+      await t.pump();
+      expect(service.debugHoldsText, isFalse, reason: 'no value, and no timer to apply one');
+      expect(service.composingTextRange, isNull);
+      expect(service.currentTextEditingValue, isNull);
+      await collect(t);
+      expect(service.debugHoldsText, isFalse);
+      _pinned = null;
+    });
 
     for (final platform in [TargetPlatform.android, TargetPlatform.iOS]) {
       testWidgets('text still waiting is not held once the page is gone (${platform.name})', (t) async {

@@ -9,6 +9,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 
 import 'formula/formula.dart';
+import 'note_clipboard.dart';
 import 'note_codec.dart';
 
 /// Spreadsheet formulas in table cells, on the editor side.
@@ -299,7 +300,7 @@ final class TableFormulas {
   /// table or cell information), so the source cell is remembered here at
   /// copy time: the selection must cover the whole text of one cell, which
   /// must be a formula. The paste is recognised by the clipboard still
-  /// holding that text, and then replaces the selection with the shifted
+  /// holding that copy ([NoteClipboard.blocksFor]), and then replaces the selection with the shifted
   /// text (only into the same table, and only when the result is a formula,
   /// i.e. the paste starts at the beginning of the cell). Everything else
   /// is left to appflowy's own handlers: a paste of other text, from outside
@@ -389,6 +390,7 @@ final class TableFormulas {
         state: WeakReference(state),
         para: WeakReference(target.para),
         copy: copied.seq,
+        isPrivate: NoteClipboard.isPrivate(state),
         dRow: target.row - copied.row,
         dCol: target.col - copied.col,
         start: selection.start.offset,
@@ -653,12 +655,16 @@ Future<void> _pasteShifted({
   required WeakReference<EditorState> state,
   required WeakReference<Node> para,
   required int copy,
+  required bool isPrivate,
   required int dRow,
   required int dCol,
   required int start,
   required int length,
 }) async {
   final data = await AppFlowyClipboard.getData();
+  // Another program can have copied the same formula. An encrypted box's copy
+  // isn't kept, so there only the text tells, and nothing waits with it.
+  final isCopy = isPrivate || await NoteClipboard.blocksFor(data.text) != null;
   final text = data.text;
   final owner = formulas.target;
   final live = owner?.editor;
@@ -671,7 +677,7 @@ Future<void> _pasteShifted({
   final shifted = text == null ? null : shiftFormula(text, dRow, dCol);
   final cell = para.target;
   final copied = owner._copied;
-  if (copied == null || copied.seq != copy || text != copied.text || shifted == null || start != 0 || cell == null || cell.parent == null) {
+  if (!isCopy || copied == null || copied.seq != copy || text != copied.text || shifted == null || start != 0 || cell == null || cell.parent == null) {
     original(at);
     return;
   }

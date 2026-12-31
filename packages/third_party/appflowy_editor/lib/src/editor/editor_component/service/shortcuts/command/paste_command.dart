@@ -90,12 +90,12 @@ RegExp _hrefRegex = RegExp(
   r'https?://(?:www\.)?[a-zA-Z0-9\-\.]+\.[a-zA-Z]{2,}(?:/[^\s]*)?',
 );
 
-RegExp _phoneRegex = RegExp(r'^\+?' // Optional '+' at start
-    r'(?:[0-9][\s-.]?)+' // Sequence of digits with optional separators
-    r'[0-9]$' // Ensure it ends with a digit
-    );
+// Noted patch: a line break of any system. Splitting at "\n" alone left the
+// "\r" of a Windows line break at the end of each line.
+final RegExp _lineBreak = RegExp(r'\r\n|\r|\n');
 
-extension on EditorState {
+/// Noted patch: named, so that the note's own paste can use [pastePlainText].
+extension EditorPasteText on EditorState {
   Future<bool> pasteHtml(String html) async {
     final nodes = htmlToDocument(html).root.children.toList();
     // remove the front and back empty line
@@ -129,43 +129,37 @@ extension on EditorState {
       return;
     }
 
-    if (await maybeConvertToUrlOrPhone(plainText)) {
+    if (await maybeConvertToUrl(plainText)) {
       return;
     }
 
     final nodes = plainText
-        .split('\n')
-        .map(
-          (paragraph) => paragraph
-            ..replaceAll(r'\r', '')
-            ..trimRight(),
-        )
+        .split(_lineBreak)
         .map((paragraph) {
           final Delta delta = Delta();
-          if (_hrefRegex.hasMatch(paragraph) ||
-              _phoneRegex.hasMatch(paragraph)) {
-            final match = _hrefRegex.firstMatch(paragraph) ??
-                _phoneRegex.firstMatch(paragraph);
+          // Noted patch: only a web address becomes a link. A line of digits (a
+          // year, a price, an order number) was made a phone link.
+          if (_hrefRegex.hasMatch(paragraph)) {
+            final match = _hrefRegex.firstMatch(paragraph);
             if (match != null) {
               final int startPos = match.start;
               final int endPos = match.end;
               final String? entity = match.group(0);
               if (entity != null) {
-                /// insert the text before the link or phone
+                /// insert the text before the link
                 if (startPos > 0) {
                   delta.insert(paragraph.substring(0, startPos));
                 }
 
-                /// insert the link or phone
+                /// insert the link
                 delta.insert(
                   paragraph.substring(startPos, endPos),
                   attributes: {
-                    AppFlowyRichTextKeys.href:
-                        _phoneRegex.hasMatch(entity) ? 'tel:$entity' : entity,
+                    AppFlowyRichTextKeys.href: entity,
                   },
                 );
 
-                /// insert the text after the link or phone
+                /// insert the text after the link
                 if (endPos < paragraph.length) {
                   delta.insert(paragraph.substring(endPos));
                 }
@@ -190,12 +184,12 @@ extension on EditorState {
     }
   }
 
-  Future<bool> maybeConvertToUrlOrPhone(String plainText) async {
+  Future<bool> maybeConvertToUrl(String plainText) async {
     final selection = this.selection;
     if (selection == null ||
         !selection.isSingle ||
         selection.isCollapsed ||
-        (!_hrefRegex.hasMatch(plainText) && !_phoneRegex.hasMatch(plainText))) {
+        !_hrefRegex.hasMatch(plainText)) {
       return false;
     }
 
@@ -205,9 +199,8 @@ extension on EditorState {
     }
 
     final transaction = this.transaction;
-    final isPhone = _phoneRegex.hasMatch(plainText);
     transaction.formatText(node, selection.startIndex, selection.length, {
-      AppFlowyRichTextKeys.href: isPhone ? 'tel:$plainText' : plainText,
+      AppFlowyRichTextKeys.href: plainText,
     });
     await apply(transaction);
 

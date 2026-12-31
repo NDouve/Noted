@@ -568,6 +568,13 @@ void main() {
             if (what == 'deletes the box') {
               w.c.undo();
               await w.settle();
+              // The delete wrote what could be written first, as a step of its
+              // own.
+              if (text == field.typed) {
+                expect(w.saved, isNot(_plan));
+                w.c.undo();
+                await w.settle();
+              }
               expect((w.c.page.nodes.length, w.saved), (1, _plan));
             }
           });

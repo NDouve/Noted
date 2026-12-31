@@ -49,6 +49,10 @@ abstract class AppFlowyKeyboardService {
   /// Used in mobile
   void enableKeyBoard(Selection selection);
 
+  /// Noted patch: tells the platform where the caret is now, after the note
+  /// moved under it: an input method's window is beside it.
+  void updateCaretPosition();
+
   /// Noted patch: applies the typed text the debounce still holds back (mobile
   /// only) before it returns, for an editor about to close. Character shortcuts
   /// and interceptors don't run on it.

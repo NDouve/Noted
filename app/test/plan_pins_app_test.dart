@@ -106,8 +106,11 @@ void main() {
     await _run(t, w, PlanCommandIds.openLink);
     // Leaving waits for the page's save with a limit on the test's clock
     // (Notebook.leaveSaveLimit), so real time passes here and that clock barely
-    // moves: a slow disk must not spend the limit.
+    // moves: a slow disk must not spend the limit. A page that couldn't be read
+    // ends the wait.
+    final refused = find.text(ActivePlan.linkNotice);
     for (var i = 0; i < 2000 && w.nb.currentId != w.second; i++) {
+      expect(refused, findsNothing, reason: 'the page could not be opened');
       await t.runAsync(() => realIoPause(10));
       await t.pump(const Duration(milliseconds: 1));
     }
