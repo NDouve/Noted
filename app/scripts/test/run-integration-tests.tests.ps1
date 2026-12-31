@@ -519,6 +519,10 @@ Describe 'the verdict of a file' {
     @{ n = 'a pass with the app still running'; lines = $passed; code = 0; watch = (New-Watch @(, $null)); want = 'PASS' }
     @{ n = 'a pass, then the app closes normally'; lines = $passed; code = 0; watch = (New-Watch 0 60); want = 'PASS' }
     @{ n = 'a pass the watcher did not see'; lines = $passed; code = 0; watch = (New-Watch -Problem 'no'); want = 'PASS' }
+    @{ n = 'a pass whose end nobody saw'; lines = $passed; code = 0; watch = (New-Watch -Problem 'no'); noLog = $true; want = 'UNKNOWN' }
+    @{ n = 'a pass with the app still running and no log'; lines = $passed; code = 0; watch = (New-Watch @(, $null)); noLog = $true; want = 'UNKNOWN' }
+    @{ n = 'a pass followed by the tool''s kill, no log'; lines = $passed; code = 0; watch = (New-Watch $tool); noLog = $true; want = 'PASS' }
+    @{ n = 'a failed test whose app nobody saw end'; lines = $failedTest; code = 1; watch = (New-Watch -Problem 'no'); noLog = $true; want = 'TEST FAILED' }
     @{ n = 'a pass while another Noted crashes'; lines = $passed; code = 0; watch = (New-Watch $tool); events = @(New-Event -Message "Faulting application name: noted.exe`r`nFaulting process id: 0x99"); want = 'PASS' }
     @{ n = 'a Windows Error Reporting event alone'; lines = $passed; code = 0; watch = (New-Watch $tool); events = @(New-Event 'Windows Error Reporting'); want = 'PASS' }
     @{ n = 'exit 0 without "All tests passed!"'; lines = $cut; code = 0; watch = (New-Watch $tool); want = 'UNKNOWN' }
@@ -554,7 +558,7 @@ Describe 'the verdict of a file' {
     @{ n = 'flutter ended part way'; lines = $cut; code = 1; watch = (New-Watch @(, $null)); want = 'UNKNOWN' })
   foreach ($row in $rows) {
     It "is $($row.want) for $($row.n)" {
-      $r = Invoke-FakeFile $row.lines $row.code $row.events -Watch $row.watch
+      $r = Invoke-FakeFile $row.lines $row.code $row.events -Watch $row.watch -NoLog:([bool]$row.noLog)
       $r.Result.Verdict | Should Be $row.want
     }
   }
