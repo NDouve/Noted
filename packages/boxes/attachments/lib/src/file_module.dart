@@ -4,6 +4,7 @@
 
 import 'dart:async';
 import 'dart:io';
+import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
 import 'package:noted_canvas/noted_canvas.dart';
@@ -308,15 +309,25 @@ class _FileBoxState extends State<_FileBox> {
           );
   }
 
+  bool _anyCopy(CopyState state) => (_copies ?? const <CopyEdit>[]).any((e) => e.state == state);
+
+  bool get _copyGone => _anyCopy(CopyState.missing) && !_anyCopy(CopyState.unchanged);
+
+  // Whether the line under the name is only the size: nothing to know or do.
+  bool _onlySize({required bool missing, required AttachmentDownload download}) =>
+      !missing &&
+      download == AttachmentDownload.onDevice &&
+      _edits().isEmpty &&
+      !_anyCopy(CopyState.busy) &&
+      !_copyGone;
+
   // The line under the name: the size, or what is known of the working copies.
   Widget _line(BuildContext context, AttachmentRef ref, {required bool missing, required AttachmentDownload download}) {
     final store = box.attachments;
     final here = !missing && download == AttachmentDownload.onDevice;
     final edits = _edits();
-    final copies = _copies ?? const <CopyEdit>[];
-    bool any(CopyState s) => copies.any((e) => e.state == s);
-    final checking = here && edits.isEmpty && any(CopyState.busy);
-    final gone = here && edits.isEmpty && !checking && any(CopyState.missing) && !any(CopyState.unchanged);
+    final checking = here && edits.isEmpty && _anyCopy(CopyState.busy);
+    final gone = here && edits.isEmpty && !checking && _copyGone;
     final quiet = NotedTypography.of(context).small.copyWith(color: Theme.of(context).colorScheme.onSurfaceVariant);
     return Row(
       children: [
@@ -500,24 +511,37 @@ class _FileBoxState extends State<_FileBox> {
                 SizedBox(width: m.space3),
                 Expanded(
                   child: LayoutBuilder(
-                    builder: (context, constraints) => Column(
-                      mainAxisAlignment: MainAxisAlignment.center,
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(
-                          label,
-                          key: const ValueKey('file-box-name'),
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: type.bodyStrong,
-                        ),
-                        // Large text leaves a box of the usual height room for
-                        // the name only.
-                        if (_lineHeight(context, type.bodyStrong) + _lineHeight(context, type.small) <=
-                            constraints.maxHeight)
-                          _line(context, ref, missing: missing, download: download),
-                      ],
-                    ),
+                    builder: (context, constraints) {
+                      final lines = _lineHeight(context, type.bodyStrong) + _lineHeight(context, type.small);
+                      final fits = lines <= constraints.maxHeight;
+                      final column = Column(
+                        mainAxisAlignment: MainAxisAlignment.center,
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            label,
+                            key: const ValueKey('file-box-name'),
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: type.bodyStrong,
+                          ),
+                          if (fits || !_onlySize(missing: missing, download: download))
+                            Builder(builder: (c) => _line(c, ref, missing: missing, download: download)),
+                        ],
+                      );
+                      if (fits) return column;
+                      // Large text in a box of the usual height: the size gives
+                      // way to the name. What the user has to know or do stays,
+                      // and both lines are as large as fits.
+                      final unscaled =
+                          type.bodyStrong.fontSize! * type.bodyStrong.height! + type.small.fontSize! * type.small.height!;
+                      return _onlySize(missing: missing, download: download)
+                          ? column
+                          : MediaQuery.withClampedTextScaling(
+                              maxScaleFactor: math.max(0.1, constraints.maxHeight / unscaled),
+                              child: column,
+                            );
+                    },
                   ),
                 ),
               ],

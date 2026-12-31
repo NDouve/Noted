@@ -2084,6 +2084,35 @@ void main() {
       });
     }
 
+    // Only the plain size gives way to large text; what the user acts on stays.
+    for (final scale in [1.5, 2.0]) {
+      testWidgets('with text at $scale a box of the usual height keeps the copies line, and its button works', (t) async {
+        t.platformDispatcher.textScaleFactorTestValue = scale;
+        addTearDown(t.platformDispatcher.clearTextScaleFactorTestValue);
+        s.plantEdit('b', contentHash(pdf), 'copy-1', edit);
+        await pump(t, nodes: [fileBox('b')]);
+        await settle(t);
+        expect(t.takeException(), isNull);
+        final box = t.getRect(find.byKey(const ValueKey('file-box')));
+        for (final line in [find.byKey(const ValueKey('file-box-name')), label]) {
+          expect(box.contains(t.getRect(line).topLeft) && t.getRect(line).bottom <= box.bottom, isTrue);
+        }
+        await tapLine(t, label);
+        expect(find.byKey(const ValueKey('import-copy-copy-1')), findsOneWidget);
+        expect(t.takeException(), isNull);
+      });
+
+      testWidgets('with text at $scale a box of the usual height still says its file is missing', (t) async {
+        t.platformDispatcher.textScaleFactorTestValue = scale;
+        addTearDown(t.platformDispatcher.clearTextScaleFactorTestValue);
+        s.lose(file);
+        await pump(t, nodes: [fileBox('b')]);
+        await settle(t);
+        expect(find.byKey(const ValueKey('still-syncing')), findsOneWidget);
+        expect(t.takeException(), isNull);
+      });
+    }
+
     testWidgets('the copies line takes the place of the size without moving the name, under its left edge', (t) async {
       final name = find.byKey(const ValueKey('file-box-name'));
       await pump(t, nodes: [fileBox('b')]);
