@@ -906,7 +906,8 @@ final class NotedToolbox {
     };
   }
 
-  /// What [code] grants, from the app: kind (box, page or binder), id, role
+  /// What [code] grants, from the app: kind (box, page or binder), id, role (also
+  /// `organize`)
   /// and expiry, as JSON.
   Future<ToolOutput> describeCode(String? code) async {
     final c = _clean(code);

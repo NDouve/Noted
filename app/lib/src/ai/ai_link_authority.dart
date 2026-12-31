@@ -721,10 +721,15 @@ class AiLinkAuthority {
       }
     }
     // An Organize code reads as a binder Reader (0239): the pages its steward
-    // reaches.
-    if (first.error == AiLinkCode.badCode && request is AiLinkAccess) {
-      final steward = await _verifySteward(request.code);
-      if (steward.error == null) return _stewardAccess(request, deadline, open);
+    // reaches. It is described once it is approved; until then, and when it is no
+    // longer good, it answers as a code that doesn't exist.
+    if (first.error == AiLinkCode.badCode && (request is AiLinkAccess || request is AiLinkDescribeCode)) {
+      final (hit: _, code: organize, :error) = await _verifySteward(request.code);
+      if (request is AiLinkAccess && error == null) return _stewardAccess(request, deadline, open);
+      if (request is AiLinkDescribeCode && organize != null && organize.isApproved && (error == null || error == AiLinkCode.busy)) {
+        _log(request, organize, error?.wire ?? 'ok');
+        return error == null ? AiLinkDescribed.of(organize) : AiLinkResponse.error(error);
+      }
     }
     if (first.error != null) {
       final known = first.known;
@@ -803,12 +808,7 @@ class AiLinkAuthority {
       case AiLinkAccess():
         response = await _access(request, code, deadline, open);
       case AiLinkDescribeCode():
-        response = AiLinkResponse.described(
-          kind: code.target.kindName,
-          id: code.target.id,
-          role: code.roleName,
-          expires: code.expires?.toUtc().toIso8601String(),
-        );
+        response = AiLinkDescribed.of(code);
       case AiLinkMergeRequests():
         response = await _mergeRequests(request, code, deadline, open);
       case AiLinkProposeMerge():
