@@ -458,6 +458,7 @@ void main() {
   });
 
   // A page with two hash-named files, deleted with its folder set aside in place.
+  late DeletedPages letGo; // the delete of [setAside]
   Future<(Notebook, Directory)> setAside() async {
     final nb = await make();
     final a = await nb.createPage();
@@ -465,7 +466,7 @@ void main() {
     await nb.flush();
     giveAssets('${pages.path}/$a.assets', 2);
     Notebook.forceCopyMoveForTest = true;
-    await nb.delete(a);
+    letGo = await nb.delete(a);
     final aside = [
       for (final e in pages.listSync())
         if (e is Directory && e.path.contains('$a.deleted-')) e,
@@ -487,6 +488,34 @@ void main() {
       hasLength(1),
       reason: 'deleted with no coordination',
     );
+  });
+
+  test('R-8: expiry with only a file under an aside name, the root released before the sweep: tried again once the root is back', () async {
+    final (nb, aside) = await setAside();
+    // What an interrupted delete left of the set-aside.
+    for (final path in filesIn(aside)) {
+      if (path.endsWith(hashName(1))) {
+        File(path).renameSync('$path.4242-1a-2b.cas-old');
+      } else {
+        File(path).deleteSync();
+      }
+    }
+    var released = 0;
+    coordinateWith(
+      _Before((paths) {
+        if (released == 0 && paths.any((p) => p.contains('.deleted-'))) {
+          released++;
+          release();
+        }
+      }),
+    );
+    nb.discardDeleted(letGo);
+    await until(() => released == 1, what: 'the sweep');
+    await pumpEventQueue(times: 200);
+    expect(filesIn(aside), hasLength(1), reason: 'moved with no coordination');
+    registerCoordinator(real, _PassThrough());
+    await nb.checkFile('${pages.path}/${nb.currentId}.canvas');
+    await until(() => !aside.existsSync(), what: 'the expiry to finish');
   });
 
   test('R-8: expiry in a folder removed from the app meanwhile: the set-aside is kept, and nothing is thrown', () async {
@@ -630,6 +659,26 @@ void main() {
     expect(filesIn(assets), hasLength(2));
   });
 
+  test('a template save that fails with its file changed since: the error does not say it is listed', () async {
+    final nb = await make();
+    await nb.flush();
+    nb.templatePublishedHook = (path) async {
+      File(path).writeAsStringSync('not a template');
+      throw const FileSystemException('not now');
+    };
+    await expectLater(
+      nb.savePageAsTemplate(nb.currentId!, name: 'T'),
+      throwsA(
+        isA<NotebookException>().having(
+          (e) => e.message,
+          'message',
+          'Could not save the template: not now. Even so, the template file was saved.',
+        ),
+      ),
+    );
+    expect((await nb.listTemplates(TemplateKind.page)).items.where((i) => !i.builtIn), isEmpty);
+  });
+
   test('a template save that fails and is rolled back: the error is the save\'s own', () async {
     final nb = await make();
     await nb.flush();
@@ -706,15 +755,12 @@ void main() {
     expect(left.where((p) => p.endsWith('.bin')), hasLength(2));
   });
 
-  // A save that ended with an error and left its template says so.
+  // A save that ended with an error and left its template says why, and that.
   final saysSaved = throwsA(
     isA<NotebookException>().having(
       (e) => e.message,
       'message',
-      allOf(
-        contains('the template was saved and stays listed'),
-        isNot(contains('Could not save')),
-      ),
+      'Could not save the template: not now. Even so, the template was saved and stays listed.',
     ),
   );
 
@@ -847,6 +893,28 @@ void main() {
     await nb.undoDelete(deleted);
     expect(File('${pages.path}/$a.canvas').existsSync(), isTrue);
     expect(filesIn(Directory('${pages.path}/$a.assets')), hasLength(1));
+  });
+
+  test('an Undo with the root released before anything came back: the message does not say the page was brought back', () async {
+    final (nb, a, deleted, trash) = await trashed();
+    coordinateWith(_Before((_) => release()));
+    final title = deleted.pages.single.meta.title;
+    await expectLater(
+      nb.undoDelete(deleted),
+      throwsA(
+        isA<PagesNotRestoredException>().having(
+          (e) => e.message,
+          'message',
+          allOf(
+            startsWith('"${title.isEmpty ? 'Untitled' : title}" could not be written back. The attachments of one page could not be restored completely. '),
+            contains('What could not be restored is still saved in ${trash.path}'),
+            isNot(contains('brought back')),
+          ),
+        ),
+      ),
+    );
+    expect(File('${pages.path}/$a.canvas').existsSync(), isFalse);
+    expect(filesIn(trash), hasLength(1));
   });
 
   test('files put back by the scan with the root released after them: the emptied folder stays', () async {

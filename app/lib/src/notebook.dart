@@ -7399,7 +7399,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       if (failedWrite.isNotEmpty)
         '${failedWrite.map((t) => '"$t"').join(', ')} could not be written back.',
       if (attachmentsLeft.isNotEmpty)
-        'The ${deleted.pages.length == 1 ? 'page was' : 'pages were'} brought back, but the '
+        '${_allRestored(deleted) ? 'The ${deleted.pages.length == 1 ? 'page was' : 'pages were'} brought back, but the' : 'The'} '
             'attachments of ${attachmentsLeft.length == 1 ? 'one page' : '${attachmentsLeft.length} pages'} could not be restored completely'
             '${knownCause ? ' (a different file with the same name was already there and was left as it is)' : ''}. '
             'What could not be restored is still saved in ${attachmentsLeft.join(', ')}.',
@@ -7783,6 +7783,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     } on NotebookException {
       return _Expiry.kept;
     }
+    if (!check.holds()) return _Expiry.kept; // a refusal is only logged above: never done on one
     if (rec.dir.existsSync() && !rec.reported && (unknown > 0 || changed > 0) && !_notices.isClosed) {
       rec.reported = true;
       _notices.add(
@@ -10962,8 +10963,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     } on Object catch (e) {
       // The turn is held when the page is saved into a binder (see
       // [savePageAsTemplate]); otherwise the rollback takes its own.
-      if (await _undoTemplateSave(dir, template, binder, snap, [copy], turnHeld: binder != null, expect: check)) throw _templateStands;
-      final out = _keptReport(e, [copy]);
+      final out = _keptReport(await _undoTemplateSave(e, dir, template, binder, snap, [copy], turnHeld: binder != null, expect: check), [copy]);
       if (identical(out, e)) rethrow;
       throw out;
     }
@@ -10981,9 +10981,10 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   // this save wrote. The file goes by `_deleteTemplateNow`, which refuses when the
   // binder or the template changed; never by [deleteTemplate], which would queue
   // a second turn behind the save. [turnHeld]: the save runs inside a template
-  // turn already. [expect] is the save's check. Returns whether a template file
-  // still stands (the rollback was refused, or the file changed). Never throws.
-  Future<bool> _undoTemplateSave(
+  // turn already. [expect] is the save's check. Returns the save's error [e], saying
+  // too when a template file still stands (refused, or it changed). Never throws.
+  Future<Object> _undoTemplateSave(
+    Object e,
     Directory dir,
     NotedTemplate template,
     String? binder,
@@ -10993,10 +10994,11 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     required CoordinationCheck expect,
   }) async {
     var assetsKept = false; // the delete kept assets a surviving copy may need
+    final file = TemplateStore(dir).fileFor(template.id);
+    ContentIdentity? written; // what this save wrote
     try {
-      final file = TemplateStore(dir).fileFor(template.id);
+      written = ContentIdentity.ofBytes(utf8.encode(template.write()));
       if (FileSystemEntity.typeSync(file.path, followLinks: false) == FileSystemEntityType.file) {
-        final written = ContentIdentity.ofBytes(utf8.encode(template.write()));
         if (await ContentIdentity.ofFile(file.path) == written) {
           final item = TemplateItem(template, file.path, binder, written, binderId: snap.id);
           if (turnHeld) {
@@ -11011,20 +11013,21 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     }
     // The copies go only when no template file stands: one that is still listed
     // (the rollback was refused, or the file changed) keeps its assets.
-    if (FileSystemEntity.typeSync(TemplateStore(dir).fileFor(template.id).path, followLinks: false) !=
-        FileSystemEntityType.notFound) {
-      return true;
+    if (FileSystemEntity.typeSync(file.path, followLinks: false) != FileSystemEntityType.notFound) {
+      final ours = await ContentIdentity.ofFile(file.path).then((i) => i == written, onError: (_) => false);
+      final why = e is NotebookException ? e.message : 'Could not save the template.${_osReason(e)}';
+      return NotebookException('$why${why.endsWith('.') ? '' : '.'} Even so, ${ours ? 'the template was saved and stays listed' : 'the template file was saved'}.');
     }
-    if (assetsKept) return false; // the survivor check kept them: another copy of the template may need them
+    if (assetsKept) return e; // the survivor check kept them: another copy of the template may need them
     // Each copy goes only while its source still holds it (removeCreated) and,
     // checked just before each unlink, while no copy of the template survives
     // (0172) and the binder is the one the save started in (0184).
     final id = template.id;
-    if (!_plainName.hasMatch(id) || !_mayTouch(dir.path)) return false;
+    if (!_plainName.hasMatch(id) || !_mayTouch(dir.path)) return e;
     final known = <String, String>{};
     if (await _templateAssetsShared(dir, id, known)) {
       _templateNotice(_assetsKeptShared);
-      return false;
+      return e;
     }
     bool allow() => !_templateSurvivorNow(dir, id, known) && _templateGateProblem(binder, snap) == null && (binder == null || !_isLocked(binder));
     for (final c in copies) {
@@ -11040,10 +11043,8 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
         debugPrint('Not removing ${assets.path}: $e');
       }
     }
-    return false;
+    return e;
   }
-
-  static const _templateStands = NotebookException('Saving the template ended with an error, but the template was saved and stays listed.');
 
   /// Where template [templateId] in [dir] keeps the images and files of its
   /// page [pageId]: `<templateId>.assets/<pageId>/` beside the template file.
@@ -11190,8 +11191,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     try {
       await _templateLocked(null, snap, 'saveTemplate', () => _saveTemplate(dir, template, check));
     } on Object catch (e) {
-      if (await _undoTemplateSave(dir, template, null, snap, copies, turnHeld: false, expect: check)) throw _templateStands;
-      final out = _keptReport(e, copies);
+      final out = _keptReport(await _undoTemplateSave(e, dir, template, null, snap, copies, turnHeld: false, expect: check), copies);
       if (identical(out, e)) rethrow;
       throw out;
     }

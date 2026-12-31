@@ -128,6 +128,7 @@ class Operation {
     required this.next,
     this.places = false,
     this.letGo = const {},
+    this.from = 1,
     this.shown,
     this.worked,
   });
@@ -145,6 +146,10 @@ class Operation {
 
   /// Pages the operation is meant to end (the expiry of a delete let go).
   final Set<String> letGo;
+
+  /// The first step the root is released at: those before it come before the
+  /// operation's check, by the design.
+  final int from;
 
   /// More to check when the operation has ended, released or not.
   final Future<void> Function(World w)? shown;
@@ -270,7 +275,10 @@ class World {
     rev: 'r-$id',
   );
 
-  Future<Notebook> open({Future<String?> Function()? pick}) async {
+  Future<Notebook> open({
+    Future<String?> Function()? pick,
+    Future<void> Function(String point, String path)? hook,
+  }) async {
     final nb = Notebook(
       PageStore(pages),
       buildModules(),
@@ -283,6 +291,7 @@ class World {
       backoffMax: const Duration(minutes: 5),
     );
     nb.attachmentNotices.listen(notices.add);
+    nb.syncHook = hook;
     opened.add(nb);
     await nb.load();
     return nb;
@@ -411,11 +420,11 @@ Future<void> everyStep(Operation operation) async {
     final counted = dry.steps.calls;
     expect(
       counted,
-      greaterThan(0),
+      greaterThanOrEqualTo(operation.from),
       reason: '${operation.name}: no coordinated step',
     );
     var points = 0, reached = 0;
-    for (var n = 1; ; n++) {
+    for (var n = operation.from; ; n++) {
       var any = false;
       for (final before in [true, false]) {
         final w = await _runOnce(operation, n, before: before);
@@ -622,4 +631,43 @@ void _together(World w) {
       );
     }
   }
+}
+
+// The pages of [tree].
+const keepId = 'aaaa000000000000';
+const parentId = 'bbbb000000000000';
+const childId = 'cccc000000000000';
+const lastId = 'dddd000000000000';
+
+const notNow = FileSystemException('not now');
+
+// An open page that no operation touches, and a page with subpages, each with
+// attachments.
+Future<void> tree(World w, {bool two = false}) async {
+  w.givePage(keepId, 'Keep', files: 1);
+  w.givePage(parentId, 'Parent', files: 2, order: 1);
+  w.givePage(childId, 'Child', files: 1, parent: parentId);
+  if (two) w.givePage(lastId, 'Last', files: 1, order: 1, parent: parentId);
+  final nb = await w.open();
+  await nb.addStandaloneFolder(w.extra.path);
+  expect(nb.currentId, keepId);
+}
+
+void expectAt(World w, Directory folder, Iterable<String> ids) {
+  for (final p in w.pagesAtStart.where((p) => ids.contains(p.id))) {
+    expect(w.placeOf(p.id), w.rel(folder.path), reason: p.title);
+    expect(
+      w.missingIn(Directory('${folder.path}/${p.id}.assets'), p),
+      isEmpty,
+      reason: p.title,
+    );
+  }
+}
+
+// Throws at the [n]th attachment about to be published.
+void failAtAttachment(int n, [Exception error = notNow]) {
+  var seen = 0;
+  attachmentBeforePublishHook = (target) async {
+    if (++seen == n) throw error;
+  };
 }
