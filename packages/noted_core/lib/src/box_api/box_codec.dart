@@ -215,7 +215,8 @@ abstract class BoxCodec<D> {
   /// the content and the bounds apart, so they can come from different sides.
   ///
   /// [merged] and [mergedBounds] are what it chose. The answer replaces both;
-  /// null (the default) keeps them, and an exception counts as null.
+  /// null (the default) keeps them, and an exception counts as null. Other data
+  /// for a box whose snapshot isn't [snapshotText]'s makes a conflict instead.
   /// [positionFromLayout] says that the sides' managed layouts (0255) differ,
   /// so the layout's merge rules chose the position, not last write wins.
   ///

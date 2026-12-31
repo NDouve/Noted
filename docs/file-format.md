@@ -570,7 +570,10 @@ applies (original means mine); where `layout` is the same on both sides,
 `x`/`width`, `y` and `height` merge separately, three-way. A drawing whose
 content is in conflict there, or a box of a type the app can't run, combines
 nothing: the version kept and the one recorded each have their own bounds,
-`layout`, fixed height and label. A box deleted on one
+`layout`, fixed height and label. A box whose `text` isn't the one its type
+gives for its `data` was written outside Noted: where a merge would have to
+rewrite it, neither version is changed, one of them recorded in `conflicts`. A
+box deleted on one
 side and moved only in `y` (by a reflow) on the other stays deleted.
 
 When the same node id differs and one side is a foreign node:

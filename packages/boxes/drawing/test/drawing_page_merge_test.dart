@@ -314,6 +314,32 @@ void main() {
     }
   });
 
+  test('a drawing edited outside Noted is not rewritten to fit a move made here (2026-12-30 verification R-9)', () {
+    // The revision stayed; the origin and the snapshot text didn't.
+    final was = _box(base);
+    final outside = base.replaceNode(
+      commitBox(was, _codec, _data(base).copyWith(originX: 0.5))
+          .withContent(
+            data: RawJson.encode(_codec.encode(_data(base).copyWith(originX: 0.5))),
+            dataVersion: 1,
+            snapshotText: 'written elsewhere',
+            newRev: 'x',
+          )
+          .withLayoutRestored(null, rev: was.rev, baseRev: was.baseRev),
+    );
+    expect((_box(outside).rev, _box(outside).snapshotText), (was.rev, 'written elsewhere'));
+    a.move(const Offset(50, 0));
+    expect((a.rect.left, _box(a.page).data), (150, was.data));
+    final r = mergePage(base, a.page, outside, CodecRegistry()..register(_codec), theirsTime: 5);
+    expect(r.conflictedIds, {_boxId});
+    expect(_box(r.page).withoutConflicts().toRaw(), _box(outside).toRaw());
+    expect(_box(r.page).conflicts.single.node, _box(a.page).toRaw());
+    expect(_ink(r.page), _ink(outside));
+    // The other way round the new origin moved the ink here too: mine wins
+    // (0051), and its place needs no other data.
+    expect(_box(_merge(base, outside, a.page)).toRaw(), _box(outside).toRaw());
+  });
+
   test('an origin that is not whole keeps the ink exactly in place', () {
     final box = _box(base);
     final d = _data(base);

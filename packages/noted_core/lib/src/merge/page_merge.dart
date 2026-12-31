@@ -264,7 +264,7 @@ bool _unchanged(CanvasNode a, CanvasNode b) => _same(a, b) || onlyReflowMoved(a,
   // data depends on its frame ([BoxCodec.fitsFrame]), or that has no codec here
   // to tell, nothing is combined: the version kept stays as it is with its own
   // frame, and the other is recorded with its own.
-  final keepsFrame = isConflict && (codecs.codecFor(r.typeId)?.fitsFrame ?? true);
+  var keepsFrame = isConflict && (codecs.codecFor(r.typeId)?.fitsFrame ?? true);
   if (!keepsFrame) r = mergeBoxGeometry(b, m, t, r);
   if (!sealed && b != null && !changedFromBase(m, b) && !changedFromBase(t, b)) {
     // No content changed: the revision goes with the layout that won, since a
@@ -293,8 +293,21 @@ bool _unchanged(CanvasNode a, CanvasNode b) => _same(a, b) || onlyReflowMoved(a,
       r = r.withLayoutChange(r.rawLayout, newRev: newId());
     }
   }
+  if (!isConflict && !sealed && b != null) {
+    final fitted = _mergeFrame(b, m, t, r, versions, managed: managed);
+    if (fitted != null) {
+      r = fitted;
+    } else {
+      // The content was written outside Noted and doesn't fit the merged frame
+      // as it is: its side is kept whole, whichever it is, and the other side,
+      // with its move, is recorded.
+      final mineWrote = changedFromBase(m, b);
+      r = mineWrote ? m : t;
+      recordOther = mineWrote ? t : m;
+      isConflict = keepsFrame = true;
+    }
+  }
   if (!keepsFrame) {
-    if (!isConflict && !sealed && b != null) r = _mergeFrame(b, m, t, r, versions, managed: managed);
     r = r.withFixedHeight(b != null && m.fixedHeight == b.fixedHeight ? t.fixedHeight : m.fixedHeight);
 
     // The label: three-way like fixed height; a sealed result keeps its own.
@@ -369,8 +382,9 @@ final class _Versions {
 /// [r], the merged box with its content and bounds chosen, as its codec fits
 /// the two to each other ([BoxCodec.mergeFrame]); [r] itself when the codec
 /// fits no frames ([BoxCodec.fitsFrame]) or has no answer, or this device can't
-/// decode a version.
-BoxRecord _mergeFrame(
+/// decode a version. Null when the fit needs other data and [r]'s snapshot isn't
+/// the one its codec gives: a commit would replace a text written outside Noted.
+BoxRecord? _mergeFrame(
   BoxRecord b,
   BoxRecord m,
   BoxRecord t,
@@ -404,6 +418,7 @@ BoxRecord _mergeFrame(
     if (fit == null) return r;
     var out = r;
     if (RawJson.encode(codec.encode(fit.data)) != RawJson.encode(codec.encode(rr.data))) {
+      if (r.snapshotText != codec.snapshotText(rr.data)) return null;
       out = commitBox(r, codec, fit.data, device: r.device, at: r.editedAt);
       // A revision this merge minted was never saved: the base stays the one
       // it was minted from.
@@ -435,10 +450,11 @@ BoxRecord? _mergeContent(BoxRecord? b, BoxRecord m, BoxRecord t, _Versions versi
   final rt = versions.resolve(t);
   if (rb is! LiveBox || rm is! LiveBox || rt is! LiveBox) return null;
   try {
-    // No revision and a snapshot its data doesn't give: written outside Noted.
-    // The merge would replace that text by the codec's, so nothing is merged.
+    // A snapshot its data doesn't give, whatever the revision: written outside
+    // Noted. The merge would replace that text by the codec's, so nothing is
+    // merged; both sides with the same content need no merge.
     for (final (x, data) in [(m, rm.data), (t, rt.data)]) {
-      if (x.rev == null && x.snapshotText != codec.snapshotText(data)) return null;
+      if (x.snapshotText != codec.snapshotText(data)) return sameBoxContent(m, t) ? m : null;
     }
     final result = codec.merge(rb.data, rm.data, rt.data);
     if (result is Merged<Object?>) return commitBox(m, codec, result.data, device: m.device, at: m.editedAt);
