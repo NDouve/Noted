@@ -149,6 +149,10 @@ public static class Monkey {
       int r = rnd.Next(100);
       if (r < 62) {
         AutomationElement e = null; lock (found) if (found.Count > 0) e = found[rnd.Next(found.Count)];
+        if (rnd.Next(2) == 0) lock (found) for (int k = 0; k < 40 && found.Count > 0; k++) {
+          var q = found[rnd.Next(found.Count)]; string nm = ""; try { nm = q.Current.Name ?? ""; } catch (Exception) { }
+          if (nm == "File" || nm == "Edit" || nm == "View" || nm == "Help" || nm.StartsWith("Pages") || nm == "Insert") { e = q; break; }
+        }
         if (e == null) continue;
         try {
           var c = e.Current; var b = c.BoundingRectangle; string name = c.Name ?? "";
@@ -164,7 +168,7 @@ public static class Monkey {
       else if (r < 88) { Log("tab"); Key(9, false, rnd.Next(2) == 0); }
       else if (r < 91) { Log("enter"); Key(13, false, false); }
       else if (r < 98) { Log("type"); for (int i = 0; i < 5; i++) Key((byte)(0x41 + rnd.Next(26)), false, false); }
-      else { int w = rnd.Next(500, 1300), ht = rnd.Next(400, 900); Log("size " + w + "x" + ht); SetWindowPos(h, IntPtr.Zero, 5, 5, w, ht, 4); }
+      else { int w = rnd.Next(500, 950), ht = rnd.Next(400, 900); Log("size " + w + "x" + ht); SetWindowPos(h, IntPtr.Zero, 5, 5, w, ht, 4); }
     }
     bool gone = p.HasExited; stop = true;
     Log("walks " + walks + " nodes " + visited + " errors " + errors + " peak controls " + peak + " acts " + acts);

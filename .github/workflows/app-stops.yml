@@ -17,7 +17,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        seed: ['63 64', '61 71', '64 63']
+        seed: ['a', 'b', 'c']
     steps:
       - uses: actions/checkout@v4
       - uses: subosito/flutter-action@v2
@@ -34,14 +34,15 @@ jobs:
         shell: powershell
         run: |
           $exe = (Resolve-Path app/build/windows/x64/runner/Release/noted.exe).Path
-          foreach ($seed in '${{ matrix.seed }}'.Split(' ')) {
+          foreach ($i in 0..11) {
+            $seed = 100 * ('abc'.IndexOf('${{ matrix.seed }}') + 2) + $i
             $since = Get-Date
-            & "$env:OUT\Monkey.exe" $exe "$env:OUT\monkey-$seed.log" $seed 180 3
+            & "$env:OUT\Monkey.exe" $exe "$env:OUT\monkey-$seed.log" $seed 120 2
             "seed $seed exit $LASTEXITCODE" | Tee-Object -Append "$env:OUT\summary.txt"
             Start-Sleep 5
             .github/app-stops/events.ps1 -Since $since | Tee-Object "$env:OUT\events-$seed.txt"
             .github/app-stops/digest.ps1 -Log "$env:OUT\monkey-$seed.log"
-            Select-String -Path "$env:OUT\monkey-$seed.log" -Pattern 'AXWHY' | Select-Object -First 160 | ForEach-Object { $_.Line }
+            Select-String -Path "$env:OUT\monkey-$seed.log" -Pattern 'AXWHY' | Select-Object -First 90 | ForEach-Object { $_.Line }
           }
           exit 0
       - name: Read the dumps
