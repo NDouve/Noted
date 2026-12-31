@@ -12,7 +12,7 @@ You need Windows 10 or 11 (64-bit). You don't need an administrator password or 
 2. Open it. Windows will probably show a warning first: see below.
 3. Choose **Install**, then **Finish**. Noted is in the Start menu.
 
-To update, close Noted and install the newer file the same way. Your notes and settings stay.
+To update, choose **Update** at the top right of Noted when it is there. Noted saves, closes, installs the newer version and opens again. It asks GitHub for the newest version about once a day; **Settings > Check automatically** turns that off, and **Help > Check for updates** asks at once. You can also close Noted and install the newer file as above. Your notes and settings stay.
 
 ### The blue warning
 
@@ -49,7 +49,7 @@ To open one, press **Windows+R** and paste it. For a backup, close Noted and cop
 
 ## Report a problem
 
-1. In Noted, choose **Help > Report a problem**. It shows a short text about your version and settings, and recent errors. It holds no notes, page titles, file names or folder names. Noted sends nothing by itself.
+1. In Noted, choose **Help > Report a problem**. It shows a short text about your version and settings, and recent errors. It holds no notes, page titles, file names or folder names. Noted never sends it by itself.
 2. Copy or save it, and choose **Open the issue page** (you need a GitHub account).
 3. Add one or two sentences: what you did, what happened, what you expected.
 
