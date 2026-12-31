@@ -1279,49 +1279,68 @@ class AppMenuBarState extends State<AppMenuBar> {
 
   // The Update button, left of Details, only while a newer version is known. It
   // takes no focus by itself.
-  Widget _updateButton(BuildContext context, AppUpdate update) {
+  Widget _updateButton(BuildContext context, AppUpdate update, UpdateBarFit fit) {
+    if (updateButtonLabel(update) == null) return const SizedBox.shrink();
     final colors = NotedColors.of(context);
-    final m = NotedMetrics.of(context);
-    return ListenableBuilder(
-      listenable: update,
-      builder: (context, _) {
-        final label = updateButtonLabel(update);
-        if (label == null) return const SizedBox.shrink();
-        return Padding(
-          padding: EdgeInsets.only(right: m.space2),
-          child: _FocusRing(
-            builder: (node) => TextButton(
-              key: const ValueKey('update-button'),
-              focusNode: node,
-              onPressed: update.working
-                  ? null
-                  : () {
-                      // From the keyboard: the focus goes back to where it was.
-                      if (_holding) _exit(restoreFocus: true);
-                      unawaited(update.update());
-                    },
-              style: _itemStyle(context, bar: true).copyWith(
-                side: WidgetStatePropertyAll(BorderSide(color: colors.outlineControl)),
-              ),
-              child: Text(label, maxLines: 1, overflow: TextOverflow.ellipsis),
-            ),
+    final scheme = Theme.of(context).colorScheme;
+    // Working, it can't be clicked but is still to be read.
+    final words = WidgetStateProperty.resolveWith(
+      (s) => s.contains(WidgetState.disabled) ? scheme.onSurfaceVariant : scheme.onSurface,
+    );
+    return Padding(
+      padding: EdgeInsets.only(right: fit.gap),
+      child: _FocusRing(
+        builder: (node) => TextButton(
+          key: const ValueKey('update-button'),
+          focusNode: node,
+          onPressed: update.working
+              ? null
+              : () {
+                  // From the keyboard: the focus goes back to where it was.
+                  if (_holding) _exit(restoreFocus: true);
+                  unawaited(update.update());
+                },
+          style: _itemStyle(context, bar: true).copyWith(
+            padding: WidgetStatePropertyAll(EdgeInsets.symmetric(horizontal: fit.pad)),
+            foregroundColor: words,
+            iconColor: words,
+            side: WidgetStatePropertyAll(BorderSide(color: colors.outlineControl)),
           ),
-        );
-      },
+          child: updateButtonContent(context, update, fit),
+        ),
+      ),
     );
   }
+
+  // The bar's right end with an updater: the button gets what Details leaves.
+  Widget _updateEnd(BuildContext context, AppUpdate update, bool details) => ListenableBuilder(
+    listenable: update,
+    builder: (context, _) => LayoutBuilder(
+      builder: (context, constraints) {
+        final fit = updateBarFit(context, update, constraints.maxWidth, details: details);
+        return Row(
+          children: [
+            Expanded(
+              child: Align(alignment: Alignment.centerRight, child: _updateButton(context, update, fit)),
+            ),
+            if (details) _detailsToggle(context, end: fit.end),
+          ],
+        );
+      },
+    ),
+  );
 
   // The Details toggle at the bar's right end, bound to the same state as
   // View > Details: `surface` when closed, `accent-soft` when open, outlined
   // with `outline-control`.
-  Widget _detailsToggle(BuildContext context) {
+  Widget _detailsToggle(BuildContext context, {double? end}) {
     final scheme = Theme.of(context).colorScheme;
     final colors = NotedColors.of(context);
     final m = NotedMetrics.of(context);
     return ValueListenableBuilder<bool>(
       valueListenable: widget.panelShown,
       builder: (context, open, _) => Padding(
-        padding: EdgeInsets.only(right: m.space4),
+        padding: EdgeInsets.only(right: end ?? m.space4),
         child: Semantics(
           toggled: open,
           child: _FocusRing(
@@ -1387,10 +1406,11 @@ class AppMenuBarState extends State<AppMenuBar> {
                     SizedBox(width: m.space4),
                   for (var i = 0; i < 4; i++) _topMenu(context, i, menus[i]),
                   if (widget.update case final update?)
-                    Expanded(child: Align(alignment: Alignment.centerRight, child: _updateButton(context, update)))
-                  else
+                    Expanded(child: _updateEnd(context, update, wide))
+                  else ...[
                     const Spacer(),
-                  if (wide) _detailsToggle(context),
+                    if (wide) _detailsToggle(context),
+                  ],
                 ],
               ),
             ),

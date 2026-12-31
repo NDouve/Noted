@@ -2,7 +2,7 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-// The Update button, Help's answers, the Settings switch, the failure's snack
+// The Update button, Help's answers, the Settings row, the failure's snack
 // bar and the normal exit, in the app window.
 import 'dart:async';
 import 'dart:io';
@@ -336,28 +336,7 @@ void main() {
     await f.close(t);
   });
 
-  testWidgets('Settings switches the automatic check and says what it sends', (t) async {
-    final f = await Fixture.open(t);
-    Future<bool> openMenu() async {
-      await t.tap(find.byKey(const ValueKey('settings-menu')));
-      await t.pumpAndSettle();
-      expect(find.text(checkForUpdatesSentence), findsOneWidget);
-      return t
-          .widget<Switch>(
-            find.descendant(of: find.byKey(const ValueKey('settings-check-updates')), matching: find.byType(Switch)),
-          )
-          .value;
-    }
-
-    expect(await openMenu(), isTrue);
-    await t.tap(find.byKey(const ValueKey('settings-check-updates')));
-    await t.pumpAndSettle();
-    expect(f.shell.settings.checkForUpdates, isFalse);
-    expect(await openMenu(), isFalse);
-    await f.close(t);
-  });
-
-  testWidgets('a copy that cannot update has no switch', (t) async {
+  testWidgets('a copy that cannot update has no update row', (t) async {
     final f = await Fixture.open(t, installed: false, offered: false);
     await t.tap(find.byKey(const ValueKey('settings-menu')));
     await t.pumpAndSettle();

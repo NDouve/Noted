@@ -168,7 +168,7 @@ class SettingsMenu extends StatelessWidget {
                 ),
               ],
               if (update?.canUpdate ?? false)
-                checkForUpdatesEntry(context, value: _updatesId, on: settings.checkForUpdates),
+                checkForUpdatesEntry(value: _updatesId, on: settings.checkForUpdates),
               const NotedMenuDivider(),
               if (nb?.aiAccess != null)
                 const NotedMenuItem<String>(
