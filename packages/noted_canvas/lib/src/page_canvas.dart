@@ -27,6 +27,7 @@ import 'command_host.dart';
 import 'command_toolbar.dart';
 import 'export_target.dart';
 import 'find_bar.dart';
+import 'focus_ref.dart';
 import 'commands.dart';
 import 'geometry.dart';
 import 'import_target.dart';
@@ -334,7 +335,7 @@ class PageCanvasState extends State<PageCanvas>
   // by itself, and words typed then would pick a tool unseen. A press on the page,
   // Tab to it, Escape out of a box or a picked tool turns them on.
   bool _toolLetters = false;
-  FocusNode? _focusSeen;
+  FocusRef? _focusSeen;
 
   // Whether [node] is the canvas or in one of its boxes, not in its header, a
   // panel or the find bar.
@@ -348,10 +349,10 @@ class PageCanvasState extends State<PageCanvas>
   void _focusMoved() {
     final now = FocusManager.instance.primaryFocus;
     // The window is behind another one: the focus comes back where it was.
-    if (now == _focusSeen || now == FocusManager.instance.rootScope) return;
+    if (FocusRef.of(now) == _focusSeen || now ==FocusManager.instance.rootScope) return;
     if (_handingOver && now == _focus.enclosingScope) return;
     final was = _pageHadFocus;
-    _focusSeen = now;
+    _focusSeen = FocusRef.of(now);
     _pageHadFocus = _onPage(now);
     if (!_pageHadFocus) {
       if (was) _toolLetters = false;
@@ -1654,9 +1655,9 @@ class PageCanvasState extends State<PageCanvas>
   }
 
   // Where the keyboard last was on the page's own route: a box (its id) or
-  // another node. A menu's or a dialog's focus is lent, so it doesn't count.
+  // a [FocusRef]. A menu's or a dialog's focus is lent, so it doesn't count.
   Object? _place;
-  FocusNode? _placeNode;
+  FocusRef? _placeNode;
 
   static final Object _startKey = Object();
 
@@ -1666,13 +1667,13 @@ class PageCanvasState extends State<PageCanvas>
     final at = node?.context;
     if (node == null || node is FocusScopeNode || at == null || !at.mounted) return;
     if (_c.editorFocusHeld.value || ModalRoute.of(at) != ModalRoute.of(context)) return;
-    _placeNode = node;
-    _place = at.findAncestorWidgetOfExactType<BoxHost>()?.node.id ?? node;
+    _placeNode = FocusRef.of(node);
+    _place = at.findAncestorWidgetOfExactType<BoxHost>()?.node.id ?? _placeNode;
   }
 
   // The text and selection of the field that has the keyboard, null if none does.
   (String, TextSelection)? get _field {
-    final at = _placeNode?.context;
+    final at = _placeNode?.node?.context;
     if (at == null || !at.mounted) return null;
     final value = at.findAncestorStateOfType<EditableTextState>()?.textEditingValue;
     return value == null ? null : (value.text, value.selection);
@@ -1697,7 +1698,7 @@ class PageCanvasState extends State<PageCanvas>
   // has: a new editor takes the keyboard itself.
   bool _wentOn(_Keyboard? start) {
     final field = _field;
-    if (start == null) return _place is FocusNode && field != null;
+    if (start == null) return _place is FocusRef &&field != null;
     final place = _place;
     final box = place is String ? _c.page.node(place) : null;
     return place != start.place ||
@@ -1733,12 +1734,11 @@ class PageCanvasState extends State<PageCanvas>
       return;
     }
     // The next box of the same insert finds it where this one leaves it.
+    _place = _placeNode = FocusRef.of(_focus);
     start
-      ?..place = _focus
+      ?..place = _place
       ..saved = null
       ..field = null;
-    _place = _focus;
-    _placeNode = _focus;
     // To the scope, not to the canvas: an editor's autofocus is ignored while
     // another node of the scope has the focus.
     _handingOver = true;
@@ -2239,7 +2239,7 @@ class PageCanvasState extends State<PageCanvas>
     // any target. Another box is selected only when an entry is chosen (the
     // note leaves its editor then), never on open.
     final hold = editing != null;
-    final origin = hold ? FocusManager.instance.primaryFocus : _focus;
+    final origin = FocusRef.of(hold ? FocusManager.instance.primaryFocus : _focus);
 
     final target = _ContextTarget(
       controller: c,
@@ -2403,7 +2403,7 @@ class PageCanvasState extends State<PageCanvas>
     // to the origin after it, then the chosen entry runs, and the hold ends
     // after the frame that applied the focus.
     binding.addPostFrameCallback((_) {
-      if (mounted) _focusOrigin(s.origin);
+      if (mounted) _focusOrigin(s.origin?.node);
       // The chosen entry runs in the frame after the focus restore (task 6 order),
       // and the hold ends with it.
       binding.addPostFrameCallback((_) {
@@ -2466,7 +2466,7 @@ class PageCanvasState extends State<PageCanvas>
       // The note that was being edited gets its editor back.
       final editing = s.editingAtOpen;
       if (editing != null && _c.page.node(editing) != null && _c.editingId != editing) {
-        _focusOrigin(s.origin);
+        _focusOrigin(s.origin?.node);
       }
       return;
     }
@@ -3422,7 +3422,7 @@ class _ContextSession {
 
   final _ContextTarget target;
   final ContextMenuSpec spec;
-  final FocusNode? origin;
+  final FocusRef? origin;
   /// The selection when the menu opened: put back when a chosen entry is
   /// refused.
   final String? selectedAtOpen;
