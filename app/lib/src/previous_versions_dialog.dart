@@ -103,9 +103,10 @@ class _PreviousVersionsDialogState extends State<PreviousVersionsDialog> {
 
   bool get _here => identical(widget.notebook.current, widget.page);
 
-  // A box that was encrypted or sealed meanwhile shows no earlier text.
+  // A box that was encrypted or sealed meanwhile shows no earlier text, also while a
+  // version is being restored.
   Future<void> _boxChanged() async {
-    if (_busy || _entries.isEmpty) return;
+    if (_entries.isEmpty) return;
     final left = await widget.notebook.previousVersions(widget.boxId);
     if (!mounted) return;
     setState(() {
@@ -141,7 +142,10 @@ class _PreviousVersionsDialogState extends State<PreviousVersionsDialog> {
     try {
       if (!_here) throw const NotebookException('The box is no longer on this page.');
       await widget.notebook.restorePreviousVersion(widget.boxId, _chosen!);
-      if (mounted) Navigator.of(context).pop();
+      if (!mounted) return;
+      // Only this dialog's own route, never what opened above it meanwhile.
+      final route = ModalRoute.of(context);
+      if (route != null && route.isActive) Navigator.of(context).removeRoute(route);
     } on Object catch (e) {
       if (mounted) {
         setState(() {

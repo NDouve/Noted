@@ -117,6 +117,9 @@ const Map<String, _Allowed> _allowed = {
   'app/lib/src/attachment_platform.dart::readClipboardFiles::readAsBytes': (count: 1, reason: _picked),
   'app/lib/src/open_files.dart::openExistingFile::readAsBytes': (count: 1, reason: _picked),
 
+  // Its receipts beside it, while Noted shortens it.
+  'app/lib/src/ai/access_log_trim.dart::AccessLogTrim._trim::readAsBytesSync': (count: 1, reason: _appState),
+  'packages/noted_mcp/lib/src/local_filing.dart::LocalFiling._beside::readAsBytes': (count: 1, reason: _appState),
   // Local cache.
   'packages/boxes/attachments/lib/src/image_module.dart::loadDisplayCopyChecked::readAsBytes': (count: 1, reason: _cache),
 
@@ -166,7 +169,7 @@ const Map<String, _Allowed> _allowed = {
   'app/lib/src/binder_zip/zip_extract.dart::createNewFile::openSync': (count: 1, reason: _writeOnly),
   'app/lib/src/export/export_write.dart::ExportWriter._copyTo::open': (count: 1, reason: _writeOnly),
   'app/lib/src/ai/ai_access_service.dart::AiAccessService._lockedMcpLog::openSync': (count: 1, reason: _writeOnly),
-  'app/lib/src/ai/ai_access_service.dart::AiAccessService.trimMcpLog::openSync': (count: 1, reason: _writeOnly),
+  'app/lib/src/ai/access_log_trim.dart::AccessLogTrim.run::openSync': (count: 1, reason: _writeOnly),
   'app/lib/src/ai/ai_entry_log.dart::AiEntryLog._write::openSync': (count: 1, reason: _appState),
   'app/lib/src/ai/ai_running_lock.dart::AiRunningLock._tryOnce::openSync': (count: 1, reason: _writeOnly),
   'app/lib/src/install_id.dart::InstallId.load::openSync': (count: 1, reason: _writeOnly),

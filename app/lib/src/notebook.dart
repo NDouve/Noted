@@ -31,6 +31,7 @@ import 'icloud_folders.dart';
 import 'page_attachments.dart';
 import 'recovery_lock.dart';
 import 'recovery_store.dart';
+import 'replace_right.dart';
 import 'save_trouble.dart';
 import 'search_scope.dart';
 import 'steward_history.dart';
@@ -1940,9 +1941,9 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   /// so no steward replaces others' text.
   final StewardHistory? stewardHistory;
 
-  late final _StewardHistoryWatch? _stewardHistory = switch (stewardHistory ??
+  late final StewardHistoryWatch? _stewardHistory = switch (stewardHistory ??
       (aiAccess == null || bindersFile == null ? null : StewardHistoryFiles(defaultStewardHistoryDirectory(bindersFile!)))) {
-    final h? => _StewardHistoryWatch(h),
+    final h? => StewardHistoryWatch(h),
     null => null,
   };
 
