@@ -300,6 +300,21 @@ void main() {
     expect(await w.ai.disconnectAll(), isNull);
   });
 
+  test('Disconnect all says when the saved names cannot be read and a Reader may be left', () async {
+    await w.allow([w.first]);
+    final binder = AiCodeTarget.binder(w.row(w.second).binderId!);
+    final token = await w.access.issue(binder, role: AiCodeRole.reader, label: 'Mine now');
+    final id = parseAiToken(token)!.id;
+    final names = w.access.names.file;
+    names.writeAsStringSync('damaged');
+    expect(
+      await w.ai.disconnectAll(),
+      allOf(startsWith('Disconnected. No binder is allowed.'), contains("couldn't read the saved names"), contains('may be left')),
+    );
+    expect(w.onDisk, isEmpty);
+    expect(w.access.store.read().code(id)!.isRevoked, isFalse);
+  });
+
   test('a folder renamed in its parent keeps its grant, and opening the screen writes the new path', () async {
     await w.allow([w.first, w.second], fallback: LocalGrantFallback.nothing, phrase: 'p1');
     final [other, was] = w.onDisk;
