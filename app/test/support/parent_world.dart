@@ -25,6 +25,28 @@ enum Bad { gone, dataless, notText, notAPage, fieldTwice, readFails }
 /// How the parent stands in the notebook.
 enum Stand { listed, edited, preview }
 
+/// Runs [afterScan] once a scan has read its files, before the notebook has
+/// taken in what it read.
+class _ScanStore extends PageStore {
+  _ScanStore(super.directory, this.afterScan);
+  final Future<void> Function(Directory folder) afterScan;
+
+  @override
+  Future<List<PageEntry>> scan({
+    bool createFolder = true,
+    bool sweep = true,
+    bool stamps = false,
+    void Function(String path)? afterFileRead,
+    Map<String, String> registered = const {},
+    CoordinationCheck? expect,
+    bool Function()? stillAllowed,
+  }) async {
+    final read = await super.scan(createFolder: createFolder, sweep: sweep, stamps: stamps, afterFileRead: afterFileRead, registered: registered, expect: expect, stillAllowed: stillAllowed);
+    await afterScan(directory);
+    return read;
+  }
+}
+
 class ParentWorld {
   late Directory root;
   late Notebook nb;
@@ -52,6 +74,9 @@ class ParentWorld {
 
   /// The binder is read-only on this device, from the next restart.
   bool pullOnly = false;
+
+  /// Runs between the next scan of the binder's folder and its result.
+  Future<void> Function()? afterScanOnce;
 
   /// Runs at the points of the notebook's sync hook, after the look.
   Future<void> Function(String point, String path)? onPoint;
@@ -103,6 +128,12 @@ class ParentWorld {
       folderCheckInterval: Duration.zero,
       busyReadWindow: Duration.zero,
       readOnlyRoots: [if (pullOnly) binder],
+      storeFactory: (d) => _ScanStore(d, (folder) async {
+        final f = afterScanOnce;
+        if (f == null || folder.path != binder) return;
+        afterScanOnce = null;
+        await f();
+      }),
     );
     n.syncHook = (point, path) async {
       if (identical(n, _nb)) look('hook $point');

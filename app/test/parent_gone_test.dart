@@ -357,6 +357,34 @@ void main() {
       expect(w.nb.aiAccessFor(under).value, AiAccess.open);
     });
 
+    // The scan has read the parent's file, a check then sees it changed, and the
+    // scan's result comes after that. (Most scans are in the queue of the checks;
+    // the one for a binder the user takes in is not.)
+    for (final bad in [null, ...Bad.values]) {
+      test('a scan of the binder that lands after a newer check of a file ${bad?.name ?? 'Guarded'}', () async {
+        const id = 'ffffffffffffffff';
+        w.binderFile.writeAsStringSync(w.binderFile.readAsStringSync().replaceAll(w.binderId, id));
+        await w.nb.checkBinderFile(w.binderFile.path);
+        w.afterScanOnce = () async {
+          bad == null ? await w.put(AiAccess.guarded) : await w.spoil(bad);
+          await w.check();
+        };
+        await w.run('scanned', () => w.nb.useThisBinder(w.binder));
+        expect(w.afterScanOnce, isNull);
+        w.binderId = id;
+        expect(w.nb.binders.firstWhere((b) => b.path == w.binder).available, isTrue);
+        expectHeld('scanned');
+        await w.run('looked', w.nb.checkFolders);
+        expectHeld('looked');
+        await w.run('Open', () async {
+          await w.put(AiAccess.open);
+          await w.check();
+        });
+        expect(w.childOpen, isTrue);
+        expect(w.loose, isEmpty);
+      });
+    }
+
     // A read-only binder that moved is taken in at its new place, which another
     // binder's file holds by then: the old listing is put back.
     for (final twice in [false, true]) {

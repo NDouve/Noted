@@ -4352,13 +4352,15 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   // in later ([_mergeOpen]): until then its header is not its file's.
   void _listScanned(ReadablePage e, String loc) {
     final id = e.meta.id;
+    final newer = _unread.seenSinceScan(_key(e.path)); // a check has looked at the file after the scan read it
+    if (newer && id != currentId && _pathId[_key(e.path)] == id) return; // and has listed the page
     _metas[id] = e.meta;
     _refusedOpen.remove(id);
     _loc[id] = loc;
     if (_pathId[_key(e.path)] != id) _known.remove(_key(e.path)); // an earlier text of the file, not a page of this id
     _pathId[_key(e.path)] = id;
     _recordStamp(_key(e.path), e.stamp);
-    id == currentId ? _unread.block(id) : _unread.release(id);
+    newer || id == currentId ? _unread.block(id) : _unread.release(id);
     if (e.conflicted) _conflicts.add(id);
   }
 
@@ -22029,6 +22031,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       // The coordination check is taken in the step that decides to sweep (t2c):
       // the arguments below are evaluated with no await between. The scan asks
       // the check again after each await and before each OS call of the sweep.
+      _unread.scanning(dir);
       final entries = await st.scan(
         createFolder: createFolder && !_pullOnly(st.directory.path),
         stamps: true,
@@ -23460,18 +23463,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     var left = true;
     if (openHere) left = await _leaveOpenPage(stayIfUnsafe: true);
     if (openHere && left) _disposeCurrent();
-    for (final id in ids) {
-      _metas.remove(id);
-      _heldPlacement.remove(id);
-      _loc.remove(id);
-      _conflicts.remove(id);
-    }
-    for (final e in _pathId.entries.toList()) {
-      if (ids.contains(e.value)) {
-        _pathId.remove(e.key);
-        _known.remove(e.key);
-      }
-    }
+    ids.forEach(_forgetPage);
     _dropLastDeletedIn(path);
     if (_coverTypingPath == path) _takeCoverTyping();
     section
@@ -23705,7 +23697,8 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     }
   }
 
-  Future<bool> _checkFileNow(String path) => _inFlight('checkFileNow', () => _checkFileNowInner(path));
+  Future<bool> _checkFileNow(String path) =>
+      _inFlight('checkFileNow', () => _checkFileNowInner(path)).whenComplete(() => _unread.seen(_key(path)));
 
   Future<bool> _checkFileNowInner(String path) async {
     if (!path.endsWith(PageStore.extension)) return false;
@@ -23826,6 +23819,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     // The folder may have been removed while the file was read: nothing of it
     // is applied then.
     if (_locationOf(path) != loc) return false;
+    _unread.seen(key);
     final wasBlocked = isOpen && _diskBlockId == openId;
     if (text == null) {
       // The whole folder going away is not the page file being deleted:

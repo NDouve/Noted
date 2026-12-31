@@ -9,7 +9,7 @@
 const Map<String, int> fileLineLimits = {
   'app/lib/src/ai/ai_link_authority.dart': 2342,
   'app/lib/src/icloud_folders.dart': 2222,
-  'app/lib/src/notebook.dart': 35471,
+  'app/lib/src/notebook.dart': 35465,
   'app/lib/src/page_tree_view.dart': 1858,
   'app/lib/src/recovery_store.dart': 3028,
   'app/lib/src/steward_settings_section.dart': 1559,
