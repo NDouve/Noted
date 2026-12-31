@@ -530,6 +530,9 @@ Describe 'the verdict of a file' {
     @{ n = 'an access violation with flutter exit 1'; lines = $appDied; code = 1; watch = (New-Watch $av); want = 'CRASH' }
     @{ n = 'an exception in a window callback'; lines = $appDied; code = 1; watch = (New-Watch $callback); want = 'CRASH' }
     @{ n = 'a crash after the pass, flutter exit 0'; lines = $passed; code = 0; watch = (New-Watch $av 60); want = 'CRASH' }
+    @{ n = 'an abort (code 3) after the pass'; lines = $passed; code = 0; watch = (New-Watch 3 60); want = 'CRASH' }
+    @{ n = 'a breakpoint (0x80000003) after the pass'; lines = $passed; code = 0; watch = (New-Watch -2147483645 60); want = 'CRASH' }
+    @{ n = 'an abort (code 3) after a failed test'; lines = $failedTest; code = 1; watch = (New-Watch 3 60); want = 'CRASH' }
     @{ n = 'a crash before any test'; lines = @(); code = 1; watch = (New-Watch $av); want = 'CRASH' }
     @{ n = 'the app''s Application Error event alone'; lines = $appDied; code = 1; watch = (New-Watch $tool); events = @(New-Event); want = 'CRASH' }
     @{ n = 'an Application Error event with no app seen'; lines = $appDied; code = 1; watch = (New-Watch -Problem 'no'); events = @(New-Event); want = 'CRASH' }
@@ -584,7 +587,9 @@ Describe 'the verdict of a file' {
 
 Describe 'the watcher' {
   foreach ($fn in $script:runFunctions) { Get-Fn $fn }
-  $windows = [IO.Path]::DirectorySeparatorChar -eq '\'
+  # Either sign of Windows is enough: the real processes are never skipped there.
+  $windows = $env:OS -eq 'Windows_NT' -or [IO.Path]::DirectorySeparatorChar -eq '\'
+  $script:realProcessesRan = $false
 
   It 'that cannot start does not stop the run: the verdict stands and the exit code is unknown' {
     foreach ($fn in $script:runFunctions) { Get-Fn $fn }
@@ -709,6 +714,7 @@ Describe 'the watcher' {
 
   # A fake noted.exe in a scratch build folder, and one outside it.
   It 'does the same with real processes' -Skip:(-not $windows) {
+    $script:realProcessesRan = $true
     foreach ($fn in $script:runFunctions) { Get-Fn $fn }
     $dir = Join-Path ([IO.Path]::GetTempPath()) ('noted-it-watch-' + [guid]::NewGuid().ToString('N'))
     $exe = Join-Path $dir 'build\windows\x64\runner\Debug\noted.exe'
@@ -745,6 +751,12 @@ Describe 'the watcher' {
       foreach ($p in $started) { if (-not $p.HasExited) { Stop-ScratchExe $p } }
       Remove-Item -Recurse -Force $dir -ErrorAction SilentlyContinue
     }
+  }
+}
+
+Describe 'the watcher on Windows' {
+  It 'did not skip the real processes, if this is Windows' {
+    $script:realProcessesRan | Should Be ([Environment]::OSVersion.Platform -eq 'Win32NT')
   }
 }
 

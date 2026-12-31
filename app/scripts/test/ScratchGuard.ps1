@@ -461,6 +461,8 @@ public static class FakeServer {
     # Add-Type -OutputType ConsoleApplication writes a DLL in Windows
     # PowerShell 5.1, so the .NET Framework's own compiler is run.
     $csc = Join-Path ([Runtime.InteropServices.RuntimeEnvironment]::GetRuntimeDirectory()) 'csc.exe'
+    # PowerShell 7 runs on .NET, whose folder has no such compiler.
+    if (-not (Test-Path -LiteralPath $csc)) { $csc = Join-Path $env:SystemRoot 'Microsoft.NET\Framework64\v4.0.30319\csc.exe' }
     $id = [guid]::NewGuid().ToString('N')
     $part = Join-Path $cache "$id.exe"
     $cs = Join-Path $cache "$id.cs"

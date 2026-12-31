@@ -68,9 +68,11 @@
 
   The verdict of a file (Get-RunVerdict):
     PASS             flutter gave 0, "All tests passed!" was printed, every
-                     test completed and the app had not ended by itself
-    CRASH            the app ended with an NTSTATUS error, or Windows logged
-                     an Application Error for it
+                     test completed, and the app did not end by itself before
+                     that line, nor after it with a code other than 0
+    CRASH            the app ended with an NTSTATUS error, or by itself with
+                     any code but 0 after the results, or Windows logged an
+                     Application Error for it
     APP CLOSED       the app ended by itself with another code, 0 included,
                      before the tests were done
     CONNECTION LOST  tests did not complete, and the app was still running or
@@ -510,6 +512,8 @@ function Get-RunVerdict($Code, $End, $Watch, $Errors) {
   if ($crashes.Count -gt 0 -or @($byItself | Where-Object { Test-CrashCode $_.Code }).Count -gt 0) { return 'CRASH' }
   $complete = $End.Done -and $End.Unfinished.Count -eq 0
   if (@($byItself | Where-Object { -not $complete -or $null -eq $End.DoneAt -or $_.EndedAt -lt $End.DoneAt }).Count -gt 0) { return 'APP CLOSED' }
+  # What is left ended after the results: only a normal end is no crash.
+  if (@($byItself | Where-Object { $_.Code -ne 0 }).Count -gt 0) { return 'CRASH' }
   if ($Code -eq 0 -and $null -ne $Code -and $End.Passed -and $complete -and -not $End.Failed) { return 'PASS' }
   if ($End.Failed -and $complete) { return 'TEST FAILED' }
   if (-not $End.LastTest) { return 'NOT STARTED' }
