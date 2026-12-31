@@ -377,6 +377,10 @@ class _ImageBoxState extends State<_ImageBox> {
   String? _wanted;
   String? _loadedHash;
 
+  // Counts the changes of what the box holds. A load is only for the one it
+  // began under: the box may have gone to another file and back meanwhile.
+  int _generation = 0;
+
   // Whether what the box holds changed under [_shownHash]: the cached copy is
   // of the hash, so it no longer answers for the file.
   bool _refChanged = false;
@@ -501,6 +505,7 @@ class _ImageBoxState extends State<_ImageBox> {
       _loadedHash = null;
       _wanted = null;
       _refChanged = false;
+      _generation++;
     }
     // A load under way is for what the box held when it began: when it ends,
     // the one for what the box holds then starts.
@@ -511,9 +516,11 @@ class _ImageBoxState extends State<_ImageBox> {
     if (_wanted != null && _wanted != hash) {
       _refChanged = true;
       _loadedHash = null;
+      _generation++;
     }
     _wanted = hash;
     if (data == null || _loading || _loadedHash == hash) return;
+    final generation = _generation;
     _loading = true;
     _retry = false;
     final AttachmentRead read;
@@ -521,9 +528,14 @@ class _ImageBoxState extends State<_ImageBox> {
       read = await loadDisplayCopyChecked(data.ref, widget.box.attachments, verify: _refChanged);
     } finally {
       _loading = false;
-      if (mounted && _wanted != hash) unawaited(_load());
+      if (mounted && _generation != generation) {
+        // Back at the same file: this load may have cached its display copy,
+        // which doesn't answer for the file now.
+        if (_wanted == hash) _refChanged = true;
+        unawaited(_load());
+      }
     }
-    if (!mounted || _wanted != hash) return;
+    if (!mounted || _generation != generation) return;
     final pixels = read.bytes;
     // A damaged file stays "damaged" while it is missing (it was set aside):
     // "Still syncing" would suggest it will mend itself. A good file

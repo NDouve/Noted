@@ -26,13 +26,18 @@ class _GatedStore extends FakeStore {
   /// Files whose next read finds nothing.
   final Set<String> missingOnce = {};
 
+  /// Gates like [gates], but the read has its bytes when it waits.
+  final Map<String, Completer<void>> gatesAfter = {};
+
   @override
   Future<Uint8List?> read(String fileName) async {
     reads.add(fileName);
     await gates[fileName]?.future;
     if (missingOnce.remove(fileName)) return null;
     if (failing.contains(fileName)) throw const FileSystemException('gone');
-    return super.read(fileName);
+    final bytes = await super.read(fileName);
+    await gatesAfter[fileName]?.future;
+    return bytes;
   }
 }
 
@@ -235,6 +240,50 @@ void main() {
         await settleReal(t);
         expect(store.reads, [nameOf(a), jpg, nameOf(a)]);
         expect(picture, findsOneWidget);
+      });
+    });
+
+    // 2026-12-30 verification R-12. The read has the good bytes when the box
+    // goes to another file and back, and the file is damaged meanwhile.
+    group('a read from before the box went away and back shows nothing (R-12):', () {
+      final jpg = '${contentHash(a)}.jpg';
+      final damaged = find.text('This image is damaged');
+
+      testWidgets('PNG, JPG, PNG, JPG with the same hash', (t) async {
+        store.folder.addAll({nameOf(a): a, jpg: a});
+        await open(t, inFolder(a));
+        await settleReal(t, until: picture);
+        final first = store.gatesAfter[jpg] = Completer();
+        await sync(t, inFolder(a, file: jpg));
+        await settleReal(t);
+        expect(store.reads, [nameOf(a), jpg]);
+        await sync(t, inFolder(a));
+        store.arrive(jpg, Uint8List(a.length));
+        await sync(t, inFolder(a, file: jpg));
+        final second = store.gatesAfter[jpg] = Completer();
+        first.complete();
+        await settleReal(t);
+        expect(store.reads, [nameOf(a), jpg, jpg]);
+        expect(picture, findsOneWidget, reason: 'it stays until the check ends');
+        second.complete();
+        await settleReal(t, until: damaged);
+        expect(damaged, findsOneWidget);
+        expect(picture, findsNothing);
+      });
+
+      testWidgets('A, B, A with another hash between', (t) async {
+        store.folder.addAll({nameOf(a): a, nameOf(b): b});
+        final first = store.gatesAfter[nameOf(a)] = Completer();
+        await open(t, inFolder(a));
+        await untilRead(t, a);
+        await sync(t, inFolder(b));
+        store.arrive(nameOf(a), Uint8List(a.length));
+        await sync(t, inFolder(a));
+        first.complete();
+        await settleReal(t, until: damaged);
+        expect(store.reads, [nameOf(a), nameOf(a)]);
+        expect(damaged, findsOneWidget);
+        expect(picture, findsNothing);
       });
     });
 
