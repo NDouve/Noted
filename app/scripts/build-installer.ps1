@@ -95,7 +95,7 @@ function New-InstallerPayload([string]$Stage, [string]$Payload, [string]$License
   $files = @(Get-RelativeFile $Stage)
   $missing = @($needed | Where-Object { $files -notcontains $_ })
   if ($missing.Count) { throw "The staged folder $Stage lacks $($missing -join ', ')" }
-  $taken = @($files | Where-Object { $_ -match '^(unins\d{3}\..*|installed-files\.txt|\.setup-complete|LICENSE)$' })
+  $taken = @($files | Where-Object { $_ -match '^(unins\d{3}\..*|installed-files\.txt|\.setup-complete|\.update-trial|LICENSE)$' })
   if ($taken.Count) { throw "The staged folder $Stage has names Setup uses itself: $($taken -join ', ')" }
 
   if (Test-Path -LiteralPath $Payload) { Remove-Item -LiteralPath $Payload -Recurse -Force }

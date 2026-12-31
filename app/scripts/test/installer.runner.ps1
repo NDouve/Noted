@@ -10,9 +10,18 @@
   Refuses to run anywhere else (GITHUB_ACTIONS must be 'true'): it uses the
   account's real %LOCALAPPDATA%\Programs\Noted, Start menu and HKCU.
 
-  With -Prepare it only makes the two changed copies of the staged folder that
-  the test installers are built from (stage-old and stage-new in -Work).
-  Without it, it runs every row, goes on after a failed one and exits 1 at the
+  With -Prepare it only makes the changed copies of the staged folders that
+  the test installers are built from: stage-old, stage-new and stage-broken
+  (its noted.exe ends at once) in -Work, and, with -HookStage, stage-hook-old,
+  stage-hook-new and stage-hook-broken, versions 0.1.0+1, +2 and +3 of the
+  build with the update test hook.
+
+  Rows U1 and on run Setup in update mode with another process standing in for
+  Noted, so they need only the installer. Rows A1 and on click Noted's Update
+  button through the test build's hook and need the app's half; a small local
+  server stands in for GitHub.
+
+  Without -Prepare, it runs every row, goes on after a failed one and exits 1 at the
   end if any failed. Marked files stand for the user's notes, settings,
   recovery files, stored keys, the maintainer's own copy (Noted-app), the MCP
   server copy, shortcuts and file associations; they are compared after every
@@ -32,6 +41,17 @@
   package-windows.ps1's staged folder.
 .PARAMETER Work
   Where the stage copies, logs and scratch folders go.
+.PARAMETER HookStage
+  (-Prepare) package-windows.ps1 -UpdateTest's staged folder.
+.PARAMETER HookOld
+  The installer of the test build 0.1.0+1.
+.PARAMETER Broken
+  A test installer of version 9.9.9+1, built from stage-broken.
+.PARAMETER Feed
+  A folder with new\ and broken\, each holding the signed noted-update.json, its
+  .sig and the test build's installer of 0.1.0+2 and +3.
+.PARAMETER Port
+  The port the test build was compiled to ask.
 #>
 [CmdletBinding()]
 param(
@@ -40,7 +60,12 @@ param(
   [string]$Older,
   [string]$Newer,
   [string]$StagedFolder,
-  [string]$Work
+  [string]$Work,
+  [string]$HookStage,
+  [string]$HookOld,
+  [string]$Broken,
+  [string]$Feed,
+  [int]$Port = 47113
 )
 if ($env:GITHUB_ACTIONS -ne 'true') {
   Write-Host 'installer.runner.ps1 installs and removes Noted for real, so it runs on a GitHub runner only.'
@@ -70,6 +95,30 @@ if ($Prepare) {
   [IO.File]::WriteAllText((Join-Path $Work "stage-old\$oldOnly"), 'only in the older version')
   [IO.File]::WriteAllText((Join-Path $Work "stage-new\$newOnly"), 'only in the newer version')
   Remove-Item -LiteralPath (Join-Path $Work "stage-new\$dropped") -Force
+
+  function Copy-Stage([string]$From, [string]$Name) {
+    $copy = Join-Path $Work $Name
+    if (Test-Path -LiteralPath $copy) { Remove-Item -LiteralPath $copy -Recurse -Force }
+    [void](New-Item -ItemType Directory -Force $copy)
+    Copy-Item (Join-Path $From '*') $copy -Recurse
+    $copy
+  }
+  # A real program that ends at once, whatever it is told: the new version that
+  # doesn't start.
+  $ends = Join-Path $env:WINDIR 'System32\where.exe'
+  $copy = Copy-Stage (Join-Path $Work 'stage-new') 'stage-broken'
+  Copy-Item -LiteralPath $ends (Join-Path $copy 'noted.exe') -Force
+  if ($HookStage) {
+    # The app reads its version from its own copy of pubspec.yaml.
+    foreach ($case in @(@('stage-hook-old', 1), @('stage-hook-new', 2), @('stage-hook-broken', 3))) {
+      $copy = Copy-Stage (Resolve-Path -LiteralPath $HookStage).Path $case[0]
+      $pubspec = Join-Path $copy 'data\flutter_assets\pubspec.yaml'
+      $text = [IO.File]::ReadAllText($pubspec)
+      if ($text -notmatch '(?m)^version:') { throw "no version: line in $pubspec" }
+      [IO.File]::WriteAllText($pubspec, ($text -replace '(?m)^version:[^\r\n]*', "version: 0.1.0+$($case[1])"))
+      if ($case[0] -eq 'stage-hook-broken') { Copy-Item -LiteralPath $ends (Join-Path $copy 'noted.exe') -Force }
+    }
+  }
   Write-Host "Prepared the test stages in $Work"
   exit 0
 }
@@ -77,6 +126,9 @@ if ($Prepare) {
 $Shipped = (Resolve-Path -LiteralPath $Shipped).Path
 $Older = (Resolve-Path -LiteralPath $Older).Path
 $Newer = (Resolve-Path -LiteralPath $Newer).Path
+$HookOld = (Resolve-Path -LiteralPath $HookOld).Path
+$Broken = (Resolve-Path -LiteralPath $Broken).Path
+$Feed = (Resolve-Path -LiteralPath $Feed).Path
 $logs = Join-Path $Work 'logs'
 [void](New-Item -ItemType Directory -Force $logs)
 
@@ -122,6 +174,7 @@ $script:results = @()
 $script:rowLogs = @()
 $script:rowCount = 0
 $script:started = @()
+$script:server = $null
 
 function Assert([bool]$Ok, [string]$What) {
   if (-not $Ok) { throw $What }
@@ -221,9 +274,9 @@ function Stop-Tree($Process) {
 }
 
 # The one place Setup and Uninstall are started.
-function Start-Tool([string]$Path, [string]$Arguments) {
+function Start-Tool([string]$Path, [string]$Arguments, [string]$Folder = $Work) {
   $p = Invoke-WithoutDialogs $Path {
-    Start-Process -FilePath $Path -ArgumentList $Arguments -NoNewWindow -PassThru
+    Start-Process -FilePath $Path -ArgumentList $Arguments -WorkingDirectory $Folder -NoNewWindow -PassThru
   }
   $null = $p.Handle   # keeps the exit code readable
   $script:started += $p
@@ -283,12 +336,19 @@ function Install([string]$Exe) {
   Assert ($r.Code -eq 0) "$([IO.Path]::GetFileName($Exe)) installs"
 }
 
+function New-Scratch([string]$Kind) {
+  $folder = Join-Path $Work ("$Kind-" + [guid]::NewGuid().ToString('N'))
+  [void](New-Item -ItemType Directory -Force $folder)
+  $folder
+}
+
 # Starts noted.exe with a data folder of its own, so it opens no real notes.
-function Start-Noted([string]$Folder) {
-  $data = Join-Path $Work ('data-' + [guid]::NewGuid().ToString('N'))
-  [void](New-Item -ItemType Directory -Force $data)
+# -Updates is the test build's update folder.
+function Start-Noted([string]$Folder, [string]$Data = (New-Scratch 'data'), [string]$Updates = '', [string]$Arguments = '') {
   $psi = New-Object Diagnostics.ProcessStartInfo
   $psi.FileName = Join-Path $Folder 'noted.exe'
+  $psi.Arguments = $Arguments
+  if ($Updates) { $psi.EnvironmentVariables['NOTED_UPDATE_TEST_DIR'] = $Updates }
   $psi.WorkingDirectory = $data
   $psi.UseShellExecute = $false
   foreach ($name in 'APPDATA', 'LOCALAPPDATA', 'HOME') { $psi.EnvironmentVariables[$name] = $data }
@@ -345,6 +405,16 @@ function Reset-Machine {
   foreach ($p in $script:started) { try { if (-not $p.HasExited) { Stop-Tree $p } } catch { } }
   $script:started = @()
   Get-Process -Name '_unins*' -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+  # What a setup or the app started itself: an update's setup left waiting, and
+  # every Noted under Programs.
+  Get-CimInstance Win32_Process | Where-Object {
+    $_.CommandLine -match '/NOTEDUPDATE=|/NOTEDRECOVER=' -or ($_.Name -eq 'noted.exe' -and "$($_.ExecutablePath)".StartsWith("$programs\", [StringComparison]::OrdinalIgnoreCase))
+  } | ForEach-Object {
+    $id = $_.ProcessId
+    Stop-Process -Id $id -Force -ErrorAction SilentlyContinue
+    [void](Wait-Until { -not (Get-Process -Id $id -ErrorAction SilentlyContinue) } 20)
+  }
+  Remove-RunOnce
   $end = [DateTime]::UtcNow.AddSeconds(20)
   while ($true) {
     try {
@@ -409,6 +479,244 @@ function New-HookFolder {
   $hook = Join-Path $Work ('hook-' + [guid]::NewGuid().ToString('N'))
   [void](New-Item -ItemType Directory -Force $hook)
   $hook
+}
+
+# ---- Update helpers ----
+
+$runOnceKey = 'Software\Microsoft\Windows\CurrentVersion\RunOnce'
+$trial = Join-Path $installed '.update-trial'
+
+function Get-RunOnce {
+  $key = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey($runOnceKey)
+  if (-not $key) { return '' }
+  try { [string]$key.GetValue('Noted.Update', '') } finally { $key.Close() }
+}
+
+function Remove-RunOnce {
+  $key = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey($runOnceKey, $true)
+  if (-not $key) { return }
+  try { $key.DeleteValue('Noted.Update', $false) } finally { $key.Close() }
+}
+
+# Runs $Body with these environment variables, so that what it starts, and what
+# that starts in turn, opens no real notes.
+function Invoke-WithEnvironment([hashtable]$Set, [scriptblock]$Body) {
+  $old = @{}
+  foreach ($name in $Set.Keys) {
+    $old[$name] = [Environment]::GetEnvironmentVariable($name)
+    [Environment]::SetEnvironmentVariable($name, $Set[$name])
+  }
+  try { & $Body } finally {
+    foreach ($name in $old.Keys) { [Environment]::SetEnvironmentVariable($name, $old[$name]) }
+  }
+}
+
+# One attempt as Noted makes it: R, U in it, and the setup in U.
+function New-Attempt([string]$Setup) {
+  $root = New-Scratch 'r'
+  $folder = Join-Path $root ([guid]::NewGuid().ToString('N'))
+  [void](New-Item -ItemType Directory -Force $folder)
+  Copy-Item -LiteralPath $Setup (Join-Path $folder 'setup.exe')
+  @{ R = $root; U = $folder; Data = New-Scratch 'data' }
+}
+
+# Another process in Noted's place: it runs until its input is closed.
+function Start-StandIn {
+  $psi = New-Object Diagnostics.ProcessStartInfo
+  $psi.FileName = Join-Path $env:WINDIR 'System32\findstr.exe'
+  $psi.Arguments = 'x'
+  $psi.UseShellExecute = $false
+  $psi.CreateNoWindow = $true
+  $psi.RedirectStandardInput = $true
+  $psi.RedirectStandardOutput = $true
+  $p = Start-CheckedProcess $psi
+  $script:started += $p
+  $p
+}
+
+function Start-Update($Attempt, [int]$NotedPid, [string]$More = '') {
+  $log = New-LogPath 'update'
+  $arguments = "/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /LOG=`"$log`" /NOTEDUPDATE=`"$($Attempt.U)`" /NOTEDPID=$NotedPid $More"
+  $set = @{ APPDATA = $Attempt.Data; LOCALAPPDATA = $Attempt.Data; HOME = $Attempt.Data; NOTED_UPDATE_TEST_DIR = $Attempt.R }
+  $p = Invoke-WithEnvironment $set { Start-Tool (Join-Path $Attempt.U 'setup.exe') $arguments $Attempt.U }
+  @{ Process = $p; Log = $log }
+}
+
+# What the setup wrote in U\ready, or '' when it ended without it.
+function Wait-Ready($Attempt, $Run) {
+  $ready = Join-Path $Attempt.U 'ready'
+  [void](Wait-Until { (Test-Path -LiteralPath $ready) -or $Run.Process.HasExited } 120)
+  if (Test-Path -LiteralPath $ready) { [IO.File]::ReadAllText($ready).Trim() } else { '' }
+}
+
+function Write-Signal([string]$Path, [string]$Word) {
+  [IO.File]::WriteAllText("$Path.tmp", $Word)
+  Move-Item -LiteralPath "$Path.tmp" -Destination $Path
+}
+
+# The stand-in's normal exit: it says closing, then ends.
+function Close-StandIn($Attempt, $StandIn, [string]$Word = 'install') {
+  Write-Signal (Join-Path $Attempt.U 'closing') $Word
+  $StandIn.StandardInput.Close()
+  Assert ($StandIn.WaitForExit(20000)) 'the stand-in ended'
+}
+
+# A ready update with $Setup, its stand-in still running.
+function Start-Ready([string]$Setup, [string]$More = '') {
+  $attempt = New-Attempt $Setup
+  $standIn = Start-StandIn
+  $run = Start-Update $attempt $standIn.Id $More
+  Assert ((Wait-Ready $attempt $run) -eq 'ok') 'setup says it is ready'
+  @{ Attempt = $attempt; StandIn = $standIn; Run = $run }
+}
+
+function Get-Result($Attempt) {
+  $path = Join-Path $Attempt.R 'result.json'
+  if (-not (Test-Path -LiteralPath $path)) { return '' }
+  $said = [IO.File]::ReadAllText($path) | ConvertFrom-Json
+  "$($said.result) $($said.build)"
+}
+
+function Get-NotedFromA {
+  @(Get-CimInstance Win32_Process -Filter "Name='noted.exe'" | Where-Object { $_.ExecutablePath -eq (Join-Path $installed 'noted.exe') })
+}
+
+function Assert-OldStarted {
+  Assert (Wait-Until { @(Get-NotedFromA | Where-Object { $_.CommandLine -match '--after-update' }).Count -eq 1 } 30) 'the Noted in the installed folder was started with --after-update'
+}
+
+# The old version is back whole and nothing of the update is left.
+function Assert-NothingLeft {
+  Assert-NothingBeside
+  Assert (-not (Test-Path -LiteralPath $trial)) 'no trial file'
+  Assert ((Get-RunOnce) -eq '') 'no RunOnce value'
+}
+
+# Runs the RunOnce command as a sign-in does: Windows deletes the value first.
+function Invoke-RunOnce {
+  $value = Get-RunOnce
+  Assert ($value -match '^"([^"]+\\setup\.exe)" (/VERYSILENT /SUPPRESSMSGBOXES /NOTEDRECOVER=1)$') "the RunOnce value runs the recovery ($value)"
+  $exe = $Matches[1]
+  $arguments = $Matches[2]
+  Remove-RunOnce
+  $log = New-LogPath 'recover'
+  $p = Start-Tool $exe "$arguments /LOG=`"$log`""
+  [void](Complete-Tool @{ Process = $p; Log = $log } 'the recovery')
+}
+
+# GitHub's list and the files, from a folder, until Stop-Feed. A file named
+# offline there drops every request; requests.log names what was asked for.
+function Start-Feed([string]$Folder) {
+  $listener = New-Object Net.HttpListener
+  $listener.Prefixes.Add("http://127.0.0.1:$Port/")
+  $listener.Start()
+  $shell = [PowerShell]::Create()
+  [void]$shell.AddScript({
+      param($listener, $folder)
+      while ($listener.IsListening) {
+        try { $context = $listener.GetContext() } catch { break }
+        try {
+          $path = $context.Request.Url.AbsolutePath
+          [IO.File]::AppendAllText((Join-Path $folder 'requests.log'), "$path`n")
+          if (Test-Path -LiteralPath (Join-Path $folder 'offline')) { $context.Response.Abort(); continue }
+          $name = if ($path -eq '/repos/NDouve/noted/releases') { 'releases.json' } else { [IO.Path]::GetFileName($path) }
+          $file = Join-Path $folder $name
+          if (Test-Path -LiteralPath $file -PathType Leaf) {
+            $bytes = [IO.File]::ReadAllBytes($file)
+            $context.Response.ContentLength64 = $bytes.Length
+            $context.Response.OutputStream.Write($bytes, 0, $bytes.Length)
+          } else { $context.Response.StatusCode = 404 }
+          $context.Response.Close()
+        } catch { }
+      }
+    }).AddArgument($listener).AddArgument($Folder)
+  [void]$shell.BeginInvoke()
+  $script:server = @{ Listener = $listener; Shell = $shell }
+}
+
+function Stop-Feed {
+  if (-not $script:server) { return }
+  $script:server.Listener.Close()
+  $script:server.Shell.Dispose()
+  $script:server = $null
+}
+
+# A folder for the server with the one release in $Source.
+function New-Release([string]$Source) {
+  $folder = New-Scratch 'feed'
+  Copy-Item (Join-Path $Source '*') $folder
+  $setup = @(Get-ChildItem -LiteralPath $folder -Filter 'Noted-setup-*.exe')[0].Name
+  $assets = @(foreach ($name in $setup, 'noted-update.json', 'noted-update.json.sig') {
+      @{ name = $name; browser_download_url = "http://127.0.0.1:$Port/files/$name" }
+    })
+  $release = @{ tag_name = 'v' + ($setup -replace '^Noted-setup-|\.exe$', ''); draft = $false; assets = $assets }
+  [IO.File]::WriteAllText((Join-Path $folder 'releases.json'), (ConvertTo-Json -InputObject @($release) -Depth 5))
+  $folder
+}
+
+# Two pages, so that "the same page" is not simply the first one.
+function New-SeededData {
+  $data = New-Scratch 'data'
+  $pages = Join-Path $data 'Noted\pages'
+  [void](New-Item -ItemType Directory -Force $pages)
+  foreach ($case in @(@('first', 0), @('second', 1))) {
+    $page = '{"nodes": [], "noted": {"format": 1, "pageId": "seeded-' + $case[0] + '", "parentId": null, "title": "Seeded ' + $case[0] + '", "order": ' + $case[1] + '}}'
+    [IO.File]::WriteAllText((Join-Path $pages "seeded-$($case[0]).canvas"), $page)
+  }
+  $data
+}
+
+# An edit kept because its folder is gone: something that isn't saved.
+function Add-KeptEdit([string]$Data) {
+  $recovery = Join-Path $Data 'Noted\recovery'
+  [void](New-Item -ItemType Directory -Force $recovery)
+  $entry = @{
+    format = 2; folder = (Join-Path $Data 'gone'); pageId = 'kept-page'; time = '2026-01-01T00:00:00.000Z'; base = $null
+    page = '{"nodes": [], "noted": {"format": 1, "pageId": "kept-page", "parentId": null, "title": "Kept", "order": 0}}'
+  }
+  [IO.File]::WriteAllText((Join-Path $recovery 'kept-page-0.entry'), (ConvertTo-Json -InputObject $entry))
+}
+
+# The test hook's state, or $null.
+function Get-HookState([string]$Updates) {
+  try { [IO.File]::ReadAllText((Join-Path $Updates 'test-state.json')) | ConvertFrom-Json } catch { $null }
+}
+
+function Wait-HookState([string]$Updates, [scriptblock]$Want, [int]$Seconds, [string]$What) {
+  $ok = Wait-Until { $state = Get-HookState $Updates; $state -and (& $Want $state) } $Seconds
+  $last = Get-HookState $Updates
+  if (-not $ok) { Write-Host "    last state: $($last | ConvertTo-Json -Compress)" }
+  Assert $ok $What
+  $last
+}
+
+# The test build installed and running on its second page, its server up.
+function Start-Hooked([string]$Source, [switch]$KeptEdit) {
+  Install $HookOld
+  $data = New-SeededData
+  if ($KeptEdit) { Add-KeptEdit $data }
+  $updates = New-Scratch 'r'
+  $serve = New-Release (Join-Path $Feed $Source)
+  Start-Feed $serve
+  $second = Join-Path $data 'Noted\pages\seeded-second.canvas'
+  $p = Start-Noted $installed -Data $data -Updates $updates -Arguments "`"$second`""
+  @{ Process = $p; Data = $data; R = $updates; Serve = $serve }
+}
+
+function Wait-Offered($App) {
+  $state = Wait-HookState $App.R { param($s) $s.state -eq 'offered' -and $s.page -eq 'seeded-second' } 90 'the update is offered, on the second page'
+  Assert ($state.version -eq '0.1.0-build1') "the old version runs ($($state.version))"
+}
+
+function Send-Click($App) { [IO.File]::WriteAllText((Join-Path $App.R 'click'), 'click') }
+
+# After the click, Noted stays as it was and shows a sentence like $Sentence.
+function Assert-StaysOpen($App, [string]$Sentence, $State) {
+  Send-Click $App
+  [void](Wait-HookState $App.R { param($s) $s.state -eq 'failed' -and $s.message -like $Sentence } 90 "it says: $Sentence")
+  Assert (-not $App.Process.HasExited) 'the same Noted still runs'
+  Assert-State $State
+  Assert-NothingLeft
 }
 
 # ---- Markers ----
@@ -902,6 +1210,255 @@ Row '20 neither folder complete: refused, both left' {
   Assert-Refused (Invoke-Setup $Newer) 'neither folder holds a complete Noted'
   Assert-Same $before $installed 'the unfinished version'
   Assert-Same $old $previous 'the old version'
+}
+
+# ---- Update mode, installer only ----
+
+foreach ($case in @(
+    @{ Name = 'U1 killed with the old version moved (step 2)'; Point = 'pause-first' },
+    @{ Name = 'U2 killed while files land (step 3)'; Point = 'pause-last' },
+    @{ Name = 'U3 killed before the new version has started (step 4)'; Point = 'pause-trial' })) {
+  Row "$($case.Name), then the RunOnce command" {
+    Install $Shipped
+    [IO.File]::WriteAllText((Join-Path $installed 'mine.txt'), 'the user''s')
+    $before = Get-Tree $installed
+    $hook = New-HookFolder
+    $u = Start-Ready $Newer "/HOOK=$($case.Point) /HOOKDIR=`"$hook`""
+    Close-StandIn $u.Attempt $u.StandIn
+    Assert (Wait-Until { (Test-Path -LiteralPath (Join-Path $hook 'paused')) -or $u.Run.Process.HasExited } 120) "setup stopped at $($case.Point)"
+    Assert (-not $u.Run.Process.HasExited) 'and still runs'
+    Assert-Same $before $previous 'the old version in Noted.previous'
+    if ($case.Point -eq 'pause-trial') {
+      Assert ((Test-Path -LiteralPath $trial) -and (Test-Path -LiteralPath (Join-Path $installed '.setup-complete'))) 'the new version has its trial file and marker'
+    }
+    Stop-Tree $u.Run.Process
+    Invoke-RunOnce
+    Assert-Installed $shippedName
+    Assert-Same $before $installed 'the old version'
+    Assert-NothingLeft
+    Assert (@(Get-NotedFromA).Count -eq 0) 'recovery starts nothing'
+  }
+}
+
+Row 'U4 after step 4 a setup by hand puts the old one back first, and the RunOnce command then only goes' {
+  Install $Shipped
+  $hook = New-HookFolder
+  $u = Start-Ready $Newer "/HOOK=pause-trial /HOOKDIR=`"$hook`""
+  Close-StandIn $u.Attempt $u.StandIn
+  Assert (Wait-Until { Test-Path -LiteralPath (Join-Path $hook 'paused') } 120) 'setup stopped with the new version complete'
+  Stop-Tree $u.Run.Process
+  $r = Invoke-Setup $Newer
+  Assert ($r.Code -eq 0 -and $r.Text.Contains('Noted: an earlier setup stopped while installing')) 'the old one was put back, then installed over'
+  Assert-Installed $newerName
+  Assert (-not (Test-Path -LiteralPath $trial)) 'no trial file'
+  $after = Get-Tree $installed
+  Invoke-RunOnce
+  Assert-Same $after $installed 'the installed version'
+  Assert-NothingLeft
+}
+
+Row 'U5 the recovery waits while Noted runs' {
+  Install $Shipped
+  $before = Get-Tree $installed
+  $hook = New-HookFolder
+  $u = Start-Ready $Newer "/HOOK=pause-last /HOOKDIR=`"$hook`""
+  Close-StandIn $u.Attempt $u.StandIn
+  Assert (Wait-Until { Test-Path -LiteralPath (Join-Path $hook 'paused') } 120) 'setup stopped while installing'
+  Stop-Tree $u.Run.Process
+  $app = Start-Noted $previous
+  Assert-NotedWindow $app
+  Invoke-RunOnce
+  Assert ((Get-RunOnce) -ne '') 'the value is there for the next sign-in'
+  Assert-Same $before $previous 'the old version'
+  Stop-Tree $app
+  Invoke-RunOnce
+  Assert-Same $before $installed 'the old version'
+  Assert-NothingLeft
+}
+
+Row 'U6 closing says abort: nothing changes and the old one opens' {
+  Install $Shipped
+  $state = Get-State
+  $u = Start-Ready $Newer
+  Close-StandIn $u.Attempt $u.StandIn 'abort'
+  [void](Complete-Tool $u.Run 'the update')
+  Assert ((Get-Result $u.Attempt) -eq 'unsaved 1') "result.json says unsaved ($(Get-Result $u.Attempt))"
+  Assert-OldStarted
+  Assert-State $state
+  Assert-NothingLeft
+}
+
+foreach ($case in @(
+    @{ Name = 'U7 Noted calls the update off'; Cancel = $true },
+    @{ Name = 'U8 Noted ends without closing'; Cancel = $false })) {
+  Row "$($case.Name): nothing changes and nothing starts" {
+    Install $Shipped
+    $state = Get-State
+    $u = Start-Ready $Newer
+    if ($case.Cancel) { Write-Signal (Join-Path $u.Attempt.U 'cancel') 'cancel' } else { $u.StandIn.StandardInput.Close() }
+    [void](Complete-Tool $u.Run 'the update')
+    if ($case.Cancel) { Assert (-not $u.StandIn.HasExited) 'the stand-in still runs' }
+    Assert ((Get-Result $u.Attempt) -eq '') 'no result.json'
+    Assert (@(Get-NotedFromA).Count -eq 0) 'no Noted was started'
+    Assert-State $state
+    Assert-NothingLeft
+  }
+}
+
+foreach ($case in @(
+    @{ Name = 'U9 the last file fails'; Hook = 'fail-file' },
+    @{ Name = 'U10 Cancel while files are copied'; Hook = 'cancel' },
+    @{ Name = 'U11 the marker fails'; Hook = 'fail-marker' })) {
+  Row "$($case.Name): the old version is back and opens" {
+    Install $Shipped
+    $state = Get-State
+    $u = Start-Ready $Newer "/HOOK=$($case.Hook)"
+    Close-StandIn $u.Attempt $u.StandIn
+    [void](Complete-Tool $u.Run 'the update')
+    Assert ((Get-Result $u.Attempt) -eq 'not-installed 1') "result.json says not-installed ($(Get-Result $u.Attempt))"
+    Assert-OldStarted
+    Assert-State $state
+    Assert-NothingLeft
+  }
+}
+
+Row 'U12 a new version that doesn''t start: the old one is back and opens' {
+  Install $Shipped
+  $state = Get-State
+  $u = Start-Ready $Broken
+  Close-StandIn $u.Attempt $u.StandIn
+  $r = Complete-Tool $u.Run 'the update'
+  Assert ($r.Text.Contains('Noted: the new version didn''t start')) 'the log says so'
+  Assert ((Get-Result $u.Attempt) -eq 'not-started 1') "result.json says not-started ($(Get-Result $u.Attempt))"
+  Assert-OldStarted
+  Assert-State $state
+  Assert-NothingLeft
+}
+
+Row 'U13 the old version stays until the trial file is gone' {
+  Install $Shipped
+  $u = Start-Ready $Newer
+  Close-StandIn $u.Attempt $u.StandIn
+  Assert (Wait-Until { (Read-Log $u.Run.Log).Contains('Noted: waiting for the new version') } 120) 'setup waits for the new version'
+  Assert ((Test-Path -LiteralPath (Join-Path $previous '.setup-complete')) -and (Get-RunOnce) -ne '') 'the old version and the RunOnce value are there'
+  # What the new version does once it has started (it may have done so already).
+  Remove-Item -LiteralPath $trial -Force -ErrorAction SilentlyContinue
+  [void](Complete-Tool $u.Run 'the update')
+  Assert ((Get-Result $u.Attempt) -eq 'updated 1') "result.json says updated ($(Get-Result $u.Attempt))"
+  Assert-Installed $newerName
+  Assert-NothingLeft
+  Assert (@(Get-NotedFromA).Count -eq 1) 'one Noted runs from the installed folder'
+}
+
+Row 'U14 refused while another Noted window is open' {
+  Install $Shipped
+  $state = Get-State
+  $other = Start-Noted $installed
+  Assert-NotedWindow $other
+  $attempt = New-Attempt $Newer
+  $standIn = Start-StandIn
+  $run = Start-Update $attempt $standIn.Id
+  Assert ((Wait-Ready $attempt $run) -eq 'busy-window') 'ready says busy-window'
+  [void](Complete-Tool $run 'the update')
+  Assert (-not $other.HasExited -and -not $standIn.HasExited) 'both still run'
+  Assert-State $state
+  Assert-NothingLeft
+}
+
+foreach ($case in @(
+    @{ Name = 'U15 the AI server runs from the installed folder'; Word = 'busy-server'; Mutex = '' },
+    @{ Name = 'U16 the setup mutex is held'; Word = 'busy-setup'; Mutex = $setupMutex },
+    @{ Name = 'U17 the setup mutex of every sign-in is held'; Word = 'busy-setup'; Mutex = "Global\$setupMutex" },
+    @{ Name = 'U18 the setup is not newer'; Word = 'refused'; Mutex = '' })) {
+  Row "$($case.Name): refused before the close" {
+    Install $Shipped
+    $state = Get-State
+    $held = $null
+    if ($case.Mutex) { $held = New-Object Threading.Mutex($false, $case.Mutex) }
+    if ($case.Word -eq 'busy-server') { $server = Start-NotedServer $installed }
+    try {
+      $setup = if ($case.Word -eq 'refused') { $Shipped } else { $Newer }
+      $attempt = New-Attempt $setup
+      $standIn = Start-StandIn
+      $run = Start-Update $attempt $standIn.Id
+      $ready = Wait-Ready $attempt $run
+      Assert ($ready -eq $case.Word) "ready says $($case.Word) ($ready)"
+      [void](Complete-Tool $run 'the update')
+      Assert (-not $standIn.HasExited) 'the stand-in still runs'
+      if ($case.Mutex) { Assert-Refused (Invoke-Setup $Newer) 'Noted is already being installed or removed.' }
+    } finally { if ($held) { $held.Dispose() } }
+    Assert-State $state
+    Assert-NothingLeft
+  }
+}
+
+Row 'U19 a trial file with no old version is only deleted, by setup and by uninstall' {
+  Install $Shipped
+  [IO.File]::WriteAllText($trial, '0.1.0.1')
+  Install $Newer
+  Assert-Installed $newerName
+  Assert-NothingLeft
+  [IO.File]::WriteAllText($trial, '9.9.9.1')
+  Assert ((Invoke-Uninstall).Code -eq 0) 'it uninstalls'
+  Assert (-not (Test-Path -LiteralPath $installed)) 'the installed folder is gone'
+}
+
+# ---- The Update button (needs the app's half) ----
+
+Row 'A1 the button updates, and the new version runs on the same page' {
+  $app = Start-Hooked 'new'
+  try {
+    Wait-Offered $app
+    Send-Click $app
+    [void](Wait-HookState $app.R { param($s) $s.version -eq '0.1.0-build2' -and $s.started -and $s.pid -ne $app.Process.Id -and $s.page -eq 'seeded-second' } 240 'the new version runs on the same page')
+    Assert ($app.Process.HasExited) 'the old one has ended'
+    Assert (Wait-Until { -not (Test-Path -LiteralPath $previous) -and (Get-RunOnce) -eq '' } 120) 'the old version is cleaned away'
+    Assert-Installed '0.1.0-build2'
+    Assert-NothingLeft
+  } finally { Stop-Feed }
+}
+
+Row 'A2 a new version that doesn''t start: the old one is back, running, and says so' {
+  $app = Start-Hooked 'broken'
+  try {
+    Wait-Offered $app
+    Send-Click $app
+    [void](Wait-HookState $app.R { param($s) $s.version -eq '0.1.0-build1' -and $s.pid -ne $app.Process.Id -and $s.message -eq 'Not updated: the new version didn''t start, so you have the old one back.' } 240 'the old version runs and says why')
+    Assert (Wait-Until { (Get-RunOnce) -eq '' } 60) 'no RunOnce value'
+    Assert-Installed '0.1.0-build1'
+    Assert-NothingLeft
+  } finally { Stop-Feed }
+}
+
+Row 'A3 something unsaved keeps Noted open' {
+  $app = Start-Hooked 'new' -KeptEdit
+  try {
+    Wait-Offered $app
+    Assert-StaysOpen $app 'Not updated: some of your changes aren''t saved yet.' (Get-State)
+  } finally { Stop-Feed }
+}
+
+foreach ($case in @(
+    @{ Name = 'A4 offline at the click'; File = 'offline'; Text = 'offline' },
+    @{ Name = 'A5 a signature refused at the click'; File = 'noted-update.json.sig'; Text = ([Convert]::ToBase64String((New-Object byte[] 64))) })) {
+  Row "$($case.Name): nothing changes" {
+    $app = Start-Hooked 'new'
+    try {
+      Wait-Offered $app
+      [IO.File]::WriteAllText((Join-Path $app.Serve $case.File), $case.Text)
+      Assert-StaysOpen $app '?*' (Get-State)
+    } finally { Stop-Feed }
+  }
+}
+
+Row 'A6 a second Noted window at the click' {
+  $app = Start-Hooked 'new'
+  try {
+    Wait-Offered $app
+    $other = Start-Noted $installed -Updates (New-Scratch 'r')
+    Assert-NotedWindow $other
+    Assert-StaysOpen $app 'Not updated: another Noted window is open.' (Get-State)
+  } finally { Stop-Feed }
 }
 
 try { Reset-Machine } catch { Write-Host "Clean-up after the last row failed: $($_.Exception.Message)" }
