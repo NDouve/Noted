@@ -16,18 +16,26 @@ jobs:
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
+        with: { fetch-depth: 30 }
       - uses: subosito/flutter-action@v2
         with: { flutter-version: '${{ env.FLUTTER_VERSION }}', channel: stable, cache: true }
       - run: flutter pub get
-      - run: flutter build windows --release
-        working-directory: app
       - name: Run
         shell: powershell
         run: |
+          git checkout 46dea3b9 -- app/windows app/lib; git log -1 --format=%h
+          Push-Location app; flutter build windows --release; Pop-Location
+          Copy-Item -Recurse app/build/windows/x64/runner/Release C:\old
+          git checkout HEAD -- app/windows app/lib
+          Push-Location app; flutter build windows --release; Pop-Location
           New-Item -ItemType Directory $env:OUT -Force | Out-Null
           $csc = "$env:WINDIR\Microsoft.NET\Framework64\v4.0.30319\csc.exe"
           & $csc /nologo /platform:x64 "/out:$env:OUT\Close.exe" "/lib:$env:WINDIR\Microsoft.NET\Framework64\v4.0.30319\WPF" /r:UIAutomationClient.dll /r:UIAutomationTypes.dll /r:WindowsBase.dll .github\app-stops\Close.cs
           $exe = (Resolve-Path app/build/windows/x64/runner/Release/noted.exe).Path
+          $old = 'C:\old'
           $n = 0
-          foreach ($m in 'plain', 'plain', 'uia', 'uia', 'menu', 'uia-menu', 'plain') { $n++; "===== $m"; & "$env:OUT\Close.exe" $exe "$env:OUT\d$n" $m }
+          foreach ($build in 'without the fix', 'with the fix') {
+            $e = if ($n) { $exe } else { "$old\noted.exe" }
+            foreach ($m in 'plain', 'picker', 'picker', 'uia-picker') { $n++; "===== $build, $m"; & "$env:OUT\Close.exe" $e "$env:OUT\d$n" $m 'Open binder' }
+          }
           exit 0
