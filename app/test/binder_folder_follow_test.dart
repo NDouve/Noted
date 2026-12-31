@@ -243,9 +243,22 @@ void main() {
       return t;
     }
 
+    // Everything asked, each answered with [answer].
+    List<(UserQuestion, String)> questions(Notebook nb, {required bool answer}) {
+      final asked = <(UserQuestion, String)>[];
+      nb.questioner = (q, title) async {
+        asked.add((q, title));
+        return answer;
+      };
+      return asked;
+    }
+
+    // The titles saved on this device.
+    List<Object?> heldOnDisk() => [for (final e in (saved()['heldTitles'] as List?) ?? const []) (e as Map)['title']];
+
     String? titleIn(String folder, String page) => readPage(File('$folder$sep$page.canvas').readAsStringSync()).meta.title;
 
-    test('it is given to it when the folder is back, and goes with the binder when that is removed', () async {
+    test('it is given to it when the folder is back, and goes with the binder when that is removed, which asks first', () async {
       final t = await kept();
       Directory('${root.path}${sep}gone').renameSync(at('Old'));
       await t.nb.checkFolders();
@@ -253,7 +266,13 @@ void main() {
       Directory(at('Old')).renameSync('${root.path}${sep}gone');
       await t.nb.checkFolders();
       expect(t.nb.holdTitle(t.page, 'Again', 'Typed'), isTrue);
+      questions(t.nb, answer: false);
+      await expectLater(t.nb.removeBinder(at('Old')), throwsA(isA<LeaveCancelled>()));
+      expect((t.nb.heldTitleOf(t.page), byId(t.nb, t.id).missing), ('Again', true));
+      final asked = questions(t.nb, answer: true);
       await t.nb.removeBinder(at('Old'));
+      expect(asked, [(UserQuestion.removeWithHeldTitles, '"Again"')]);
+      expect(heldOnDisk(), isEmpty);
       Directory('${root.path}${sep}gone').renameSync(at('Copy'));
       await t.nb.addBinder(at('Copy'));
       expect(t.nb.heldTitleOf(t.page), isNull);
@@ -272,6 +291,7 @@ void main() {
       }
       File('${other.path}$sep$binderFileName').writeAsStringSync(Binder.create(id: 'cccccccccccccccc', title: 'Other', color: 'red').write());
       final was = titleIn(other.path, t.page);
+      questions(t.nb, answer: true);
       await t.nb.removeBinder(at('Old'));
       await t.nb.addBinder(other.path);
       await t.nb.checkFolders();
@@ -294,13 +314,8 @@ void main() {
         await realIoUntil(() => byId(t.nb, t.id).available, 'the folder');
         await t.nb.checkFolders();
         expect(t.nb.binderOfPage(t.page), isNull);
-        final asked = <String>[];
-        t.nb.questioner = (q, title) async {
-          asked.add(title);
-          return false;
-        };
-        expect(await t.nb.prepareToExit(), isFalse);
-        expect(asked, ['Typed']);
+        await t.nb.flush();
+        expect(heldOnDisk(), ['Typed']);
         if (!late) return;
         final arrived = File('${at('Old')}$sep${t.page}.canvas')..writeAsStringSync(text);
         await t.nb.filesChanged({arrived.path});
@@ -332,14 +347,8 @@ void main() {
       expect(last(byId(t.nb, t.id).path), 'Garden plans');
       final work = Directory('${root.path}${sep}zip')..createSync();
       await BinderZipShare(t.nb, at('Garden plans'), topName: 'Garden plans', workDir: work).run();
-      // Still the page's title if it comes back, and asked about when Noted closes.
-      final asked = <String>[];
-      t.nb.questioner = (q, title) async {
-        asked.add(title);
-        return false;
-      };
-      expect(await t.nb.prepareToExit(), isFalse);
-      expect(asked, ['Typed']);
+      // Still the page's title if it comes back, also after a restart.
+      expect(heldOnDisk(), ['Typed']);
       final arrived = File('${at('Garden plans')}$sep${t.page}.canvas')..writeAsStringSync(text);
       await t.nb.filesChanged({arrived.path});
       await realIoUntil(() => t.nb.binderOfPage(t.page) != null, 'the page');
@@ -397,7 +406,7 @@ void main() {
       await share();
     });
 
-    test('it goes with the folder of pages that is removed', () async {
+    test('it goes with the folder of pages that is removed, which asks first', () async {
       final t = await started();
       final path = await t.nb.addStandaloneFolder((Directory(at('Loose'))..createSync()).path);
       final page = await t.nb.createPage(folderPath: path);
@@ -406,18 +415,19 @@ void main() {
       Directory(path).renameSync('${root.path}${sep}loose');
       await t.nb.checkFolders();
       expect(t.nb.holdTitle(page, 'Typed', t.nb.pageTitleOf(page) ?? ''), isTrue);
+      questions(t.nb, answer: false);
+      await expectLater(t.nb.removeStandaloneFolder(path), throwsA(isA<LeaveCancelled>()));
+      expect(t.nb.standaloneFolders.map((f) => f.path), contains(path));
+      expect(t.nb.heldTitleOf(page), 'Typed');
+      final asked = questions(t.nb, answer: true);
       await t.nb.removeStandaloneFolder(path);
-      final asked = <String>[];
-      t.nb.questioner = (q, title) async {
-        asked.add(title);
-        return true;
-      };
       await t.nb.prepareToExit();
-      expect(asked, isEmpty);
+      expect(asked, [(UserQuestion.removeWithHeldTitles, '"Typed"')]);
+      expect(heldOnDisk(), isEmpty);
     });
 
     for (final renamed in [false, true]) {
-      test('closing Noted gives it first when the folder is back${renamed ? ', and asks when the page was renamed meanwhile' : ''}', () async {
+      test('closing Noted gives it first when the folder is back${renamed ? ', and keeps it when the page was renamed meanwhile' : ''}', () async {
         final t = await kept();
         if (renamed) {
           final f = File('${root.path}${sep}gone$sep${t.page}.canvas');
@@ -425,26 +435,32 @@ void main() {
           f.writeAsStringSync(writePage(p.withMeta(p.meta.withTitle('Theirs'))));
         }
         Directory('${root.path}${sep}gone').renameSync(at('Old'));
-        final asked = <String>[];
-        t.nb.questioner = (q, title) async {
-          asked.add(title);
-          return true;
-        };
+        final asked = questions(t.nb, answer: true);
         expect(await t.nb.prepareToExit(), isTrue);
-        expect(asked, renamed ? ['Typed'] : isEmpty);
+        expect(asked, isEmpty);
         expect(titleIn(at('Old'), t.page), renamed ? 'Theirs' : 'Typed');
+        expect(heldOnDisk(), renamed ? ['Typed'] : isEmpty);
+        if (!renamed) return;
+        await close(t.nb);
+        final again = make();
+        final said = <String>[];
+        final sub = again.attachmentNotices.listen(said.add);
+        addTearDown(sub.cancel);
+        await again.load();
+        await realIoUntil(() => said.isNotEmpty, 'the notice');
+        expect(said, ['The title "Typed" wasn\'t used: the page was renamed to "Theirs" meanwhile.']);
+        await again.flush();
+        expect(titleIn(at('Old'), t.page), 'Theirs');
+        expect(heldOnDisk(), isEmpty);
       });
     }
 
     for (final exits in [false, true]) {
-      test('a page another device renames while it is given keeps that title, and that is ${exits ? 'asked when Noted closes' : 'said'}', () async {
+      test('a page another device renames while it is given keeps that title, and that is ${exits ? 'kept for the next start when Noted closes' : 'said'}', () async {
         final t = await kept();
-        final said = <String>[], asked = <String>[];
+        final said = <String>[];
         final sub = t.nb.attachmentNotices.listen(said.add);
-        t.nb.questioner = (q, title) async {
-          asked.add(title);
-          return true;
-        };
+        final asked = questions(t.nb, answer: true);
         final file = File('${at('Old')}$sep${t.page}.canvas');
         var reads = 0;
         t.nb.syncHook = (point, path) async {
@@ -463,14 +479,15 @@ void main() {
         }
         expect(reads, 2);
         expect(titleIn(at('Old'), t.page), 'Theirs');
-        expect(asked, exits ? ['Typed'] : isEmpty);
+        expect(asked, isEmpty);
+        expect(heldOnDisk(), exits ? ['Typed'] : isEmpty);
         expect(said, exits ? isEmpty : ['The title "Typed" wasn\'t used: the page was renamed to "Theirs" meanwhile.']);
         if (!exits) expect(t.nb.pageTitleOf(t.page), 'Theirs');
         await sub.cancel();
       });
     }
 
-    test('while its write hangs it stays held: closing Noted asks, a newer one typed meanwhile is given after it, and neither twice', () async {
+    test('while its write hangs a newer one typed meanwhile is saved on this device, and given after it, neither twice', () async {
       final t = await kept();
       final go = Completer<void>();
       var writes = 0;
@@ -482,16 +499,12 @@ void main() {
         }),
       );
       Directory('${root.path}${sep}gone').renameSync(at('Old'));
-      final asked = <String>[];
-      t.nb.questioner = (q, title) async {
-        asked.add(title);
-        return false;
-      };
-      expect(await t.nb.prepareToExit(limit: const Duration(milliseconds: 300)), isFalse);
-      expect(writes, 1);
-      expect(asked, ['Typed']);
+      await t.nb.checkFolders();
+      await realIoUntil(() => writes == 1, 'the write');
       expect(t.nb.heldTitleOf(t.page), 'Typed');
+      expect(heldOnDisk(), ['Typed']);
       expect(t.nb.holdTitle(t.page, 'Newer', 'Typed', awayIn: t.id), isTrue);
+      await realIoUntil(() => heldOnDisk().contains('Newer'), 'the save of the newer one');
       final said = <String>[];
       final sub = t.nb.attachmentNotices.listen(said.add);
       go.complete();
@@ -506,18 +519,104 @@ void main() {
       await sub.cancel();
     });
 
-    test('closing Noted asks before it is lost', () async {
-      final t = await kept();
-      final asked = <(UserQuestion, String)>[];
-      var answer = false;
-      t.nb.questioner = (q, title) async {
-        asked.add((q, title));
-        return answer;
-      };
+    test('closing Noted asks only when it could not be saved on this device, naming each title', () async {
+      final t = await started();
+      // What the list is written to first can't be a file.
+      final blocked = Directory('${binders().path}.tmp')..createSync();
+      final said = <String>[];
+      final sub = t.nb.attachmentNotices.listen(said.add);
+      addTearDown(sub.cancel);
+      renameOnDisk('Old', 'gone');
+      Directory(at('gone')).renameSync('${root.path}${sep}gone');
+      await t.nb.checkFolders();
+      expect(t.nb.holdTitle(t.page, 'Typed', t.nb.pageTitleOf(t.page)!), isTrue);
+      await realIoUntil(() => said.isNotEmpty, 'the notice');
+      expect(said, [allOf(contains('"Typed"'), contains('Keep Noted open until the page\'s folder is back'))]);
+      expect(t.nb.holdTitle(t.sub, 'Garden, part 2', t.nb.pageTitleOf(t.sub)!), isTrue);
+      var asked = questions(t.nb, answer: false);
       expect(await t.nb.prepareToExit(), isFalse);
-      expect(asked, [(UserQuestion.leaveAndLose, 'Typed')]);
-      answer = true;
+      expect(asked, [(UserQuestion.leaveTitles, '"Typed" and "Garden, part 2"')]);
+      blocked.deleteSync();
+      asked = questions(t.nb, answer: false);
       expect(await t.nb.prepareToExit(), isTrue);
+      expect(asked, isEmpty);
+      expect(heldOnDisk(), ['Typed', 'Garden, part 2']);
+    });
+
+    // Typed, its folder away, and Noted stopped with nothing asked or closed.
+    Future<({Notebook nb, String page, String sub, String id})> stopped() async {
+      final t = await kept();
+      await close(t.nb);
+      expect(heldOnDisk(), ['Typed']);
+      return t;
+    }
+
+    for (final renamed in [false, true]) {
+      test('it comes back after a restart${renamed ? ' and leaves the page the newer title it got meanwhile' : ' and is given when the folder is back'}', () async {
+        final t = await stopped();
+        final again = make();
+        final said = <String>[];
+        final sub = again.attachmentNotices.listen(said.add);
+        addTearDown(sub.cancel);
+        await again.load();
+        await again.checkFolders();
+        await again.flush();
+        expect(heldOnDisk(), ['Typed']);
+        if (renamed) {
+          final f = File('${root.path}${sep}gone$sep${t.page}.canvas');
+          final p = readPage(f.readAsStringSync());
+          f.writeAsStringSync(writePage(p.withMeta(p.meta.withTitle('Theirs'))));
+        }
+        Directory('${root.path}${sep}gone').renameSync(at('Old'));
+        await again.checkFolders();
+        await realIoUntil(() => again.binderOfPage(t.page) != null, 'the page');
+        await again.checkFolders();
+        await realIoUntil(() => again.heldTitleOf(t.page) == null, 'the title');
+        await again.flush();
+        expect(titleIn(at('Old'), t.page), renamed ? 'Theirs' : 'Typed');
+        expect(said, renamed ? [contains('renamed to "Theirs" meanwhile')] : isEmpty);
+        expect(heldOnDisk(), isEmpty);
+      });
+    }
+
+    test('after a restart removing the binder still asks', () async {
+      final t = await stopped();
+      final again = make();
+      await again.load();
+      final asked = questions(again, answer: false);
+      await expectLater(again.removeBinder(byId(again, t.id).path), throwsA(isA<LeaveCancelled>()));
+      expect(asked, [(UserQuestion.removeWithHeldTitles, '"Typed"')]);
+      await again.flush();
+      expect(heldOnDisk(), ['Typed']);
+      expect(listedOnDisk(), ['First', 'Old', 'Third']);
+    });
+
+    test('entries this build does not know are kept', () async {
+      final t = await stopped();
+      final json = saved();
+      final mine = {...(json['heldTitles'] as List).single as Map<String, Object?>, 'later': 1};
+      final odd = [
+        'text',
+        {'binder': 'aaaaaaaaaaaaaaaa', 'page': 7, 'title': 'No page', 'was': ''},
+        {'elsewhere': true, 'page': 'bbbbbbbbbbbbbbbb', 'title': 'No place', 'was': 'x'},
+      ];
+      binders().writeAsStringSync(jsonEncode({...json, 'heldTitles': [mine, ...odd]}));
+      final again = make();
+      await again.load();
+      await again.addBinder((Directory(at('More'))..createSync()).path);
+      await again.flush();
+      expect(saved()['heldTitles'], [mine, ...odd]);
+      questions(again, answer: true);
+      await again.removeBinder(byId(again, t.id).path);
+      await again.flush();
+      expect(saved()['heldTitles'], odd);
+      await close(again);
+      binders().writeAsStringSync(jsonEncode({...saved(), 'heldTitles': {'later': 'form'}}));
+      final third = make();
+      await third.load();
+      await third.addBinder((Directory(at('Most'))..createSync()).path);
+      await third.flush();
+      expect(saved()['heldTitles'], {'later': 'form'});
     });
   });
 

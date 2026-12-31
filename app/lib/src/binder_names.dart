@@ -3,10 +3,87 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 import 'dart:io';
+import 'dart:math' show max;
 
+import 'package:flutter/foundation.dart' show debugPrint;
 import 'package:noted_core/noted_core.dart';
 
 import 'binder_folder_name.dart';
+
+/// Why a binder's folder keeps its name, and what to do about it.
+abstract final class KeepsName {
+  static const inUse = 'The folder is in use. Try again.';
+  static const cantRename = "The drive or network folder it is on doesn't let Noted rename this folder, so it keeps its name.";
+  static const keptHere = "This binder has kept edits, so its folder can't be renamed yet. Try again once they are saved in their pages.";
+  static const changesHere = 'This binder has unsaved changes. Try again.';
+  static const hasTitle = "The folder has the binder's title.";
+  static const gitHere = 'This folder is a Git repository, so it keeps its name.';
+  static const twinHere = 'Another folder beside it holds this binder too, so it keeps its name. Move the copy somewhere else, then try again.';
+  static const noAccess =
+      'Noted has no access to the folder it is in, so it keeps its name. To rename it, remove the binder from the sidebar, '
+      'rename its folder in Finder or Files, then open it again.';
+}
+
+/// When the folder [path] is in last had an entry added, removed or renamed; -1 when
+/// it isn't there.
+Future<int> parentTimeOf(String path) async {
+  final s = await File(path).parent.stat();
+  return s.type == FileSystemEntityType.notFound ? -1 : s.modified.microsecondsSinceEpoch;
+}
+
+/// The one folder beside [from] that holds the binder [id], or null: none, more
+/// than one, or one of them can't be told now (not listed, not read, not
+/// downloaded, or more than [cap] of them). `unsure`: the first binder file that
+/// couldn't be read. `twin`: one that isn't [from] holds it for certain.
+///
+/// [folders] are the folders beside it, [away] tells whether a binder file that
+/// isn't there is only not downloaded, and [read] gives the id in a binder file.
+Future<({String? path, String? unsure, bool twin})> folderHolding(
+  String id,
+  String from, {
+  required int cap,
+  required Future<List<String>> Function(Directory parent) folders,
+  required Future<bool> Function(String file) away,
+  required Future<({String? id, bool failed})> Function(String file) read,
+  required bool Function(String a, String b) same,
+}) async {
+  const none = (path: null, unsure: null, twin: false);
+  final parent = File(from).parent;
+  final List<String> beside;
+  try {
+    beside = await folders(parent);
+  } on FileSystemException catch (e) {
+    debugPrint('Listing ${parent.path} for a renamed binder failed: ${e.message}');
+    return none;
+  }
+  if (beside.length > cap) return none;
+  String? found;
+  String? unsure;
+  for (final path in beside) {
+    final file = '$path${Platform.pathSeparator}$binderFileName';
+    if (await FileSystemEntity.type(file, followLinks: false) != FileSystemEntityType.file) {
+      if (await away(file)) unsure ??= file; // the others are still asked for
+      continue;
+    }
+    final at = await read(file);
+    if (at.failed) {
+      unsure ??= file;
+    } else if (at.id == id) {
+      if (found != null) return (path: null, unsure: null, twin: true);
+      found = path;
+    }
+  }
+  return (path: unsure == null ? found : null, unsure: unsure, twin: found != null && !same(found, from));
+}
+
+/// The longest path in [folder], counted from it.
+Future<int> longestPathIn(String folder) async {
+  var longest = 0;
+  await for (final e in Directory(folder).list(recursive: true, followLinks: false)) {
+    longest = max(longest, e.path.length - folder.length - 1);
+  }
+  return longest;
+}
 
 /// Whether the folder name [name] is that of a binder template in [templates], with
 /// or without a number. Only reads: as a turn of the template work it would make the

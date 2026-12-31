@@ -3,6 +3,7 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter/foundation.dart' show debugDefaultTargetPlatformOverride;
@@ -390,7 +391,7 @@ void main() {
   });
 
   for (final removed in [false, true]) {
-    testWidgets('a title still in its field while the folder is away: ${removed ? 'it goes with the binder that is removed' : 'closing Noted asks before it is lost'}', (t) async {
+    testWidgets('a title still in its field while the folder is away: ${removed ? 'removing the binder asks before it is lost' : 'closing Noted keeps it for the next start'}', (t) async {
       await start(t);
       late String path;
       await t.runAsync(() async {
@@ -413,13 +414,19 @@ void main() {
       expect(nb.binders.single.missing, isTrue);
       expect(t.widget<TextField>(title).focusNode!.hasFocus, isTrue);
       if (removed) {
-        await during(t, () => nb.removeBinder(path), 'the removal');
+        Object? error;
+        await during(t, () => nb.removeBinder(path).catchError((Object e) => error = e), 'the removal');
         await t.pump();
+        expect(error, isA<LeaveCancelled>());
+        expect(nb.binders.single.path, path);
+        expect(t.widget<TextField>(title).controller!.text, 'Typed title');
       }
       late bool left;
       await during(t, () async => left = await nb.prepareToExit(), 'the exit');
-      expect(left, removed);
-      expect(asked, removed ? isEmpty : [(UserQuestion.leaveAndLose, 'Typed title')]);
+      expect(left, isTrue);
+      expect(asked, removed ? [(UserQuestion.removeWithHeldTitles, '"Typed title"')] : isEmpty);
+      final list = jsonDecode(File(nb.bindersFile!.path).readAsStringSync()) as Map<String, Object?>;
+      expect((list['heldTitles']! as List).map((e) => (e as Map)['title']), ['Typed title']);
       await end(t);
     });
   }

@@ -6,9 +6,11 @@
 // the window closes or hides, or the page's folder goes away. The names typed
 // in a box (a sheet's, a flow item's) are in the drafts tests of their boxes.
 
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:noted/main.dart';
 import 'package:noted/src/notebook.dart';
@@ -81,6 +83,12 @@ void main() {
 
   Future<String> titleOnDisk(WidgetTester t, String id) async =>
       (await t.runAsync(() async => (await PageStore(nb.store.directory).load(id)).meta.title))!;
+
+  // The titles saved on this device, each with the title it replaces.
+  List<(Object?, Object?)> waiting() {
+    final list = jsonDecode(nb.bindersFile!.readAsStringSync()) as Map<String, Object?>;
+    return [for (final e in ((list['heldTitles'] ?? const []) as List).cast<Map<String, Object?>>()) (e['title'], e['was'])];
+  }
 
   testWidgets('a page title being typed is saved when the window closes', (t) async {
     await start(t);
@@ -204,6 +212,64 @@ void main() {
     await end(t);
   });
 
+  for (final hides in [true, false]) {
+    testWidgets('a page title being typed is saved on this device when ${hides ? 'the app hides while its folder is away' : 'its folder goes away'}, and comes back after a restart', (t) async {
+      await start(t, binder: true);
+      await run(t, () => nb.createPage(binderPath: nb.binders.single.path));
+      await run(t, nb.flush);
+      await t.pump();
+      final id = nb.currentId!;
+      await typeIn(t, titleKey, 'Alpha');
+      await t.runAsync(() => work.rename('${root.path}${sep}Elsewhere'));
+      await run(t, hides ? nb.coverHidden : nb.checkFolders);
+      for (var i = 0; i < 100 && waiting().isEmpty; i++) {
+        await run(t, nb.flush);
+      }
+      expect(shown(t, titleKey), 'Alpha');
+      expect(waiting(), [('Alpha', 'Untitled page')]);
+      if (!hides) expect(find.text('Waits until the page can be saved'), findsOneWidget);
+      // Killed: a second notebook reads what is on disk.
+      final again = Notebook(
+        PageStore(nb.store.directory),
+        buildModules(),
+        saveDelay: Duration.zero,
+        bindersFile: nb.bindersFile,
+        folderCheckInterval: Duration.zero,
+      );
+      await t.runAsync(() => Directory('${root.path}${sep}Elsewhere').rename(work.path));
+      await run(t, again.load);
+      for (var i = 0; i < 100 && waiting().isNotEmpty; i++) {
+        await run(t, again.checkFolders);
+        await run(t, again.flush);
+      }
+      expect(waiting(), isEmpty);
+      expect(readPage(File('${work.path}$sep$id.canvas').readAsStringSync()).meta.title, 'Alpha');
+      await settleSaves(t, again);
+      await t.runAsync(() async => again.dispose());
+      await end(t);
+    });
+  }
+
+  testWidgets('a title still in its field while its folder is away is no longer kept once Esc gives it up', (t) async {
+    await start(t, binder: true);
+    await run(t, () => nb.createPage(binderPath: nb.binders.single.path));
+    await run(t, nb.flush);
+    await t.pump();
+    final title = shown(t, titleKey);
+    await typeIn(t, titleKey, 'Alpha');
+    await t.runAsync(() => work.rename('${root.path}${sep}Elsewhere'));
+    await run(t, nb.checkFolders);
+    await run(t, nb.coverHidden);
+    expect(waiting(), hasLength(1));
+    await t.sendKeyEvent(LogicalKeyboardKey.escape);
+    await t.pump();
+    expect(shown(t, titleKey), title);
+    await run(t, nb.coverHidden);
+    expect(waiting(), isEmpty);
+    expect(find.text('Waits until the page can be saved'), findsNothing);
+    await end(t);
+  });
+
   // A held binder's page can't be written: a title typed for it is kept as one of
   // a folder that is away is, not refused and dropped.
   group('a title typed when its binder is held', () {
@@ -293,7 +359,7 @@ void main() {
       await end(t);
     });
 
-    testWidgets('is asked about when the app closes while it is held', (t) async {
+    testWidgets('is kept for the next start when the app closes while it is held', (t) async {
       await typed(t);
       await readBinder(t, '{ damaged');
       final asked = <String>[];
@@ -301,8 +367,9 @@ void main() {
         asked.add(what);
         return false;
       };
-      expect(await run(t, nb.prepareToExit), isFalse);
-      expect(asked, ['Alpha']);
+      expect(await run(t, nb.prepareToExit), isTrue);
+      expect(asked, isEmpty);
+      expect(waiting(), [('Alpha', 'Untitled page')]);
       await end(t);
     });
   });

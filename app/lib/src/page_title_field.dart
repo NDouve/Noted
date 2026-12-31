@@ -139,8 +139,16 @@ class _PageTitleFieldState extends State<PageTitleField> {
     // Leaving the page keeps what was typed, as the cover does.
     final typed = _typed;
     final (nb, id) = (_nb, widget.pageId);
-    if (typed != null && !nb.holdTitle(id, typed, _known, awayIn: _awayIn) && nb.readOnlyReason == null) {
-      Future.microtask(() => nb.rename(id, typed).catchError((Object _) {}));
+    final was = _known;
+    if (typed != null && !nb.holdTitle(id, typed, was, awayIn: _awayIn) && nb.readOnlyReason == null) {
+      Future.microtask(() async {
+        try {
+          await nb.rename(id, typed);
+          nb.keepTitleDraft(id, null, was);
+        } on Object {
+          nb.holdTitle(id, typed, was); // its folder went meanwhile
+        }
+      });
     }
     _nb.removeListener(_sync);
     _nb.unregisterTitleTyping(_typing);
@@ -180,7 +188,17 @@ class _PageTitleFieldState extends State<PageTitleField> {
       widget.highlight?.value = null;
     }
     _holdDraft();
+    if (_typed == null) _nb.keepTitleDraft(widget.pageId, null, _known);
+    _showWaits();
     _nb.pageDraftChanged();
+  }
+
+  // Whether the title shown waits for the page's folder, or for a page that can be written.
+  bool _waits = false;
+
+  void _showWaits() {
+    final waits = _nb.heldTitleOf(widget.pageId) != null || (_typed != null && _nb.titleAwayIn(widget.pageId) != null);
+    if (waits != _waits && mounted) setState(() => _waits = waits);
   }
 
   // While a title typed is not the page's, the page takes it in before it is
@@ -198,9 +216,9 @@ class _PageTitleFieldState extends State<PageTitleField> {
 
   // The draft as the canvas takes it. A title whose page's folder is away stays
   // in the field, where it is kept as [Notebook.holdTitle] says: put in the page
-  // it could go over a newer one.
+  // it could go over a newer one. It is saved on this device meanwhile.
   void _takeDraft() {
-    if (!_nb.titleFolderGone(widget.pageId)) _commit();
+    _nb.titleFolderGone(widget.pageId) ? _nb.keepTitleDraft(widget.pageId, _typed, _known) : _commit();
   }
 
   // The page was renamed elsewhere (the sidebar): show it, unless the title
@@ -209,6 +227,7 @@ class _PageTitleFieldState extends State<PageTitleField> {
     if (_focus.hasFocus) _awayIn ??= _nb.titleAwayIn(widget.pageId);
     if (!_focus.hasFocus && _text.text != _title) _show();
     _holdDraft();
+    _showWaits();
     _takeFocusIfAsked();
   }
 
@@ -243,19 +262,24 @@ class _PageTitleFieldState extends State<PageTitleField> {
     final (nb, id, was) = (_nb, widget.pageId, _known);
     _known = t;
     _holdDraft(); // taken: no draft any more
-    if (t == _title) return;
-    if (awayIn != null && nb.holdTitle(id, t, was, awayIn: awayIn)) {
-      nb.pageDraftChanged(); // it isn't only in the field any more
+    if (t == _title) {
+      nb.keepTitleDraft(id, null, was);
       return;
     }
+    // Held, it isn't only in the field any more.
+    bool held({String? awayIn}) {
+      if (!nb.holdTitle(id, t, was, awayIn: awayIn)) return false;
+      nb.pageDraftChanged();
+      if (mounted) _showWaits();
+      return true;
+    }
+
+    if (awayIn != null && held(awayIn: awayIn)) return;
     try {
       await nb.rename(id, t);
+      nb.keepTitleDraft(id, null, was);
     } on NotebookException {
-      if (nb.holdTitle(id, t, was)) {
-        nb.pageDraftChanged(); // it isn't only in the field any more
-        return;
-      }
-      if (mounted) _show();
+      if (!held() && mounted) _show();
     }
   }
 
@@ -285,7 +309,12 @@ class _PageTitleFieldState extends State<PageTitleField> {
         readOnly: _nb.readOnlyReason != null,
         style: Theme.of(context).textTheme.headlineSmall,
         maxLines: 1,
-        decoration: const InputDecoration.collapsed(hintText: 'Untitled page'),
+        decoration: InputDecoration(
+          isCollapsed: true,
+          border: InputBorder.none,
+          hintText: 'Untitled page',
+          helperText: _waits ? 'Waits until the page can be saved' : null,
+        ),
         onSubmitted: (_) {
           _commit();
           _focus.unfocus();

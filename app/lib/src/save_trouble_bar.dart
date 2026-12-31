@@ -272,6 +272,18 @@ Future<bool> showTroubleQuestion(
           'They stay kept and are saved if you add the folder again.',
       'Remove binder',
     ),
+    UserQuestion.removeWithHeldTitles => (
+      'Remove and lose what you typed?',
+      'What you typed as a page title is not in its page yet, because the page can\'t be saved now: $title. '
+          'Removing this from the sidebar loses it. Cancel keeps it until the page can be saved.',
+      'Remove and lose it',
+    ),
+    UserQuestion.leaveTitles => (
+      'Page titles aren\'t saved',
+      'What you typed as a page title is not in its page, because the page\'s folder is away, and Noted couldn\'t save it on this device: $title. '
+          'Cancel, then bring the folder back or free up space on this device.',
+      'Leave and lose it',
+    ),
     UserQuestion.deleteHeldAiWrite => (
       'Delete this page?',
       'The AI write held back for "$title" will be deleted with it.',

@@ -400,6 +400,14 @@ enum UserQuestion {
   /// title is how many pages). They stay kept. True: remove.
   removeWithKeptChanges,
 
+  /// Removing a binder or folder while titles typed for its pages wait for it (the
+  /// title names each in quotes). True: remove, and lose them.
+  removeWithHeldTitles,
+
+  /// Leaving with titles typed for pages whose folder is away, when they couldn't be
+  /// saved on this device either (the title names each in quotes). True: leave, and lose them.
+  leaveTitles,
+
   /// Deleting a page that has an AI write held back (0229, amended). True:
   /// delete it too.
   deleteHeldAiWrite,

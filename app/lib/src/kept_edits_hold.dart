@@ -20,6 +20,9 @@ class KeptEditsHold {
   /// The folder and the binder in it, for a question.
   String get place => 'the folder "${path.split(RegExp(r'[\\/]')).last}"${title.isEmpty ? '' : ' (binder "$title")'}';
 
+  /// What the question before it is opened says is kept.
+  String get says => pages > 0 ? 'Noted keeps unsaved edits for ${pagesText(pages)} of $place.' : 'Noted may keep unsaved edits for $place.';
+
   /// Why the binder wasn't added, for its row, which has the whole [path] in its tooltip.
   String get reason {
     final at = path.split(RegExp(r'[\\/]')).where((s) => s.isNotEmpty).toList();
