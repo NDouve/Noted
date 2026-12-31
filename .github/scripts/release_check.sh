@@ -3,15 +3,18 @@
 # License, v. 2.0. If a copy of the MPL was not distributed with this
 # file, You can obtain one at https://mozilla.org/MPL/2.0/.
 #
-# Decides whether a commit may become a test release, for release.yml. It
-# changes nothing. The commit is the checkout in the current folder.
+# Decides whether a commit may become a test release, for release.yml. Outside
+# a dry run the commit needs real update keys and a build number higher than
+# every one used (release_number.sh). It changes nothing. The commit is the
+# checkout in the current folder.
 #
 #   COMMIT   the full commit id asked for
 #   DRY_RUN  true: only artifacts are made, so the commit may be on any branch
 #            and the release may exist already
 #   REPO     owner/name; gh is signed in
 #
-# Prints version=, tag= and flutter= lines for $GITHUB_OUTPUT on stdout and
+# Prints version=, tag= and flutter= lines for $GITHUB_OUTPUT on stdout, outside
+# a dry run also key_in_use= and key_spare= (the public update keys), and
 # says why on stderr. Exits 1 when the commit is refused.
 set -euo pipefail
 
@@ -31,6 +34,28 @@ tag="v$version"
 flutter=$(sed -nE 's/^  FLUTTER_VERSION:[[:space:]]*([0-9.]+).*$/\1/p' .github/workflows/ci.yml | tr -d '\r')
 [[ "$flutter" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || refuse "No FLUTTER_VERSION in ci.yml."
 
+# The commit's own update keys: what its build will accept, so what the update
+# file is checked against. Comments aside, the file is the two lines and nothing
+# else, so no other text in it can pass for a key.
+# The base64 of 32 bytes, and of 32 zero bytes (a point signatures can be forged for).
+key='^[A-Za-z0-9+/]{42}[AEIMQUYcgkosw048]=$'
+zero='AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA='
+in_use=''
+spare=''
+if [ "$DRY_RUN" = false ]; then
+  file=app/lib/src/update/update_keys.dart
+  [ -f "$file" ] || refuse "The commit has no $file."
+  code=$(tr -d '\r' < "$file" | grep -vE '^[[:space:]]*(//.*)?$' || true)
+  lines="^const String updateKeyInUse = '([^']*)';"$'\n'"const String updateKeySpare = '([^']*)';\$"
+  [[ "$code" =~ $lines ]] || refuse "$file does not hold exactly the two key lines."
+  in_use=${BASH_REMATCH[1]}
+  spare=${BASH_REMATCH[2]}
+  keys="Make them with app/scripts/update-keys.ps1."
+  [[ "$in_use" =~ $key && "$in_use" != "$zero" ]] || refuse "The update key in use is not a key. $keys"
+  [[ "$spare" =~ $key && "$spare" != "$zero" ]] || refuse "The spare update key is not a key. $keys"
+  [ "$in_use" != "$spare" ] || refuse "The two update keys are the same. $keys"
+fi
+
 if [ "$DRY_RUN" = false ]; then
   # ahead or identical: main holds the commit.
   status=$(gh api "repos/$REPO/compare/$COMMIT...main" --jq .status)
@@ -39,15 +64,8 @@ if [ "$DRY_RUN" = false ]; then
     *) refuse "$COMMIT is not on main (compare says '$status')." ;;
   esac
   # A token that can only read doesn't see drafts: release.yml looks again, with
-  # one that can write, before it makes the draft. A tag can exist without a release.
-  used=$(gh api --paginate "repos/$REPO/releases?per_page=100" --jq '.[].tag_name')
-  if grep -qxF "$tag" <<< "$used"; then
-    refuse "There is a release or draft $tag already. Raise the version in app/pubspec.yaml, or delete the draft."
-  fi
-  tags=$(gh api "repos/$REPO/git/matching-refs/tags/$tag" --jq '.[].ref')
-  if grep -qxF "refs/tags/$tag" <<< "$tags"; then
-    refuse "The tag $tag exists already. Raise the version in app/pubspec.yaml."
-  fi
+  # one that can write, before it makes the draft.
+  TAG="$tag" REPO="$REPO" bash "$(dirname "${BASH_SOURCE[0]}")/release_number.sh"
 fi
 
 # The newest CI run of exactly this commit, from a push or a manual run (a pull
@@ -88,3 +106,7 @@ echo "Commit $COMMIT, version $version, CI run $id." >&2
 echo "version=$version"
 echo "tag=$tag"
 echo "flutter=$flutter"
+if [ "$DRY_RUN" = false ]; then
+  echo "key_in_use=$in_use"
+  echo "key_spare=$spare"
+fi
