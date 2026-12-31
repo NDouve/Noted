@@ -48,7 +48,7 @@ concurrency:
 env:
   COMMIT: d4501f275b8f83cbc0ee69dc791b745beca9b018
   DRY_RUN: 'true'
-  PLATFORMS: all
+  PLATFORMS: windows
 
 jobs:
   check:
@@ -81,7 +81,9 @@ jobs:
           path: commit
 
       - name: Test the check itself
-        run: bash tools/.github/scripts/test/release_check_test.sh
+        run: |
+          cp tools/.github/oneoff/release.yml tools/.github/workflows/release.yml
+          bash tools/.github/scripts/test/release_check_test.sh
 
       - name: Version, main and CI
         id: check
@@ -103,7 +105,7 @@ jobs:
   macos:
     name: macOS
     needs: check
-    if: ${{ true }}
+    if: ${{ false }}
     # The Intel machines: GitHub often has no Apple Silicon one free. The app
     # is built for both processors either way.
     runs-on: macos-15-intel
@@ -149,7 +151,7 @@ jobs:
   android:
     name: Android
     needs: check
-    if: ${{ true }}
+    if: ${{ false }}
     runs-on: ubuntu-latest
     timeout-minutes: 45
     env:
@@ -223,7 +225,7 @@ jobs:
           name: Noted-windows-installer
           path: files
       - uses: actions/download-artifact@v4
-        if: ${{ true }}
+        if: ${{ false }}
         with:
           pattern: release-*
           merge-multiple: true
