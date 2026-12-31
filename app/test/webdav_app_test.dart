@@ -24,6 +24,7 @@ import 'support/onedrive_world.dart';
 import 'support/real_io.dart';
 import 'support/webdav_world.dart';
 import 'support/notebook_folder.dart';
+import 'support/settle_saves.dart';
 
 void main() {
   late WebDavWorld w;
@@ -127,7 +128,7 @@ void main() {
       w.runner.guardQuestion = q;
       await t.runAsync(() => w.sync.start());
       await t.pumpWidget(scoped(Home(notebook: w.nb)));
-      await t.runAsync(() => realIoPause(50));
+      await pumpUntil(t, () => find.text('WebDAV says 1 page was removed.').evaluate().isNotEmpty, 'the guard question');
       await t.pumpAndSettle();
       expect(find.text('WebDAV says 1 page was removed.'), findsOneWidget);
       expect(find.text('OneDrive says 1 page was removed.'), findsNothing);
@@ -183,6 +184,7 @@ void main() {
           settings: AppSettings(file),
         );
         expect(await cleaner.cleanKeychainOnce(), isTrue);
+        // no-fixed-wait: a negative check, the start's own step deletes no second time.
         await Future<void>.delayed(const Duration(milliseconds: 20));
         expect(deletes, 1);
       },
