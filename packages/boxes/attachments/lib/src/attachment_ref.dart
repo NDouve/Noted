@@ -215,11 +215,25 @@ bool canEncodeJson(Object? v) => switch (v) {
 };
 
 /// Whether [a] and [b], stored values, are the same as they would be written
-/// (the order of keys counts), also where one can't be.
-bool sameStoredValues(Map<String, Object?> a, Map<String, Object?> b) => _text(a) == _text(b);
+/// (the order of keys counts, and 1 isn't 1.0). A number JSON can't write is
+/// the same only as itself.
+bool sameStoredValues(Map<String, Object?> a, Map<String, Object?> b) => _sameValue(a, b);
 
-// A list can't be mistaken for the number's text as a stored string.
-String _text(Object? v) => jsonEncode(v, toEncodable: (x) => ['$x']);
+bool _sameValue(Object? a, Object? b) {
+  if (a is Map && b is Map) return _sameList([...a.keys], [...b.keys]) && _sameList([...a.values], [...b.values]);
+  if (a is List && b is List) return _sameList(a, b);
+  // compareTo and not ==: NaN is itself, and -0.0 isn't 0.0.
+  if (a is num && b is num) return a is int == b is int && a.compareTo(b) == 0;
+  return a == b;
+}
+
+bool _sameList(List<Object?> a, List<Object?> b) {
+  if (a.length != b.length) return false;
+  for (var i = 0; i < a.length; i++) {
+    if (!_sameValue(a[i], b[i])) return false;
+  }
+  return true;
+}
 
 /// Keys of [json] other than [known], kept so a newer version's fields
 /// survive.

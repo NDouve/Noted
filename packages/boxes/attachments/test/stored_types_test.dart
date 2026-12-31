@@ -166,6 +166,24 @@ void main() {
       expect(ref(double.infinity), ref(double.infinity));
       expect(ref(double.infinity), isNot(ref(double.negativeInfinity)));
       expect(ref(double.infinity), isNot(ref('Infinity')));
+      // A list holding its text is another value (2026-12-30 verification R-11).
+      for (final (number, text) in [
+        (double.infinity, 'Infinity'),
+        (double.negativeInfinity, '-Infinity'),
+        (double.nan, 'NaN'),
+      ]) {
+        for (final other in <Object?>[text, [text], [number], null, 1, {'0': number}]) {
+          expect(ref(number), isNot(ref(other)));
+          expect(ref(other), isNot(ref(number)));
+        }
+        expect(ref([number, {'k': number}]), ref([number, {'k': number}]));
+        expect(ref([number]), isNot(ref([[text]])));
+      }
+      expect(ref(double.nan), ref(double.nan));
+      // As written: 1 isn't 1.0, and the order of keys counts.
+      expect(ref(1), isNot(ref(1.0)));
+      expect(ref({'a': 1, 'b': 2}), isNot(ref({'b': 2, 'a': 1})));
+      expect(ref({'a': 1, 'b': [2.5, null, true]}), ref({'a': 1, 'b': [2.5, null, true]}));
       ImageData picture(Object? later) => ImageData(ref: ref(1), width: 1, height: 1, extra: {'later': later});
       expect(ImageCodec.sameImage(picture(double.infinity), picture(double.infinity)), isTrue);
       expect(ImageCodec.sameImage(picture(double.infinity), picture(1)), isFalse);
