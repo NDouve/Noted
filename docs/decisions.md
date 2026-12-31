@@ -425,7 +425,7 @@ A dated record of Noted's product and technical decisions. Each entry gives the 
 
 ## 0041 — Drawing box data format
 - **Date:** 2026-10-25
-- **Status:** Active
+- **Status:** Active; amended by the build team, run 2026-12-30-02: the merge of `origin` and of unknown fields (0347)
 - **Decision:**
   - Type `noted.drawing`, data version 1. The data has three fields:
     - `origin`: `[x, y]`.
@@ -433,7 +433,7 @@ A dated record of Noted's product and technical decisions. Each entry gives the 
     - `erased`: the ids of deleted strokes.
   - A point is drawn at: the box's top-left corner, plus `origin`, plus the point, minus the box's internal scroll offset. Growing a box to the left or upward changes only `origin`; strokes are never rewritten.
   - Strokes are kept in order of `t0`, then `id`.
-  - Merge: the union of strokes by id, minus every id either side erased. The local `origin` is kept.
+  - Merge: the union of strokes by id, minus every id either side erased. The box's place on the page and its edges are merged together with `origin` (`BoxCodec.mergeFrame`), so ink stays where it was drawn and strokes added on either side are inside the box (0347). Unknown fields are kept; changed differently on both sides, the box is conflicted (`packages/boxes/drawing/test/drawing_unknown_fields_test.dart`, "an unknown key is the side's that changed, added or removed it", "an unknown key both changed differently is a conflict").
   - A drawing box has no text snapshot, and an AI sees only a "Drawing" placeholder. Where its image snapshot is stored is not decided yet (see Open items).
 - **Rationale:**
   - The stroke model is meant to be shared with reMarkable strokes (0030).
@@ -458,10 +458,11 @@ A dated record of Noted's product and technical decisions. Each entry gives the 
 
 ## 0043 — Auto-scroll while using a canvas tool
 - **Date:** 2026-10-25
-- **Status:** Active
+- **Status:** Active; amended by the build team, run 2026-12-30-02: sides with nothing further
 - **Decision:**
   - The live feedback of a tool session, such as the stroke being drawn, is clipped to the canvas. It never paints over the page tree or other UI.
   - When the pointer is within 40 screen pixels of a canvas edge, or past it, the canvas pans toward that edge. The speed grows with the distance into or past the edge: 600 px/s at the edge, up to 3000 px/s.
+  - Towards a side with nothing further on the page, it pans only from an outer band: 16 px for pen and finger where the canvas meets the window's edge, 1 px otherwise (`packages/noted_canvas/test/canvas_tool_test.dart`, "near an edge with nothing further the canvas stays, and so does the ink", "with nothing further a ${kind.name} pans in the outer $outer px at the window, with $sidebar px beside the canvas").
   - While the canvas pans, the session keeps receiving samples at the pointer's position, in page coordinates.
   - During a session, the pan bounds include everything the view has shown in that session, so a stroke can continue into new space.
 - **Rationale:** A stroke can carry on past the visible area without lifting the pen, as a text selection does in a document.
@@ -572,7 +573,7 @@ A dated record of Noted's product and technical decisions. Each entry gives the 
 
 ## 0051 — External file changes and per-box merging
 - **Date:** 2026-10-25
-- **Status:** Active (implements 0020); refined by 0120 (the manual-edit merge view is removed; the issue sequence replaces the badge) and 0121; unreadable replacements of the open page amended by 0124; mixed foreign and Noted nodes amended by 0128; node order amended by 0132 and 0134; content under an equal revision amended by 0203; a save's expected file text amended by 0207
+- **Status:** Active (implements 0020); refined by 0120 (the manual-edit merge view is removed; the issue sequence replaces the badge) and 0121; unreadable replacements of the open page amended by 0124; mixed foreign and Noted nodes amended by 0128; node order amended by 0132 and 0134; content under an equal revision amended by 0203; a save's expected file text amended by 0207; the frame of a drawing, or of a box without a codec here, in a conflict amended by 0347
 - **Decision:**
   - **Watching:** every storage folder is watched. A changed page file is checked after 300 ms.
     - The app recognises its own writes by their exact text and ignores them.
@@ -816,13 +817,15 @@ A dated record of Noted's product and technical decisions. Each entry gives the 
 
 ## 0068 — Default toolbar
 - **Date:** 2026-10-26
-- **Status:** Active; extended by 0073 (look and order of the view controls) and 0074 (page background dropdown); pen options enabled only with the pen superseded by 0075; the layout (one fixed toolbar, its order and its view group) superseded by 0097
+- **Status:** Active; extended by 0073 (look and order of the view controls) and 0074 (page background dropdown); pen options enabled only with the pen superseded by 0075; the layout (one fixed toolbar, its order and its view group) superseded by 0097; amended by the build team, run 2026-12-30-02: tool letters and the selection
 - **Decision:**
   - One fixed toolbar runs along the top of the canvas, built only from registry commands (0067). It replaces the floating tool bar and the zoom bar.
   - **Order:** Select, Pen, Eraser (the active tool shown as checked), ink color swatches, pen widths, Undo, Redo, Insert table, Insert equation, Fit all, and the zoom level (clicking it resets to 100%).
   - Colors and widths are always shown, enabled while the pen is active.
   - Disabled commands render disabled, tooltips show the label and shortcut ("Pen (P)"), and the toolbar follows the theme.
   - Clicking it doesn't take focus from a note editor.
+  - **Tool letters** (`packages/noted_canvas/test/tool_letter_keys_test.dart`) do nothing at a selected box unless a tool is active ("typed at a selected box picks nothing", "switches the active tool, also at a box selected since"), nor on a page just opened, until Tab reaches a box or a tool is picked ("picks nothing on a page just opened, until Tab reaches a box or a tool is picked"). After the page title, a press on the page turns them on again (`app/test/title_focus_keys_test.dart`, "W-1: words typed after Enter in the page title pick no drawing tool").
+  - Picking a tool drops the selection (`tool_letter_keys_test.dart`, "works after a tool was picked in the toolbar at a selected box").
   - The layout is data: an ordered list of groups of command ids (`toolbar_layout.dart`), with unknown ids skipped, so it can become user-editable later. There is no customization yet.
 - **Rationale:** The common actions are one click away and always in the same place.
 - **Alternatives considered:** keeping the floating tool bar and the zoom bar; showing the pen options only while the pen is active (the toolbar would change width).
@@ -1341,7 +1344,7 @@ A dated record of Noted's product and technical decisions. Each entry gives the 
 
 ## 0098 — Image and file boxes, and where their files are stored
 - **Date:** 2026-10-31
-- **Status:** Active (page format change approved by the maintainer; Box API 0.7 and the attachments package approved retroactively); amended by 0102 (Delete, alt text below the picture); landing kept files amended by 0124; verification and damaged copies amended by 0132; attachment names checked before use, 0133; conversion verified in the page folder and asking before opening runnable files, 0134; moving and deleting the assets folder amended by 0186; the size guard applied to one import's images together by 0191; the text an AI reads of both boxes amended by 0336
+- **Status:** Active (page format change approved by the maintainer; Box API 0.7 and the attachments package approved retroactively); amended by 0102 (Delete, alt text below the picture); landing kept files amended by 0124; verification and damaged copies amended by 0132; attachment names checked before use, 0133; conversion verified in the page folder and asking before opening runnable files, 0134; moving and deleting the assets folder amended by 0186; the size guard applied to one import's images together by 0191; the text an AI reads of both boxes amended by 0336; amended by the build team, run 2026-12-30-02: unknown fields
 - **Decision:**
   - **Setting "Store images and files":** on pages and binders, either *In a folder beside the page* (the default) or *In the page file*.
     - It is stored as `"attachments":"folder"|"embedded"` in the page header's `noted` object or in the binder file. An absent value means the page follows its parent.
@@ -1352,6 +1355,7 @@ A dated record of Noted's product and technical decisions. Each entry gives the 
   - **Reading:** every box reads both kinds, whatever the current setting.
   - **Size guard:** files over `embedLimitBytes` (5 MB) always go to the folder, even in embedded mode, with a one-line notice.
   - **Converting:** the page menu's *Embed attachments* and *Move attachments to folder* convert every image and file box on the page as one undo step. Over-limit files and files that haven't arrived stay in the folder, and the action reports the over-limit ones by name. Folder files are not deleted by embedding.
+  - **Fields Noted doesn't know** stay through an alt text edit and a conversion (`packages/boxes/attachments/test/unknown_fields_test.dart`, "stay through an alt text edit", "stay when a $key box is converted to ${to.name}"). A conversion that would lose a stored value leaves the box as it is and says so (`stored_types_test.dart`, "to ${to.name} that would drop a stored value leaves the $key box as it is, says so and counts it (2026-12-30 discovery-7 R-6)").
   - **The core and the assets folder:** the core never reads box data (invariant 2). It handles the folder by name only:
     - it moves with its page, including between storage folders (copy, then remove the original);
     - saving a template copies it to `<templateId>.assets/<page id>/` beside the template file, and using the template copies it under the new page id; deleting the template removes the copy;
@@ -1471,7 +1475,7 @@ A dated record of Noted's product and technical decisions. Each entry gives the 
 
 ## 0104 — The AI box
 - **Date:** 2026-10-31
-- **Status:** Active, amended by 0117 (Writer permissions, `replace_ai`) and 0118 (markdown import moved to the core); earlier, amended: the owner and the *Connected AI* menu are superseded by 0108 (per-box codes); markdown import amended by 0113 (code and raw HTML kept as text). Implements AI writing for 0008 and the AI-authored tag of 0028; new package under delegated authority
+- **Status:** Active, amended by 0117 (Writer permissions, `replace_ai`), 0118 (markdown import moved to the core) and 0351 (a new box goes to a free place in view when the middle is taken); earlier, amended: the owner and the *Connected AI* menu are superseded by 0108 (per-box codes); markdown import amended by 0113 (code and raw HTML kept as text). Implements AI writing for 0008 and the AI-authored tag of 0028; new package under delegated authority
 - **Decision:**
   - **Module:** `packages/boxes/ai` (`noted_box_ai`), type `noted.ai`, a box type through the Box API like any other. Insert → *AI box* (in both toolbars) adds one at the middle of the view, selected and ready to type in. It is never removed as empty. It can be inserted on a page of any AI setting, but on an Off page no AI can read or write it.
   - **Content:** a note document, stored in the note box's shape (`{"document": …}`), edited with the note box's editor. The user can type in it too.
@@ -1710,11 +1714,11 @@ A dated record of Noted's product and technical decisions. Each entry gives the 
 
 ## 0121 — Additions on both sides merge automatically
 - **Date:** 2026-11-01
-- **Status:** Active (approved by the maintainer; refines 0020 and 0051); disallowed box types amended by 0166; an edit made outside Noted under the base's revision amended by 0203; a page with no base amended by 0209
+- **Status:** Active (approved by the maintainer; refines 0020 and 0051); disallowed box types amended by 0166; an edit made outside Noted under the base's revision amended by 0203; a page with no base amended by 0209; amended by the build team, run 2026-12-30-02: attachment records that can't be read
 - **Decision:**
   - When both sides changed a box's content, the box type's `merge` (Box API, unchanged) decides; only when it can't is the box conflicted.
   - **Note and AI boxes:** merged when each side is the base's blocks unchanged and in order with blocks only inserted, or with text only appended to the base's last block or prepended to its first (as new runs; base runs and attributes unchanged). Additions at the same place keep mine first; identical additions on both sides are kept once. Anything else is a conflict: any edit, deletion, reorder, attribute or data change of a base block, a sub-item added under a base block, both sides extending the same end of a block with different text, or a base that is only an empty line typed into on both sides. Runs are joined only where an addition meets base text and both are plain. Other top-level keys merge three-way. AI marks stay with the blocks the AI wrote.
-  - **Drawings:** the union of 0041, unchanged. **Image and file boxes:** merged only when both sides ended up identical, otherwise a conflict. Sticky labels: per field, unchanged.
+  - **Drawings:** the union of 0041. **Image and file boxes:** merged only when both sides ended up identical, otherwise a conflict. Two different records that can't be read are a conflict too (`packages/boxes/attachments/test/unreadable_merge_test.dart`, "in a merge of a page with an $key box"). Sticky labels: per field, unchanged.
   - **Conflict copies (0053)** have no common base, so nothing merges automatically there.
   - Writes an AI made while Noted was closed (0117) bump `rev` like any edit and merge or conflict the same way.
 - **Rationale:** Two people adding notes to the same box is the common case and loses nothing when both additions are kept; anything less clear is left to the user.
@@ -2066,7 +2070,7 @@ A dated record of Noted's product and technical decisions. Each entry gives the 
 
 ## 0146 — An unreadable or damaged binders.json is held: binder changes are refused until it can be read, and the file is never rewritten or renamed
 - **Date:** 2026-11-06
-- **Status:** Active (option chosen by the maintainer's PM chat; built from the reviewed design `2026-11-06-02-binders-unreadable-v2`; details decided by the build team; supersedes 0050's "A corrupt list is renamed to `binders.json.bad` before it is replaced")
+- **Status:** Active (option chosen by the maintainer's PM chat; built from the reviewed design `2026-11-06-02-binders-unreadable-v2`; details decided by the build team; supersedes 0050's "A corrupt list is renamed to `binders.json.bad` before it is replaced"); amended by the build team, run 2026-12-30-02: the advice for a damaged list
 - **Decision:**
   - **Held list:** when `binders.json` can't be read at launch, the list is held:
     - a lock or other I/O error means locked;
@@ -2078,7 +2082,7 @@ A dated record of Noted's product and technical decisions. Each entry gives the 
   - **Before the launch read:** the same changes are refused with "Noted is still loading its binder list. Try again in a moment.", until load has opened the listed binders and folders.
   - **Retries:** the file is read again on a timer (2 s, doubling to 60 s), on app resume and on each refused change. A successful read adopts the list in load's order, binders before folders, and then discovery runs.
   - **A missing file during a session:** it counts as absent only when it is seen missing twice at least 30 s apart and its folder still lists. The app then creates `{"format":1,"binders":[],"binderIds":{}}` exclusively, never over anything.
-  - **Notices:** the "Can't open" list says why binders are hidden. On mobile, the damaged notice states the fact only, with no remedy. On desktop it says to put back a readable copy or delete the file.
+  - **Notices:** the "Can't open" list says why binders are hidden. On mobile, the damaged notice states the fact only, with no remedy. On desktop it says to put back a readable copy of the file, or rename it to start a new list and open the binders and page folders again (`app/test/binder_discovery_test.dart`, "2: a damaged list ($name) is never renamed or replaced, and discovery records nothing").
   - **No `.bad` copy** is made any more.
 - **Rationale:** binder list changes were written from lists never filled from the file, so a locked or damaged list was overwritten or renamed away, losing binders and removed ids.
 - **Alternatives considered:** an in-memory journal with placeholders, `.bad` copies and a merge (too large); renaming a damaged file automatically (it could move a repaired file aside).
@@ -2541,7 +2545,7 @@ A dated record of Noted's product and technical decisions. Each entry gives the 
 
 ## 0179 — Insert at the pointer (Box API 0.16)
 - **Date:** 2026-11-15
-- **Status:** Active (the maintainer's UI spec of 2026-11-15; the Box API addition decided by the build team (PM) under delegated authority, run 2026-11-15-02, from the reviewed note `2026-11-15-02-ui-followup`); amends 0168
+- **Status:** Active (the maintainer's UI spec of 2026-11-15; the Box API addition decided by the build team (PM) under delegated authority, run 2026-11-15-02, from the reviewed note `2026-11-15-02-ui-followup`); amends 0168; amended by 0351 (a new box goes to a free place in view when the middle is taken)
 - **Decision:**
   - **Insert image** and **Insert file** chosen from the empty-canvas context menu put the box at the point the menu opened at. From the toolbar, the menu bar or the keyboard they still insert in the middle of the view.
   - **`CommandHost.invocation`** (`CommandInvocation?`) and **`CommandInvocation`** (`anchor`, the page point; `isCurrent`) are added to the Box API, version 0.16 (`BOX_API_CHANGELOG.md`). The host sets `invocation` only during the synchronous start of a context-menu entry's command (cleared when `run` returns to the host and after a throw), so it is null after the command's first `await` and for any other run.
@@ -2686,7 +2690,7 @@ A dated record of Noted's product and technical decisions. Each entry gives the 
 
 ## 0191 — Document import
 - **Date:** 2026-11-23
-- **Status:** Active (the build team (PM), run 2026-11-23-01, from the reviewed note `2026-11-23-01-import` revision 2.1, under 0161); amends 0098 for one import's images; Markdown tables split by 0212
+- **Status:** Active (the build team (PM), run 2026-11-23-01, from the reviewed note `2026-11-23-01-import` revision 2.1, under 0161); amends 0098 for one import's images; Markdown tables split by 0212; amended by the build team, run 2026-12-30-02: CSV delimiter, text encoding, cell formats, Word text
 - **Decision:**
   - **What.** Dropping a document on the canvas (desktop) or the Import… command asks how to bring it in: text and markdown files as a note; a Word document (`.docx`) as text; a spreadsheet (`.xlsx`, `.csv`, `.tsv`) as a table or as an image; PDF pages as images (Windows, macOS, iOS and Android, through each system's own PDF renderer); or any of them as a file box, as before. Images go straight in as image boxes. Old binary Office formats stay file boxes.
   - **Each import is a box made by a module through the Box API.** Text, Word documents and tables become note boxes; the app hands the note module the blocks in a file named `<stem>.noted-blocks.json`, which the note module accepts only through the import path (its file affinity stays 0, so a dropped or pasted file of that name is a file box). Images of pages and sheets are PNGs stored through the image module.
@@ -2695,7 +2699,11 @@ A dated record of Noted's product and technical decisions. Each entry gives the 
   - **Text that starts with `=` in an imported table cell** gets an invisible leading zero-width space, so 0055 doesn't evaluate it as a formula.
   - **The page is fixed when the import starts:** if another page is opened, or the page closes, before a box is added, the import stops and says so.
   - **Not built:** Word pages and slides as images (no system renderer on most devices); their choices are shown off.
-  - **Known limits:** cell number formats aren't applied; Word lists lose their nesting and empty paragraphs are dropped; an interrupted import leaves its stored images unreferenced in the assets folder, as an interrupted paste does; a markdown table cell starting with `=` is still a formula (0118).
+  - **CSV:** split at the delimiter that gives the most lines the same columns; on a tie the file's own wins. The notice names the one used when another was likely (`app/test/sheet_import_csv_test.dart`, "the one that gives the most lines the same columns", "the one used is named when another is likely, or its name says another").
+  - **Text encoding:** UTF-16 with a byte order mark is read as such; other text that isn't UTF-8 is read as Windows-1252, with a notice; a file with NUL characters is refused (`app/test/import_text_test.dart`, "UTF-16 with a byte order mark is read as that", "other bytes are Windows-1252, and that is said", "a file that isn't text is refused").
+  - **Cell formats:** dates, times, percentages and leading zeros are shown as in the workbook. A table keeps the numbers its formulas count, and what isn't applied is named (`app/test/import_xlsx_formats_test.dart`, "dates, times, percentages and leading zeros are as the workbook shows them", "a table keeps the numbers its formulas count, an image shows them; what is not applied is named").
+  - **Word:** text boxes, footnotes and endnotes keep their text; what a note can't have is named in one notice (`app/test/import_convert_test.dart`, "text boxes, footnotes and endnotes keep their text", "what a note does not have is named in one notice").
+  - **Known limits:** Word lists lose their nesting and empty paragraphs are dropped; an interrupted import leaves its stored images unreferenced in the assets folder, as an interrupted paste does; a markdown table cell starting with `=` is still a formula (0118).
 - **Rationale:** 0161 puts import in scope; converting to the boxes Noted already has keeps invariant 1 and needs no file format or Box API change and no new dependency.
 - **Alternatives considered:** converting through markdown (0118's limits turned large tables into plain text); a per-cell literal flag for `=` text (a note data change, left to the maintainer); a third-party PDF or Office renderer (outside the dependency rules).
 
@@ -3930,8 +3938,9 @@ A dated record of Noted's product and technical decisions. Each entry gives the 
 
 ## 0299 — Image alt text edits the version shown
 - **Date:** 2026-12-19
-- **Status:** Active (the build team, run 2026-12-19-03; amended by the build team, run 2026-12-20-01, to state the code)
+- **Status:** Active (the build team, run 2026-12-19-03; amended by the build team, run 2026-12-20-01, to state the code; run 2026-12-30-02: undo); an incoming text that isn't the codec's amended by 0347
 - **Decision:**
+  - Typed alt text is one undo step per editing session, which ends on blur, Enter, Escape or an undo (`image_undo_test.dart`, "two sessions are two steps", "${end.key} ends the session: its step is recorded, nothing more is saved", "page Undo with the field focused takes the session back, Redo brings it again"). Undo after an edit merged into a changed box gives back the version received ("Undo after an edit merged into a changed box gives back the box as received").
   - Alt text is committed through the canvas controller. An edit applies against the image version the editor shows. If the box has changed since, the edit is merged (0051, 0203). If the box already holds the same image data at a new revision of its own, the edit is taken as applied: nothing is saved and no revision is minted (`attachment_canvas_test.dart`, "the same edit before the rebuild mints nothing (discovery D-3)"). The same data at the base's revision, or with no revision, is merged.
   - The field is refreshed when a sync brings an unchanged image new alt text.
   - When the edits differ and a recorded entry can't be read, the typed text is not saved and the field resets to the stored text (0124: no recorded version is lost). An edit to a box this build may not edit is refused before its data is decoded.
@@ -3940,11 +3949,12 @@ A dated record of Noted's product and technical decisions. Each entry gives the 
 
 ## 0300 — New binder on mobile skips folder names that recovery still holds
 - **Date:** 2026-12-19
-- **Status:** Active (the build team, run 2026-12-19-03; amended by the build team, run 2026-12-20-01: migration and replay identity)
+- **Status:** Active (the build team, run 2026-12-19-03; amended by the build team, run 2026-12-20-01: migration and replay identity; run 2026-12-30-02: dotted names on desktop, what names an entry)
 - **Decision:**
   - Before New binder on a phone or tablet chooses a folder name, it reads every recovery file once, serialized with recovery transactions, and read-only. A name a recovery entry still holds is skipped. The check runs again inside the publish's coordination grant, just before the folder is created; if the reservations changed, nothing is created.
   - A recovery file that can't be read makes the reservations unknown, and New binder is refused with a retry; a malformed file, or one with invalid UTF-8, is ignored and left untouched. A page or base in a newer format also makes them unknown. An entry that can't be resolved refuses New binder until it is discarded.
-  - Desktop creation, re-keying and the recovery file format are unchanged (0142, 0189, 0190). Migration and replay name entries the same way as the reservation check, on every platform: only the last extension is taken off, so a name with a second dotted part (`<stem>.backup.entry`) fails the identity check, reserves and replays nothing, and is left (0124; `binder_folder_create_test.dart`, "D-2. a dotted entry (<stem>.backup.entry) reserves nothing, replays nothing and is left", and, for migration, "D-2. a dotted legacy pair (<stem>.backup.json and .canvas) reserves nothing, replays nothing and is left").
+  - Desktop creation, re-keying and the recovery file format are unchanged (0142, 0189, 0190). Migration and replay name entries the same way as the reservation check, on every platform: only the last extension is taken off, so a name with a second dotted part (`<stem>.backup.entry`) fails the identity check, reserves and replays nothing, and is left (0124; `binder_folder_create_test.dart`, "D-2. a dotted entry (<stem>.backup.entry) reserves nothing, replays nothing and is left", and, for migration, "D-2. a dotted legacy pair (<stem>.backup.json and .canvas) reserves nothing, replays nothing and is left"; on desktop, "desktop: a dotted ${legacy ? 'legacy pair (<stem>.backup.json and .canvas)' : 'entry (<stem>.backup.entry)'} replays nothing, also after a restart, and is left").
+  - **What names an entry in recovery** is its generation and the AI authority it was approved under. A check made for one entry doesn't hold for another of the same generation (`recovery_store_test.dart`, "an entry whose file holds another authority since does not verify", "a page check for the delete of one entry does not hold for one of the same generation").
 - **Rationale:** a new binder on mobile could take the folder name of a binder whose kept edits were still waiting in recovery, so replay would write them into the wrong binder (run 2026-12-19-03).
 - **Alternatives considered:** taking the desktop folder-claim logic along (rejected: the reservation check needs neither its claims nor its publishing changes); checking only before the dialog (rejected: a recovery transaction can start in between).
 
@@ -3957,11 +3967,11 @@ A dated record of Noted's product and technical decisions. Each entry gives the 
 
 ## 0302 — Attachments open in other apps from a working copy; edits come back as a new version
 - **Date:** 2026-12-21
-- **Status:** Active (the build team, run 2026-12-21-01; amends 0135)
+- **Status:** Active (the build team, run 2026-12-21-01; amended by the build team, run 2026-12-30-02: links, and which edits are listed and imported); amends 0135
 - **Decision:**
-  - **Opening (amends 0135):** an image or file box never hands another app the hash-named attachment, a recovery copy or a `.kept-N` copy. Noted chooses the verified copy exactly as reading does, and copies its bytes into a working copy in this device's own app data, outside the notebook folder and never under a link. The working copy keeps the box's display name, made safe and at most 90 characters (`working_copies_test.dart`, "a save in place leaves the stored file and the other boxes verified; a reopen keeps it"; `open_copy_findings_test.dart`, "R-1: a save in place by the other app leaves the stored attachment as it was"; `working_copies_test.dart`, "copies are never kept in the notebook folder or under a link"). Exports keep their earlier naming rule (`export_names_test.dart`, "the limits of a working copy's name change neither exports nor the old rule"). An embedded file stays embedded (`open_copy_findings_test.dart`, "R-2: opening an embedded file again keeps the copy edited in the other app").
+  - **Opening (amends 0135):** an image or file box never hands another app the hash-named attachment, a recovery copy or a `.kept-N` copy. Noted chooses the verified copy exactly as reading does, and copies its bytes into a working copy in this device's own app data, outside the notebook folder and never under a link. That means any folder from the volume's root down; outside Windows a link directly under `/` is the system's own and is accepted (`working_copies_test.dart`, "a link directly under the root is the system's own, except on Windows; one below it is refused"). The working copy keeps the box's display name, made safe and at most 90 characters (`working_copies_test.dart`, "a save in place leaves the stored file and the other boxes verified; a reopen keeps it"; `open_copy_findings_test.dart`, "R-1: a save in place by the other app leaves the stored attachment as it was"; `working_copies_test.dart`, "copies are never kept in the notebook folder or under a link"). Exports keep their earlier naming rule (`export_names_test.dart`, "the limits of a working copy's name change neither exports nor the old rule"). An embedded file stays embedded (`open_copy_findings_test.dart`, "R-2: opening an embedded file again keeps the copy edited in the other app").
   - **Edits are kept:** opening again reuses this box's copy only while its bytes still match the original; a copy that differs keeps its path and the next open gets a new one (`working_copies_test.dart`, "an unchanged copy is opened again, not made again"; "an edit of the same length with the old time put back is still an edit"). A copy that can't be read or is changing is "busy" and is never reused, changed or dropped (`working_copies_test.dart`, "a file that changes between the looks is busy, and one between two names too").
-  - **Import as a new version:** the File box shows "N edited copies, not imported" with a list; Import adds a new File box beside the original as one undo step, with the edit as a new attachment, stored as the page stores files. The original and the working copy stay (0132). The import reads the copy once and stores those bytes; a save in the other app during the import is a later edit, listed again (`working_copy_import_test.dart`, "the bytes checked are the bytes stored: a save during the import is a later edit"). It stops, adds nothing and says so when the copy changed after it was listed, or the original, the page or the allowed box types changed while it waited (`working_copy_import_test.dart`, "import with folder storage: a new box, undone and redone in one step, there after a restart"; `attachment_canvas_test.dart`, "importing adds a file box beside the original as one undo step; undo and redo follow"; `working_copy_import_test.dart`, "a copy saved again after it was listed is not imported"; `attachment_canvas_test.dart`, "a box the page didn't take is not selected or called imported"). An edited copy whose bytes are already a verified attachment of a File box on the page isn't counted, and is counted again once that file is gone or damaged (`attachment_canvas_test.dart`, "an imported copy is shown again once the file of its box is gone, and not when it is back").
+  - **Import as a new version:** the File box shows "N edited copies, not imported" with a list; Import adds a new File box beside the original as one undo step, with the edit as a new attachment, stored as the page stores files. The original and the working copy stay (0132). The import reads the copy once and stores those bytes; a save in the other app during the import is a later edit, listed again (`working_copy_import_test.dart`, "the bytes checked are the bytes stored: a save during the import is a later edit"). It stops, adds nothing and says so when the copy changed after it was listed, or the original, the page or the allowed box types changed while it waited (`working_copy_import_test.dart`, "import with folder storage: a new box, undone and redone in one step, there after a restart"; `attachment_canvas_test.dart`, "importing adds a file box beside the original as one undo step; undo and redo follow"; `working_copy_import_test.dart`, "a copy saved again after it was listed is not imported"; `attachment_canvas_test.dart`, "a box the page didn't take is not selected or called imported"). An edited copy whose bytes are already a verified attachment of a File box on the page isn't counted, and is counted again once that file is gone or damaged (`attachment_canvas_test.dart`, "an imported copy is shown again once the file of its box is gone, and not when it is back"). Nor is it added when another box came to hold it, verified, while the list was open (`edited_copies_test.dart`, "$kept, while the list is open: nothing is read or added, and the user is told"). Edits are listed and imported also when the original is damaged or gone, or its stored name isn't valid ("$why: its edits are listed and imported, and it stays as it is").
   - **Damaged file:** opening a damaged attachment goes on to a good kept copy; with none, the notice names the copy this open set aside and its folder (`working_copy_import_test.dart`, "opening a box whose file is damaged opens the good copy kept beside it; the user learns where the damaged one is"; an older one is never named: "a damaged copy of before is not named once the file was good again").
   - **Phones and tablets:** iOS and Android make no working copy until a native hand-off exists, and say so (`working_copies_test.dart`, "iOS and Android have no folder, so nothing is copied, and the user is told so").
   - Export never reads or exports a working copy, (`attachment_export_test.dart`, "an edited working copy is never exported or looked at"), and refuses the working-copies folder as a target (`export_roots_test.dart`, "the folder of the working copies in use is refused, wherever it is"). Box API 0.26 adds `WorkingCopyStore` and `CopyEdit` (additive).
@@ -4002,9 +4012,9 @@ A dated record of Noted's product and technical decisions. Each entry gives the 
 
 ## 0306 — A page is read exactly as written: byte order mark, repeated fields, unreadable recorded versions, mutual ancestry
 - **Date:** 2026-12-22
-- **Status:** Active (the build team, run 2026-12-22-01); amends 0053, 0109, 0132 and 0303
+- **Status:** Active (the build team, run 2026-12-22-01; amended by the build team, run 2026-12-30-02: the mark of a missing file); amends 0053, 0109, 0132 and 0303
 - **Decision:**
-  - **Byte order mark.** A page file that starts with one byte order mark keeps it through saves, moves, merges and recovery; new pages have none (`page_format_test.dart`, "pageFileText keeps the mark of the text it replaces, once; a new page has none"; `move_copy_path_test.dart`, "a page with a byte order mark moves with its mark, and Delete the original removes it"; `conflict_copy_test.dart` in the app, "a copy is merged into a closed page with a byte order mark: the mark stays, and both retire"). A missing file written again from its kept base gets the mark the base had (`recovery_test.dart`, "a missing file whose kept base is marked is written with the mark"). A file with two marks is not a page (`open_files_test.dart`, "a file with one byte order mark opens; with two it is not a page, and nothing is joined").
+  - **Byte order mark.** A page file that starts with one byte order mark keeps it through saves, moves, merges and recovery; new pages have none (`page_format_test.dart`, "pageFileText keeps the mark of the text it replaces, once; a new page has none"; `move_copy_path_test.dart`, "a page with a byte order mark moves with its mark, and Delete the original removes it"; `conflict_copy_test.dart` in the app, "a copy is merged into a closed page with a byte order mark: the mark stays, and both retire"). A missing file written again gets the mark its base had, from recovery (`recovery_test.dart`, "a missing file whose kept base is marked is written with the mark") or from the page still open ("the open page whose marked file was deleted while away is written again with the mark, and later saves keep it"). A file with two marks is not a page (`open_files_test.dart`, "a file with one byte order mark opens; with two it is not a page, and nothing is joined").
   - **A field twice.** A page file whose top level or header holds any field twice, or whose node or box header holds a field of the format twice, is unreadable and is never overwritten (`page_format_test.dart`, group "duplicate structural fields"; `recovery_test.dart`, group "a page file with a field twice"). The pages under it are Guarded for AI, and the strictest of its readable headers still sets their box types (`ai_access_test.dart`, group "under a page with a field twice"). Under a page that is unreadable for another reason nothing changes.
   - **A field twice in a recorded version** makes only that version unreadable, not the page (`page_issues_test.dart`, "a field twice in an entry or its recorded node: kept as written, never settled or promoted"). Its revocations can't be checked, so the box refuses every AI code, at any depth of nesting (`box_settings_test.dart`, "with a field twice, inside another recorded version: refused at every depth").
   - **Recorded versions this build can't read are never dropped.** They are compared as the exact text written. A merge that would lose one is refused before anything is written; the edit stays on screen or in recovery (`recovery_test.dart`, "a base-less entry with a recorded version this build can not read, over a page without it: nothing is written, the entry stays"; `merge_no_base_test.dart`, "a merge that would drop a recorded version: the screen keeps the edit, no save goes over the file, the edit is kept"). A conflict copy is retired only when the page holds its unreadable versions too (`conflict_copy_test.dart` in `noted_core`, "a copy whose only extra is an unreadable record is not verified without it").
@@ -4112,7 +4122,7 @@ A dated record of Noted's product and technical decisions. Each entry gives the 
 
 ## 0315 — Older versions of page content are kept on each device for 30 days
 - **Date:** 2026-12-26
-- **Status:** Active (the maintainer). The 30-day store is not built: a task of its own, which starts from `lane/bug-pass`'s design for S-2. Protection for the open page is built on that lane, not on `main`. The design proposes to amend 0120 and 0204 (a new revision when a conflict is settled or a box is undone).
+- **Status:** Active (the maintainer). The 30-day store is not built: a task of its own, which starts from `lane/bug-pass`'s design for S-2. Protection for the open page is built, in memory only, with limits (0348). The design proposes to amend 0120 and 0204 (a new revision when a conflict is settled or a box is undone).
 - **Decision:** each device keeps older versions of page content for up to 30 days, so that an older file put back by sync doesn't replace newer text, also on a closed page or after a restart. They stay on the device. The design sets the limits.
 - **Rationale:** a sync client can put an older file back, and the newer text is then in no other place.
 - **Alternatives considered:** protecting only the page that is open, for as long as Noted runs (`lane/bug-pass`).
@@ -4126,7 +4136,7 @@ A dated record of Noted's product and technical decisions. Each entry gives the 
 
 ## 0317 — Kept text can be read while its folder is away
 - **Date:** 2026-12-26
-- **Status:** Active (the maintainer). Not built: a small task of its own (C-6 of `lane/bug-pass`). The line that says edits are kept is built on that lane, not on `main`.
+- **Status:** Active (the maintainer). Not built: a small task of its own (C-6 of `lane/bug-pass`). The line that says edits are kept is built (0349).
 - **Decision:** while a page's folder is missing, the edits kept in recovery can be opened to read.
 - **Rationale:** after a restart without the folder, the text is on the device and can't be seen.
 - **Alternatives considered:** only a line that says edits are kept.
@@ -4140,8 +4150,8 @@ A dated record of Noted's product and technical decisions. Each entry gives the 
 
 ## 0319 — In a read-only folder, "Discard kept changes" appears by itself
 - **Date:** 2026-12-26
-- **Status:** Active (the maintainer). Not on `main` yet: built on `lane/bug-pass`. Extends 0137.
-- **Decision:** after a minute of failed saves in a read-only folder, *Discard kept changes* is offered without pressing Retry first. It still asks before it discards anything. As the lane built it, any write of the page's kept edits that keeps failing counts, not only one in a read-only folder.
+- **Status:** Active (the maintainer). Built in run 2026-12-30-02. Extends 0137; retries are in 0349.
+- **Decision:** after a minute of failed saves in a read-only folder, *Discard kept changes* is offered without pressing Retry first (`app/test/kept_retry_test.dart`, "after a start in a read-only folder, Discard kept changes is offered once a minute has passed"). It still asks before it discards anything. As built, any write of the page's kept edits that keeps failing counts, not only one in a read-only folder.
 - **Rationale:** edits can't land in such a folder, and the way out was shown only after a Retry.
 - **Alternatives considered:** offering it only after Retry.
 
@@ -4432,6 +4442,117 @@ A dated record of Noted's product and technical decisions. Each entry gives the 
   - Box API 0.31: an editor can say how its draft is kept when a merge or the host closes it (`packages/noted_canvas/test/editor_commit_test.dart`, "a page that is left, or turns read-only: the same, each asked in its turn"). The notebook checks the merge again after the draft went in, and refuses one that would lose a recorded version (`draft_read_only_test.dart`, "a remote version, and the merge would lose a recorded version: it is refused").
 - **Rationale:** a synced change could take typed text, or send a command to another sheet.
 - **Alternatives considered:** holding sync back while a name is typed (the page would go stale); dropping a refused name with a notice in every case (loses typed text, against 0322).
+
+## 0347 — Merging: a box's frame goes with its content, and a text from outside is never merged away
+- **Date:** 2026-12-31
+- **Status:** Active (the build team: the PM, built in run 2026-12-30-02). Amends 0041, 0051 and 0299; extends 0203.
+- **Decision:**
+  - **A drawing's place, edges and `origin` are merged together** (Box API 0.32: `BoxCodec.mergeFrame`, `fitsFrame`), so ink stays where it was drawn and strokes added on either side are inside the box (`packages/boxes/drawing/test/drawing_page_merge_test.dart`, "both grew left: the outer edge", "growth against a move: the ink moves with the box"). Two moves are not added up: one is taken whole ("moves on both sides, each along another axis: one move is taken whole (2026-12-30 discovery-7 R-3)").
+  - **Exception to 0051:** in a conflict, a drawing keeps each version with its own frame ("a conflict keeps each version as it is, with its own frame (2026-12-30 discovery-7 R-1)"). So does a box without a codec here, since its data may depend on its place; other boxes still take a move made on the other side (`packages/noted_core/test/merge_frame_test.dart`, "a box that conflicts still takes a move made on the other side, unless its data may depend on it (0051)").
+  - **A snapshot text that isn't from the box's codec is never merged away or refitted**, whatever the revision: the box becomes a conflict ("merging the content: a conflict, also under a revision of its own", "a side with no revision and a text of its own is not merged (2026-12-30 discovery-7 R-2)", "fitting a frame: the content keeps its record, the other side is recorded"). There is no conflict when both sides made the same edit, or when the new frame needs no change of data ("the same edit on both sides: kept once, with its text", "fitting a frame that needs no other data keeps the text and takes the frame").
+  - **Fields in another order** are no change (`app/test/merge_field_order_test.dart`, "files that already differ in order alone: the file is taken, nothing is saved").
+  - **Place both** puts a version clear of the boxes in its way, worked out from the page alone, so two devices get the same page (`packages/noted_core/test/page_issues_test.dart`, "of any box in the way, the same whatever their order", "two devices end with the same page, nothing lost and nothing to save").
+- **Rationale:** with content and frame chosen apart, ink moved or fell outside its box; a merge through the codec replaced a text written by another program.
+- **Alternatives considered:** last write wins for every frame, as 0051 had it (moves ink); merging an outside text when its side has a revision of its own (the text is replaced).
+- **Limit:** edits of one box by two app versions that write its snapshot text differently are a conflict.
+
+## 0348 — An older file put back on the open page doesn't replace newer text
+- **Date:** 2026-12-31
+- **Status:** Active (the build team: the PM, built in run 2026-12-30-02). The part of 0315 that is built.
+- **Decision:** for the open page, Noted remembers which box versions its own saves replaced or settled.
+  - **In memory only**, as revisions and hashes, at most 200 per box; no box data is held (`packages/noted_core/test/replaced_versions_test.dart`, "the limit holds with many recorded versions settled at once").
+  - **When a file brings such a version back**, the newer content stays and the older one is recorded as a conflict (`app/test/older_file_back_test.dart`, "put back when all is saved: the newer text stays, the older is recorded", "a recorded version settled here with Keep this version, then put back: the newer text stays", "put back after another page was open"). An encrypted box is compared by its sealed bytes ("an encrypted box: its newer bytes stay and the older ones are recorded").
+  - **The file's place is taken** (`replaced_versions_test.dart`, "the box moved there: the move and the newer text are both kept"), except for a box without a codec here ("the box moved there, and no codec here to tell whether its data depends on its place: each keeps its own") and a drawing whose ink changed (`packages/boxes/drawing/test/drawing_page_merge_test.dart`, "grown $side since: the ink stays and is inside the box").
+  - **A file whose box already records the newer version** is taken as it is: the older one is shown and both are kept, so devices come to rest (`replaced_versions_test.dart`, "a file whose box records the newer version is taken as it is", "the same file again and again, nothing typed: both texts are kept", "any number of devices come to rest").
+  - **A read-only page** takes the file as it is (`older_file_back_test.dart`, "a read-only page takes the file as it is").
+- **Rationale:** a sync client can put an older file in place of a newer one, and the newer text was then in no file.
+- **Alternatives considered:** giving versions an order (settling one conflict dropped the protection of another); a store on disk (0315, a task of its own).
+- **Limits:** the older version replaces newer text, with no record, in these cases:
+  - after a restart, or on a page that isn't open;
+  - a version from another device was taken since, and nothing was written here after it (`replaced_versions_test.dart`, "over a version from elsewhere the file is taken as it is (known limit)");
+  - another device's version arrived after the user typed and before that save; the version open before the typing is then not remembered;
+  - the older version has no revision (a box another program wrote and Noted hasn't saved yet);
+  - more than 200 versions of the box were replaced since.
+
+  A choice made on another device can come back as a conflict until it is settled here or Noted restarts.
+
+## 0349 — Saving: when autosave runs, open titles, unfinished saves and kept edits
+- **Date:** 2026-12-31
+- **Status:** Active (the build team: the PM, built in run 2026-12-30-02). Extends 0137, 0250 and 0319.
+- **Decision:**
+  - **Autosave** runs 0.5 s after the last change and at most 5 s after the first unsaved one (`app/test/autosave_while_typing_test.dart`, "is due once, a pause after the latest change", "is due at the longest wait when the changes never pause"). While a save runs, the next one waits and holds everything since ("piles up no saves while one is slow, and the next one holds it all").
+  - **A page title being typed is an open draft** (0250): it is saved when the window closes or the app hides; an empty one leaves the title as it was (`app/test/typed_names_on_exit_test.dart`, "a page title being typed is saved when the window closes", "a page title being typed is saved when the app hides", "an empty title leaves the page's title when the window closes, and is put back on focus loss").
+  - **Discard changes** asks first, with Cancel as the default (`app/test/save_trouble_bar_test.dart`, "asks before it throws the text away; Enter and Escape are Cancel").
+  - **Unfinished saves.** A whole page left in a save's temporary file is listed, with Keep both and Delete (`app/test/unfinished_save_test.dart`, "a save cut short while the page was set aside").
+    - Only one that holds what the page holds goes without asking ("one that holds what the page holds is removed"). Delete asks first ("Delete asks first, and deletes only that save").
+    - Keep both adds what only the save has ("adds the box only the save has, and both versions of one that differs"). Beside a damaged page it makes a page of its own ("a whole save whose page is damaged; Keep both makes a page of it beside the damaged file").
+    - Encrypted boxes are carried byte for byte ("an encrypted box is byte-equal in the listed save, the page and after Keep both").
+    - Without the recovery lock, or in a folder that is download only, nothing is offered or removed ("without the recovery lock", "in a folder that is download only").
+  - **Kept edits** that can't land are tried again with growing waits (`app/test/kept_retry_test.dart`, "they land once the folder can be written to, once, and nothing is tried after", "while the folder stays read-only the waits grow to the longest"). A page file that keeps changing never brings up *Discard kept changes* ("a page file that keeps changing: never offered, however long").
+  - **A binder whose folder is away** shows how many pages have kept changes, also after a restart, and the question that removes it says so (`app/test/kept_line_after_restart_test.dart`, "the line shows after a restart without the folder, and goes when the text has landed", "removing the binder says that its changes are kept, and Cancel keeps it").
+- **Rationale:** steady typing put off every save, a title was lost on quitting, and a save cut short left the only copy of an edit in a file nobody saw.
+- **Alternatives considered:** adding an unfinished save to its page by itself (it can bring back discarded text or a deleted page).
+
+## 0350 — A note's editing session is one page undo step
+- **Date:** 2026-12-31
+- **Status:** Active (the build team: the PM, built in run 2026-12-30-02). Extends 0204.
+- **Decision:**
+  - **One step per session.** What was typed in a note between entering and leaving it is undone and redone from the page as one step (`packages/boxes/note/test/note_page_undo_test.dart`, "an edit made in a note that was left is undone and redone from the page", "two notes edited in turn are undone in turn"). A session that ends as it began leaves none ("typing and undoing all of it leaves no step").
+  - **An emptied note** that goes when it is left can be brought back ("Ctrl+Z until the note is gone, then Ctrl+Y brings its text back").
+  - **Never over a change from outside** (0204): "an outside change during a session: both stay, and undo takes neither back", "an outside change after a session: undo is refused with a message".
+  - **The Undo and Redo commands** use the steps of the editor the user is in, then the page's (Box API 0.33: `EditorHistorySlot`, `recordContentStep(undone:)`; `packages/noted_canvas/test/editor_history_test.dart`, "the Undo and Redo commands use the attached history before the page").
+  - **Encrypted boxes record no page step** (invariant 3; `packages/boxes/encrypted/test/encrypted_module_test.dart`, "an editing session is never a page undo step: the page history holds nothing of it"), and a lock takes the editor's own steps from the toolbar at once ("a lock takes the editor history from the toolbar at once").
+  - **AI boxes:** undo puts back the text with its AI marks (`packages/boxes/ai/test/ai_undo_test.dart`, "undo from the page puts back the text, its AI mark, and keeps the owner").
+- **Rationale:** text typed in a note could not be undone once the note was left, and the Undo button removed a new note while it was being typed in.
+- **Alternatives considered:** none recorded.
+
+## 0351 — Keyboard, focus and caret: opening and adding boxes with keys, and the page follows the caret
+- **Date:** 2026-12-31
+- **Status:** Active (the build team: the PM, built in run 2026-12-30-02). Tool letters: 0068.
+- **Decision:**
+  - **Enter on a selected box opens it** (`app/test/keyboard_box_test.dart`, "Enter on the strip of a note opens it with the caret at its end"). A locked encrypted box is only selected (`packages/boxes/encrypted/test/keyboard_open_test.dart`, "Enter only selects a locked box, with and without its key at hand").
+  - **Edit > Insert** has Note and the toolbar's box commands, and opens what it adds (`keyboard_box_test.dart`, "Edit › Insert has Note and the box commands of the toolbar", "a note added with keys only is open for typing, clear of the others"; Box API 0.33: `insertNote`). If the user has started typing elsewhere meanwhile, the keyboard stays there (`app/test/insert_waiting_keyboard_test.dart`, "$command: another note typed in while it waits keeps the keyboard"). A box that a steward or sync adds never takes it (`app/test/insert_keyboard_test.dart`, "a box a steward or a sync inserts takes no keyboard").
+  - **New boxes** go beside each other in view, not on top of each other (`packages/noted_canvas/test/new_box_place_test.dart`, "boxes inserted one after another lie beside each other, each in view").
+  - **Focus view** gives a note the caret, except on a read-only page (`keyboard_box_test.dart`, "F11 on a selected note puts the caret in it, and Escape leads back out", "Focus view on a read-only page opens no editor").
+  - **Tab** never stops on the menu bar; F10 enters it (`app/test/menu_bar_tab_stop_test.dart`, "${back ? 'Shift+Tab' : 'Tab'} goes round the window and never stops on the menu bar", "F10 still enters the bar, and Escape leads back to the page").
+  - **The page follows the caret** as the user types or moves it, just enough (Box API 0.33: `showArea`; `packages/boxes/note/test/note_page_follow_test.dart`, "the page follows what is typed past the bottom, at zoom $zoom", "a caret key brings the caret in, just enough"). A click, a pan or a change from outside moves nothing ("a click, Select all and a ticked box move nothing", "nothing moves while the user pans", "a change from outside moves nothing").
+  - **Deleting a selection** in a note leaves the caret in a line of text (`packages/boxes/note/test/note_delete_selection_test.dart`, "Delete $what: the caret is in a line, and typing goes there").
+- **Rationale:** typed text went to the wrong place or nowhere, and boxes couldn't be added or opened without a mouse.
+- **Alternatives considered:** none recorded.
+
+## 0352 — What remembers the keyboard's place holds no box's editor
+- **Date:** 2026-12-31
+- **Status:** Active (the build team: the PM, built in run 2026-12-30-02). Applies invariant 3.
+- **Decision:** what remembers where the keyboard was on a page refers to it weakly. Once a box is locked or deleted, or its page is left, nothing there holds its editor, also while the window is hidden or inactive, or a dialog or context menu is open (`packages/boxes/encrypted/test/focus_released_test.dart`, "nothing keeps the note when $name while $away").
+- **Rationale:** a remembered focus node keeps the whole editor, with its plaintext, in memory.
+- **Alternatives considered:** none recorded.
+- **Limits:** with a screen reader, or another accessibility tool that turns Flutter's semantics on, a dialog open over the page holds the editor and its text after the box locks or is deleted, until the dialog closes. The holder is Flutter's semantics tree. Measured in widget tests, not in the running app; not fixed, and not covered by a test.
+
+## 0353 — Paste and clipboard: what is pasted, when Noted's own copy is used, and what a cut may delete
+- **Date:** 2026-12-31
+- **Status:** Active (the build team: the PM, built in run 2026-12-30-02). Extends 0250 and 0346.
+- **Decision:** tests are in `packages/boxes/note/test/note_copy_paste_test.dart` unless another file is named.
+  - **From another program,** a note takes the HTML's blocks, as one undo step ("$name: a clipboard with only HTML pastes its blocks, one Undo takes them back"). HTML with less text than the plain text is not used ("HTML with less text than the plain text is not used"). Tab-separated cells become a table ("become a table, one Undo takes it back, Ctrl+Shift+V keeps the lines"). A picture of copied cells doesn't replace them ("a picture of copied cells beside them is not pasted instead of them"). Nothing in the HTML is fetched ("nothing in the HTML is fetched"). Ctrl+Shift+V pastes the text alone ("Ctrl+Shift+V pastes the text alone").
+  - **Noted's own copy** (blocks, links, formulas) is used only while the clipboard still holds it. The same text copied by another program is that program's copy, except as under Limits ("with its link", "as plain text"). This is told by the clipboard's change number; only Linux and the browser have none (`app/test/clipboard_files_test.dart`, "only Linux and a browser have no number of the last clipboard change"). There the HTML decides, and with neither number nor HTML Noted's copy is pasted (`note_copy_paste_test.dart`, "where the clipboard has no number, by its HTML", "and without a number or HTML the copy of the note is pasted").
+  - **A cut deletes only what the clipboard has.**
+    - Text alone goes once the clipboard has it ("text alone goes, also when the clipboard has no number after the write (guard)").
+    - Text with a picture, equation, link, table or divider goes only when the clipboard is known to hold Noted's copy; otherwise all of it stays ("text with an image goes, and a paste has both, ${hasNumber ? 'while another program owns the clipboard' : 'where the clipboard has no number'}", "text with $what stays when the clipboard $why after the write", "text with an image stays when the clipboard's text can't be read back").
+    - A Sheet cut with formulas follows the same rule and says so (`packages/boxes/sheet/test/sheet_move_test.dart`, "leaves a formula, and says so ($how)", "clears what the text has whole (guard)").
+  - **An encrypted note keeps no copy of its own** (`packages/boxes/encrypted/test/copy_not_kept_test.dart`, "Ctrl+${key.keyLabel} in an encrypted note keeps nothing, also after it locks").
+- **Rationale:** a paste could bring Noted's older copy in place of what another program copied, and a cut could delete a picture or formula that was on no clipboard.
+- **Alternatives considered:** comparing the text alone (another program's copy of the same words passes for Noted's); refusing every such cut when no change number can be read (refused cuts whose copy was on the clipboard).
+- **Limits:** another program's copy of the same words pastes Noted's older one in two cases; one Undo takes it back, and Ctrl+Shift+V gives the text:
+  - there is no change number, and the other copy has no HTML ("and without a number or HTML the copy of the note is pasted") or its HTML can't be read ("without a number, and with HTML that can't be read, Noted's older link is pasted: one Undo takes it back, and a paste as plain text gives the text");
+  - it came without readable HTML in the moment between Noted's copy and the reading of the number ("copied without HTML before the number of the first copy was read, Noted's older link is pasted: one Undo takes it back, and a paste as plain text gives the text").
+
+## 0354 — Noted opens with the page last open
+- **Date:** 2026-12-31
+- **Status:** Active (the build team: the PM, built in run 2026-12-30-02)
+- **Decision:** the id of the page last open is kept in `settings.json` (`lastPage`), and that page opens at the next start (`app/test/last_page_test.dart`, "the page last open is open again").
+  - If its binder is away, another existing page opens and no empty one is made; it opens again once the binder is back ("its binder is away: another page there is, no empty one, and it is open again once the binder is back"). A page that is gone or damaged gives the first page ("a page that is gone, or whose file is damaged, gives the first page").
+  - A start writes no settings ("a start writes no settings, and settings that could not be read are never written over").
+- **Rationale:** each start opened the first page, or made an empty one while a binder was away.
+- **Alternatives considered:** none recorded.
 
 ## Open items
 - **Apple build path:** resolved: CI builds the macOS app and an unsigned `.ipa` on GitHub's macOS runners (0093, 0134).
