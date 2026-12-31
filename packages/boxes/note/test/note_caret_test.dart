@@ -163,6 +163,27 @@ void main() {
     }
   });
 
+  test('of thousands of lines only some are compared, and one that moved is found', () {
+    const n = 10000;
+    Node note(Iterable<String> lines) => pageNode(children: [for (final l in lines) paragraphNode(text: l)]);
+    final at = Selection.collapsed(Position(path: [n ~/ 2], offset: 5));
+    final old = [for (var i = 0; i < n; i++) 'old $i'];
+    // None has a letter of an old one.
+    final now = [for (var i = 0; i < n; i++) String.fromCharCode(0x4E00 + i)];
+    final carried = CarriedSelection(note(old), at);
+    carried.into(note(now));
+    expect(carried.looks, greaterThan(n), reason: 'control');
+    expect(carried.looks, lessThanOrEqualTo(CarriedSelection.budget));
+
+    // The caret's line is the first now.
+    final moved = CarriedSelection(note(old), at);
+    expect(
+      moved.into(note([old[n ~/ 2], ...now.skip(1)])),
+      Selection.collapsed(Position(path: [0], offset: 5)),
+    );
+    expect(moved.looks, 0);
+  });
+
   test('the budget goes to the lines nearest the caret', () {
     // Line 300, right below the caret's, is now in the middle of another text;
     // only a deep comparison sees it.

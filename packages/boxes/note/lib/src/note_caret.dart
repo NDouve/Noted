@@ -27,7 +27,7 @@ final class CarriedSelection {
   Selection into(Node root) {
     final after = _blocksOf(root);
     if (after.isEmpty) return Selection.collapsed(Position(path: [0]));
-    cells = 0;
+    cells = looks = 0;
     final same = _sameBlocks(_before, after);
     _found.clear();
     final end = _carry(selection.end, after, same);
@@ -82,13 +82,14 @@ final class CarriedSelection {
     }
     // One that moved: the only one with its text.
     final taken = out.values.toSet();
+    final left = <Object, List<int>>{};
+    for (var j = from; j < toB; j++) {
+      if (!taken.contains(j)) (left[b[j].all] ??= []).add(j);
+    }
     for (var i = from; i < toA; i++) {
       if (out.containsKey(i) || a[i].text.isEmpty) continue;
-      final to = [
-        for (var j = from; j < toB; j++)
-          if (!taken.contains(j) && a[i].like(b[j])) j,
-      ];
-      if (to.length == 1 && taken.add(to.single)) out[i] = to.single;
+      final to = left[a[i].all];
+      if (to != null && to.length == 1 && taken.add(to.single)) out[i] = to.single;
     }
     return out;
   }
@@ -140,6 +141,7 @@ final class CarriedSelection {
   // one that shares the most with it; null when none surely is.
   int? _changed(int at, List<_Block> after, Map<int, int> same) {
     if (_found.containsKey(at)) return _found[at];
+    if (!_look(after.length)) return null;
     final old = _before[at].text;
     final taken = same.values.toSet();
     final (to, most) = _most(
@@ -288,6 +290,18 @@ final class CarriedSelection {
     return true;
   }
 
+  /// How often the last [into] compared two blocks outside [cells], [budget] at
+  /// most.
+  @visibleForTesting
+  int looks = 0;
+
+  // Whether two blocks may be compared [more] times.
+  bool _look(int more) {
+    if (looks + more > budget) return false;
+    looks += more;
+    return true;
+  }
+
   // The place in [b] with the most of the characters around [offset] in [a], the
   // one closest to [near] of equals; null when too few are there. ([_moved] gives
   // up a short text that much was added to.)
@@ -431,4 +445,7 @@ final class _Block {
 
   bool like(_Block other) =>
       _type == other._type && text == other.text && _whole == other._whole;
+
+  /// All that [like] compares, as one value.
+  Object get all => (_type, text, _whole);
 }
