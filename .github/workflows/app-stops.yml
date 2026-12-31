@@ -1,0 +1,91 @@
+# TEMPORARY, on lane/app-stops only: never merged. Finds out what ends the app.
+name: App stops
+on:
+  push:
+    branches: [lane/app-stops]
+permissions:
+  contents: read
+env:
+  FLUTTER_VERSION: 3.47.8
+  OUT: C:\stops
+jobs:
+  monkey:
+    name: Release build under UI Automation (seed ${{ matrix.seed }})
+    runs-on: windows-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        seed: [1, 2, 3, 4]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: subosito/flutter-action@v2
+        with: { flutter-version: '${{ env.FLUTTER_VERSION }}', channel: stable, cache: true }
+      - run: flutter pub get
+      - run: flutter build windows --release
+        working-directory: app
+      - name: Prepare
+        shell: powershell
+        run: .github/app-stops/prepare.ps1 -Out $env:OUT
+      - name: Run
+        shell: powershell
+        run: |
+          $exe = (Resolve-Path app/build/windows/x64/runner/Release/noted.exe).Path
+          foreach ($i in 0..4) {
+            $seed = ${{ matrix.seed }} * 10 + $i; $since = Get-Date
+            & "$env:OUT\Monkey.exe" $exe "$env:OUT\monkey-$seed.log" $seed 180 3
+            "seed $seed exit $LASTEXITCODE" | Tee-Object -Append "$env:OUT\summary.txt"
+            Start-Sleep 5
+            .github/app-stops/events.ps1 -Since $since | Tee-Object "$env:OUT\events-$seed.txt"
+          }
+          exit 0
+      - name: Read the dumps
+        if: always()
+        shell: powershell
+        run: .github/app-stops/dumps.ps1 -Out $env:OUT -Mode release
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: 'monkey-${{ matrix.seed }}', path: 'C:\stops', retention-days: 7 }
+
+  checklist:
+    name: Checklist (leg ${{ matrix.leg }})
+    runs-on: windows-latest
+    timeout-minutes: 150
+    strategy:
+      fail-fast: false
+      matrix:
+        leg: [1, 2, 3, 4, 5, 6, 7, 8]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: subosito/flutter-action@v2
+        with: { flutter-version: '${{ env.FLUTTER_VERSION }}', channel: stable, cache: true }
+      - run: flutter pub get
+      - name: Prepare
+        shell: powershell
+        run: .github/app-stops/prepare.ps1 -Out $env:OUT
+      - name: Run
+        shell: pwsh
+        working-directory: app
+        run: |
+          $watch = Start-Process "$env:OUT\Watch.exe" "$env:OUT\watch.log","$env:OUT\stop" -PassThru
+          foreach ($i in 1..4) {
+            $since = Get-Date
+            # Even legs with the tool's own trace.
+            $v = @(); if (${{ matrix.leg }} % 2 -eq 0) { $v = @('-v') }
+            & flutter @v test integration_test/checklist_test.dart -d windows --reporter=expanded *> "$env:OUT\run-$i.log"
+            $code = $LASTEXITCODE
+            $last = Select-String -Path "$env:OUT\run-$i.log" -Pattern '\+\d+.*(All tests passed|Some tests failed|did not complete)' | Select-Object -First 1
+            "run $i exit $code from $($since.ToUniversalTime().ToString('HH:mm:ss')) to $((Get-Date).ToUniversalTime().ToString('HH:mm:ss')) $($last.Line)" | Tee-Object -Append "$env:OUT\summary.txt"
+            Start-Sleep 5
+            ../.github/app-stops/events.ps1 -Since $since | Tee-Object "$env:OUT\events-$i.txt"
+          }
+          New-Item "$env:OUT\stop" | Out-Null; $watch.WaitForExit(5000) | Out-Null
+          Get-Content "$env:OUT\watch.log" | Select-Object -Last 60
+          exit 0
+      - name: Read the dumps
+        if: always()
+        shell: powershell
+        run: .github/app-stops/dumps.ps1 -Out $env:OUT -Mode debug
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: 'checklist-${{ matrix.leg }}', path: 'C:\stops', retention-days: 7 }
