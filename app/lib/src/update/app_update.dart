@@ -12,6 +12,8 @@ import 'package:flutter/widgets.dart';
 
 import '../app_settings.dart';
 import '../app_version.dart';
+import 'old_copies.dart';
+import 'old_copies_run.dart';
 import 'update_document.dart';
 import 'update_feed.dart';
 import 'update_file.dart';
@@ -32,14 +34,20 @@ AppUpdate? createAppUpdate({
     return createHookedUpdate(document: document, settings: settings, close: close);
   }
   final keys = updateKeys();
+  final system = WindowsUpdateSystem();
   return AppUpdate(
     document: document,
     settings: settings,
-    system: WindowsUpdateSystem(),
+    system: system,
     feed: UpdateFeed(keys: keys),
+    oldCopiesScript: oldCopiesScriptOf(system),
     close: close,
   );
 }
+
+/// The script of old copies, as Windows runs it for this installed copy.
+OldCopiesScript oldCopiesScriptOf(UpdateSystem system) =>
+    PowerShellScript(systemDirectory: windowsSystemDirectory, programDirectory: () => system.programDirectory);
 
 enum UpdateState { idle, offered, downloading, restarting, failed }
 
@@ -112,6 +120,8 @@ class AppUpdate extends ChangeNotifier {
     required this.feed,
     required this.close,
     this.times = const UpdateTimes(),
+    this.oldCopiesScript,
+    this.oldCopiesLimits = const OldCopiesLimits(),
     Future<AppVersion?> Function()? version,
     Future<void> Function()? firstFrame,
   }) : _loadVersion = version ?? loadAppVersion,
@@ -123,6 +133,16 @@ class AppUpdate extends ChangeNotifier {
   final UpdateFeed feed;
   final Future<void> Function() close;
   final UpdateTimes times;
+  final OldCopiesScript? oldCopiesScript;
+  final OldCopiesLimits oldCopiesLimits;
+
+  /// Old copies of Noted and the AI server's refresh: an installed copy's.
+  late final OldCopies oldCopies = OldCopies(
+    script: oldCopiesScript,
+    settings: settings,
+    installed: () => isInstalledCopy(system),
+    limits: oldCopiesLimits,
+  )..addListener(_changed);
   final Future<AppVersion?> Function() _loadVersion;
   final Future<void> Function() _firstFrame;
 
@@ -202,6 +222,7 @@ class AppUpdate extends ChangeNotifier {
     _first?.cancel();
     _again?.cancel();
     _closeWatch?.cancel();
+    oldCopies.dispose();
     super.dispose();
   }
 
@@ -216,6 +237,8 @@ class AppUpdate extends ChangeNotifier {
     final r = _canUpdate ? system.updateDirectory : null;
     if (r != null) _readResult(joinPath(r, 'result.json'));
     final returnFile = r == null || !afterUpdate ? null : joinPath(r, 'return.json');
+    // Read before the page is reopened, which removes the file.
+    final updated = returnFile != null && _leadsHere(returnFile);
     _changed();
     await _firstFrame();
     if (document.loadError == null) {
@@ -224,6 +247,15 @@ class AppUpdate extends ChangeNotifier {
       unawaited(document.loadSucceeded.then((_) => _reopen(returnFile)));
     }
     _deleteTrial();
+    // Neither holds up the start, and no exit waits for them.
+    if (updated) unawaited(oldCopies.refresh());
+    if (oldCopies.available && !settings.oldCopiesAsked) {
+      unawaited(
+        document.loadSucceeded.then((_) {
+          if (!_disposed) unawaited(oldCopies.look());
+        }),
+      );
+    }
     _started = true;
     _changed();
     if (_canUpdate) {
@@ -234,6 +266,18 @@ class AppUpdate extends ChangeNotifier {
           _again = Timer.periodic(times.every, (_) => unawaited(_automaticCheck()));
         }),
       );
+    }
+  }
+
+  // Whether the update that started this process was to the running version.
+  bool _leadsHere(String returnFile) {
+    final text = readSmall(returnFile);
+    if (text == null || _installed == null) return false;
+    try {
+      final json = jsonDecode(text);
+      return json is Map && json['to'] == '${_installed!.name}-build${_installed!.build}';
+    } on FormatException {
+      return false;
     }
   }
 

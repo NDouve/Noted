@@ -203,3 +203,24 @@ String? _localAppData() {
     return null;
   }
 }
+
+/// The system folder as Windows reports it, not as PATH or an environment
+/// variable has it; null when it gives none.
+String? windowsSystemDirectory() {
+  try {
+    final get = _kernel
+        .lookupFunction<Uint32 Function(Pointer<Uint16>, Uint32), int Function(Pointer<Uint16>, int)>(
+          'GetSystemDirectoryW',
+        );
+    const size = 520;
+    final buffer = _alloc(0x40, size * 2).cast<Uint16>();
+    try {
+      final n = get(buffer, size);
+      return n == 0 || n >= size ? null : String.fromCharCodes(buffer.asTypedList(n));
+    } finally {
+      _localFree(buffer.cast());
+    }
+  } on Object {
+    return null;
+  }
+}

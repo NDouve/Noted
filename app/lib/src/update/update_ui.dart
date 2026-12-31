@@ -203,6 +203,11 @@ class UpdateNoticeBar {
   ScaffoldFeatureController<SnackBar, SnackBarClosedReason>? _bar;
 
   void changed(ScaffoldMessengerState? messenger, AppUpdate update) {
+    // The AI server's one sentence, after an update.
+    final refresh = messenger == null ? null : update.oldCopies.takeNotice();
+    if (refresh != null) {
+      messenger!.showSnackBar(SnackBar(content: Text(refresh), persist: true, showCloseIcon: true));
+    }
     // A new click empties the message.
     if (update.message.isEmpty) {
       _bar?.close();
