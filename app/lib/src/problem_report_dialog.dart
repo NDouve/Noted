@@ -261,7 +261,7 @@ class _ProblemReportDialogState extends State<ProblemReportDialog> {
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
             Text(
-              'Noted sends nothing by itself. Read this, then copy or save it and add it to your report.',
+              'Noted never sends this by itself. Read it, then copy or save it and add it to your report.',
               style: theme.textTheme.bodyMedium,
             ),
             SizedBox(height: m.space3),
