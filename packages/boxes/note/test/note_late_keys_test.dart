@@ -6,6 +6,8 @@
 // (a list shortcut, Enter, a paste, undo): the platform's text input took them
 // with the old line, and they belong in the new one.
 
+import 'dart:convert';
+
 import 'package:appflowy_editor/appflowy_editor.dart';
 import 'package:appflowy_editor/src/editor/editor_component/service/ime/engine_edit.dart';
 import 'package:appflowy_editor/src/editor/editor_component/service/ime/non_delta_input_service.dart';
@@ -690,6 +692,114 @@ void main() {
       await p.frames();
     }
   });
+
+  // What takes the caret away before the keys of a phone are applied.
+  final leaves = <String, (Future<void> Function(NotePage), bool)>{
+    // Clear of the handle at the end of the selection.
+    'a tap on another line': ((p) => tapText(p, [p.blocks.length - 1], 12), true),
+    'the focus is lost': ((p) async => FocusManager.instance.primaryFocus!.unfocus(), false),
+  };
+
+  // As saved: without the focus the note is no longer edited.
+  List<String> savedBlocks(NotePage p) => [
+        for (final block in ((jsonDecode(p.stored) as Map)['document'] as Map)['children'] as List)
+          switch (((block as Map)['data'] as Map?)?['delta']) {
+            final List<dynamic> delta => delta.map((e) => (e as Map)['insert']).join(),
+            _ => block['type'] as String,
+          },
+      ];
+
+  for (final MapEntry(key: what, value: json) in {
+    'divider': block('divider'),
+    'equation': block('math_equation', data: {'formula': 'x^2'}),
+    'image': block('image', data: {'url': '', 'width': 40.0, 'height': 20.0, 'align': 'left'}),
+    'table': tableBlock([
+      ['Tap', 'Sink'],
+    ]),
+  }.entries) {
+    for (final MapEntry(key: how, value: (away, tapped)) in leaves.entries) {
+      testWidgets('keys typed on a selected $what just before $how go on a line below it (android)', (t) async {
+        NonDeltaTextInputService.debugPlatform = TargetPlatform.android;
+        for (final (keys, want) in [
+          ('new', ['new']),
+          ('\n', ['']),
+          ('a\nb', ['a', 'b']),
+          ('\nb', ['b']),
+        ]) {
+          final p = NotePage(t);
+          await p.pump([
+            block('paragraph', text: 'above'),
+            json,
+            block('paragraph', text: 'below'),
+            block('paragraph', text: 'some way below'),
+          ]);
+          await p.edit();
+          p.editor.selection = Selection(start: Position(path: [1]), end: Position(path: [1], offset: 1));
+          await p.frames();
+          await LateEngine(t, phone: true).type(keys);
+          expect(p.blocks, hasLength(4), reason: 'not applied yet');
+          await away(p);
+          await t.pump(const Duration(milliseconds: 20));
+          await p.frames();
+          expect(savedBlocks(p), ['above', json['type'], ...want, 'below', 'some way below']);
+          if (tapped) {
+            final caret = Position(path: [p.blocks.length - 1], offset: 12);
+            expect(p.editor.selection, Selection.collapsed(caret));
+          }
+          await t.pumpWidget(const Tooltip(message: ''));
+          await p.frames();
+        }
+      });
+    }
+  }
+
+  for (final MapEntry(key: how, value: (away, tapped)) in {
+    ...leaves,
+    'a tap before the selection': ((NotePage p) => tapText(p, [0], 0), true),
+    'a tap after the selection': ((NotePage p) => tapText(p, [2], 12), true),
+  }.entries) {
+    testWidgets('keys typed over a selection of lines just before $how replace it (android)', (t) async {
+      NonDeltaTextInputService.debugPlatform = TargetPlatform.android;
+      for (final backwards in [false, true]) {
+        for (final (keys, want) in [
+          ('x', ['oxree']),
+          ('xy', ['oxyree']),
+          ('n', ['onree']),
+          ('\n', ['o', 'ree']),
+          ('x\ny', ['ox', 'yree']),
+          (null, ['oree']),
+        ]) {
+          final p = NotePage(t);
+          await p.pumpLines(['one', 'two', 'three and more', 'the line at the end']);
+          await p.edit();
+          final start = Position(path: [0], offset: 1);
+          final end = Position(path: [2], offset: 2);
+          p.editor.selection = backwards ? Selection(start: end, end: start) : Selection(start: start, end: end);
+          await p.frames();
+          final engine = LateEngine(t, phone: true);
+          keys == null ? await engine.backspace() : await engine.type(keys);
+          expect(p.text, 'one\ntwo\nthree and more\nthe line at the end', reason: 'not applied yet');
+          await away(p);
+          await t.pump(const Duration(milliseconds: 20));
+          await p.frames();
+          final reason = '"$keys", backwards: $backwards';
+          expect(p.text, '${want.join('\n')} and more\nthe line at the end', reason: reason);
+          if (tapped) {
+            final last = want.length - 1;
+            final caret = switch (how) {
+              'a tap on another line' => Position(path: [last + 1], offset: 12),
+              'a tap before the selection' => Position(path: [0]),
+              // Two letters of "three" were replaced.
+              _ => Position(path: [last], offset: want.last.length + 7),
+            };
+            expect(p.editor.selection, Selection.collapsed(caret), reason: reason);
+          }
+          await t.pumpWidget(const Tooltip(message: ''));
+          await p.frames();
+        }
+      }
+    });
+  }
 
   testWidgets('a dead key and a replaced word are what the engine says (no edit of the app)', (t) async {
     final p = NotePage(t);

@@ -38,44 +38,59 @@ extension SelectionTransform on EditorState {
   /// a table): the line goes after the block (after the table, in a cell) and
   /// gets the caret. The block stays. False if there is no such selection.
   Future<bool> insertLineAfterSelectedBlock() async {
-    final selection = this.selection?.normalized;
-    if (selection == null || !selection.isSingle) {
+    final transaction = lineAfterSelectedBlock(selection);
+    if (transaction == null) {
       return false;
     }
-    var node = getNodeAtPath(selection.start.path);
-    if (node == null || node.delta != null || node.path.isEmpty) {
-      return false;
-    }
-    node = node.findParent((e) => e.type == TableBlockKeys.type) ?? node;
-    final path = node.path.next;
-    final transaction = this.transaction
-      ..insertNode(path, paragraphNode())
-      ..afterSelection = Selection.collapsed(Position(path: path));
     await apply(transaction);
 
     return true;
   }
 
+  /// Noted patch: what [insertLineAfterSelectedBlock] applies for [selection].
+  Transaction? lineAfterSelectedBlock(Selection? selection) {
+    if (selection == null || !selection.isSingle) {
+      return null;
+    }
+    var node = getNodeAtPath(selection.start.path);
+    if (node == null || node.delta != null || node.path.isEmpty) {
+      return null;
+    }
+    node = node.findParent((e) => e.type == TableBlockKeys.type) ?? node;
+    final path = node.path.next;
+
+    return transaction
+      ..insertNode(path, paragraphNode())
+      ..afterSelection = Selection.collapsed(Position(path: path));
+  }
+
   /// Noted patch: puts an empty line where the caret is, if a deletion left no
   /// text there to type into.
   Future<void> insertLineAtCaretIfNone() async {
-    final selection = this.selection;
+    final transaction = lineAtCaretIfNone(selection);
+    if (transaction != null) {
+      await apply(transaction);
+    }
+  }
+
+  /// Noted patch: what [insertLineAtCaretIfNone] applies for [selection].
+  Transaction? lineAtCaretIfNone(Selection? selection) {
     if (selection == null ||
         !selection.isCollapsed ||
         getNodeAtPath(selection.end.path)?.delta != null) {
-      return;
+      return null;
     }
     var path = selection.end.path;
     if (path.length != 1) {
-      return;
+      return null;
     }
     if (path.first > document.root.children.length) {
       path = [document.root.children.length];
     }
-    final transaction = this.transaction
+
+    return transaction
       ..insertNode(path, paragraphNode())
       ..afterSelection = Selection.collapsed(Position(path: path));
-    await apply(transaction);
   }
 
   /// Deletes the selection.
@@ -100,9 +115,28 @@ extension SelectionTransform on EditorState {
       TableCellBlockKeys.type,
     ],
   }) async {
+    final transaction =
+        deletionOf(selection, ignoreNodeTypes: ignoreNodeTypes);
+    if (transaction == null) {
+      return false;
+    }
+
+    // Apply the transaction.
+    await apply(transaction);
+
+    return true;
+  }
+
+  /// Noted patch: what [deleteSelection] applies for [selection].
+  Transaction? deletionOf(
+    Selection selection, {
+    List<String> ignoreNodeTypes = const [
+      TableCellBlockKeys.type,
+    ],
+  }) {
     // Nothing to do if the selection is collapsed.
     if (selection.isCollapsed) {
-      return false;
+      return null;
     }
 
     // Normalize the selection so that it is never reversed or extended.
@@ -245,10 +279,7 @@ extension SelectionTransform on EditorState {
     AppFlowyEditorLog.editor
         .debug(transaction.operations.map((e) => e.toString()).toString());
 
-    // Apply the transaction.
-    await apply(transaction);
-
-    return true;
+    return transaction;
   }
 
   /// Noted patch: deletes [selection], which starts at a block without text, and

@@ -420,10 +420,8 @@ Upstream main (checked 2026-12-08, `cabdd281`) still builds its own
   `lib/src/editor/editor_component/service/keyboard_service_widget.dart`.
 - What: on iOS and Android typed text waits 10 ms in the queue of 10.
   `AppFlowyKeyboardService.applyWaitingInput` applies it before it
-  returns (character shortcuts and interceptors don't run on it). It applies the
-  delta as the whole change to the text: an insertion goes at its own offset and
-  deletes no selection, and over a selection of several blocks what stands at the
-  platform's selection replaces them. An update back to the text the editor has
+  returns (character shortcuts and interceptors don't run on it), as patch 32
+  puts it in. An update back to the text the editor has
   drops what waits; so do `EditorState.dispose` and the keyboard widget's
   `dispose`, which also takes its listener off the editor state. Dropped while
   the keyboard is attached, the line is sent to it again.
@@ -434,3 +432,24 @@ Upstream main (checked 2026-12-08, `cabdd281`) still builds its own
 - Why: an encrypted box that closes within those 10 ms must seal the text while
   it still has its key, and nothing may hold it afterwards (invariant 3,
   decisions 0295 and 0322).
+
+## 32. Typed text that waits goes in where typing would put it
+
+- Files: `lib/src/editor/editor_component/service/ime/typed_text.dart` (new),
+  `lib/src/editor/editor_component/service/keyboard_service_widget.dart`,
+  `lib/src/editor/command/selection_commands.dart`.
+- What: `EditorState.putTyped` puts text in at the selection it was typed at and
+  has changed the document when it returns: over all of a selection of several
+  blocks, on a new line below a selected block without text, Enter as a new line
+  (not in a table cell). `_applyPendingEdit` (the caret goes elsewhere, patch
+  10) and `applyWaitingInput` (an editor that closes, patch 31) both use it. A
+  tap's selection is one in the text as it was, so it is known before the text
+  goes in, and moves along with it. The transactions of `deleteSelection`,
+  `insertLineAfterSelectedBlock` and `insertLineAtCaretIfNone` are made by
+  functions that take the selection, which `putTyped` uses too.
+- Why: the two had paths of their own. What was typed over several blocks and
+  then left went in at the selection's start and deleted nothing, what was typed
+  on a selected block without text was lost, and an Enter sealed as a line break
+  inside a paragraph.
+- Tests: `packages/boxes/note/test/note_late_keys_test.dart`,
+  `packages/boxes/encrypted/test/focus_hidden_test.dart`.
