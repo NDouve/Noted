@@ -721,6 +721,67 @@ void main() {
       expect(readPage(beside().single.readAsStringSync()).meta.title, 'Plan B');
     });
 
+    // A page of the same title was already there. It is the one made of the save
+    // only if it differs in ids alone: text that reads like an id is text.
+    group('a page of the same title that differs in its', () {
+      const a = '00000000000000a1', b = '00000000000000b1', a2 = '00000000000000a2', b2 = '00000000000000b2';
+      const other = '3228df0a9d052550';
+      const ra = '00000000000000f1', rb = '00000000000000f2';
+      String withLine(String page, String from, String to, String label) => page.replaceFirst(
+        RegExp(r'"edges"\s*:\s*\[\s*\]'),
+        '"edges": [{"id":"e1","fromNode":"$from","toNode":"$to","label":"$label"}]',
+      );
+      String saved(String label, {String text = 'first'}) => withLine(
+        _page([_note(a, text, rev: ra), _note(b, 'second', rev: rb)]),
+        a,
+        b,
+        label,
+      );
+      String there(String label, {String from = a2, String to = b2, String text = 'first'}) => withLine(
+        _page([_note(a2, text, rev: '00000000000000f3'), _note(b2, 'second', rev: '00000000000000f4')], id: other),
+        from,
+        to,
+        label,
+      );
+      final cases = <String, (String, String, bool)>{
+        "label, a box's id in the save": (saved(a), there('#0'), false),
+        "label, the page's id in the save": (saved(_id), there('#'), false),
+        "label, a box's revision in the save": (saved(ra), there('@'), false),
+        "label, each page's own box": (saved(a), there(a2), false),
+        "text, a box's id in the save": (saved('why', text: a), there('why', text: '#0'), false),
+        "line's ends": (saved('why'), there('why', from: b2, to: a2), false),
+        "line's end, which is no box": (saved('why'), there('why', to: b), false),
+        'ids alone': (saved(a), there(a), true),
+      };
+      for (final MapEntry(key: what, value: (save, page2, isSame)) in cases.entries) {
+        test('$what: ${isSame ? 'it is the page of the save' : 'the save gets its own'}', () async {
+          page(other).writeAsStringSync(page2);
+          temp().writeAsStringSync(save);
+          final nb = await start();
+          nb.syncHook = (p, _) async {
+            if (p == 'unfinished-kept') {
+              page().writeAsStringSync(_page([_note(a, 'first', rev: ra), _note(b, 'second', rev: rb)]));
+            }
+          };
+          final before = beside().map((f) => f.path).toSet();
+          await nb.keepUnfinishedSave(temp().path);
+          expect(temp().existsSync(), isFalse, reason: 'control');
+          expect(w.recFiles(), isEmpty, reason: 'control');
+          expect(onDisk().top['edges']!.decode(), isEmpty, reason: 'control');
+          expect(page(other).readAsStringSync(), page2);
+          final made = [
+            for (final f in beside())
+              if (!before.contains(f.path)) readPage(f.readAsStringSync()),
+          ].where((p) => p.nodes.length == 2);
+          expect(made, hasLength(isSame ? 0 : 1));
+          if (isSame) return;
+          final line = (made.single.top['edges']!.decode()! as List).single as Map;
+          expect([line['fromNode'], line['toNode']], [for (final n in made.single.nodes) n.id]);
+          expect(line['label'], (readPage(save).top['edges']!.decode()! as List).single['label']);
+        });
+      }
+    });
+
     test('the page beside the original gives no more AI access than either', () async {
       page().writeAsStringSync(
         _more.replaceFirst('"title"', '"ai": "guarded", "title"'),

@@ -908,13 +908,12 @@ extension NotebookUnfinishedSaves on Notebook {
   // made: whether it still is.
   Future<bool Function()?> _besidePageOf(NotedPage saved, String loc) async {
     final st = _storeOf(loc);
-    final shape = pageShapeOf(saved);
     for (final MapEntry(key: id, value: meta) in _metas.entries.toList()) {
       if (id == saved.id || _loc[id] != loc || meta.title != saved.meta.title) continue;
       final path = st.pathFor(id);
       if (await _read(path) case StoredBytes(:final pageText)) {
         final page = Notebook._tryRead(pageText);
-        if (page != null && pageShapeOf(page) == shape) return _pageHolds(path, pageText);
+        if (page != null && isPageMadeOf(page, saved)) return _pageHolds(path, pageText);
       }
     }
     return null;

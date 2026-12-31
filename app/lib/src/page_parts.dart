@@ -78,17 +78,65 @@ String? ownEditsMissing(NotedPage base, NotedPage mine, NotedPage result) {
   return null;
 }
 
-/// [page] without what a page made of it has of its own: the ids, the content
-/// revisions, its place in the tree and its AI access.
-String pageShapeOf(NotedPage page) {
-  final meta = page.meta.withPlacement(parentId: null, order: 0);
-  var text = writePage(
-    page.withMeta(PageMeta.tryRead(meta.fields.remove(aiAccessKey)) ?? meta),
-  ).replaceAll('"${page.id}"', '"#"');
-  for (final (i, n) in page.nodes.indexed) {
-    text = text.replaceAll('"${n.id}"', '"#$i"');
-    final rev = n is BoxRecord ? n.rev : null;
-    if (rev != null) text = text.replaceAll('"$rev"', '"@"');
+/// Whether [made] is a page made of [saved] and as it was made: the same but for
+/// the page's id, its place in the tree and its AI access, the ids of the boxes
+/// and their revisions. The ends of the lines are compared by the boxes that
+/// stand in the same place; all else as it is written, also where it reads like
+/// an id. What can't be told apart is not that page.
+bool isPageMadeOf(NotedPage made, NotedPage saved) {
+  try {
+    if (made.nodes.length != saved.nodes.length) return false;
+    if (_without(made.meta.fields, _ownOfPage) != _without(saved.meta.fields, _ownOfPage)) return false;
+    if (_without(made.top, _split) != _without(saved.top, _split)) return false;
+    final madeIds = <String, String>{}; // by the id in [saved]
+    for (final (i, s) in saved.nodes.indexed) {
+      final m = made.nodes[i];
+      if (!_isSameNode(m, s) || madeIds.containsKey(s.id)) return false;
+      madeIds[s.id] = m.id;
+    }
+    final inMade = madeIds.values.toSet();
+    return inMade.length == madeIds.length && _areSameLines(made.top['edges'], saved.top['edges'], madeIds, inMade);
+  } on FormatException {
+    return false;
   }
-  return text;
+}
+
+const _ownOfPage = ['pageId', 'parentId', 'order', aiAccessKey];
+const _split = ['nodes', 'edges', 'noted'];
+const _ends = ['fromNode', 'toNode'];
+
+String _without(RawObject o, List<String> keys) => keys.fold(o, (o, key) => o.remove(key)).toRaw().text;
+
+bool _isSameNode(CanvasNode made, CanvasNode saved) {
+  final a = made.toRaw(), b = saved.toRaw();
+  if (!a.isObject || !b.isObject) return a.text == b.text;
+  final m = RawObject.parse(a.text), s = RawObject.parse(b.text);
+  // An id that is no text is not one a page made of it changes.
+  if ((m.string('id') == null || s.string('id') == null) && m['id']?.text != s['id']?.text) return false;
+  if (made is! BoxRecord || saved is! BoxRecord) {
+    return made is! BoxRecord && saved is! BoxRecord && _without(m, const ['id']) == _without(s, const ['id']);
+  }
+  return (made.rev == null) == (saved.rev == null) &&
+      _without(m, const ['id', 'noted']) == _without(s, const ['id', 'noted']) &&
+      _without(made.noted, const ['rev']) == _without(saved.noted, const ['rev']);
+}
+
+bool _areSameLines(RawJson? made, RawJson? saved, Map<String, String> madeIds, Set<String> inMade) {
+  if (made == null || saved == null || !made.isArray || !saved.isArray) return made?.text == saved?.text;
+  final a = JsonSpanReader.readArray(made.text).toList(), b = JsonSpanReader.readArray(saved.text).toList();
+  if (a.length != b.length) return false;
+  for (final (i, line) in b.indexed) {
+    if (!line.isObject || !a[i].isObject) {
+      if (line.text != a[i].text) return false;
+      continue;
+    }
+    final m = RawObject.parse(a[i].text), s = RawObject.parse(line.text);
+    if (_without(m, _ends) != _without(s, _ends)) return false;
+    for (final end in _ends) {
+      final to = madeIds[s.string(end)];
+      // An end at no box is as it is written, and at no box in [made] either.
+      if (to != null ? m.string(end) != to : m[end]?.text != s[end]?.text || inMade.contains(m.string(end))) return false;
+    }
+  }
+  return true;
 }
