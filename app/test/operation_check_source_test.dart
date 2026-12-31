@@ -5,14 +5,16 @@
 // Source test: an operation over several files takes one CoordinationCheck and
 // hands it to every step. In the notebook library (`notebook.dart` and its
 // parts):
-// - `captureCoordinationCheck` is never called inside a loop, a `catch` or a
-//   `finally`, except in [_perFolder];
-// - in the methods of [_operations], every call of one of [_steps] passes
-//   `expect:`, and never one captured in the argument itself.
+// - `captureCoordinationCheck` is never called inside a loop, a closure run for
+//   each of several ([_forEach]), a `catch` or a `finally`, except in
+//   [_perTurn];
+// - in the methods of [_operations], it is called only at the sites named in
+//   [_sites], and never in an argument of another call;
+// - there, every call of one of [_steps] passes `expect:`.
 //
 // The sources are parsed, not resolved: a step is known by its name, and a
-// closure counts where it is written, so a check captured in a method that a
-// loop calls is out of reach.
+// closure counts where it is written, so a check captured in a method (or a
+// local function) that a loop calls is out of reach.
 
 import 'dart:io';
 
@@ -21,11 +23,38 @@ import 'package:analyzer/dart/ast/ast.dart';
 import 'package:analyzer/dart/ast/visitor.dart';
 import 'package:flutter_test/flutter_test.dart';
 
-/// Methods that take a check for each folder of a loop, with the reason.
-const _perFolder = {
+/// Methods that take a check in each turn of a loop, with the reason.
+const _perTurn = {
   '_listTemplatesNow': 'each folder is a scan of its own',
   '_landKeptAssetsNow':
       'the kept files of each page are an operation of its own',
+  '_mergeOwnCopyRounds': 'each round merges anew, after its own gate',
+};
+
+/// Where a method of [_operations] takes a check: one reason for each.
+const _sites = {
+  '_moveAcross': ['the whole move, its rollback included'],
+  '_deleteOriginals': ['Delete the original, page and subpages'],
+  '_undoDeleteNow': ['one Undo'],
+  '_expireDeleted': ['what one delete set aside'],
+  '_expireRecordNow': ['a later retry of one record'],
+  '_putBackHeld': ['a put-back that is no part of an Undo'],
+  '_publishConflictCopy': ['a copy that is no part of an operation'],
+  '_moveFolder': ['a folder moved by itself'],
+  '_moveFilesOneByOne': ['files moved by themselves'],
+  '_savePageAsTemplateNow': ['the save', "the source's sweep"],
+  'saveBinderAsTemplate': ['the save', "the sources' sweeps"],
+  '_deleteTemplateNow': ['a delete that is no rollback of a save'],
+  '_instantiateBinder': ['the new binder', "the template's sweeps"],
+  'createBinder': ['removing the new folder again'],
+  'createBinderFromTemplateInDefault': ['removing the new folder again'],
+  '_listTemplatesNow': ['the scan of one folder'],
+  '_landKeptAssetsNow': ['the kept files of one page'],
+  '_mergeConflictCopy': [
+    'the merge into the open page',
+    'the merge into the closed page',
+  ],
+  '_mergeOwnCopyRounds': ['one round of the merge'],
 };
 
 /// The methods of the operations over several files.
@@ -35,14 +64,19 @@ const _operations = {
   '_deleteOriginals', '_deleteOneOriginal',
   // Delete and Undo, with the set-asides and their expiry.
   '_deleteGuarded', '_setAsideInPlace', '_moveDir', '_undoDeleteNow',
-  '_putBackHeld', '_expireRecordNow', '_pruneSetAside',
+  '_putBackHeld', '_expireDeleted', '_expireRecord', '_expireRecordNow',
+  '_pruneSetAside',
+  // A folder of attachments moved.
+  '_moveAssetsByRename', '_moveFolder', '_moveFilesOneByOne',
   // Templates, and binders made from one.
   '_savePageAsTemplateNow', 'saveBinderAsTemplate', '_saveTemplate',
   '_undoTemplateSave', '_deleteTemplateNow', '_cleanTemplateAssets',
   '_instantiateBinder', 'createBinderFromTemplateInDefault', 'createBinder',
+  '_listTemplatesNow',
   // The copy beside a file, kept files and a merged conflict copy.
   '_publishConflictCopy', '_landKeptAssetsNow', '_landFiles',
-  '_removeEmptyDirs', '_keepAndDeleteCopy',
+  '_removeEmptyDirs', '_mergeConflictCopy', '_mergeOwnCopyRounds',
+  '_keepAndDeleteCopy',
 };
 
 /// What writes, moves or deletes, and takes the check as `expect:`.
@@ -59,7 +93,16 @@ const _steps = {
   '_moveFolder',
   '_moveAssetsByRename',
   '_renameStoreFile', '_writeNew', '_restoreText', '_deleteIfUnchanged',
-  '_publishConflictCopy', '_putBack', '_removeDir',
+  '_publishConflictCopy', '_putBack', '_removeDir', '_moveFilesOneByOne',
+  '_expireRecord', '_expireRecordNow', '_keepAndDeleteCopy',
+};
+
+/// Calls that run a closure given to them once for each of several.
+const _forEach = {
+  'map', 'forEach', 'expand', 'where', 'any', 'every', 'fold', 'reduce', //
+  'wait', 'doWhile', 'generate', 'asyncMap', 'asyncExpand', 'listen',
+  'firstWhere', 'lastWhere', 'singleWhere', 'indexWhere', 'removeWhere',
+  'retainWhere', 'takeWhile', 'skipWhile', 'sort', 'periodic',
 };
 
 /// Steps of `TemplateStore(…)`, whose names are too common for [_steps].
@@ -84,13 +127,20 @@ List<String> _problems(Iterable<String> texts, {bool whole = true}) {
     if (whole)
       for (final name in {
         ..._operations,
-        ..._perFolder.keys,
+        ..._sites.keys,
+        ..._perTurn.keys,
       }.difference(v.seen))
         '$name: listed, but the notebook library has no such method.',
     if (whole)
-      for (final name in _perFolder.keys)
+      for (final name in _perTurn.keys)
         if (!v.captured.contains(name))
           '$name: takes no check in a loop any more: take it off the list.',
+    for (final name in _operations)
+      if ((v.sites[name] ?? 0, _sites[name]?.length ?? 0) case (
+        final taken,
+        final named,
+      ) when taken > named || whole && taken < named)
+        '$name: takes $taken checks, and $named are named in _sites.',
   ];
 }
 
@@ -100,6 +150,9 @@ class _Checks extends RecursiveAstVisitor<void> {
 
   /// The methods that captured a check in a loop, a `catch` or a `finally`.
   final captured = <String>{};
+
+  /// How many checks each method takes, outside the arguments of a call.
+  final sites = <String, int>{};
   String _method = '';
 
   @override
@@ -114,10 +167,16 @@ class _Checks extends RecursiveAstVisitor<void> {
   void visitMethodInvocation(MethodInvocation node) {
     final name = node.methodName.name;
     if (name == _capture) {
+      final call = _takenBy(node);
+      if (call == null || !_operations.contains(_method)) {
+        sites[_method] = (sites[_method] ?? 0) + 1;
+      } else {
+        problems.add('$_method: $call takes a check of its own.');
+      }
       final where = _repeats(node);
       if (where != null) {
         captured.add(_method);
-        if (!_perFolder.containsKey(_method)) {
+        if (!_perTurn.containsKey(_method)) {
           problems.add(
             '$_method: $_capture inside $where. An operation takes one check, '
             'before its first change, and hands it to every step.',
@@ -139,18 +198,39 @@ class _Checks extends RecursiveAstVisitor<void> {
           .where((a) => a.name.lexeme == 'expect')
           .firstOrNull
           ?.argumentExpression;
-      if (expect == null || expect is NullLiteral) {
+      // A check taken in an argument is reported where it is taken.
+      final fresh = _Captures();
+      node.argumentList.accept(fresh);
+      if ((expect == null || expect is NullLiteral) &&
+          !fresh.nodes.any((c) => _takenBy(c) == name)) {
         problems.add('$_method: $name without `expect:`.');
-      } else if (expect is MethodInvocation &&
-          expect.methodName.name == _capture) {
-        problems.add('$_method: $name takes a check of its own.');
       }
     }
     super.visitMethodInvocation(node);
   }
 
-  /// The loop, `catch` or `finally` of its method that [node] is in, if any.
+  /// The call that [capture] is an argument of, by name or by position, itself
+  /// or in an expression such as `expect ?? …`; null when it is none.
+  String? _takenBy(AstNode capture) {
+    for (
+      AstNode at = capture.parent!;
+      at is Expression || at is NamedArgument || at is ArgumentList;
+      at = at.parent!
+    ) {
+      if (at is FunctionExpression) return null;
+      if (at is! ArgumentList) continue;
+      return switch (at.parent) {
+        MethodInvocation(:final methodName) => methodName.name,
+        final other => '$other',
+      };
+    }
+    return null;
+  }
+
+  /// The loop, `catch` or `finally` of its method that [node] is in, if any. A
+  /// closure given to one of [_forEach] is a loop.
   String? _repeats(AstNode node) {
+    var closure = false;
     for (
       AstNode child = node, at = node.parent!;
       at is! MethodDeclaration && at is! CompilationUnit;
@@ -165,6 +245,13 @@ class _Checks extends RecursiveAstVisitor<void> {
           if (child == parts && _once(parts, node)) break;
           return 'a loop';
         case WhileStatement() || DoStatement():
+          return 'a loop';
+        case FunctionExpression():
+          closure = true;
+        case MethodInvocation(:final argumentList, :final methodName)
+            when closure &&
+                child == argumentList &&
+                _forEach.contains(methodName.name):
           return 'a loop';
         case CatchClause():
           return 'a catch';
@@ -186,6 +273,17 @@ class _Checks extends RecursiveAstVisitor<void> {
       ForPartsWithExpression(:final initialization) => within(initialization),
       _ => false,
     };
+  }
+}
+
+/// Every call of [_capture] in a node.
+class _Captures extends RecursiveAstVisitor<void> {
+  final nodes = <MethodInvocation>[];
+
+  @override
+  void visitMethodInvocation(MethodInvocation node) {
+    if (node.methodName.name == _capture) nodes.add(node);
+    super.visitMethodInvocation(node);
   }
 }
 
@@ -223,6 +321,12 @@ void main() {
         ),
         ('for (var c = 0; c < $_capture([1]); c++) {}', 'a loop'),
         ('final l = [for (final f in fs) $_capture([f])];', 'a loop'),
+        ('fs.map((f) => $_capture([f]));', 'a loop'),
+        ('fs.forEach((f) { run(() => $_capture([f])); });', 'a loop'),
+        ('await Future.wait(fs.map((f) async => $_capture([f])));', 'a loop'),
+        ('await Future.wait([() async { $_capture([1]); }()]);', 'a loop'),
+        ('await Future.forEach(fs, (f) => $_capture([f]));', 'a loop'),
+        ('final l = List.generate(2, (i) => $_capture([i]));', 'a loop'),
         ('while (x) { $_capture([1]); }', 'a loop'),
         ('do { $_capture([1]); } while (x);', 'a loop'),
         ('try {} catch (e) { $_capture([1]); }', 'a catch'),
@@ -242,16 +346,74 @@ void main() {
         'final c = $_capture([for (final f in fs) f]); for (final f in fs) {}',
         'for (final f in g($_capture([1]))) {}',
         'try { $_capture([1]); } finally {}',
+        'await lock(dir, () async { $_capture([1]); });',
+        'fs.map(g($_capture([1])));',
       ]) {
         expect(of('other', body), isEmpty, reason: body);
       }
     });
 
-    test('a listed method may take one per folder', () {
+    test('a listed method may take one per turn', () {
+      for (final name in _perTurn.keys) {
+        expect(
+          of(name, 'for (final f in fs) { final c = $_capture([f]); }'),
+          isEmpty,
+          reason: name,
+        );
+      }
+    });
+
+    test('a listed method takes a check only at its named sites', () {
+      for (final name in _operations) {
+        final named = _sites[name]?.length ?? 0;
+        String takes(int n) =>
+            [for (var i = 0; i < n; i++) 'final c$i = $_capture([1]);'].join();
+        expect(of(name, takes(named)), isEmpty, reason: name);
+        expect(
+          of(name, takes(named + 1)).single,
+          '$name: takes ${named + 1} checks, and $named are named in _sites.',
+        );
+      }
+    });
+
+    test('the moves of a folder, the expiry and the merges are listed', () {
+      for (final (name, call) in [
+        ('_moveAssetsByRename', '_moveFolder(a, b)'),
+        ('_moveFolder', '_moveFilesOneByOne(a, b)'),
+        ('_moveFolder', 'moveExclusive(a, b)'),
+        ('_expireDeleted', '_expireRecord(r)'),
+        ('_expireRecord', '_expireRecordNow(r, d)'),
+        ('_mergeConflictCopy', '_keepAndDeleteCopy(s, c)'),
+        ('_mergeOwnCopyRounds', '_keepAndDeleteCopy(s, c)'),
+      ]) {
+        expect(
+          of(name, '$call;').single,
+          contains('without `expect:`'),
+          reason: '$name, $call',
+        );
+      }
       expect(
-        of('_listTemplatesNow', 'for (final f in fs) { $_capture([f]); }'),
-        isEmpty,
+        of(
+          '_expireDeleted',
+          'for (final r in rs) { final c = $_capture([r]); _expireRecord(r, expect: c); }',
+        ).single,
+        contains('inside a loop'),
       );
+    });
+
+    test('a check taken in an argument fails, by name or by position', () {
+      for (final call in [
+        '_landFiles(a, $_capture([1]))',
+        'deleteFileIfMatches(a, $_capture([1]))',
+        'deleteFileIfMatches(a, ($_capture([1])))',
+        'deleteFileIfMatches(a, expect: check ?? $_capture([1]))',
+      ]) {
+        expect(
+          of('_moveAcross', '$call;').single,
+          contains('of its own'),
+          reason: call,
+        );
+      }
     });
 
     test('a step without the operation\'s check fails', () {
@@ -292,7 +454,9 @@ void main() {
       expect(
         _problems(['class Notebook {}']),
         hasLength(
-          {..._operations, ..._perFolder.keys}.length + _perFolder.length,
+          _operations.length + // every named site's method is one of them
+              _perTurn.length +
+              _sites.length,
         ),
       );
     });

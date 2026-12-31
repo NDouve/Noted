@@ -26,6 +26,7 @@ import 'support/notebook_folder.dart';
 import 'support/real_io.dart' show realIoUntil;
 import 'support/marked_file.dart';
 import 'support/raw_fields.dart';
+import 'support/trouble_world.dart' show until;
 
 Map<String, Object?> doc(String text) => {
   'document': {
@@ -79,6 +80,13 @@ class FailingStore extends PageStore {
       expect: expect,
     );
   }
+}
+
+/// Runs every coordinated call's body at once.
+class _PassThrough implements StorageCoordinator {
+  @override
+  Future<T> coordinate<T>(CoordinatedWrite write, Future<T> Function() body) =>
+      body();
 }
 
 void main() {
@@ -873,6 +881,45 @@ void main() {
       expect(File(copyPath()).existsSync(), isFalse);
       expect(nb.pendingReconcileForTest, isEmpty);
     });
+  });
+
+  // One CoordinationCheck for the merge: taken before the page is written, and
+  // handed to the delete of the copy.
+  test('the root is released after the merged page is written: the copy stays, and goes once the root is back', () async {
+    await start();
+    final root = dir.resolveSymbolicLinksSync();
+    registerCoordinator(root, _PassThrough());
+    addTearDown(() => debugResetCoordination([root]));
+    final a = originalArrives();
+    var released = 0;
+    nb.syncHook = (point, path) async {
+      if (point == 'own-copy-published' && ++released == 1) {
+        unregisterCoordinator(root);
+      }
+    };
+    await nb.checkFile(copyPath()).timeout(within);
+    nb.syncHook = null;
+    expect(released, 1);
+    expect(nb.pageFileForTest(id), originalPath(), reason: 'merged');
+    expect(ids(read(originalPath())), {baseBox.id, a.id});
+    expect(
+      File(copyPath()).existsSync(),
+      isTrue,
+      reason: 'deleted with no coordination',
+    );
+    final p = nb.pendingReconcileForTest.single;
+    expect(p.kind, PendingKind.transient);
+    expect(p.ownedCopy, copyPath());
+    registerCoordinator(root, _PassThrough());
+    await nb.checkFolders().timeout(within);
+    await until(
+      () => !File(copyPath()).existsSync(),
+      what: 'the copy to be retired',
+    );
+    await nb.flush();
+    expect(nb.pendingReconcileForTest, isEmpty);
+    final boxes = [for (final n in read(originalPath()).nodes) n.id];
+    expect(boxes..sort(), [baseBox.id, a.id]..sort(), reason: 'none doubled');
   });
 
   // Area-2 2026-12-21, R-5.

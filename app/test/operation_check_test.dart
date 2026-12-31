@@ -319,6 +319,56 @@ void main() {
     expect(File('${extra.path}/$a.canvas').existsSync(), isTrue);
   });
 
+  test('a tree move refused and not put back with the root released: the folder is said to be busy, once', () async {
+    final (nb, a, _) = await tree();
+    await nb.createPage(parentId: a);
+    await nb.open(a);
+    await nb.flush();
+    var reached = 0;
+    nb.syncHook = (point, path) async {
+      if (point == 'move-before-rename' && ++reached == 3) release();
+    };
+    Object? error;
+    try {
+      await nb.moveToFolder(a, extra.path);
+    } on Object catch (e) {
+      error = e;
+    }
+    expect(reached, 3, reason: 'two pages were moved');
+    final said = (error! as NotebookException).message;
+    expect(
+      said,
+      contains('2 pages stayed in ${extra.path}: the folder was busy.'),
+    );
+    expect('the folder was busy'.allMatches(said), hasLength(1));
+    expect(said, isNot(contains('put back')));
+  });
+
+  test('a chosen page file not put back under its name as the root is released: the folder is said to be busy', () async {
+    final (nb, a, child) = await tree();
+    final chosen = File('${pages.path}/chosen.canvas')
+      ..writeAsStringSync(File('${pages.path}/$a.canvas').readAsStringSync());
+    await nb.filesChanged([chosen.path]);
+    await nb.adoptUnlistedPageFile(chosen.path, a);
+    await nb.checkFile(chosen.path);
+    File('${extra.path}/$child.canvas').writeAsStringSync('in the way');
+    var reached = 0;
+    nb.syncHook = (point, path) async {
+      if (point == 'move-before-rename' && ++reached == 2) release();
+    };
+    Object? error;
+    try {
+      await nb.moveToFolder(a, extra.path);
+    } on Object catch (e) {
+      error = e;
+    }
+    expect(reached, 2, reason: 'the first page was moved');
+    expect(
+      (error! as NotebookException).message,
+      contains('1 page stayed in ${extra.path}: the folder was busy.'),
+    );
+  });
+
   test('R-6: Delete the original with the root released after the parent was deleted: the child stays', () async {
     final (nb, a, child) = await tree();
     await nb.createPage(
@@ -439,6 +489,26 @@ void main() {
     );
   });
 
+  test('R-8: expiry in a folder removed from the app meanwhile: the set-aside is kept, and nothing is thrown', () async {
+    final (nb, a, _) = await tree();
+    await nb.moveToFolder(a, extra.path);
+    await nb.createPage(); // opens it, so the moved pages are closed
+    await nb.flush();
+    giveAssets('${extra.path}/$a.assets', 1);
+    Notebook.forceCopyMoveForTest = true;
+    await nb.delete(a);
+    Notebook.forceCopyMoveForTest = false;
+    List<Directory> asides() => [
+      for (final e in extra.listSync())
+        if (e is Directory && e.path.contains('.deleted-')) e,
+    ];
+    expect(asides(), hasLength(1));
+    final expiry = nb.discardPendingDelete(); // waits for the files it held
+    await nb.removeStandaloneFolder(extra.path);
+    await expiry;
+    expect(filesIn(asides().single), hasLength(1));
+  });
+
   test('R-8: expiry with the root released after the last file: the folder is not removed', () async {
     final (nb, aside) = await setAside();
     var released = 0;
@@ -537,6 +607,47 @@ void main() {
     expect(filesIn(assets), hasLength(2));
   });
 
+  test('a template deleted whose file can not be removed: a notice, not a failed delete', () async {
+    final (nb, item, assets) = await template();
+    final notices = <String>[];
+    final sub = nb.attachmentNotices.listen(notices.add);
+    addTearDown(sub.cancel);
+    nb.templateStepHook = (step) async {
+      if (step == 'assetDelete') {
+        throw const FileSystemException(
+          'Cannot delete file',
+          'x',
+          OSError('Access is denied', 5),
+        );
+      }
+    };
+    await nb.deleteTemplate(item); // the file is gone: not an error
+    await until(() => notices.isNotEmpty, what: 'the notice');
+    expect(notices, [
+      'The template was deleted; some of its files could not be removed (Access is denied).',
+    ]);
+    expect(File(item.path).existsSync(), isFalse);
+    expect(filesIn(assets), hasLength(2));
+  });
+
+  test('a template save that fails and is rolled back: the error is the save\'s own', () async {
+    final nb = await make();
+    await nb.flush();
+    nb.templatePublishedHook = (path) async =>
+        throw const FileSystemException('not now');
+    await expectLater(
+      nb.savePageAsTemplate(nb.currentId!, name: 'T'),
+      throwsA(
+        isA<NotebookException>().having(
+          (e) => e.message,
+          'message',
+          'Could not save the template: not now',
+        ),
+      ),
+    );
+    expect(filesIn(Directory('$real/app/templates')), isEmpty);
+  });
+
   // A save that fails after its template file was published, the root released.
   void failPublished(Notebook nb) {
     nb.templatePublishedHook = (path) async {
@@ -593,6 +704,38 @@ void main() {
       reason: 'the template file was deleted with no coordination',
     );
     expect(left.where((p) => p.endsWith('.bin')), hasLength(2));
+  });
+
+  // A save that ended with an error and left its template says so.
+  final saysSaved = throwsA(
+    isA<NotebookException>().having(
+      (e) => e.message,
+      'message',
+      allOf(
+        contains('the template was saved and stays listed'),
+        isNot(contains('Could not save')),
+      ),
+    ),
+  );
+
+  test('a page or binder saved as a template that fails after a release: the error says the template was saved', () async {
+    final (nb, section) = await binder();
+    failPublished(nb);
+    await expectLater(
+      nb.savePageAsTemplate(nb.currentId!, name: 'T'),
+      saysSaved,
+    );
+    registerCoordinator(real, _PassThrough());
+    await expectLater(
+      nb.saveBinderAsTemplate(section.path, name: 'B'),
+      saysSaved,
+    );
+    nb.templatePublishedHook = null;
+    registerCoordinator(real, _PassThrough());
+    for (final kind in TemplateKind.values) {
+      final listed = (await nb.listTemplates(kind)).items;
+      expect(listed.where((i) => !i.builtIn), hasLength(1), reason: '$kind');
+    }
   });
 
   test('a binder saved as a template with the root released after the first page\'s files: the second page\'s are not copied', () async {
@@ -863,6 +1006,50 @@ void main() {
     expect(filesIn(Directory('${pages.path}/$a.assets')), hasLength(1));
     expect(kept.existsSync(), isTrue, reason: 'removed with no coordination');
   });
+
+  // The page merged with its copy: open on screen, or closed.
+  for (final open in [true, false]) {
+    test('a conflict copy merged into the ${open ? 'open' : 'closed'} page with the root released after the page is written: the copy stays, and merges once', () async {
+      final nb = await make();
+      final a = nb.currentId!;
+      await nb.flush();
+      if (!open) await nb.createPage(); // opens it, so [a] is closed
+      await nb.flush();
+      final file = File('${pages.path}/$a.canvas');
+      final copy = File('${pages.path}/$a-DESKTOP-1.canvas')
+        ..writeAsStringSync(
+          writePage(
+            readPage(file.readAsStringSync()).insertNode(
+              BoxRecord.create(
+                id: 'late',
+                typeId: 'test.other',
+                dataVersion: 1,
+                bounds: const Bounds(300, 300, 100, 40),
+                data: RawJson.encode({'n': 1}),
+                snapshotText: 'late',
+                rev: 'r-late',
+              ),
+            ),
+          ),
+        );
+      int late() => readPage(
+        file.readAsStringSync(),
+      ).nodes.where((n) => n.id == 'late').length;
+      var released = 0;
+      nb.syncHook = (point, path) async {
+        if (point == 'copy-merged' && ++released == 1) release();
+      };
+      await nb.checkFile(copy.path);
+      expect(released, 1);
+      expect(late(), 1, reason: 'the page was written before the release');
+      expect(copy.existsSync(), isTrue, reason: 'deleted with no coordination');
+      registerCoordinator(real, _PassThrough());
+      await nb.checkFolders();
+      await until(() => !copy.existsSync(), what: 'the copy to be merged again');
+      await nb.flush();
+      expect(late(), 1);
+    });
+  }
 
   test('a merged conflict copy with the root released while it is kept in recovery: the copy stays', () async {
     final nb = await make();
