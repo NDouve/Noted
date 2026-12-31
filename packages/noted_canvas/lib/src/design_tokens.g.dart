@@ -262,11 +262,11 @@ abstract final class DesignShadows {
   ];
   /// The quiet shadow that lifts a framed box off the canvas. Drawings and pictures have none.
   static const List<BoxShadow> shadowBoxLight = [
-    BoxShadow(color: Color.fromRGBO(36, 42, 52, 0.10), offset: Offset(0, 1), blurRadius: 2, spreadRadius: 0),
+    BoxShadow(color: Color.fromRGBO(36, 42, 52, 0.08), offset: Offset(0, 3), blurRadius: 6, spreadRadius: 0),
   ];
   /// The quiet shadow that lifts a framed box off the canvas. Drawings and pictures have none.
   static const List<BoxShadow> shadowBoxDark = [
-    BoxShadow(color: Color.fromRGBO(0, 0, 0, 0.18), offset: Offset(0, 1), blurRadius: 2, spreadRadius: 0),
+    BoxShadow(color: Color.fromRGBO(0, 0, 0, 0.30), offset: Offset(0, 3), blurRadius: 6, spreadRadius: 0),
   ];
   /// Menus, the / menu, tooltips, dialogs. The strong drop shadow, for what floats.
   static const List<BoxShadow> shadowPopoverLight = [
