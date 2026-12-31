@@ -23929,7 +23929,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
         return false;
       }
     }
-    if (_known[key] == text && !wasBlocked) {
+    if (_known[key] == text && !wasBlocked && (!isOpen || _pathId.containsValue(openId))) {
       _refusedOpen.remove(_pathId[key]);
       if (_pathId[key] != null) _recordStamp(key, readStamp);
       return false;
@@ -24136,6 +24136,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
         }
         return false;
       }
+      if (isOpen && !_pathId.containsValue(openId)) _pathId[key] = openId;
       final cp = _current;
       if (saveAfterMerge && cp != null && cp.page.id == page.id) _pageChanged(cp.page);
     } else if (await _openPageSurvivesElsewhere(page, loc, key, path)) {
@@ -27796,12 +27797,11 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     return o;
   }
 
-  // A page whose file came back after a watcher check forgot it is registered
-  // again at its original place, as a rescan registers a file.
+  // A page whose file came back after a watcher check forgot it (or its file)
+  // is registered again at its original place, as a rescan registers a file.
   void _reregister(String id, String loc, String target) {
-    if (_loc[id] != null) return;
-    _loc[id] = loc;
-    _pathId[_key(target)] = id;
+    _loc[id] ??= loc;
+    if (!_pathId.containsValue(id)) _pathId[_key(target)] = id;
   }
 
   // What a read that ended unreadable, with nothing kept for the page, throws:
