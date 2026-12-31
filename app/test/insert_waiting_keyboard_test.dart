@@ -26,12 +26,25 @@ final Uint8List _png = base64Decode(
 
 IncomingFile _file(String name, [List<int> bytes = const [97]]) => IncomingFile(name, Uint8List.fromList(bytes));
 
+// Pumps until [done]. Storing a file takes real time, and on a slow machine a
+// lot of it, so real time bounds the wait; [state] says what there is instead.
+Future<void> _until(WidgetTester t, String what, bool Function() done, {String Function()? state}) async {
+  final waited = Stopwatch()..start();
+  while (!done()) {
+    if (waited.elapsed > const Duration(seconds: 30)) {
+      fail('Waited 30 s for $what. ${state?.call() ?? ''}');
+    }
+    await pumpFrames(t, 2);
+  }
+}
+
 // The window, with an open dialog that answers when the test says.
 class _World {
   _World(this.w, this.picks);
 
   final ShellWorld w;
   final List<Completer<List<IncomingFile>>> picks;
+  final List<String> notices = [];
 
   CanvasController get c => w.nb.current!;
   Set<String?> get ids => {for (final n in c.page.nodes) n.id};
@@ -43,15 +56,40 @@ class _World {
     await t.pump();
   }
 
-  Future<void> answer(WidgetTester t, List<IncomingFile> files) async {
-    final before = ids.length;
+  // Answers the dialog and, if [files] make a box ([added]), waits for it.
+  Future<void> answer(WidgetTester t, List<IncomingFile> files, {bool? added}) async {
+    final before = ids;
+    final page = c;
+    // A box can come and go between two looks.
+    void watch() => _came.addAll({for (final n in page.page.nodes) n.id}.difference(before));
+    _came.clear();
+    page.addListener(watch);
     picks.removeAt(0).complete(files);
     await pumpFrames(t);
-    // Storing a file takes a few turns of real and pumped time.
-    for (var i = 0; i < 40 && files.isNotEmpty && !c.readOnly && ids.length == before; i++) {
-      await pumpFrames(t, 2);
+    if (added ?? files.isNotEmpty) {
+      await _until(
+        t,
+        'the box of ${files.first.name}',
+        () => _came.isNotEmpty || ids.difference(before).isNotEmpty,
+        state: () => 'It never came. ${_state(before, page)}',
+      );
+      _came.addAll(ids.difference(before));
     }
     await pumpFrames(t);
+    page.removeListener(watch);
+  }
+
+  final Set<String?> _came = {};
+
+  String _state(Set<String?> before, CanvasController page) =>
+      'Read-only: ${c.readOnly} (${w.nb.readOnlyReason}); the same page is open: ${identical(c, page)}; '
+      'boxes before: $before, now: $ids; notices: $notices';
+
+  // The box [answer] waited for on [page], which must still be there.
+  String added(Set<String?> before, CanvasController page) {
+    final now = ids.difference(before);
+    if (now.isEmpty) fail('The box came and went: $_came. ${_state(before, page)}');
+    return now.single!;
   }
 }
 
@@ -65,6 +103,7 @@ Future<_World> _open(WidgetTester t, {bool note = true}) async {
     },
   );
   final world = _World(w, picks);
+  w.nb.attachmentNotices.listen(world.notices.add);
   if (note) {
     await w.addNote(t, 'n', 'NOTE');
     await w.editNote(t, 'n');
@@ -176,18 +215,17 @@ void main() {
     await t.tap(find.byKey(const ValueKey('menu-sub-Insert')));
     await t.pumpAndSettle();
     await t.tap(find.byKey(ValueKey('menu-$command')));
-    for (var i = 0; i < 40 && s.picks.isEmpty; i++) {
-      await pumpFrames(t, 2);
-    }
+    await _until(t, 'the file dialog', () => s.picks.isNotEmpty);
   }
 
   Future<String> answered(WidgetTester t, _World s, Set<String?> before, IncomingFile file) async {
+    final page = s.c;
     await s.answer(t, [file]);
     // The menu opens the box some frames after the command is done.
     for (var i = 0; i < 5; i++) {
       await pumpFrames(t);
     }
-    return s.ids.difference(before).single!;
+    return s.added(before, page);
   }
 
   for (final command in ['noted.textfile.insert', 'noted.image.insert']) {
@@ -368,6 +406,7 @@ void main() {
     await s.w.editNote(t, 'n');
     final before = s.ids;
     await s.start(t, 'noted.code.insert');
+    await _until(t, 'the code box', () => s.ids.difference(before).isNotEmpty);
     await pumpFrames(t);
     final id = s.ids.difference(before).single!;
     expect(s.c.focusViewId, isNull);
@@ -402,15 +441,11 @@ void main() {
     final before = ids();
     unawaited(w.canvas(t).commands.invoke('noted.encrypted.insert'));
     final first = find.byKey(const ValueKey('enc-passphrase'));
-    for (var i = 0; i < 40 && first.evaluate().isEmpty; i++) {
-      await pumpFrames(t, 2);
-    }
+    await _until(t, 'the passphrase dialog', () => first.evaluate().isNotEmpty);
     await t.enterText(first, 'correct horse battery');
     await t.enterText(find.byKey(const ValueKey('enc-passphrase-confirm')), 'correct horse battery');
     await t.tap(find.byKey(const ValueKey('enc-ok')));
-    for (var i = 0; i < 40 && ids().length == before.length; i++) {
-      await pumpFrames(t, 2);
-    }
+    await _until(t, 'the encrypted box', () => ids().difference(before).isNotEmpty);
     await pumpFrames(t);
     final id = ids().difference(before).single!;
     expect(c.editingId, id);
@@ -432,7 +467,7 @@ void main() {
     await s.start(t, 'noted.image.insert');
     s.c.readOnly = true;
     await pumpFrames(t);
-    await s.answer(t, [_file('a.png', _png)]);
+    await s.answer(t, [_file('a.png', _png)], added: false);
     expect(s.ids, before);
     await s.w.close(t);
   });
