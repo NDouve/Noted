@@ -212,7 +212,7 @@ void main() {
       () =>
           feed.any((c) => c.kind == LocalChangeKind.deleted && norm(c.path) == norm('${extra.path}/$a.canvas')) &&
           feed.where((c) => norm(c.path) == norm(source)).lastOrNull?.kind == LocalChangeKind.published,
-      'the changes of the rollback',
+      'the target reported as deleted, and the source as published last',
     );
     expect(has(pages, a), isTrue);
     expect(

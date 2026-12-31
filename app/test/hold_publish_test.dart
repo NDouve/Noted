@@ -81,7 +81,7 @@ void main() {
 
   // Checks the folders until page [id] is listed again, or the limit passes.
   Future<void> checkedUntilListed(String id) async {
-    final end = DateTime.now().add(const Duration(seconds: 30) * realIoScale);
+    final end = DateTime.now().add(const Duration(seconds: 15) * realIoScale);
     while (nb.tree[id] == null && DateTime.now().isBefore(end)) {
       await nb.checkFolders();
       await Future<void>.delayed(const Duration(milliseconds: 20));
