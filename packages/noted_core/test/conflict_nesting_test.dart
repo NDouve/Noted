@@ -176,6 +176,73 @@ void main() {
     },
   );
 
+  // 0320: a deletion recorded inside a version says nothing about the box.
+  group('a deletion inside a recorded version is not lifted to the box:', () {
+    final deletion = BoxConflict.deleted(at: 4);
+    BoxConflict holding(String text) => _record(
+      _box(text, records: [deletion, _record(_box('$text-inner'))]),
+      at: 5,
+    );
+    bool deletes(NotedPage p) => _boxOf(p).conflicts.any((c) => c.deleted);
+
+    test('by a merge, nor by settling what it recorded', () {
+      final record = holding('B');
+      var merged = _merge(
+        _page(_box('live', records: [record])),
+        _page(_box('mine', records: [record])),
+        _page(_box('theirs', records: [record])),
+      );
+      expect(_versions(merged), ['B', 'B-inner', 'theirs']);
+      expect(deletes(merged), isFalse);
+      while (_boxOf(merged).conflicts.isNotEmpty) {
+        final next = _boxOf(merged).conflicts.first;
+        merged = keepMine(merged, 'b', conflict: next);
+        expect(deletes(merged), isFalse);
+      }
+    });
+
+    test('by a conflict copy, and its checks accept that', () {
+      final original = _page(_box('mine', records: [holding('B')]));
+      final copy = _page(_box('theirs', records: [holding('C')]));
+      final merged = _read(
+        mergeConflictCopy(
+          original,
+          copy,
+          CodecRegistry(),
+          copyTime: 9,
+          topOfChain: true,
+        ).page,
+      );
+      expect(_versions(merged), ['B', 'B-inner', 'C', 'C-inner', 'theirs']);
+      expect(deletes(merged), isFalse);
+      expect(
+        verifyConflictCopyMerge(merged, original, copy, topOfChain: true),
+        isNull,
+      );
+      expect(consumedCopyHeld(merged, copy, topOfChain: true), isNull);
+    });
+
+    test('and one recorded on the box itself stays, and is required', () {
+      final record = holding('B');
+      final base = _page(_box('live', records: [record]));
+      final mine = _page(_box('mine', records: [record, deletion]));
+      final theirs = _page(_box('theirs', records: [record]));
+      final merged = _merge(base, mine, theirs);
+      expect(_boxOf(merged).conflicts.where((c) => c.deleted), [deletion]);
+      final box = _boxOf(merged);
+      final less = merged.replaceNode(
+        box.withConflicts([
+          for (final c in box.conflicts)
+            if (!c.deleted) c,
+        ]),
+      );
+      expect(
+        mergeLosesRecord(base: base, mine: mine, theirs: theirs, merged: less),
+        isNotNull,
+      );
+    });
+  });
+
   test('a merge that lost a version from inside a record is refused', () {
     final base = _page(_box('live', records: [nested()]));
     final mine = _page(_box('mine', records: [nested()]));

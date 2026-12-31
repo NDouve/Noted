@@ -58,7 +58,8 @@ bool recordsSame(List<BoxConflict> records, BoxConflict entry) {
 
 /// [entries], to be recorded in [box], with every version once and at the top:
 /// one recorded inside another is lifted out, unless it is there already or is
-/// [box]'s own. An entry whose inner records don't all read stays whole.
+/// [box]'s own. A plain deletion inside another goes: it holds nothing (0320).
+/// An entry whose inner records don't all read stays whole.
 List<BoxConflict> flatRecords(BoxRecord box, List<BoxConflict> entries) {
   if (!entries.any((e) => _nested(e) != null)) return entries;
   final out = <BoxConflict>[];
@@ -67,18 +68,13 @@ List<BoxConflict> flatRecords(BoxRecord box, List<BoxConflict> entries) {
     for (final e in entries)
       if (!e.deleted && _nested(e) == null) ?_boxIn(e),
   ];
-  var deleted = recordsDeletion(entries);
   void add(BoxConflict e, {required bool lifted}) {
     final nested = _nested(e);
     if (nested == null && !lifted) {
       out.add(e);
       return;
     }
-    if (e.deleted) {
-      if (!deleted) out.add(e);
-      deleted = true;
-      return;
-    }
+    if (e.deleted) return;
     final version = nested?.box ?? _boxIn(e);
     final known =
         version != null &&
@@ -107,7 +103,8 @@ BoxConflict _stripped(BoxConflict e, BoxRecord box) => BoxConflict.other(
 );
 
 /// Whether [box] holds what the nested [entry] held, lifted out by
-/// [flatRecords]: its version, and each one recorded inside it.
+/// [flatRecords]: its version, and each one recorded inside it, without the
+/// plain deletions.
 bool holdsLifted(BoxRecord box, BoxConflict entry) {
   if (_nested(entry) == null) return false;
   final records = box.conflicts;
@@ -115,9 +112,8 @@ bool holdsLifted(BoxRecord box, BoxConflict entry) {
     for (final c in records)
       if (!c.deleted) ?_boxIn(c),
   ];
-  final deleted = recordsDeletion(records);
   bool holds(BoxConflict e) {
-    if (e.deleted) return deleted;
+    if (e.deleted) return true;
     final version = _boxIn(e);
     final nested = _nested(e);
     if (version == null || (nested == null && version.hasRecordedConflicts)) {
