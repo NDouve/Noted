@@ -2,10 +2,12 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
+import 'dart:async';
 import 'dart:ui' show AppExitResponse, AppExitType;
 
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:noted/main.dart';
 import 'package:noted/src/window_channel.dart';
 
 import 'support/shell_world.dart';
@@ -43,6 +45,36 @@ void main() {
     await t.binding.defaultBinaryMessenger.handlePlatformMessage('noted/window', data, (_) {});
     await t.pump();
     expect(binding.asked, [AppExitType.cancelable]);
+    await w.close(t);
+  });
+
+  testWidgets('without the custom frame the close is still the app\'s to answer', (t) async {
+    final calls = <String>[];
+    t.binding.defaultBinaryMessenger.setMockMethodCallHandler(channel, (call) async {
+      calls.add(call.method);
+      return null;
+    });
+    addTearDown(() => t.binding.defaultBinaryMessenger.setMockMethodCallHandler(channel, null));
+    final window = appWindow = WindowChannel(channel: channel);
+    addTearDown(() {
+      appWindow = null;
+      window.dispose();
+    });
+    // startCustomFrame answered null: the runner couldn't.
+    final w = await ShellWorld.open(t);
+    expect(calls, contains('takeClose'));
+    await w.close(t);
+  });
+
+  testWidgets('a second exit request while the first still saves is refused', (t) async {
+    final w = await ShellWorld.open(t);
+    final ended = <(int, AppExitResponse)>[];
+    unawaited(binding.handleRequestAppExit().then((r) => ended.add((1, r))));
+    unawaited(binding.handleRequestAppExit().then((r) => ended.add((2, r))));
+    for (var i = 0; i < 100 && ended.length < 2; i++) {
+      await w.settle(t);
+    }
+    expect(ended, [(2, AppExitResponse.cancel), (1, AppExitResponse.exit)]);
     await w.close(t);
   });
 }
