@@ -349,6 +349,40 @@ void main() {
       });
     }
 
+    for (final exits in [false, true]) {
+      test('a page another device renames while it is given keeps that title, and that is ${exits ? 'asked when Noted closes' : 'said'}', () async {
+        final t = await kept();
+        final said = <String>[], asked = <String>[];
+        final sub = t.nb.attachmentNotices.listen(said.add);
+        t.nb.questioner = (q, title) async {
+          asked.add(title);
+          return true;
+        };
+        final file = File('${at('Old')}$sep${t.page}.canvas');
+        var reads = 0;
+        t.nb.syncHook = (point, path) async {
+          // The first read still has the old title: what it writes is refused, and it reads again.
+          if (point != 'closed-update-read' || last(path) != last(file.path) || reads++ > 0) return;
+          final p = readPage(file.readAsStringSync());
+          file.writeAsStringSync(writePage(p.withMeta(p.meta.withTitle('Theirs'))));
+        };
+        Directory('${root.path}${sep}gone').renameSync(at('Old'));
+        if (exits) {
+          expect(await t.nb.prepareToExit(), isTrue);
+        } else {
+          await t.nb.checkFolders();
+          await realIoUntil(() => t.nb.heldTitleOf(t.page) == null, 'the title to be settled');
+          await t.nb.flush();
+        }
+        expect(reads, 2);
+        expect(titleIn(at('Old'), t.page), 'Theirs');
+        expect(asked, exits ? ['Typed'] : isEmpty);
+        expect(said, exits ? isEmpty : ['The title "Typed" wasn\'t used: the page was renamed to "Theirs" meanwhile.']);
+        if (!exits) expect(t.nb.pageTitleOf(t.page), 'Theirs');
+        await sub.cancel();
+      });
+    }
+
     test('while its write hangs it stays held: closing Noted asks, a newer one typed meanwhile is given after it, and neither twice', () async {
       final t = await kept();
       final go = Completer<void>();

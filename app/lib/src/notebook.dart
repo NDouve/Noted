@@ -105,6 +105,11 @@ class _SourceChanged implements Exception {
   const _SourceChanged();
 }
 
+// A page has another title than the one its new title was typed over.
+class _TitleChanged implements Exception {
+  const _TitleChanged();
+}
+
 // A closed conflict-copy merge found, at its last checks, that a delete holds the
 // copy's page and its original is not B nor a file the delete published: nothing
 // is written (B10). Mapped by [_classify] to the listed duplicate state.
@@ -6242,16 +6247,23 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     return loc;
   }
 
-  Future<void> rename(String id, String title) => _pageSetting(id, () => _renameNow(id, title));
+  /// Renames page [id]. With [was] only while that is its title, also in its file: a page
+  /// with another one is left as it is, and this throws.
+  Future<void> rename(String id, String title, {String? was}) => _pageSetting(id, () => _renameNow(id, title, was));
 
-  Future<void> _renameNow(String id, String title) async {
+  Future<void> _renameNow(String id, String title, String? was) async {
     _assertWritable(_locToSet(id));
     final c = _current;
     if (c != null && c.page.id == id) {
+      if (was != null && c.page.meta.title != was) throw const _TitleChanged();
       c.updateMeta(c.page.meta.withTitle(title));
     } else {
       final loc = _loc[id] ?? _standalone;
-      final next = await _updateClosedPage(loc, id, (page) => page.withMeta(page.meta.withTitle(title)));
+      final next = await _updateClosedPage(loc, id, (page) {
+        if (was == null || page.meta.title == was) return page.withMeta(page.meta.withTitle(title));
+        _metas[id] = page.meta;
+        throw const _TitleChanged();
+      });
       _touch(loc);
       _metas[id] = next!.meta;
     }

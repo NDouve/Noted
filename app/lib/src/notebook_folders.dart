@@ -901,7 +901,13 @@ extension NotebookFolders on Notebook {
       }
       // Held until it is written: a write can hang, and exit counts what is held.
       try {
-        await rename(page, held.title);
+        await rename(page, held.title, was: held.was);
+      } on _TitleChanged {
+        // The newer title is known now: settled as one that was there before.
+        if (_disposed) return;
+        _rebuildTree();
+        unawaited(_giveHeldTitles());
+        continue;
       } on Object catch (e) {
         debugPrint('Giving page $page the title typed for it failed: $e');
         continue;
