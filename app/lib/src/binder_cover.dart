@@ -5,7 +5,7 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
-import 'package:noted_canvas/noted_canvas.dart' show NotedMetrics;
+import 'package:noted_canvas/noted_canvas.dart' show NotedMetrics, NotedTooltip;
 import 'package:noted_core/noted_core.dart';
 
 import 'binder_colors.dart';
@@ -249,7 +249,7 @@ class _BinderCoverState extends State<BinderCover> {
                     runSpacing: NotedMetrics.of(context).space2,
                     children: [
                       for (final hex in binderPalette)
-                        Tooltip(
+                        NotedTooltip(
                           message: hex,
                           child: InkResponse(
                             key: ValueKey('cover-color-$hex'),

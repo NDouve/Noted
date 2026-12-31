@@ -722,7 +722,7 @@ class PlanBoxViewState extends State<PlanBoxView> {
         child: Row(
           children: [
             Expanded(
-              child: Tooltip(
+              child: NotedTooltip(
                 // For parts that have no room.
                 message: parts.map((part) => part.text).join(' · '),
                 excludeFromSemantics: true,

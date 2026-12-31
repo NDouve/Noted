@@ -854,28 +854,30 @@ class _TextFileBoxState extends State<_TextFileBox> {
                 label: const Text('Copy'),
               ),
               if (widget.editable)
-                PopupMenuButton<String>(
-                  key: const ValueKey('textfile-more'),
-                  tooltip: 'More',
-                  padding: EdgeInsets.zero,
-                  child: SizedBox(
-                    width: m.control,
-                    height: m.control,
-                    child: Center(
-                      child: Icon(
-                        Icons.more_vert_rounded,
-                        size: m.icon,
-                        color: scheme.onSurfaceVariant,
+                TooltipAnchor(
+                  child: PopupMenuButton<String>(
+                    key: const ValueKey('textfile-more'),
+                    tooltip: 'More',
+                    padding: EdgeInsets.zero,
+                    child: SizedBox(
+                      width: m.control,
+                      height: m.control,
+                      child: Center(
+                        child: Icon(
+                          Icons.more_vert_rounded,
+                          size: m.icon,
+                          color: scheme.onSurfaceVariant,
+                        ),
                       ),
                     ),
+                    onSelected: (_) => unawaited(_openCopy()),
+                    itemBuilder: (_) => const [
+                      PopupMenuItem<String>(
+                        value: 'copy',
+                        child: Text('Open a copy in another app'),
+                      ),
+                    ],
                   ),
-                  onSelected: (_) => unawaited(_openCopy()),
-                  itemBuilder: (_) => const [
-                    PopupMenuItem<String>(
-                      value: 'copy',
-                      child: Text('Open a copy in another app'),
-                    ),
-                  ],
                 ),
             ],
           ),

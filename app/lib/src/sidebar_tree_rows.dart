@@ -148,18 +148,20 @@ class SidebarEllipsisMenu<T> extends StatelessWidget {
       excluding: !focusable,
       child: Opacity(
         opacity: visible ? 1 : 0,
-        child: PopupMenuButton<T>(
-          tooltip: tooltip,
-          padding: EdgeInsets.zero,
-          onSelected: onSelected,
-          itemBuilder: itemBuilder,
-          child: SizedBox(
-            width: size,
-            height: _slotHeight(context),
-            child: Icon(
-              Icons.more_horiz_rounded,
-              size: _kMenuIcon,
-              color: color,
+        child: TooltipAnchor(
+          child: PopupMenuButton<T>(
+            tooltip: tooltip,
+            padding: EdgeInsets.zero,
+            onSelected: onSelected,
+            itemBuilder: itemBuilder,
+            child: SizedBox(
+              width: size,
+              height: _slotHeight(context),
+              child: Icon(
+                Icons.more_horiz_rounded,
+                size: _kMenuIcon,
+                color: color,
+              ),
             ),
           ),
         ),
@@ -185,7 +187,7 @@ class _Disclosure extends StatelessWidget {
     return GestureDetector(
       behavior: HitTestBehavior.opaque,
       onTap: onPressed,
-      child: Tooltip(
+      child: NotedTooltip(
         message: collapsed ? 'Expand' : 'Collapse',
         child: SizedBox(
           width: sidebarSlot,
@@ -251,7 +253,7 @@ class _RowLabel extends StatelessWidget {
           ),
         );
         final message = path ?? (clipped ? title : null);
-        return message == null ? text : Tooltip(message: message, child: text);
+        return message == null ? text : NotedTooltip(message: message, child: text);
       },
     );
   }

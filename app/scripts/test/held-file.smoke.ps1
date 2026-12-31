@@ -44,7 +44,7 @@ function Rename-WhenFree($Hold, [string]$NewName, [string]$Pattern, [int]$LimitM
     $c = Rename-McpHold $Hold $NewName $Pattern
     if ($c -ne 32 -or $clock.ElapsedMilliseconds -ge $LimitMs) { return $c }
     Write-Host "     busy (32) after $($clock.ElapsedMilliseconds) ms, trying again"
-    if ($OnBusy) { & $OnBusy }
+    if ($OnBusy) { [void]$OnBusy.Invoke() }
     Start-Sleep -Milliseconds 100
   }
 }

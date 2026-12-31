@@ -385,7 +385,7 @@ class _FileBoxState extends State<_FileBox> {
       style: type.small.copyWith(color: scheme.onSurfaceVariant),
     );
     if (download == AttachmentDownload.failed && error != null && error.isNotEmpty) {
-      return Tooltip(message: error, child: text);
+      return NotedTooltip(message: error, child: text);
     }
     return text;
   }
@@ -415,7 +415,7 @@ class _FileBoxState extends State<_FileBox> {
         overflow: TextOverflow.ellipsis,
         style: type.small,
       );
-      return Tooltip(
+      return NotedTooltip(
         message: 'File not found: $label',
         excludeFromSemantics: true,
         child: Padding(
@@ -466,7 +466,7 @@ class _FileBoxState extends State<_FileBox> {
       );
     }
 
-    return Tooltip(
+    return NotedTooltip(
       message: download == AttachmentDownload.failed
           ? "$label: can't download"
           : download == AttachmentDownload.downloading
