@@ -115,14 +115,16 @@ class ParentWorld {
     }
   }
 
-  /// The parent's file, wherever it is now.
+  /// The parent's file, wherever it is now, or was last.
   File get file {
     for (final d in [binder, other]) {
       final f = File('$d${Platform.pathSeparator}$parent.canvas');
-      if (f.existsSync()) return f;
+      if (f.existsSync()) return _file = f;
     }
-    return File('$binder${Platform.pathSeparator}$parent.canvas');
+    return _file;
   }
+
+  late File _file;
 
   /// The parent's file reads now, and what it says.
   PageMeta? get _onDisk {

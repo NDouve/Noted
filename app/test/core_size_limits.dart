@@ -9,7 +9,7 @@
 const Map<String, int> fileLineLimits = {
   'app/lib/src/ai/ai_link_authority.dart': 2342,
   'app/lib/src/icloud_folders.dart': 2222,
-  'app/lib/src/notebook.dart': 35500,
+  'app/lib/src/notebook.dart': 35493,
   'app/lib/src/page_tree_view.dart': 1858,
   'app/lib/src/recovery_store.dart': 3028,
   'app/lib/src/steward_settings_section.dart': 1559,
@@ -24,7 +24,7 @@ const Map<String, int> fileLineLimits = {
 };
 
 /// How many private fields of `Notebook` more than one method writes.
-const int sharedNotebookFieldCount = 142;
+const int sharedNotebookFieldCount = 141;
 
 /// Their names, sorted.
 const List<String> sharedNotebookFields = [
@@ -166,7 +166,6 @@ const List<String> sharedNotebookFields = [
   '_trackerRefreshTimers',
   '_unadoptable',
   '_undoRuns',
-  '_unreadFiles',
   '_unreadable',
   '_waitTimers',
   '_watchers',
