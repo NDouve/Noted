@@ -26,3 +26,5 @@ $fw = "$env:WINDIR\Microsoft.NET\Framework64\v4.0.30319"
 if ($LASTEXITCODE) { throw 'Monkey.cs' }
 & "$fw\csc.exe" /nologo /platform:x64 "/out:$Out\Watch.exe" "$PSScriptRoot\Watch.cs"
 if ($LASTEXITCODE) { throw 'Watch.cs' }
+& "$fw\csc.exe" /nologo /platform:x64 "/out:$Out\Inject.exe" "/r:$fw\System.Management.dll" "$PSScriptRoot\Inject.cs"
+if ($LASTEXITCODE) { throw 'Inject.cs' }

@@ -1,0 +1,49 @@
+# TEMPORARY, on lane/app-stops only: never merged. What each outside cause of a
+# stopped checklist leaves behind.
+name: App stops inject
+on:
+  push:
+    branches: [lane/app-stops]
+    paths: ['.github/workflows/app-stops-inject.yml']
+permissions:
+  contents: read
+env:
+  FLUTTER_VERSION: 3.47.8
+  OUT: C:\stops
+jobs:
+  inject:
+    name: Inject ${{ matrix.modes }}
+    runs-on: windows-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        modes: ['dds close rm-app endsession', 'rm-dds focus rm-list']
+    steps:
+      - uses: actions/checkout@v4
+      - uses: subosito/flutter-action@v2
+        with: { flutter-version: '${{ env.FLUTTER_VERSION }}', channel: stable, cache: true }
+      - run: flutter pub get
+      - name: Prepare
+        shell: powershell
+        run: .github/app-stops/prepare.ps1 -Out $env:OUT
+      - name: Run
+        shell: pwsh
+        working-directory: app
+        run: |
+          foreach ($m in '${{ matrix.modes }}'.Split(' ')) {
+            "===== $m"
+            $since = Get-Date
+            $i = Start-Process "$env:OUT\Inject.exe" $m,60 -PassThru -NoNewWindow -RedirectStandardOutput "$env:OUT\inject-$m.txt"
+            & flutter test integration_test/checklist_test.dart -d windows --reporter=expanded *> "$env:OUT\run-$m.log"
+            "flutter exit $LASTEXITCODE"
+            if (-not $i.WaitForExit(20000)) { $i.Kill() }
+            Get-Content "$env:OUT\inject-$m.txt"
+            Start-Sleep 4
+            ../.github/app-stops/events.ps1 -Since $since
+            $l = Get-Content "$env:OUT\run-$m.log"
+            '-- what did not go well, first 6, and the end'
+            $l | Select-String '\[E\]|EXCEPTION|Expected|close requested|Lost connection' | Select-Object -First 6 | ForEach-Object { $_.Line }
+            $l | Select-Object -Last 4
+          }
+          exit 0
