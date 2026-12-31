@@ -462,6 +462,7 @@ E = mc^2
         ('32 words', words(32)),
         ('32 phrases', phrases),
         ('a word given 40 times', 'zebra ' * 40),
+        ('32 words, each again in quotes', '${words(32)} ${[for (var i = 0; i < 32; i++) '"Okapi$i"'].join(' ')}'),
         ('1,000 characters', 'zebra'.padRight(1000)),
       ]) {
         test('$name are searched for', () {
@@ -474,6 +475,7 @@ E = mc^2
 
       for (final (name, query) in [
         ('33 words', words(33)),
+        ('32 words and another in quotes', '${words(32)} "zebra"'),
         ('32 phrases and a word', '$phrases okapi'),
         ('1,001 characters', 'zebra'.padRight(1001)),
         ('1,001 spaces', ' ' * 1001),

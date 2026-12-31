@@ -855,8 +855,9 @@ final class NotedTools {
 
   static const String noSearchWords = 'Give one or more words to search for.';
 
-  /// The most words and phrases one search takes (one given twice counts once),
-  /// and the most characters of its query: every box is looked through for each.
+  /// The most words and phrases one search takes (one given twice counts once, a
+  /// word in quotes and without them too), and the most characters of its query:
+  /// every box is looked through for each.
   static const int searchMaxTerms = 32;
   static const int searchMaxLength = 1000;
 
@@ -869,7 +870,7 @@ final class NotedTools {
   static (SearchQuery? parsed, String? refusal) parseSearch(String query) {
     if (query.length > searchMaxLength) return (null, searchLimitText);
     final parsed = SearchQuery.parse(query);
-    if (parsed.terms.length > searchMaxTerms) return (null, searchLimitText);
+    if ({for (final t in parsed.terms) t.text}.length > searchMaxTerms) return (null, searchLimitText);
     return parsed.isEmpty ? (null, noSearchWords) : (parsed, null);
   }
 
