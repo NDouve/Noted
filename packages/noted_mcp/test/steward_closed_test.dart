@@ -169,7 +169,7 @@ void main() {
     approve();
     final before = File(pagePath(Ids.binderPage)).readAsStringSync();
     final out = await call('create_box', {'page_id': Ids.binderPage, 'content': 'x'});
-    expect(out.text, stewardNeedsUpdateText);
+    expect(out.text, olderThanBinderText);
     expect(File(pagePath(Ids.binderPage)).readAsStringSync(), before);
   });
 
