@@ -672,6 +672,44 @@ void main() {
       expect((await w.call('read_box', {'box_id': _hiddenBox, 'range': 'A1'}, key: _phrase)).$2, contains('Costs!A1\n'));
     });
 
+    test('a box that records a version marked encrypted gives nothing, whatever its type, and the others stay', () async {
+      final boxes = [
+        box('note', 'noted.note', simpleNote('Okapi secret'), _at),
+        box('ai', aiBoxTypeId, aiBoxData('Okapi secret'), _at),
+        box('code', 'noted.code', {'language': 'plain', 'text': 'Okapi secret'}, _at),
+        box('sheet', 'noted.sheet', _sheet('secret'), _at),
+        box('plan', 'noted.plan', {'v': 1}, _at, snapshot: 'Okapi secret'),
+        box('image', 'noted.image', {
+          'image': {'name': 'k.png', 'size': 3, 'hash': 'h', 'file': 'h.png'},
+          'alt': 'Okapi secret',
+        }, _at),
+      ];
+      for (final (key, depth) in [('encrypted', 1), ('cipher', 1), ('encrypted', 2), (null, 1), (null, 2)]) {
+        final where = '$key at depth $depth';
+        final (w, _, _) = world([
+          page(
+            _page,
+            'Trip page',
+            nodes: [
+              for (final b in boxes) withMarkedVersion(b, key, depth: depth),
+              box('open', 'noted.note', simpleNote('Okapi in the open'), _row(1)),
+            ],
+          ),
+        ], []);
+        final whole = '${(await w.call('read_page', {'page_id': _page})).$2}';
+        final hits = jsonEncode((await w.call('search', {'query': 'okapi'})).$2);
+        for (final text in [whole, hits]) {
+          expect(text, contains('Okapi in the open'), reason: where);
+          expect(text, key == null ? contains('secret') : isNot(contains('secret')), reason: where);
+        }
+        for (final b in boxes) {
+          final (status, text) = await w.call('read_box', {'box_id': b.id});
+          expect(status, 'ok');
+          expect(text, key == null ? contains('secret') : '**encrypted** · box `${b.id}`\n\n[encrypted box]', reason: '${b.id}, $where');
+        }
+      }
+    });
+
     test('a match says where in the box it is', () async {
       const line = 'okapi [there](noted:page/$_hiddenPage)';
       final (w, _, _) = world(

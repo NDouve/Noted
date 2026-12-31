@@ -917,7 +917,7 @@ List<CanvasNode> readingOrder(List<CanvasNode> nodes) {
   return [...placed, ...rest];
 }
 
-/// Whether box [box] is encrypted (binder passwords, a later phase): an
-/// encrypted box type, or a header that says so. Its data is never read.
-bool isEncrypted(BoxRecord box) =>
-    box.typeId.contains('encrypt') || box.noted.containsKey('encrypted') || box.noted.containsKey('cipher');
+/// Whether box [box] is closed to AI as encrypted: it, or a version recorded in
+/// its conflicts at any depth, has an encrypted box type or a header that says so
+/// (0345). None of its data is then read.
+bool isEncrypted(BoxRecord box) => stewardBoxIsEncrypted(box);
