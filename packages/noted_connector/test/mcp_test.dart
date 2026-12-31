@@ -483,7 +483,7 @@ void main() {
     give('b1', 'Trips');
     final c = await connected();
     final log = File('${bench.dataPath}/access-log.jsonl');
-    Future<(String, Object?)> read(String range, String outcome) async {
+    Future<(String, Object?)> read(String range, String outcome, {String? binder = 'b1'}) async {
       final before = log.existsSync() ? log.readAsLinesSync().length : 0;
       final answer = await c.call('read_box', {'box_id': 's1', 'range': range});
       final line = log.readAsLinesSync().skip(before).single;
@@ -492,7 +492,7 @@ void main() {
         'time': bench.now.toIso8601String(),
         'connection': c.connectionId,
         'tool': 'read_box',
-        'binder': 'b1',
+        'binder': binder,
         'outcome': outcome,
       });
       expect(line, allOf(isNot(contains(range)), isNot(contains('Salaries'))));
@@ -505,8 +505,9 @@ void main() {
     for (final other in ['north', 'east', 'south']) {
       expect(data, isNot(contains(other)));
     }
-    for (final bad in ['Secrets!A1', 'nonsense']) {
-      final (status, data) = await read(bad, 'invalid_arguments');
+    // One that is no range is refused before the box is looked for.
+    for (final (bad, binder) in [('Secrets!A1', 'b1'), ('nonsense', null)]) {
+      final (status, data) = await read(bad, 'invalid_arguments', binder: binder);
       expect(status, 'invalid_arguments');
       expect(data, startsWith('Give the range as '));
     }

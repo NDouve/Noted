@@ -180,6 +180,15 @@ void main() {
       });
     });
 
+    test('its form is known without the box', () {
+      for (final range in ['A1:B9', r' $A$1 ', 'Other!A1', "'It''s 2'!A2", 'XFD1048576']) {
+        expect(isSheetRange(range), isTrue, reason: range);
+      }
+      for (final range in ['', 'Budget', 'Budget!', 'A0', 'XFE1', 'A1048577', 'A1:B', 'A:B', '1:2', 'A1;B2', 'A99999999999999999999']) {
+        expect(isSheetRange(range), isFalse, reason: range);
+      }
+    });
+
     test('a refusal gives the form and the names, on one line', () {
       for (final range in [
         '', 'Budget', 'Budget!', 'Other!A1', '!A1', 'A0', 'XFE1', 'A1048577', 'A1:B', 'A:B', '1:2', 'A1;B2', //

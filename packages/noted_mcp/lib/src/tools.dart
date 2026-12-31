@@ -5,7 +5,7 @@
 import 'dart:convert';
 
 import 'package:noted_core/noted_core_read.dart';
-import 'package:noted_core/sheet.dart' show SheetAiText, SheetSearchTexts, WorkBudget, sheetAiText, sheetSearchCharacters, sheetSearchPlaces, sheetTextTooLarge, sheetTextWork;
+import 'package:noted_core/sheet.dart' show SheetAiText, SheetSearchTexts, WorkBudget, isSheetRange, sheetAiText, sheetRangeFormText, sheetSearchCharacters, sheetSearchPlaces, sheetTextTooLarge, sheetTextWork;
 
 import 'connection.dart' show Permission;
 import 'library.dart';
@@ -293,6 +293,11 @@ final class NotedTools {
     }
     return (text: b.toString(), boxes: boxes);
   }
+
+  /// Why [range] is a part of no sheet, whatever the box, or null. A caller asks
+  /// before it asks for a grant or the library. A blank one is none.
+  static String? rangeRefusal(String? range) =>
+      range == null || range.trim().isEmpty || isSheetRange(range) ? null : sheetRangeFormText;
 
   /// The box [boxId] on a visible page, as [readPage] shows it. A box id is
   /// only unique on its page: with [pageId] only that page is looked at;

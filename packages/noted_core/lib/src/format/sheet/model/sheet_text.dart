@@ -351,16 +351,29 @@ _Asked? _readRange(String text, SheetData data, List<String> names) {
     first = math.min(from, to);
     last = math.max(from, to);
   }
-  final match = _cellRange.firstMatch(trimmed.substring(bang + 1).trim());
+  final range = _readCells(trimmed, first);
+  return range == null ? null : (range: range, lastSheet: last);
+}
+
+/// The cells [text], a range without space around it, names behind its sheet, on
+/// the sheet [sheet]. Null when they have another form or aren't on any sheet.
+CellRange? _readCells(String text, int sheet) {
+  final match = _cellRange.firstMatch(text.substring(text.lastIndexOf('!') + 1).trim());
   if (match == null) return null;
   final (left, top) = (_columnOf(match[1]!), int.parse(match[2]!) - 1);
   final (right, bottom) = match[3] == null ? (left, top) : (_columnOf(match[3]!), int.parse(match[4]!) - 1);
   if (math.min(top, bottom) < 0 || math.max(top, bottom) >= maxRows || math.max(left, right) >= maxColumns) return null;
-  return (
-    range: CellRange(first, math.min(top, bottom), math.min(left, right), math.max(top, bottom), math.max(left, right)),
-    lastSheet: last,
-  );
+  return CellRange(sheet, math.min(top, bottom), math.min(left, right), math.max(top, bottom), math.max(left, right));
 }
+
+/// Whether [range] has the form [sheetAiText] takes. Whether a box has its sheet
+/// only the box's data can tell.
+bool isSheetRange(String range) => _readCells(range.trim(), 0) != null;
+
+const String _rangeForm = "Give the range as 'Sheet name'!A1:F40 or 'Sheet name'!B2";
+
+/// The refusal of a range that isn't an [isSheetRange].
+const String sheetRangeFormText = '$_rangeForm.';
 
 int _columnOf(String letters) =>
     letters.toUpperCase().codeUnits.fold(0, (column, unit) => column * 26 + unit - 0x40) - 1;
@@ -377,7 +390,7 @@ String _refusal(List<String> names) {
   final listed = names.take(sheetTextSheetLines).map(_quoted).join(', ');
   final more = names.length > sheetTextSheetLines ? ' and ${names.length - sheetTextSheetLines} more' : '';
   final fence = codeFenceFor(listed);
-  return "Give the range as 'Sheet name'!A1:F40 or 'Sheet name'!B2, with one of these sheets: "
+  return '$_rangeForm, with one of these sheets: '
       '$fence $listed $fence$more.';
 }
 
