@@ -11,7 +11,14 @@ import 'import_result.dart';
 
 /// One sheet's cells, as text.
 final class SheetData {
-  SheetData(this.name, this.rows, {this.rowsCut = false, this.columnsCut = false, this.plainFormats = const {}});
+  SheetData(
+    this.name,
+    this.rows, {
+    this.rowsCut = false,
+    this.columnsCut = false,
+    this.fractionsCut = false,
+    this.plainFormats = const {},
+  });
 
   /// The sheet's name, or null for a file that is one table (csv).
   final String? name;
@@ -22,6 +29,9 @@ final class SheetData {
   /// Rows or columns past the limits were left out.
   final bool rowsCut;
   final bool columnsCut;
+
+  /// Dates or times had fractions of a second, which were left out.
+  final bool fractionsCut;
 
   /// The codes of the number formats that aren't applied: their numbers are plain.
   /// Empty for a format the file doesn't have.
@@ -35,6 +45,7 @@ SheetData gridOf(
   Map<int, Map<int, String>> cells, {
   bool rowsCut = false,
   bool columnsCut = false,
+  bool fractionsCut = false,
   Set<String> plainFormats = const {},
 }) {
   var maxRow = -1, maxCol = -1;
@@ -52,6 +63,7 @@ SheetData gridOf(
     ],
     rowsCut: rowsCut,
     columnsCut: columnsCut,
+    fractionsCut: fractionsCut,
     plainFormats: plainFormats,
   );
 }
@@ -100,6 +112,7 @@ BlocksResult sheetsToBlocks(List<SheetData> sheets, ImportLimits limits, String 
   final parts = [
     if (rowsCut.isNotEmpty) 'rows past ${limits.rows}${where(rowsCut)}',
     if (colsCut.isNotEmpty) 'columns past ${limits.columns}${where(colsCut)}',
+    if (sheets.any((s) => s.fractionsCut)) 'fractions of a second',
   ];
   return BlocksResult(blocks, [
     if (parts.isNotEmpty) leftOutNotice(fileName, parts),

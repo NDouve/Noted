@@ -141,6 +141,7 @@ ConvertedSheets convertToSheetsNow(ImportFormat format, String name, Uint8List b
     final parts = [
       if (rowsCut.isNotEmpty) 'rows past ${limits.rows}${where(rowsCut)}',
       if (colsCut.isNotEmpty) 'columns past ${limits.columns}${where(colsCut)}',
+      if (all.any((s) => s.fractionsCut)) 'fractions of a second',
     ];
     // A drawn cell keeps its first noteCellMaxBytes, as a table cell does (0191).
     var long = false;

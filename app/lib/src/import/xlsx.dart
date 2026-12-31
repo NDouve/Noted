@@ -60,7 +60,14 @@ List<SheetData> xlsxSheets(Uint8List bytes, ImportLimits limits, {bool allFormat
     final h = _SheetReader(shared, limits, styles, date1904: date1904, allFormats: allFormats);
     parseXml(_decode(data), h, maxDepth: limits.xmlDepth);
     sheets.add(
-      gridOf(name, h.cells, rowsCut: h.rowsCut, columnsCut: h.columnsCut, plainFormats: h.plainFormats),
+      gridOf(
+        name,
+        h.cells,
+        rowsCut: h.rowsCut,
+        columnsCut: h.columnsCut,
+        fractionsCut: h.fractionsCut,
+        plainFormats: h.plainFormats,
+      ),
     );
   }
   if (sheets.isEmpty) throw const ImportException('has no sheets to import');
@@ -143,6 +150,9 @@ class _SheetReader implements XmlHandler {
   final Map<int, Map<int, String>> cells = {};
   bool rowsCut = false;
   bool columnsCut = false;
+
+  /// Whether a date or a time lost its fraction of a second.
+  bool fractionsCut = false;
 
   /// The codes of the formats that weren't applied.
   final Set<String> plainFormats = {};
@@ -231,7 +241,9 @@ class _SheetReader implements XmlHandler {
       case 'b':
         t = v.trim() == '1' ? 'TRUE' : (v.trim() == '0' ? 'FALSE' : v);
       case 'd':
-        final date = DateValue.tryParse(v.trim().replaceFirst(RegExp(r'(?:\.\d+)?Z?$'), ''));
+        final end = _secondFraction.firstMatch(v.trim())!;
+        final date = DateValue.tryParse(v.trim().substring(0, end.start));
+        if (date != null) _cutFraction(double.parse(end[1] ?? '0'));
         t = date == null ? v : formatValue(date, _dateFormat(_styles.at(_style)?.number));
       case null || 'n':
         t = _numberText(v);
@@ -241,6 +253,12 @@ class _SheetReader implements XmlHandler {
     _hasValue = t.isNotEmpty;
     return _hasValue ? cutUtf8(t, noteCellReadMax) : '';
   }
+
+  /// What Noted leaves out at the end of a date the file spells out.
+  static final RegExp _secondFraction = RegExp(r'(\.\d+)?Z?$');
+
+  // The rest that serial numbers have by rounding is nothing lost.
+  void _cutFraction(double seconds) => fractionsCut = fractionsCut || seconds.abs() > 0.002;
 
   /// The number [text] as the format of its cell shows it.
   String _numberText(String text) {
@@ -255,11 +273,21 @@ class _SheetReader implements XmlHandler {
     final code = style.code ?? '', kind = number.format?.kind;
     if (number.isShown && kind == null) return text;
     if (number.isDate) {
-      final date = DateValue.fromSerial(value.value + (date1904 ? days1904 : 0));
-      if (date != null) return formatValue(date, _dateFormat(number));
+      final serial = value.value + (date1904 ? days1904 : 0);
+      final date = DateValue.fromSerial(serial);
+      if (date != null) {
+        _cutFraction((date.serial - serial) * 86400);
+        return formatValue(date, _dateFormat(number));
+      }
     } else {
-      final apart = excelTimeText(value.value, code) ?? excelDigitsText(value.value, code);
-      if (apart != null) return apart;
+      final time = excelTimeText(value.value, code);
+      if (time != null) {
+        final seconds = value.value * 86400;
+        _cutFraction(seconds - seconds.roundToDouble());
+        return time;
+      }
+      final digits = excelDigitsText(value.value, code);
+      if (digits != null) return digits;
       if (number.isShown) {
         final shown = formatValue(value, number.format);
         if (allFormats || kind == SheetFormatKind.percent || shown == text) return shown;

@@ -69,6 +69,39 @@ void main() {
     expect(r.notices, ['|']);
   });
 
+  group('fractions of a second are left out, and the notice says so:', () {
+    void isNamed(_Row r, List<String> shown) {
+      const notice = 'Noted left out fractions of a second from "x.xlsx".';
+      expect(r.table, shown);
+      expect(r.image, shown);
+      expect(r.notices, [notice, '|', notice]);
+    }
+
+    _Row spelled(String text) =>
+        read(buildWorkbook([sheetXml('<row r="1"><c t="d"><v>$text</v></c><c><v>1</v></c></row>')]));
+
+    test('a date the file spells out', () {
+      isNamed(spelled('2026-03-14T15:30:01.900Z'), ['2026-03-14 15:30:01', '1']);
+    });
+
+    test('a date that is a number', () {
+      isNamed(row([('${46095 + 55801.4 / 86400}', 'yyyy-mm-dd hh:mm:ss')]), ['2026-03-14 15:30:01']);
+    });
+
+    test('a time that is a number', () {
+      isNamed(row([('${55801.4 / 86400}', 'h:mm:ss')]), ['15:30:01']);
+    });
+
+    test('and says nothing where there are none', () {
+      expect(spelled('2026-03-14T15:30:01.000Z').notices, ['|']);
+      expect(row([('${46095 + 55801 / 86400}', 'yyyy-mm-dd hh:mm:ss'), ('${55801 / 86400}', 'h:mm:ss')]).notices, ['|']);
+      // Not read as a date, so kept whole.
+      final kept = spelled('14 March 15:30:01.900');
+      expect(kept.table.first, '14 March 15:30:01.900');
+      expect(kept.notices, ['|']);
+    });
+  });
+
   test('a date in a layout of its own is a date, and one that counts from 1904 too', () {
     expect(row([('46095', 'mmm-yy'), ('46095.5', 'dddd d mmmm')]).table, ['2026-03-14', '2026-03-14 12:00:00']);
     expect(row([('44633', 'yyyy-mm-dd')], date1904: true).table, ['2026-03-14']);
