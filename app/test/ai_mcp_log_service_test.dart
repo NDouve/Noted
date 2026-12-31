@@ -9,6 +9,8 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:noted/src/ai/ai_access_service.dart';
 import 'package:noted_core/noted_core.dart';
 
+import 'support/real_io.dart';
+
 void main() {
   late Directory data;
   late AiAccessService service;
@@ -153,10 +155,11 @@ void main() {
       addTearDown(polled.dispose);
       var told = 0;
       polled.addListener(() => told++);
+      // no-fixed-wait: a negative check, an unchanged log tells nobody
       await Future<void>.delayed(const Duration(milliseconds: 150));
       expect(told, 0);
       append([entry(1)]);
-      await Future<void>.delayed(const Duration(milliseconds: 400));
+      await realIoUntil(() => told > 0, 'the listener to be told');
       expect(told, greaterThan(0));
       expect(polled.activity('b1'), hasLength(1));
     });
@@ -284,7 +287,10 @@ void main() {
       addTearDown(polled.dispose);
       expect(lines(), hasLength(1000), reason: 'trimmed when the service started');
       append([for (var i = 0; i < 50; i++) entry(1, op: 'more$i')]);
-      await Future<void>.delayed(const Duration(milliseconds: 400));
+      await realIoUntil(
+        () => lines().length == 1000 && parseAiMcpLog(lines().last).single.op == 'more49',
+        'the changed log to be trimmed',
+      );
       expect(lines(), hasLength(1000), reason: 'and when it changed');
       expect(parseAiMcpLog(lines().last).single.op, 'more49');
     });

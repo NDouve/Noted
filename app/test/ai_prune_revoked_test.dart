@@ -9,6 +9,7 @@ import 'package:noted/src/ai/ai_access_service.dart';
 import 'package:noted_core/noted_core.dart';
 
 import 'support/alias_helpers.dart';
+import 'support/real_io.dart';
 
 void main() {
   late Directory data;
@@ -111,7 +112,7 @@ void main() {
     addTearDown(polled.dispose);
     expect(ids(), [id], reason: 'kept at start: the log still holds activity');
     service.mcpLog.writeAsStringSync('');
-    await Future<void>.delayed(const Duration(milliseconds: 500));
+    await realIoUntil(() => ids().isEmpty, 'a poll to prune the code');
     expect(ids(), isEmpty);
   });
 
@@ -138,6 +139,7 @@ void main() {
       final id = issue('A');
       await polled.revoke(id);
       expect(ids(), isEmpty);
+      // no-fixed-wait: a negative check, the polls bring nothing back
       await Future<void>.delayed(const Duration(milliseconds: 200));
       expect(ids(), isEmpty);
     });
@@ -146,6 +148,7 @@ void main() {
       final id = issue('A');
       inMcpLog(id);
       await polled.revoke(id);
+      // no-fixed-wait: a negative check, the polls leave the code
       await Future<void>.delayed(const Duration(milliseconds: 200));
       expect(ids(), [id]);
     });
