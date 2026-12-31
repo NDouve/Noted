@@ -57,6 +57,12 @@ enum State {
   encrypted, // the AI box is marked encrypted
   encryptedOwnCode,
   encryptedVersion, // a version the AI box records is
+  // The same with an Organize code for every action.
+  guardedOrganize,
+  disallowedOrganize, // the page doesn't allow flow boxes either, and a flow box is what `append` and `replace` go to
+  encryptedOrganize,
+  encryptedVersionOrganize,
+  expiredOrganize,
 }
 
 /// The right that would do the action were it not for the state.
@@ -79,7 +85,12 @@ Right rightOf(State s, Act a) => switch (s) {
   State.binderReader => Right.binderReader,
   State.boxReader => Right.boxReader,
   State.writer || State.guardedOwnCode || State.disallowedOwnCode || State.encryptedOwnCode => Right.writer,
-  State.organize => Right.organize,
+  State.organize ||
+  State.guardedOrganize ||
+  State.disallowedOrganize ||
+  State.encryptedOrganize ||
+  State.encryptedVersionOrganize ||
+  State.expiredOrganize => Right.organize,
   _ => usual[a]!,
 };
 
@@ -126,7 +137,7 @@ const filing = NotOffered('the server files to Inbox.md itself, also while Noted
 
 /// 0109, 0338: page access and grants. 0108, 0117: box codes. 0239, 0244:
 /// Organize. 0111, 0166: types. 0345: encrypted marks.
-const Map<State, Map<Act, Cell>> table = {
+const Map<State, Map<Act, Cell>> _table = {
   State.noGrant: {
     Act.list: badCode,
     Act.readPage: badCode,
@@ -289,10 +300,37 @@ const Map<State, Map<Act, Cell>> table = {
   },
 };
 
+/// Every state.
+final Map<State, Map<Act, Cell>> table = {
+  ..._table,
+  State.guardedOrganize: {
+    ..._table[State.guarded]!,
+    Act.append: notReached,
+    Act.replace: notReached,
+  },
+  // 0111: read as ever, and the type's boxes take no change.
+  State.disallowedOrganize: {
+    ..._everything,
+    for (final a in const [Act.append, Act.replace, Act.createBox, Act.moveBox]) a: notWritable,
+  },
+  // 0239, 0345: the rest of the page is read and changed.
+  State.encryptedOrganize: {..._everything, Act.moveBox: notWritable},
+  State.encryptedVersionOrganize: {..._everything, Act.moveBox: notWritable},
+  State.expiredOrganize: {
+    ..._table[State.expired]!,
+    for (final a in const [Act.list, Act.readPage, Act.readBox, Act.search, Act.describe]) a: const Refused(AiLinkCode.expired, finding: _organizeExpired),
+  },
+};
+
 const _typeOff =
-    '0111: a page that does not allow AI boxes stops writes (not_writable), not reads. While Noted runs, every use of a code '
+    'Parked for the maintainer. 0111: a page that does not allow AI boxes stops writes (not_writable), not reads. '
+    'While Noted runs, every use of a code '
     "in the box's settings answers bad_code, reads too; with Noted closed the server reads the box with it.";
-const _noRevoke = "Noted can't revoke a code of an AI box on a page that does not allow AI boxes, though its page is open.";
+const _organizeExpired =
+    '0108: an expired code is answered expired. While Noted runs, a read or describe_code with an expired Organize code answers bad_code; '
+    'its changes, and with Noted closed its reads, answer expired.';
+const _noRevoke =
+    "Parked for the maintainer. Noted can't revoke a code of an AI box on a page that does not allow AI boxes, though its page is open.";
 
 const Map<Act, Cell> _everything = {
   Act.list: yes,
@@ -341,6 +379,8 @@ Cell afterwards(State s, Act a, Away away) {
 const _title = 'Kittiwake ledger', _aiWord = 'merganser', _noteWord = 'dunlin', _sent = 'curlew';
 const _address = 'https://sandpiper.example/plan';
 
+Map<String, Object?> _addItem(String id, String title) => {'op': 'addItem', 'id': id, 'title': title};
+
 final class _World {
   _World._(this.state, this.isOpen, this.w);
 
@@ -350,7 +390,7 @@ final class _World {
   final bool isOpen;
   final AliasWorld w;
   late final LocalGrantStore grants = LocalGrantStore(w.aliasDir, restrict: (_) => true, restrictFolder: (_) => true);
-  late final String ai, note, away, revision;
+  late final String ai, note, flow, away, revision;
   final Map<Right, String> codes = {};
 
   String get p => w.p1;
@@ -416,15 +456,22 @@ final class _World {
         for (final r in Right.values) {
           if (r != Right.unknown) await _revoke(r);
         }
-      case State.expired:
+      case State.expired || State.expiredOrganize:
         await _expire();
-      case State.guarded || State.guardedOwnCode:
+      case State.guarded || State.guardedOwnCode || State.guardedOrganize:
         await nb.setAiAccess(p, AiAccess.guarded);
       case State.disallowed || State.disallowedOwnCode:
         await nb.setBoxType(p, aiBoxTypeId, false);
-      case State.encrypted || State.encryptedOwnCode:
+      case State.disallowedOrganize:
+        flow = await made('create_flow_box', {
+          'ops': [_addItem('i1', _noteWord)],
+        });
+        await nb.flush();
+        await nb.setBoxType(p, aiBoxTypeId, false);
+        await nb.setBoxType(p, flowTypeId, false);
+      case State.encrypted || State.encryptedOwnCode || State.encryptedOrganize:
         await _synced((page) => page.replaceNode(_marked(page.node(ai)! as BoxRecord, 'encrypted')));
-      case State.encryptedVersion:
+      case State.encryptedVersion || State.encryptedVersionOrganize:
         await _synced((page) {
           final b = page.node(ai)! as BoxRecord;
           return page.replaceNode(b.withConflicts([BoxConflict.other(node: _marked(b, 'cipher').toRaw(), at: 1)]));
@@ -457,10 +504,13 @@ final class _World {
     codes[Right.organize] = await w.nb.connectBinderSteward(w.binderPath, 'Steward', expires: past);
   }
 
+  // As a sync client brings a file: written elsewhere, then renamed into place.
+  void _arrive(File to, String text) => (File('${w.root.path}/arriving')..writeAsStringSync(text)).renameSync(to.path);
+
   // Another computer's version of the page comes with a sync.
   Future<void> _synced(NotedPage Function(NotedPage p) change) async {
     await w.nb.flush();
-    file.writeAsStringSync(writePage(change(saved)));
+    _arrive(file, writePage(change(saved)));
     await w.nb.checkFile('${w.binderPath}${Platform.pathSeparator}$p.canvas');
     await w.nb.flush();
   }
@@ -490,7 +540,7 @@ final class _World {
       case Right.organize:
         final f = File('${w.binderPath}${Platform.pathSeparator}$binderFileName');
         final b = Binder.parse(f.readAsStringSync());
-        f.writeAsStringSync(b.withSteward(b.steward!.withRevoked([id]).json).write());
+        _arrive(f, b.withSteward(b.steward!.withRevoked([id]).json).write());
         await w.nb.checkBinderFile(f.path);
       default:
         await _synced((page) {
@@ -526,6 +576,21 @@ final class _World {
       Act.readPage => access(AiLinkAction.readPage, p),
       Act.readBox => access(AiLinkAction.readBox, ai),
       Act.search => access(AiLinkAction.search, _aiWord),
+      Act.append || Act.replace when state == State.disallowedOrganize => steward('edit_flow_box', {
+        'page_id': p,
+        'box_id': flow,
+        'ops': [
+          if (a == Act.append)
+            _addItem('i2', _sent)
+          else
+            {
+              'op': 'updateItem',
+              'id': 'i1',
+              'fields': {'title': _sent},
+              'expect': {'title': _noteWord},
+            },
+        ],
+      }),
       Act.append || Act.replace when r == Right.organize => steward('edit_box', {'page_id': p, 'box_id': note, 'mode': a.name, 'content': _sent}),
       Act.append || Act.replace => AiLinkWriteBox(
         code: code,
@@ -552,6 +617,7 @@ final class _World {
   };
 
   Future<void> check(Act a, Cell cell) async {
+    printOnFailure('asked: ${a.name}');
     await w.nb.flush();
     final before = files();
     final was = {for (final n in saved.nodes) n.id: n.toRaw().text};
@@ -613,6 +679,7 @@ final class _World {
             expect(textOf(box).contains(box == ai ? _aiWord : _noteWord), a == Act.append);
             others({box});
           case Act.createPage:
+            expect(changed, {'$id.canvas'});
             final made = readPage(File('${w.binderPath}/$id.canvas').readAsStringSync());
             expect((made.meta.parentId, made.meta.title), (p, _sent));
           case Act.createBox:
@@ -620,6 +687,7 @@ final class _World {
             expect((saved.node(id)! as BoxRecord).typeId, aiBoxTypeId);
             others({id});
           case Act.movePage:
+            expect(changed, {'$p.canvas'});
             expect(saved.meta.parentId, w.p2);
             others({});
           case Act.moveBox:

@@ -60,6 +60,18 @@ enum State {
   encrypted, // the AI box is marked encrypted
   encryptedOwnCode, // the same, with the box's own Writer code
   encryptedVersion, // a version the AI box records is
+  // The same with a code that isn't the action's usual one.
+  guardedReader,
+  guardedOrganize,
+  disallowedReader,
+  disallowedBoxReader,
+  disallowedOrganize, // the page doesn't allow flow boxes either, and a flow box is what `edit_box` goes to
+  encryptedReader,
+  encryptedBoxReader,
+  encryptedOrganize,
+  encryptedVersionReader,
+  encryptedVersionOrganize,
+  expiredOrganize,
 }
 
 /// From [State.revoked] on: the right that would do the action were it not for the state.
@@ -85,10 +97,15 @@ Right rightOf(State s, Act a) => switch (s) {
   State.noGrant => Right.none,
   State.readGrant => Right.grant,
   State.fileGrant => Right.fileGrant,
-  State.binderReader => Right.binderReader,
-  State.boxReader => Right.boxReader,
+  State.binderReader || State.guardedReader || State.disallowedReader || State.encryptedReader || State.encryptedVersionReader => Right.binderReader,
+  State.boxReader || State.disallowedBoxReader || State.encryptedBoxReader => Right.boxReader,
   State.writer || State.guardedOwnCode || State.disallowedOwnCode || State.encryptedOwnCode => Right.writer,
-  State.organize => Right.organize,
+  State.organize ||
+  State.guardedOrganize ||
+  State.disallowedOrganize ||
+  State.encryptedOrganize ||
+  State.encryptedVersionOrganize ||
+  State.expiredOrganize => Right.organize,
   State.revoked || State.expired => usualCode[a]!,
   State.guarded || State.disallowed || State.encrypted || State.encryptedVersion => usual[a]!,
 };
@@ -124,7 +141,7 @@ const noCodeHere = Refused(
 /// What the server answers with Noted closed. 0109 and 0338: page access and
 /// grants. 0108, 0117: box codes. 0239, 0244: Organize. 0339: filing. 0111, 0166:
 /// types. 0345: encrypted marks. A code is described by a running Noted only.
-const Map<State, Map<Act, Cell>> table = {
+const Map<State, Map<Act, Cell>> _table = {
   State.noGrant: {
     Act.list: unseen,
     Act.readPage: noPage,
@@ -351,6 +368,39 @@ const Map<State, Map<Act, Cell>> table = {
   },
 };
 
+/// Every state.
+final Map<State, Map<Act, Cell>> table = {
+  ..._table,
+  State.guardedReader: {..._table[State.binderReader]!, ..._hiddenPage},
+  State.guardedOrganize: {
+    ..._table[State.organize]!,
+    ..._hiddenPage,
+    for (final a in const [Act.append, Act.replace, Act.createPage, Act.createBox, Act.movePage, Act.moveBox]) a: notReached,
+  },
+  // 0111: read as ever, and the type's boxes take no change.
+  State.disallowedReader: _table[State.binderReader]!,
+  State.disallowedBoxReader: _table[State.boxReader]!,
+  State.disallowedOrganize: {
+    ..._table[State.organize]!,
+    for (final a in const [Act.append, Act.replace, Act.createBox, Act.moveBox]) a: notWritable,
+  },
+  // 0239, 0345: the box is never read, nor a code in it; the rest of the page is.
+  State.encryptedReader: {..._table[State.binderReader]!, ..._sealedBox},
+  State.encryptedBoxReader: _table[State.encryptedOwnCode]!,
+  State.encryptedOrganize: {..._table[State.organize]!, ..._sealedBox, Act.moveBox: notWritable},
+  State.encryptedVersionReader: {..._table[State.binderReader]!, ..._sealedBox},
+  State.encryptedVersionOrganize: {..._table[State.organize]!, ..._sealedBox, Act.moveBox: conflicted},
+  State.expiredOrganize: {..._table[State.expired]!, Act.file: noCodeHere},
+};
+
+const _hiddenPage = {Act.list: unseen, Act.readPage: noPage, Act.readBox: noBox, Act.search: unseen};
+const _sealedBox = {Act.list: yes, Act.readPage: placeholder, Act.readBox: placeholder, Act.search: unseen};
+
+const _guardedPage = {State.guarded, State.guardedOwnCode, State.guardedReader, State.guardedOrganize};
+const _typesOff = {State.disallowed, State.disallowedOwnCode, State.disallowedReader, State.disallowedBoxReader, State.disallowedOrganize};
+const _markedBox = {State.encrypted, State.encryptedOwnCode, State.encryptedReader, State.encryptedBoxReader, State.encryptedOrganize};
+const _markedVersion = {State.encryptedVersion, State.encryptedVersionReader, State.encryptedVersionOrganize};
+
 /// The cell that holds once the right of [s] and [a] is taken [away].
 Cell afterwards(State s, Act a, Away away) => switch (rightOf(s, a)) {
   Right.grant || Right.fileGrant => table[a != Act.file && away == Away.bySync ? State.guarded : State.noGrant]![a]!,
@@ -363,13 +413,15 @@ Cell afterwards(State s, Act a, Away away) => switch (rightOf(s, a)) {
 enum Away { here, bySync }
 
 const _page = 'd3000000000000a1', _other = 'd3000000000000a2';
-const _ai = 'aiq', _note = 'ntq';
+const _ai = 'aiq', _note = 'ntq', _flow = 'flq';
 const _title = 'Kittiwake ledger', _aiWord = 'merganser', _noteWord = 'dunlin';
 const _address = 'https://sandpiper.example/plan', _linked = 'd3000000000000ff';
 const _sent = 'curlew';
 const _steward = '51e0a4d000000001';
 
 const _idBinderReader = '3400000000000001', _idBoxReader = '3400000000000002', _idWriter = '3400000000000003', _idOrganize = '3400000000000004';
+
+Map<String, Object?> _addItem(String id, String title) => {'op': 'addItem', 'id': id, 'title': title};
 
 final class _World {
   _World(this.state) {
@@ -383,12 +435,16 @@ final class _World {
     var p = page(
       _page,
       _title,
-      ai: state == State.guarded || state == State.guardedOwnCode ? 'guarded' : 'privileged',
+      ai: _guardedPage.contains(state) ? 'guarded' : 'privileged',
       nodes: [box(_note, 'noted.note', note, const Bounds(0, 0, 200, 40)), _aiBox()],
     );
-    if (state == State.disallowed || state == State.disallowedOwnCode) p = p.withMeta(p.meta.withBoxType(aiBoxTypeId, false));
-    if (state == State.encrypted || state == State.encryptedOwnCode) p = p.replaceNode(_marked(p.node(_ai)! as BoxRecord));
-    if (state == State.encryptedVersion) p = p.replaceNode(withMarkedVersion(p.node(_ai)! as BoxRecord, 'cipher'));
+    if (_typesOff.contains(state)) p = p.withMeta(p.meta.withBoxType(aiBoxTypeId, false));
+    if (state == State.disallowedOrganize) {
+      final flow = stewardNewFlowData([_addItem('i1', _noteWord)], code: _idOrganize, stewardId: _steward) as FlowOpsApplied;
+      p = p.withMeta(p.meta.withBoxType(flowTypeId, false)).insertNode(box(_flow, flowTypeId, flow.data.toJson(), const Bounds(0, 200, 200, 40)));
+    }
+    if (_markedBox.contains(state)) p = p.replaceNode(_marked(p.node(_ai)! as BoxRecord));
+    if (_markedVersion.contains(state)) p = p.replaceNode(withMarkedVersion(p.node(_ai)! as BoxRecord, 'cipher'));
     save(p);
     File('${b.folder('Trips')}/$_other.canvas').writeAsStringSync(writePage(page(_other, 'Harbour', ai: 'privileged')));
     _saveCodes();
@@ -398,7 +454,7 @@ final class _World {
   final LocalBench b = LocalBench();
   int _entries = 0;
 
-  DateTime? get _expires => state == State.expired ? DateTime.utc(2026, 2) : null;
+  DateTime? get _expires => state == State.expired || state == State.expiredOrganize ? DateTime.utc(2026, 2) : null;
 
   static BoxRecord _marked(BoxRecord b) {
     final fields = b.fields.set('noted', b.noted.set('encrypted', RawJson.encode(true)).toRaw());
@@ -409,6 +465,9 @@ final class _World {
   File get _file => File('${b.folder('Trips')}/$_page.canvas');
   NotedPage get saved => readPage(_file.readAsStringSync());
   void save(NotedPage p) => _file.writeAsStringSync(writePage(p));
+
+  // As a sync client brings a file: written elsewhere, then renamed into place.
+  void _arrive(File to, String text) => (File('${b.root.path}/arriving')..writeAsStringSync(text)).renameSync(to.path);
 
   BoxRecord _aiBox({List<String>? revoked}) {
     Map<String, Object?> code(String id, AiCodeRole role) => BoxSettingsCode.entry(
@@ -505,6 +564,24 @@ final class _World {
       Act.readPage => ('read_page', {'page_id': _page}),
       Act.readBox => ('read_box', {'box_id': _ai}),
       Act.search => ('search', {'query': _aiWord}),
+      Act.append || Act.replace when state == State.disallowedOrganize => (
+        'edit_box',
+        {
+          'page_id': _page,
+          'box_id': _flow,
+          'ops': [
+            if (a == Act.append)
+              _addItem('i2', _sent)
+            else
+              {
+                'op': 'updateItem',
+                'id': 'i1',
+                'fields': {'title': _sent},
+                'expect': {'title': _noteWord},
+              },
+          ],
+        },
+      ),
       Act.append || Act.replace when by == Right.organize => (
         'edit_box',
         {'page_id': _page, 'box_id': _note, 'mode': a.name, 'content': _sent},
@@ -524,6 +601,7 @@ final class _World {
 
   /// Does [a] as [state] has it and checks it against [cell].
   Future<void> check(Act a, Cell cell, {bool choose = true}) async {
+    printOnFailure('asked: ${a.name}');
     final by = rightOf(state, a);
     if (choose) _choose(by);
     final before = files();
@@ -605,7 +683,7 @@ final class _World {
             expect((made.typeId, made.snapshotText), (aiBoxTypeId, ''));
             others({made.id});
           case Act.movePage:
-            expect(changed, contains(pagePath));
+            expect(changed, {pagePath});
             expect(saved.meta.parentId, _other);
             others({});
           case Act.moveBox:
@@ -635,14 +713,17 @@ final class _World {
       case Right.binderReader when !synced:
         _saveCodes(revoked: true);
       case Right.grant || Right.fileGrant || Right.binderReader:
-        save(saved.withMeta(PageMeta.tryRead(saved.meta.fields.set(aiAccessKey, RawJson.encode('guarded')))!));
+        _arrive(_file, writePage(saved.withMeta(PageMeta.tryRead(saved.meta.fields.set(aiAccessKey, RawJson.encode('guarded')))!)));
       case Right.boxReader || Right.writer:
         final gone = _aiBox(revoked: const [_idBoxReader, _idWriter]);
         // From another computer, as the other side of a conflict.
-        save(saved.replaceNode(synced ? (saved.node(_ai)! as BoxRecord).withConflicts([BoxConflict.other(node: gone.toRaw(), at: 1)]) : gone));
+        if (!synced) return save(saved.replaceNode(gone));
+        final theirs = (saved.node(_ai)! as BoxRecord).withConflicts([BoxConflict.other(node: gone.toRaw(), at: 1)]);
+        _arrive(_file, writePage(saved.replaceNode(theirs)));
       case Right.organize when synced:
         // The cloud's copy of the binder file, beside it.
-        _saveBinder('${b.folder('Trips')}/noted-binder-PC.json', revoked: true);
+        _saveBinder('${b.root.path}/arriving', revoked: true);
+        File('${b.root.path}/arriving').renameSync('${b.folder('Trips')}/noted-binder-PC.json');
       case Right.organize:
         _saveBinder('${b.folder('Trips')}/$binderFileName', revoked: true);
     }
@@ -656,25 +737,44 @@ void main() {
 
   for (final s in State.values) {
     group('${s.name}:', () {
+      // What changes nothing is asked of one server; [check] shows that it did not.
+      late _World shared;
+      setUpAll(() => shared = _World(s));
+
       for (final a in Act.values) {
         final cell = table[s]?[a];
         if (cell == null || cell is NotOffered) continue;
-        test('${a.name} is ${cell.runtimeType}', () => _World(s).check(a, cell), skip: cell.finding);
-        if (cell is! Allowed) continue;
-        for (final away in Away.values) {
-          test('${a.name}, its right taken away ${away.name}: refused, after a restart too', () async {
+        final changes = cell is Allowed && a.index >= Act.append.index;
+        test('${a.name} is ${cell.runtimeType}', () => (changes ? _World(s) : (shared..b.restart())).check(a, cell), skip: cell.finding);
+      }
+
+      for (final away in Away.values) {
+        // The actions that rest on the same right lose it together; but what takes
+        // a filing away by a sync is another folder, not the page.
+        final sets = <(Right, bool), List<Act>>{};
+        for (final a in Act.values) {
+          if (table[s]?[a] is! Allowed) continue;
+          (sets[(rightOf(s, a), a == Act.file && away == Away.bySync)] ??= []).add(a);
+        }
+        for (final MapEntry(key: (right, _), value: acts) in sets.entries) {
+          test('the ${right.name} taken away ${away.name}: ${acts.map((a) => a.name).join(', ')} refused, after a restart too', () async {
             final w = _World(s);
             // Used once, so nothing that a server keeps is asked for the first time after.
-            w._choose(rightOf(s, a));
-            final (tool, args) = w._callOf(a, rightOf(s, a));
-            final first = await w.b.call(tool, args);
-            expect(first.error, isFalse, reason: first.text);
-            w.take(a, away);
-            final cell = afterwards(s, a, away);
-            await w.check(a, cell, choose: false);
+            w._choose(right);
+            for (final a in acts) {
+              final (tool, args) = w._callOf(a, right);
+              final first = await w.b.call(tool, args);
+              expect(first.error, isFalse, reason: '$tool: ${first.text}');
+            }
+            w.take(acts.first, away);
+            for (final a in acts) {
+              await w.check(a, afterwards(s, a, away), choose: false);
+            }
             w.b.restart();
-            await w.check(a, cell, choose: false);
-          }, skip: afterwards(s, a, away).finding ?? cell.finding);
+            for (final a in acts) {
+              await w.check(a, afterwards(s, a, away), choose: false);
+            }
+          });
         }
       }
     });
@@ -719,7 +819,7 @@ void main() {
     // It says yes to everything, also where it should not. A code it can't read
     // (revoked, expired, in an encrypted box) is for it to refuse.
     for (final s in State.values) {
-      if (const [State.noGrant, State.revoked, State.expired, State.encryptedOwnCode].contains(s)) continue;
+      if (const [State.noGrant, State.revoked, State.expired, State.encryptedOwnCode, State.encryptedBoxReader, State.expiredOrganize].contains(s)) continue;
       test('and grants, ${s.name}: a read gives what the table says, no more', () async {
         final w = _World(s);
         await w.b.run(
