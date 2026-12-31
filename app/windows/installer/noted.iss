@@ -18,6 +18,15 @@
 ; Exceptions from BeforeInstall and AfterInstall functions don't stop an
 ; install (Inno shows them and goes on); those from a {code:...} constant do.
 ; BeforeSave and the test hooks depend on that.
+;
+; Noted's Update button runs Setup silently in one of two modes (U is the
+; folder of that attempt, and the small files in it are how the two talk):
+;   /NOTEDUPDATE=U /NOTEDPID=<pid>  says in U\ready whether it can, waits for
+;       that Noted to end, installs, starts the new version and keeps the old
+;       one in P until the new one has deleted A\.update-trial.
+;   /NOTEDRECOVER=1  (RunOnce, after a stopped update) only puts the old
+;       version back.
+; Without either, Setup is the one a person runs.
 
 #if Ver < 0x06060000 || Ver >= 0x07000000
   #error Inno Setup 6.6 or a later 6.x is needed
@@ -30,6 +39,9 @@
 #define SetupMutexName "Noted.Setup." + AppGuid
 #define ManifestName "installed-files.txt"
 #define MarkerName ".setup-complete"
+; In A from the end of an update until the new version has started once.
+#define TrialName ".update-trial"
+#define RunOnceName "Noted.Update"
 #define Site "https://github.com/NDouve/Noted"
 
 [Setup]
@@ -56,7 +68,8 @@ DefaultGroupName=Noted
 ; Restart Manager must never close Noted or an AI app.
 CloseApplications=no
 RestartApplications=no
-SetupMutex={#SetupMutexName}
+; The second name is seen across Windows sign-ins.
+SetupMutex={#SetupMutexName},Global\{#SetupMutexName}
 UninstallDisplayName=Noted
 UninstallDisplayIcon={app}\noted.exe
 WizardStyle=modern dynamic
@@ -126,6 +139,7 @@ Root: HKCU; Subkey: "{code:BeforeSave}"; ValueType: none; Flags: dontcreatekey
 
 [UninstallDelete]
 Type: files; Name: "{app}\{#MarkerName}"
+Type: files; Name: "{app}\{#TrialName}"
 ; After an upgrade the folder existed before this install, so Inno doesn't
 ; count it as its own.
 Type: dirifempty; Name: "{userprograms}\Noted"
@@ -144,10 +158,32 @@ const
   ERR_SHARING = 32;
   ERR_LOCK = 33;
   EntryKey = 'Software\Microsoft\Windows\CurrentVersion\Uninstall\{{#AppGuid}}_is1';
+  RunOnceKey = 'Software\Microsoft\Windows\CurrentVersion\RunOnce';
+  SetupMutexes = '{#SetupMutexName},Global\{#SetupMutexName}';
+  SYNCHRONIZE_ACCESS = $100000;
+  STILL_RUNNING = $102;
 
 type
   TNumbers = array of Cardinal;
   TFlags = array of Boolean;
+  // SHELLEXECUTEINFOW as a 32-bit program lays it out.
+  TRunInfo = record
+    cbSize: LongWord;
+    fMask: LongWord;
+    Wnd: Longint;
+    lpVerb: String;
+    lpFile: String;
+    lpParameters: String;
+    lpDirectory: String;
+    nShow: Integer;
+    hInstApp: Longint;
+    lpIDList: Longint;
+    lpClass: String;
+    hkeyClass: Longint;
+    dwHotKey: LongWord;
+    hMonitor: Longint;
+    hProcess: Longint;
+  end;
 
 var
   // The old version is in P and must go back to A if this install fails.
@@ -168,6 +204,18 @@ var
   EntryNames, EntryText: TArrayOfString;
   EntryNumber: TNumbers;
   EntryIsNumber: TFlags;
+  // Update mode: U (empty otherwise) and the Noted that asked.
+  UpdateDir: String;
+  NotedPid: Integer;
+  NotedProcess: Longint;
+  // That Noted has ended, saying so: every way out now writes R\result.json
+  // and starts the Noted in A.
+  Closed: Boolean;
+  UpdateResult: String;
+  // What the last refusal of WhyNotFolder is called in ready and result.json.
+  WhyCode: String;
+  // The old version couldn't be moved back.
+  PutBackFailed: Boolean;
 
 // Setup and Uninstall are 32-bit programs: a handle is a Longint, -1 when
 // the call failed.
@@ -181,6 +229,12 @@ function ApiSetFileAttributes(Name: String; Attributes: LongWord): Longint;
   external 'SetFileAttributesW@kernel32.dll stdcall';
 function ApiMoveFileEx(Source, Target: String; Flags: LongWord): Longint;
   external 'MoveFileExW@kernel32.dll stdcall';
+function ApiOpenProcess(Access: LongWord; Inherit: Longint; Id: LongWord): Longint;
+  external 'OpenProcess@kernel32.dll stdcall';
+function ApiWaitForSingleObject(Handle: Longint; Milliseconds: LongWord): LongWord;
+  external 'WaitForSingleObject@kernel32.dll stdcall';
+function ApiShellExecuteEx(var Info: TRunInfo): Longint;
+  external 'ShellExecuteExW@shell32.dll stdcall';
 
 function AppDir: String;
 begin
@@ -190,6 +244,11 @@ end;
 function PreviousDir: String;
 begin
   Result := AppDir + '.previous';
+end;
+
+function TrialPath: String;
+begin
+  Result := AppDir + '\{#TrialName}';
 end;
 
 function ShortcutPath: String;
@@ -309,8 +368,8 @@ begin
   Note(Path + ' is held (error ' + IntToStr(Code) + ')');
 end;
 
-// Why Dir can't be touched now, or '' when it can.
-function WhyNotFolder(const Dir: String): String;
+// Why Dir isn't a folder that may be touched, or ''.
+function WhyNotPlace(const Dir: String): String;
 var
   Found: Longint;
 begin
@@ -321,11 +380,22 @@ begin
   if (Found and ATTR_LINK) <> 0 then
     Result := Dir + ' is a link to another folder. Remove the link and run this again. Nothing was changed.'
   else if (Found and ATTR_DIRECTORY) = 0 then
-    Result := Dir + ' is a file. Move it away and run this again. Nothing was changed.'
-  else if IsHeld(Dir + '\noted.exe') then
-    Result := 'Noted is running. Close it and run this again. Nothing was changed.'
-  else if IsHeld(Dir + '\noted_mcp.exe') then
+    Result := Dir + ' is a file. Move it away and run this again. Nothing was changed.';
+end;
+
+// Why Dir can't be touched now, or '' when it can.
+function WhyNotFolder(const Dir: String): String;
+begin
+  Result := WhyNotPlace(Dir);
+  if (Result <> '') or not Exists(Dir) then
+    Exit;
+  if IsHeld(Dir + '\noted.exe') then begin
+    WhyCode := 'busy-window';
+    Result := 'Noted is running. Close it and run this again. Nothing was changed.';
+  end else if IsHeld(Dir + '\noted_mcp.exe') then begin
+    WhyCode := 'busy-server';
     Result := 'An AI app is using Noted''s AI server. Close that app and run this again. Nothing was changed.';
+  end;
 end;
 
 function WhyNotSetup: String;
@@ -492,7 +562,7 @@ begin
       if Rel <> '' then
         Item := Rel + '\' + Item;
       Kind := Attributes(Dir + '\' + Item);
-      if (Kind = -1) or SameText(Item, '{#ManifestName}') or SameText(Item, '{#MarkerName}') then
+      if (Kind = -1) or SameText(Item, '{#ManifestName}') or SameText(Item, '{#MarkerName}') or SameText(Item, '{#TrialName}') then
         Continue;
       if (Kind and ATTR_LINK) <> 0 then
         MoveToApp(Dir, Item)
@@ -532,6 +602,7 @@ begin
       AddNames(AppDir + '\{#ManifestName}', Names);
     end;
     DeleteOurs(Dir + '\{#MarkerName}');
+    DeleteOurs(Dir + '\{#TrialName}');
     EmptyFolder(Dir, '', Names, HalfDone);
     DeleteOurs(Dir + '\{#ManifestName}');
   finally
@@ -576,25 +647,58 @@ begin
     CleanFolder(Failed, True);
 end;
 
-// An earlier setup stopped midway when P exists. Returns why this setup can't
-// go on, or ''.
+// The uninstall entry names the version the list in A starts with: 0.1.0.1 is
+// shown as 0.1.0-build1.
+procedure SetEntryVersion;
+var
+  Lines: TArrayOfString;
+  Version, Build: String;
+  I: Integer;
+begin
+  if not RegKeyExists(HKCU, EntryKey) then
+    Exit;
+  if not LoadStringsFromFile(AppDir + '\{#ManifestName}', Lines) or (GetArrayLength(Lines) = 0) then
+    Exit;
+  if Copy(Lines[0], 1, 8) <> '# Noted ' then
+    Exit;
+  Version := Trim(Copy(Lines[0], 9, 50));
+  I := Length(Version);
+  while (I > 1) and (Copy(Version, I, 1) <> '.') do
+    I := I - 1;
+  Build := Copy(Version, I + 1, 10);
+  Version := Copy(Version, 1, I - 1);
+  if Build <> '0' then
+    Version := Version + '-build' + Build;
+  RegWriteStringValue(HKCU, EntryKey, 'DisplayVersion', Version);
+end;
+
+// An earlier setup stopped midway when P exists. A trial file in A beside a
+// marked P says the new version never started. Returns why this setup can't go
+// on, or ''.
 function Recover: String;
 var
   Kept: String;
 begin
   Result := '';
+  // Only by hand: there is nothing to go back to, so A is kept.
+  if Exists(TrialPath) and not HasMarker(PreviousDir) then
+    DeleteOurs(TrialPath);
   if not Exists(PreviousDir) then
     Exit;
   Recovered := True;
-  if HasMarker(AppDir) then begin
+  if HasMarker(AppDir) and not Exists(TrialPath) then begin
     Note('an earlier setup stopped while cleaning up');
     CleanFolder(PreviousDir, False);
     if Exists(PreviousDir) then
       Result := 'Another program is using ' + PreviousDir + '. Close it and run this again.';
   end else if HasMarker(PreviousDir) then begin
     Note('an earlier setup stopped while installing');
-    if not PutBack then
+    if PutBack then
+      SetEntryVersion
+    else begin
+      PutBackFailed := True;
       Result := 'An earlier setup stopped midway, and the version you had couldn''t be put back. It is in ' + PreviousDir + '. Close the programs that use that folder and run this again.';
+    end;
   end else if not Exists(AppDir) then begin
     // Stopped while cleaning up, and the complete version was then removed.
     Note('a partly removed version is left');
@@ -637,6 +741,10 @@ begin
   if not InstalledVersion(OldVersion) or not StrToVersion('{#FileVer}', NewVersion) then
     Exit;
   Note('installed: ' + VersionToStr(OldVersion) + ', this setup: ' + VersionToStr(NewVersion));
+  if (UpdateDir <> '') and (ComparePackedVersion(OldVersion, NewVersion) >= 0) then begin
+    Result := 'This setup isn''t newer than the Noted you have.';
+    Exit;
+  end;
   if ComparePackedVersion(OldVersion, NewVersion) <= 0 then
     Exit;
   if not WizardSilent then
@@ -705,14 +813,23 @@ end;
 
 // Puts the old version back after a failed install and says so.
 procedure Undo;
+var
+  Why: String;
 begin
   Moved := False;
   if PutBack then begin
     RestoreShortcutAndEntry;
     Note('the old version is back');
     SuppressibleMsgBox('Noted wasn''t installed. The version you had is still there.', mbInformation, MB_OK, IDOK);
-  end else
-    SuppressibleMsgBox('Noted wasn''t installed, and the version you had couldn''t be put back. It is in ' + PreviousDir + '. Run this again to put it back.', mbError, MB_OK, IDOK);
+  end else begin
+    PutBackFailed := True;
+    Why := 'Noted wasn''t installed, and the version you had couldn''t be put back. It is in ' + PreviousDir + '. Run this again to put it back.';
+    Note(Why);
+    if UpdateDir <> '' then
+      MsgBox(Why, mbError, MB_OK)
+    else
+      SuppressibleMsgBox(Why, mbError, MB_OK, IDOK);
+  end;
 end;
 
 function WriteMarker: Boolean;
@@ -761,12 +878,313 @@ begin
   Result := not Undone;
 end;
 
+// ---- Update and recovery ----
+
+// Written whole: under another name first, then renamed.
+function WriteWhole(const Path, Text: String): Boolean;
+begin
+  Result := SaveStringToFile(Path + '.tmp', AnsiString(Text), False) and
+    (ApiMoveFileEx(Path + '.tmp', Path, 1) <> 0);
+  if not Result then
+    Note('could not write ' + Path);
+end;
+
+// U\ready: what Noted waits for before it closes.
+procedure Answer(const Code: String);
+begin
+  Note('ready: ' + Code);
+  WriteWhole(UpdateDir + '\ready', Code);
+end;
+
+procedure LoadNewFiles;
+begin
+  if NewFiles <> nil then
+    Exit;
+  ExtractTemporaryFile('{#ManifestName}');
+  NewFiles := NewNames;
+  AddNames(ExpandConstant('{tmp}\{#ManifestName}'), NewFiles);
+end;
+
+// Whether a process other than the one that asked runs A\noted.exe. If Windows
+// can't be asked, the check after the close stands.
+function OtherNotedRuns: Boolean;
+var
+  Locator, Service, Found, Item, Path: Variant;
+  I, Count, Id: Integer;
+  Exe: String;
+begin
+  Result := False;
+  try
+    Locator := CreateOleObject('WbemScripting.SWbemLocator');
+    Service := Locator.ConnectServer('.', 'root\CIMV2');
+    Found := Service.ExecQuery('SELECT ProcessId, ExecutablePath FROM Win32_Process WHERE Name = ''noted.exe''');
+    Count := Found.Count;
+    for I := 0 to Count - 1 do begin
+      Item := Found.ItemIndex(I);
+      Path := Item.ExecutablePath;
+      // Null for a process Windows won't show.
+      if VarIsNull(Path) then
+        Continue;
+      Exe := Path;
+      Id := Item.ProcessId;
+      if (Id <> NotedPid) and SameText(Exe, AppDir + '\noted.exe') then
+        Result := True;
+    end;
+  except
+    Note('could not ask Windows for the running programs: ' + GetExceptionMessage);
+  end;
+end;
+
+// While the Noted that asked still runs: '' when the update can go on, or the
+// code for U\ready, with the reason in Why.
+function WhyNotUpdate(var Why: String): String;
+begin
+  Result := 'refused';
+  Why := WhyNotPlace(AppDir);
+  if Why = '' then
+    Why := WhyNotPlace(PreviousDir);
+  if Why <> '' then
+    Exit;
+  if not HasMarker(AppDir) then begin
+    Why := 'There is no complete Noted in ' + AppDir + '.';
+    Exit;
+  end;
+  if IsHeld(AppDir + '\noted_mcp.exe') then begin
+    Result := 'busy-server';
+    Why := 'An AI app is using Noted''s AI server.';
+    Exit;
+  end;
+  WhyCode := 'refused';
+  Why := WhyNotFolder(PreviousDir);
+  if Why <> '' then begin
+    Result := WhyCode;
+    Exit;
+  end;
+  if OtherNotedRuns then begin
+    Result := 'busy-window';
+    Why := 'Another Noted window is open.';
+    Exit;
+  end;
+  Why := WhyNotVersion;
+  if Why = '' then
+    Result := '';
+end;
+
+// InitializeSetup in update mode. Setup never closes Noted.
+function CanUpdate: Boolean;
+var
+  Code, Why: String;
+begin
+  Result := False;
+  if not DirExists(UpdateDir) then begin
+    Note('there is no folder ' + UpdateDir);
+    Exit;
+  end;
+  NotedPid := StrToIntDef(ExpandConstant('{param:NOTEDPID|}'), 0);
+  if NotedPid > 0 then
+    NotedProcess := ApiOpenProcess(SYNCHRONIZE_ACCESS, 0, NotedPid);
+  if NotedProcess = 0 then begin
+    Code := 'refused';
+    Why := 'The Noted that asked for the update isn''t running.';
+  end else if CheckForMutexes(SetupMutexes) then begin
+    Code := 'busy-setup';
+    Why := 'Noted is already being installed or removed.';
+  end else
+    Code := WhyNotUpdate(Why);
+  if Code = '' then begin
+    Result := True;
+    Exit;
+  end;
+  Note(Why);
+  Answer(Code);
+end;
+
+// Says ready and waits, with no time limit, for the Noted that asked to end or
+// to call it off. Returns why nothing may be changed, or ''.
+function WaitForNoted: String;
+var
+  Closing: AnsiString;
+  Gone: Boolean;
+begin
+  Answer('ok');
+  repeat
+    Gone := ApiWaitForSingleObject(NotedProcess, 200) <> STILL_RUNNING;
+  until Gone or FileExists(UpdateDir + '\cancel');
+  ApiCloseHandle(NotedProcess);
+  if FileExists(UpdateDir + '\cancel') then
+    Result := 'Noted called the update off. Nothing was changed.'
+  else if not LoadStringFromFile(UpdateDir + '\closing', Closing) then
+    Result := 'Noted ended without saying why. Nothing was changed.'
+  else begin
+    Closed := True;
+    UpdateResult := 'not-installed';
+    Result := '';
+    if Trim(String(Closing)) <> 'install' then begin
+      UpdateResult := 'unsaved';
+      Result := 'Not everything was saved. Nothing was changed.';
+    end;
+  end;
+  if Result <> '' then
+    Note(Result);
+end;
+
+// Windows deletes a RunOnce value before it runs it.
+function WriteRunOnce: Boolean;
+begin
+  Result := RegWriteStringValue(HKCU, RunOnceKey, '{#RunOnceName}',
+    '"' + ExpandConstant('{srcexe}') + '" /VERYSILENT /SUPPRESSMSGBOXES /NOTEDRECOVER=1');
+  if not Result then
+    Note('could not write the RunOnce value');
+end;
+
+procedure RemoveRunOnce;
+begin
+  RegDeleteValue(HKCU, RunOnceKey, '{#RunOnceName}');
+end;
+
+// /NOTEDRECOVER=1: puts the old version back after a stopped update, and
+// installs and starts nothing. The value stays while there is something left
+// to do that a later sign-in can.
+procedure RecoverOnly;
+var
+  Why: String;
+begin
+  WriteRunOnce;
+  if CheckForMutexes(SetupMutexes) then begin
+    Note('a setup is running');
+    Exit;
+  end;
+  // Held until this process ends.
+  CreateMutex('{#SetupMutexName}');
+  CreateMutex('Global\{#SetupMutexName}');
+  LoadNewFiles;
+  Why := WhyNotSetup;
+  if Why = '' then
+    Why := Recover;
+  if Why <> '' then
+    Note(Why);
+  if PutBackFailed then
+    MsgBox(Why, mbError, MB_OK);
+  if not Exists(PreviousDir) or (not HasMarker(AppDir) and not HasMarker(PreviousDir)) then
+    RemoveRunOnce;
+end;
+
+function StartNoted(var Process: Longint): Boolean;
+var
+  Info: TRunInfo;
+begin
+  Info.cbSize := SizeOf(Info);
+  // SEE_MASK_NOCLOSEPROCESS and SEE_MASK_FLAG_NO_UI.
+  Info.fMask := $40 or $400;
+  Info.lpFile := AppDir + '\noted.exe';
+  Info.lpParameters := '--after-update';
+  Info.lpDirectory := AppDir;
+  Info.nShow := SW_SHOWNORMAL;
+  Result := ApiShellExecuteEx(Info) <> 0;
+  Process := Info.hProcess;
+  if Result then
+    Note('started ' + Info.lpFile)
+  else
+    Note('could not start ' + Info.lpFile);
+end;
+
+// Waits, with no time limit, until the new version deletes the trial file
+// (True), or the process started here has ended and nothing runs A\noted.exe:
+// the person may have opened Noted first, and then ours only handed over.
+function HasStarted(const Process: Longint): Boolean;
+var
+  Ended: Boolean;
+begin
+  Note('waiting for the new version');
+  while Exists(TrialPath) do begin
+    Ended := Process = 0;
+    if not Ended then
+      Ended := ApiWaitForSingleObject(Process, 200) <> STILL_RUNNING;
+    if Ended then begin
+      if not IsHeld(AppDir + '\noted.exe') then
+        Break;
+      Sleep(200);
+    end;
+  end;
+  Result := not Exists(TrialPath);
+  if Process <> 0 then
+    ApiCloseHandle(Process);
+end;
+
+// ssPostInstall in update mode: the old version stays in P until the new one
+// has started.
+procedure FinishUpdate;
+var
+  Process: Longint;
+begin
+  // The trial file first, so that a marked new version always has it.
+  if SaveStringToFile(TrialPath, '{#FileVer}', False) and WriteMarker then begin
+#ifdef TestHooks
+    HookPause('pause-trial');
+#endif
+    UpdateResult := 'not-started';
+    if StartNoted(Process) then
+      if HasStarted(Process) then begin
+        UpdateResult := 'updated';
+        Moved := False;
+        Note('the new version has started');
+        CleanFolder(PreviousDir, False);
+        TellKept;
+        Exit;
+      end;
+    Note('the new version didn''t start');
+  end else
+    Note('could not write the marker');
+  if Moved then begin
+    Undone := True;
+    Undo;
+  end;
+end;
+
+function BuildNumber: Integer;
+var
+  Text: String;
+begin
+  Text := '{#FileVer}';
+  while Pos('.', Text) > 0 do
+    Delete(Text, 1, Pos('.', Text));
+  Result := StrToIntDef(Text, 0);
+end;
+
+// The one way out after Noted has closed.
+procedure EndUpdate;
+var
+  Process: Longint;
+begin
+  WriteWhole(ExtractFileDir(UpdateDir) + '\result.json',
+    '{"result":"' + UpdateResult + '","build":' + IntToStr(BuildNumber) + '}');
+  if not Exists(PreviousDir) then
+    RemoveRunOnce;
+  // The new one is running, or was and has been closed.
+  if (UpdateResult <> 'updated') and FileExists(AppDir + '\noted.exe') then
+    if StartNoted(Process) and (Process <> 0) then
+      ApiCloseHandle(Process);
+end;
+
+// ---- Setup ----
+
 function InitializeSetup: Boolean;
 var
   Why: String;
 begin
+  if ExpandConstant('{param:NOTEDRECOVER|}') = '1' then begin
+    RecoverOnly;
+    Result := False;
+    Exit;
+  end;
+  UpdateDir := ExpandConstant('{param:NOTEDUPDATE|}');
+  if UpdateDir <> '' then begin
+    UpdateDir := RemoveBackslash(UpdateDir);
+    Result := CanUpdate;
+    Exit;
+  end;
   // Inno looks at SetupMutex only after this function.
-  if CheckForMutexes('{#SetupMutexName}') then
+  if CheckForMutexes(SetupMutexes) then
     Why := 'Noted is already being installed or removed. Wait until that ends and run this again. Nothing was changed.'
   else
     Why := WhyNotSetup;
@@ -792,21 +1210,41 @@ begin
 end;
 
 function PrepareToInstall(var NeedsRestart: Boolean): String;
+var
+  Code, Why: String;
 begin
   if not SameText(RemoveBackslash(WizardDirValue), AppDir) then begin
     Result := 'Noted can only be installed in ' + AppDir + '. Run this again without another folder. Nothing was changed.';
+    if UpdateDir <> '' then
+      Answer('refused');
     Exit;
   end;
-  if NewFiles = nil then begin
-    ExtractTemporaryFile('{#ManifestName}');
-    NewFiles := NewNames;
-    AddNames(ExpandConstant('{tmp}\{#ManifestName}'), NewFiles);
+  LoadNewFiles;
+  // Inno holds the setup mutexes from here, so no other setup or uninstall
+  // can start while Noted closes.
+  if (UpdateDir <> '') and not Closed then begin
+    Code := WhyNotUpdate(Why);
+    if Code <> '' then begin
+      Result := Why;
+      Note(Why);
+      Answer(Code);
+      Exit;
+    end;
+    Result := WaitForNoted;
+    if Result <> '' then
+      Exit;
   end;
+  WhyCode := 'not-installed';
   Result := WhyNotSetup;
+  if (Result <> '') and Closed then
+    UpdateResult := WhyCode;
   if Result = '' then
     Result := Recover;
   if Result = '' then
     Result := WhyNotVersion;
+  if (Result = '') and (UpdateDir <> '') then
+    if not WriteRunOnce then
+      Result := 'The way back after a power cut couldn''t be written. Nothing was changed.';
   if Result = '' then
     Result := MoveAside;
 end;
@@ -818,6 +1256,10 @@ begin
   if CurStep <> ssPostInstall then
     Exit;
   Installing := False;
+  if UpdateDir <> '' then begin
+    FinishUpdate;
+    Exit;
+  end;
   if WriteMarker then begin
     Moved := False;
     Note('the new version is complete');
@@ -831,7 +1273,6 @@ begin
     end;
   end;
 end;
-
 procedure CurPageChanged(CurPageID: Integer);
 begin
   if (CurPageID = wpFinished) and Undone then begin
@@ -853,6 +1294,8 @@ begin
   if Moved then
     Undo;
   TellKept;
+  if Closed then
+    EndUpdate;
 end;
 
 // ---- Uninstall ----
@@ -913,7 +1356,7 @@ function InitializeUninstall: Boolean;
 var
   Why: String;
 begin
-  if CheckForMutexes('{#SetupMutexName}') then
+  if CheckForMutexes(SetupMutexes) then
     Why := 'Noted is already being installed or removed. Wait until that ends and run this again. Nothing was changed.'
   else
     Why := WhyNotUninstall;
@@ -925,6 +1368,7 @@ begin
   end;
   // Keeps a setup from starting until the uninstall ends.
   CreateMutex('{#SetupMutexName}');
+  CreateMutex('Global\{#SetupMutexName}');
   Note('before: ' + KeptText);
   if not UninstallSilent then
     Result := MsgBox('Noted will be removed.' + #13#10#13#10 + KeptText, mbInformation, MB_OKCANCEL) = IDOK;

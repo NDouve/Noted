@@ -79,7 +79,7 @@ try {
   [IO.File]::Delete((Join-Path $from 'msvcp140.dll'))
   Expect ((Get-Refusal { New-InstallerPayload $from $to $license '1.0.0.0' }) -match 'lacks msvcp140\.dll$') 'a stage without a runtime DLL is refused by name'
   [IO.File]::WriteAllText((Join-Path $from 'msvcp140.dll'), 'x')
-  foreach ($taken in 'unins000.exe', '.setup-complete', 'installed-files.txt') {
+  foreach ($taken in 'unins000.exe', '.setup-complete', '.update-trial', 'installed-files.txt') {
     [IO.File]::WriteAllText((Join-Path $from $taken), 'x')
     Expect ((Get-Refusal { New-InstallerPayload $from $to $license '1.0.0.0' }) -match 'names Setup uses') "a stage with $taken is refused"
     [IO.File]::Delete((Join-Path $from $taken))
@@ -109,12 +109,31 @@ try {
   Expect ((Get-IsccVersion @('Inno Setup 6 Command-Line Compiler', 'Copyright (C) 1997-2026', 'Compiler engine version: Inno Setup 6.7.1')) -ceq '6.7.1') "ISCC's version is read from its output"
   Expect ($null -eq (Get-IsccVersion @('something else'))) 'other output has none'
 
+  # A shipped build is refused while the update test's define is asked for, and
+  # the test build without it. Both refusals come before anything is done; were
+  # one missing, -SkipBuild here would find no release build.
+  $package = Join-Path $scripts 'package-windows.ps1'
+  $asked = $env:NOTED_UPDATE_TEST
+  try {
+    $env:NOTED_UPDATE_TEST = 'key|http://127.0.0.1:1'
+    Expect ((Get-Refusal { & $package -SkipBuild -LocalAppData $root }) -match 'must not have it') 'a build that ships is refused with NOTED_UPDATE_TEST set'
+    Expect ((Get-Refusal { & $package -SkipBuild -UpdateTest -LocalAppData $root }) -match 'a build of its own') 'a test build of an earlier build is refused'
+    $env:NOTED_UPDATE_TEST = $null
+    Expect ((Get-Refusal { & $package -SkipBuild -UpdateTest -LocalAppData $root }) -match 'needs NOTED_UPDATE_TEST') 'a test build without its define is refused'
+  } finally {
+    $env:NOTED_UPDATE_TEST = $asked
+  }
+
   # The names noted.iss, the build script and the runner test share.
   $iss = [IO.File]::ReadAllText((Join-Path (Split-Path -Parent $scripts) 'windows\installer\noted.iss'))
   $runner = [IO.File]::ReadAllText((Join-Path $PSScriptRoot 'installer.runner.ps1'))
   $guid = [regex]::Match($iss, '#define AppGuid "([0-9A-F-]{36})"').Groups[1].Value
   Expect ($guid -and $runner.Contains("Uninstall\{$guid}_is1'") -and $runner.Contains("'Noted.Setup.$guid'")) 'the runner test looks for the installer''s own uninstall entry and mutex'
   Expect ($iss.Contains('#define ManifestName "installed-files.txt"') -and $iss.Contains('#define MarkerName ".setup-complete"')) 'noted.iss uses the build script''s names'
+  foreach ($name in '.update-trial', 'Noted.Update', 'result.json', '/NOTEDUPDATE=', '/NOTEDPID=', '/NOTEDRECOVER=1') {
+    $mine = $name.TrimStart('/').Split('=')[0]
+    Expect ($iss.Contains($mine) -and $runner.Contains($name)) "noted.iss and the runner test both use $name"
+  }
   $hooks = @([regex]::Matches($iss, "Hook(?:Is|Pause)\('([a-z-]+)'\)") | ForEach-Object { $_.Groups[1].Value } | Sort-Object -Unique)
   $unused = @($hooks | Where-Object { -not $runner.Contains("'$_'") })
   Expect ($hooks.Count -gt 5 -and $unused.Count -eq 0) "every test hook has a row ($($hooks -join ', '); without: $($unused -join ', '))"

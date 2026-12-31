@@ -36,22 +36,38 @@
   is removed. The zip is written to the usual path.
 .PARAMETER LocalAppData
   The %LOCALAPPDATA% whose Noted\mcp gets the copy (default: the environment's).
+.PARAMETER UpdateTest
+  The build the installer test updates from: NOTED_UPDATE_TEST
+  (<base64 public key>|http://127.0.0.1:<port>) is built in, the folder is staged
+  in app\build\package-test\Noted, and no zip or MCP copy is made. Never for a
+  build that is given to anyone; without this switch the script refuses to run
+  while NOTED_UPDATE_TEST is set.
 .EXAMPLE
   powershell -ExecutionPolicy Bypass -File app\scripts\package-windows.ps1
 #>
 [CmdletBinding()]
 param(
   [switch]$SkipBuild,
-  [string]$LocalAppData = $env:LOCALAPPDATA
+  [string]$LocalAppData = $env:LOCALAPPDATA,
+  [switch]$UpdateTest
 )
 
 $ErrorActionPreference = 'Stop'
+
+# The test hook trusts another key and server, so it gets in only on request.
+if ($env:NOTED_UPDATE_TEST -and -not $UpdateTest) {
+  throw 'NOTED_UPDATE_TEST is set: a build that ships must not have it. Unset it, or pass -UpdateTest for a test build.'
+}
+if ($UpdateTest -and (-not $env:NOTED_UPDATE_TEST -or $SkipBuild)) {
+  throw '-UpdateTest needs NOTED_UPDATE_TEST and a build of its own (no -SkipBuild).'
+}
 
 . (Join-Path $PSScriptRoot 'mcp-install.ps1')
 
 $app = Resolve-Path (Join-Path $PSScriptRoot '..')
 $release = Join-Path $app 'build\windows\x64\runner\Release'
 $stage = Join-Path $app 'build\package\Noted'
+if ($UpdateTest) { $stage = Join-Path $app 'build\package-test\Noted' }
 $zip = Join-Path $app 'build\Noted-windows-x64.zip'
 
 # True while a process has the file open (a running exe): opening it for write
@@ -112,6 +128,12 @@ if (-not $SkipBuild) {
       if ($builtFrom -and (git -C $buildApp status --porcelain --untracked-files=no)) { $builtFrom += '+' }
     }
     if ($builtFrom) { $defines += "--dart-define=NOTED_COMMIT=$builtFrom" }
+    if ($UpdateTest) {
+      # From a file: flutter is a batch file, and cmd would read the | in it.
+      $defineFile = Join-Path ([IO.Path]::GetTempPath()) ('noted-define-' + [guid]::NewGuid().ToString('N') + '.json')
+      [IO.File]::WriteAllText($defineFile, (@{ NOTED_UPDATE_TEST = $env:NOTED_UPDATE_TEST } | ConvertTo-Json))
+      $defines += "--dart-define-from-file=$defineFile"
+    }
     flutter build windows --release @defines
     if ($LASTEXITCODE -ne 0) { throw "flutter build failed ($LASTEXITCODE)" }
     if ($tree) {
@@ -178,10 +200,12 @@ if ($mcpBuilt -ne $mcpRelease) { Copy-Item $mcpBuilt (Join-Path $stage 'noted_mc
 # The copy Claude sessions run, replaced even while sessions run it. Not
 # refreshing it is not a failure. The expected version is the one the server's
 # package declares, read from the tree the server was compiled in.
-try {
-  Install-McpServer (Join-Path $stage 'noted_mcp.exe') $LocalAppData $mcpVersion | Out-Null
-} catch {
-  Write-Host "MCP copy not refreshed: $($_.Exception.Message)"
+if (-not $UpdateTest) {
+  try {
+    Install-McpServer (Join-Path $stage 'noted_mcp.exe') $LocalAppData $mcpVersion | Out-Null
+  } catch {
+    Write-Host "MCP copy not refreshed: $($_.Exception.Message)"
+  }
 }
 
 # The exe and the plugin DLLs import these; a PC without the Visual C++
@@ -253,6 +277,10 @@ Data
   Nothing is copied from the machine that built this package.
 "@ | Set-Content -Encoding utf8 (Join-Path $stage 'README.txt')
 
+if ($UpdateTest) {
+  Write-Host "Staged the update test build in $stage"
+  return
+}
 if (Test-Path $zip) { Remove-Item $zip -Force }
 Compress-Archive -Path $stage -DestinationPath $zip
 Write-Host "Wrote $zip"
