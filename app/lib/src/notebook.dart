@@ -4115,10 +4115,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     _blockedPageId = null;
     _adoptBlocked = false;
     for (final path in _folders.keys.toList()) {
-      final ids = [for (final e in _loc.entries) if (e.value == path) e.key];
-      for (final id in ids) {
-        _forgetPage(id);
-      }
+      _forgetPagesAt(path);
       _folders.remove(path);
       final key = _key(path);
       _pendingCopies.removeWhere((p) => _key(File(p).parent.path) == key);
@@ -10372,9 +10369,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   // listed after all.
   void _undoOpen(String path) {
     final key = _key(path);
-    for (final id in [for (final e in _loc.entries) if (e.value == path) e.key]) {
-      _forgetPage(id);
-    }
+    _forgetPagesAt(path);
     _binderText.remove(key);
     _pendingCopies.removeWhere((p) => _key(File(p).parent.path) == key);
   }
@@ -23539,16 +23534,14 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   Future<void> _reopenBinder(String path) async {
     reopenCountForTest++;
     final old = _binders[path];
-    // Pages left over from a binder that was listed read-only are read again;
-    // the open one stays, so its view isn't torn down.
-    for (final e in _loc.entries.where((e) => e.value == path && e.key != currentId).toList()) {
-      _forgetPage(e.key);
+    // Pages left over from a binder that was listed read-only are read again.
+    for (final id in _forgetClosedAt(path)) {
       // A copy chosen automatically is not kept across the binder's return: the
       // fresh scan sorts the files as a reload does.
-      if (!skipReclaimForTest && _autoPromoted[e.key] != null && _adoptedFiles[e.key] != null && _key(_autoPromoted[e.key]!) == _key(_adoptedFiles[e.key]!)) {
-        _adoptedFiles.remove(e.key);
-        _autoPromoted.remove(e.key);
-        _goneChosen.remove(e.key);
+      if (!skipReclaimForTest && _autoPromoted[id] != null && _adoptedFiles[id] != null && _key(_autoPromoted[id]!) == _key(_adoptedFiles[id]!)) {
+        _adoptedFiles.remove(id);
+        _autoPromoted.remove(id);
+        _goneChosen.remove(id);
       }
     }
     final fresh = await _openBinder(path);
@@ -23612,6 +23605,15 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     for (final id in [for (final e in _loc.entries) if (e.value == path) e.key]) {
       _forgetPage(id);
     }
+  }
+
+  // The binder in [path] is read again: its pages are forgotten, except the open
+  // one, whose view isn't torn down. That one counts as unread until its file is
+  // taken in ([_resumeOpenPage]). Returns the pages forgotten.
+  List<String> _forgetClosedAt(String path) {
+    final ids = [for (final e in _loc.entries) if (e.value == path && e.key != currentId) e.key]..forEach(_forgetPage);
+    if (currentId case final id? when _loc[id] == path) _unread.block(id);
+    return ids;
   }
 
   void _forgetPage(String id) {
@@ -26193,7 +26195,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     final openHere = openId != null && ids.contains(openId);
     // What is dropped is kept, to put back if [to] turns out not to be usable.
     final keptMetas = {for (final i in ids) i: _metas[i]};
-    final keptConflicts = {for (final i in ids) if (_conflicts.contains(i)) i};
+    final keptConflicts = {for (final i in ids) if (_conflicts.contains(i)) i}, unread = ids.where(_unread.has).toSet();
     final keptPaths = {
       for (final e in _pathId.entries)
         if (ids.contains(e.value)) e.key: e.value,
@@ -26207,6 +26209,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
         if (m != null) _metas[i] = m;
         _loc[i] = from;
         if (keptConflicts.contains(i)) _conflicts.add(i);
+        if (unread.contains(i)) _unread.block(i); // the scan of [to] let go of it
       }
       _pathId.addAll(keptPaths);
       _known.addAll(keptKnown);
@@ -26992,11 +26995,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     // A pull-only binder is read before anything is dropped: with no binder
     // file it stays "gone", listed, with its rows (G6).
     if (_pullOnly(path) && !File('$path${Platform.pathSeparator}$binderFileName').existsSync()) return;
-    for (final e in _loc.entries.where((e) => e.value == path && e.key != currentId).toList()) {
-      _forgetPage(e.key);
-    }
-    // The open page stays registered, until its file is read below ([_resumeOpenPage]).
-    if (currentId case final id? when _loc[id] == path) _unread.block(id);
+    _forgetClosedAt(path);
     // The folder is usable again: the wait of its marks starts now, before the
     // reading below, which may re-check a page.
     _usableAgain(path);
@@ -27143,6 +27142,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       return (ran: false, theirs: null); // not in the folder any more
     }
     _orphanLoc = null;
+    _unread.block(id); // also when its file is gone or can't be read
     _syncReadOnly();
     try {
       final path = _storeOf(loc).pathFor(id);
@@ -27172,7 +27172,6 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       final knownKey = _key(path);
       final previous = _known[knownKey];
       _known[knownKey] = text;
-      _unread.block(id);
       if (_current == c && !_mergeOpen(page, text, time)) {
         // Nothing changed: the text is not taken in, so the next check retries.
         if (_known[knownKey] == text) {

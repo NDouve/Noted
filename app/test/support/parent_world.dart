@@ -206,6 +206,22 @@ class ParentWorld {
     }
   }
 
+  /// The binder's own file.
+  File get binderFile => File('$binder${Platform.pathSeparator}$binderFileName');
+  String? _binderText;
+
+  /// The binder's file is damaged, or [another] binder's takes its place.
+  void spoilBinder({required bool another}) {
+    final f = binderFile;
+    _binderText ??= f.readAsStringSync();
+    f.writeAsStringSync(another ? Binder.create(title: 'Another', color: binderPalette.first).write() : 'not a binder');
+  }
+
+  void returnBinder() {
+    if (_binderText case final text?) binderFile.writeAsStringSync(text);
+    _binderText = null;
+  }
+
   void readable() {
     held = false;
     debugDatalessPaths = null;

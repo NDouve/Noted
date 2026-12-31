@@ -9,10 +9,13 @@ import 'dart:io';
 import 'dart:math';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:noted/main.dart';
 import 'package:noted/src/notebook.dart';
 import 'package:noted_core/noted_core.dart';
 
+import 'support/binder_seams.dart';
 import 'support/parent_world.dart';
+import 'support/raw_fields.dart';
 
 void main() {
   late ParentWorld w;
@@ -296,6 +299,43 @@ void main() {
       expect(w.loose, isEmpty);
     });
 
+    // The binder file is damaged, or another binder's takes its place, and comes
+    // back; the open parent's file is gone or no page by then, and no check saw it.
+    for (final how in ['damaged', 'another binder\'s', 'another binder\'s, seen by a save']) {
+      for (final bad in [Bad.gone, Bad.notAPage]) {
+        for (final byFolder in [false, true]) {
+          test('the binder file was $how and is back${byFolder ? ', a folder check first' : ''}, '
+              'the open parent\'s file ${bad.name}', () async {
+            await w.stand(Stand.edited);
+            Future<void> look() => w.nb.checkBinderFile(w.binderFile.path);
+            await w.run('binder $how', () async {
+              w.spoilBinder(another: how != 'damaged');
+              if (how.endsWith('save')) {
+                await w.nb.rename(w.child, 'Name').then<void>((_) {}, onError: (_) {});
+              } else {
+                await look();
+              }
+            });
+            await w.spoil(bad);
+            await w.run('back', () async {
+              w.returnBinder();
+              if (byFolder) await w.nb.checkFolders();
+              await look();
+            });
+            expect(w.nb.binders.firstWhere((b) => b.path == w.binder).available, isTrue);
+            expect(w.nb.currentId, w.parent);
+            expectHeld('back');
+            await w.run('Open', () async {
+              await w.put(AiAccess.open);
+              await w.check();
+            });
+            expect(w.childOpen, isTrue);
+            expect(w.loose, isEmpty);
+          });
+        }
+      }
+    }
+
     test('a page folder that comes back without the file of the open page', () async {
       final folder = Directory('${w.root.path}/pages');
       final top = await w.nb.createPage();
@@ -316,6 +356,47 @@ void main() {
       await w.nb.checkFile(file.path);
       expect(w.nb.aiAccessFor(under).value, AiAccess.open);
     });
+
+    // A read-only binder that moved is taken in at its new place, which another
+    // binder's file holds by then: the old listing is put back.
+    for (final twice in [false, true]) {
+      test('a read-only binder whose new place can\'t be used, ${twice ? 'a field twice' : 'the check failed'}', () async {
+        final share = Directory('${w.root.path}/share')..createSync();
+        final seams = Seams();
+        final from = '${share.path}${Platform.pathSeparator}B', to = '${share.path}${Platform.pathSeparator}Moved';
+        await w.nb.open(w.grandchild);
+        await w.nb.flush();
+        w.nb.dispose();
+        final nb = w.nb = Notebook(
+          PageStore(Directory('${w.root.path}/pages')),
+          buildModules(),
+          saveDelay: const Duration(hours: 1),
+          bindersFile: File('${w.root.path}/share-app/binders.json'),
+          recoveryDirectory: w.recovery,
+          folderCheckInterval: Duration.zero,
+          readOnlyRoots: [share.path],
+          binderStoreFactory: (d) => SeamStore(d, seams),
+        );
+        Directory(w.binder).renameSync(from);
+        await nb.load();
+        await nb.addBinder(from);
+        final file = File('$from${Platform.pathSeparator}${w.parent}.canvas');
+        expect(w.childOpen, isTrue);
+        if (!twice) nb.syncHook = (point, _) async => point == 'check-read' ? throw const FileSystemException('held') : null;
+        file.writeAsStringSync('${w.guardedText}\n');
+        if (twice) addPageField(file, '"nodes":[]');
+        await nb.checkFile(file.path);
+        expect(nb.aiAccessFor(w.child).value, AiAccess.guarded);
+        Directory(from).renameSync(to);
+        File('$to${Platform.pathSeparator}${w.parent}.canvas').writeAsStringSync(w.openText);
+        seams.afterSweep = () => File('$to${Platform.pathSeparator}$binderFileName')
+            .writeAsStringSync(Binder.create(title: 'Another', color: binderPalette.first).write());
+        await nb.discoverBinders();
+        expect(File('$to${Platform.pathSeparator}$binderFileName').readAsStringSync(), contains('Another'));
+        expect(nb.binderOfPage(w.child), from);
+        expect(nb.aiAccessFor(w.child).value, AiAccess.guarded);
+      });
+    }
 
     // The move reads the file, which the failed check did not.
     test('moved to another binder with a Guarded file no check could read', () async {
