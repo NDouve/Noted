@@ -706,6 +706,73 @@ void main() {
     });
   });
 
+  // Area invariants R-4: the archive's restrictions count from the moment they
+  // are on disk, at each step between the copy and the removal.
+  group('the archive page no longer allows the type, so the copy is not decoded', () {
+    const parent = 'a300000000000002';
+    final ways = <String, void Function()>{
+      'its own header': () => replaceArchive((p) => p.withMeta(p.meta.withBoxType('noted.note', false))),
+      'a page above': () => File(pagePath(parent)).writeAsStringSync(
+        writePage(read(parent).withMeta(read(parent).meta.withBoxType('noted.note', false))),
+      ),
+      'the binder': () {
+        final f = File('$trips/$binderFileName');
+        f.writeAsStringSync(Binder.parse(f.readAsStringSync()).withBoxType('noted.note', false).write());
+      },
+    };
+    late int decoded;
+    setUp(() {
+      decoded = 0;
+      File(pagePath(parent)).writeAsStringSync(writePage(page(parent, 'Parent', ai: 'open')));
+      replaceArchive((p) => p.withMeta(p.meta.withPlacement(parentId: parent, order: 1)));
+    });
+    tearDown(() => archiveDecodeHookForTest = null);
+
+    // Turns the type off by [way] and counts the decodes from then on.
+    void turnOff(String way) {
+      ways[way]!();
+      archiveDecodeHookForTest = (_) => decoded++;
+    }
+
+    for (final way in ways.keys) {
+      for (final at in ['copied', 'verified', 'beforeClear']) {
+        test('$way, at $at: nothing leaves the live box', () async {
+          final before = File(pagePath(livePage)).readAsBytesSync();
+          final out = await roll(seam: (step, w) async => step == at ? turnOff(way) : null);
+          expect(out.isError, isTrue);
+          // From the clear on, the live page is asked first: the binder is above both.
+          final why = way == 'the binder' && at != 'copied' ? 'This box does not take writes' : 'The archive page does not allow this kind of box.';
+          expect(out.text, allOf(startsWith(why), endsWith(notClearedText)));
+          expect(decoded, 0);
+          archiveDecodeHookForTest = null;
+          expect(File(pagePath(livePage)).readAsBytesSync(), before);
+          expect(texts(copies().single), ['one', 'two', 'three']);
+        });
+      }
+    }
+
+    test('its own header, right before the live file is replaced: nothing leaves the live box', () async {
+      final before = File(pagePath(livePage)).readAsBytesSync();
+      final out = await roll(seam: (step, w) async => step == 'live-writer' ? turnOff('its own header') : null);
+      expect(out.isError, isTrue);
+      expect(decoded, 0);
+      expect(File(pagePath(livePage)).readAsBytesSync(), before);
+      expect(strays(livePage), isEmpty);
+    });
+
+    test('its own header, once the live file is replaced: the old bytes are kept', () async {
+      final before = File(pagePath(livePage)).readAsBytesSync();
+      final out = await roll(
+        seam: (step, w) async {
+          if (step == 'live-writer') w.beforeAsideDelete = (_) async => turnOff('its own header');
+        },
+      );
+      expect(out.isError, isFalse, reason: out.text);
+      expect(decoded, 0);
+      expect(File(strays(livePage).single).readAsBytesSync(), before);
+    });
+  });
+
   group('aborts at the clear leave the live box untouched', () {
     test('an early entry edited mid-flight', () async {
       final out = await roll(

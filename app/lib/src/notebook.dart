@@ -16067,12 +16067,16 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       if (rolloverHookForTest != null) await rolloverHookForTest!('copied');
 
       // ---- verify, from the archive file ----
-      bool holdsNow() => archiveHoldsSync(archivePath, pageId: archiveId, boxId: cid, typeId: box0.typeId, blocks: held, rollover: rid);
+      // The archive's own header is asked by the check itself, as its file holds it.
+      bool typeOn([PageMeta? header]) => boxTypeAvailabilityFor(archiveId, box0.typeId).allowed && header?.boxTypeChoice(box0.typeId) != false;
+      var typeOff = false;
+      bool holdsNow() => typeOn() && archiveHoldsSync(archivePath, pageId: archiveId, boxId: cid, typeId: box0.typeId, blocks: held, rollover: rid);
       // The first verify reads through the page-read gate (no read of a page file
       // outside it); the sync check stays inside the publish hooks, where it can't await.
       Future<bool> holdsGated() async {
         try {
           final bytes = await _stewardPageRead(() => File(archivePath).readAsBytes());
+          if (typeOff = !typeOn(readPage(decodePageBytes(bytes)).meta)) return false;
           return archiveHoldsBytes(bytes, pageId: archiveId, boxId: cid, typeId: box0.typeId, blocks: held, rollover: rid);
         } on Object {
           return false;
@@ -16087,7 +16091,9 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
         return AiLinkResponse.error(code, aiRolloverStoppedText(why ?? code.defaultMessage));
       }
 
-      if (!await holdsGated()) return stopped(AiLinkCode.busy, aiRolloverUnverifiedText);
+      if (!await holdsGated()) {
+        return typeOff ? stopped(AiLinkCode.notWritable, 'The archive page does not allow this kind of box.') : stopped(AiLinkCode.busy, aiRolloverUnverifiedText);
+      }
       if (rolloverHookForTest != null) await rolloverHookForTest!('verified');
 
       // ---- clear: every check again on the bytes being replaced ----

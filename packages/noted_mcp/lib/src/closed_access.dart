@@ -3076,9 +3076,9 @@ final class ClosedAccess {
     // ---- verify, from a fresh read of the archive file ----
     final unverified = AiLinkError(AiLinkCode.busy, aiRolloverUnverifiedText);
     final arch1 = await _readPageFile(archivePath);
-    if (arch1 == null || !archiveHolds(arch1.page, boxId: copyId, typeId: box0.typeId, blocks: blocks, rollover: rolloverId) || arch1.page.id != r.archive.id) {
-      return unverified;
-    }
+    if (arch1 == null || arch1.page.id != r.archive.id) return unverified;
+    if (await _rolloverArchiveCheck(checked, r, arch1.bytes, box0.typeId) case final off?) return off; // before the copy is decoded
+    if (!archiveHolds(arch1.page, boxId: copyId, typeId: box0.typeId, blocks: blocks, rollover: rolloverId)) return unverified;
     if (rolloverSeam != null) await rolloverSeam!('verified', writer);
 
     // ---- clear: re-read, check again, publish; retried on a changed file ----

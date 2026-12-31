@@ -169,6 +169,20 @@ void main() {
       expect(archiveHolds(odd, boxId: 'arc', typeId: 'x.unknown', blocks: c.blocks, rollover: '0123456789abcdef'), isFalse);
     });
 
+    test('a page whose own header turns the type off: no copy, and nothing of it is decoded (invariant 2)', () {
+      addTearDown(() => archiveDecodeHookForTest = null);
+      var decoded = 0;
+      archiveDecodeHookForTest = (_) => decoded++;
+      final c = _copy(_box());
+      final page = _page('arch', [c.box]);
+      bool holds(NotedPage p) =>
+          archiveHoldsBytes(utf8.encode(writePage(p)), pageId: 'arch', boxId: 'arc', typeId: 'noted.note', blocks: c.blocks, rollover: '0123456789abcdef');
+      expect(holds(page), isTrue);
+      expect(decoded, 1);
+      expect(holds(page.withMeta(page.meta.withBoxType('noted.note', false))), isFalse);
+      expect(decoded, 1);
+    });
+
     test('bytes: an unreadable file, or another page, fails closed', () {
       final live = _box();
       final c = _copy(live);
