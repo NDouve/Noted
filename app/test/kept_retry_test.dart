@@ -39,10 +39,31 @@ void main() {
     return nb;
   }
 
+  // The whole end of a retry that lands: the entry goes some steps after the
+  // page is written, and the try is over later still.
+  Future<void> settled(Notebook nb) async {
+    String missing() {
+      final left = [
+        if (w.recFiles().isNotEmpty) '${w.recFiles().length} recovery file(s) still there',
+        if (nb.backoffScheduledForTest) 'a retry still scheduled',
+        if (nb.inFlightForTest case final busy?) 'still running: $busy',
+      ];
+      // Read only when nothing is left that could be replacing the file.
+      if (left.isEmpty && readPage(w.pageFile(id).readAsStringSync()).nodes.isEmpty) left.add('no box in the page file');
+      return left.join(', ');
+    }
+
+    try {
+      await until(() => missing().isEmpty, within: const Duration(seconds: 20));
+    } on StateError {
+      fail('not landed after 20 s: ${missing()}');
+    }
+  }
+
   test('they land once the folder can be written to, once, and nothing is tried after', () async {
     final nb = await restart();
     w.storeFor(w.pages).failWith = null;
-    await Future<void>.delayed(const Duration(seconds: 2));
+    await settled(nb);
     final text = w.pageFile(id).readAsStringSync();
     expect(readPage(text).nodes, hasLength(1), reason: 'landed');
     expect((readPage(text).nodes.single as BoxRecord).isConflicted, isFalse);
@@ -67,7 +88,7 @@ void main() {
     expect(changes, greaterThanOrEqualTo(5), reason: 'control: every try');
     expect(nb.recoveryProblems.single, contains('keeps changing'));
     store.onAttempt = null;
-    await Future<void>.delayed(const Duration(seconds: 2));
+    await settled(nb);
     final page = readPage(w.pageFile(id).readAsStringSync());
     expect(page.nodes, hasLength(1), reason: 'landed');
     expect(page.meta.title, 'changed $changes');
@@ -86,7 +107,7 @@ void main() {
       expect(nb.trouble.kind, TroubleKind.preview);
       expect(nb.trouble.canDiscardKept, isFalse);
       while (!nb.trouble.canDiscardKept && clock.passed < const Duration(minutes: 2)) {
-        await until(() => clock.waiting || nb.trouble.canDiscardKept, within: const Duration(seconds: 3), what: 'a retry by itself');
+        await until(() => clock.waiting || nb.trouble.canDiscardKept, what: 'a retry by itself');
         if (!nb.trouble.canDiscardKept) clock.pass();
       }
       expect(nb.trouble.canDiscardKept, isTrue);
