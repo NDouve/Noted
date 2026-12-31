@@ -41,6 +41,9 @@ String? inboxTotalText(InboxPageData data) {
   return parts.isEmpty ? null : parts.join(' · ');
 }
 
+/// Under the total: where the handled entries go.
+const String inboxCleanupText = 'Handled entries leave Inbox.md after 30 days.';
+
 /// Opens the Inbox page of binder [binderPath].
 Future<void> showInboxPage(
   BuildContext context,
@@ -409,9 +412,21 @@ class _InboxPageState extends State<InboxPage> {
           child: Text(total, key: const ValueKey('inbox-total'), style: muted),
         ),
       );
+      out.add(
+        Text(inboxCleanupText, key: const ValueKey('inbox-cleanup'), style: muted),
+      );
+    }
+    // One line for each file, apart from the next and from the cards.
+    final space = NotedMetrics.of(context).space2;
+    Widget line(String text, String key, TextStyle? style) => Padding(
+      padding: EdgeInsets.only(top: space),
+      child: Text(text, key: ValueKey(key), style: style),
+    );
+    for (final c in data.copyLines) {
+      out.add(line(c, 'inbox-copy-$c', muted));
     }
     for (final p in data.problems) {
-      out.add(Text(p, key: ValueKey('inbox-problem-$p'), style: warn));
+      out.add(line(p, 'inbox-problem-$p', warn));
     }
     return out;
   }

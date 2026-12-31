@@ -990,7 +990,7 @@ void main() {
       await nb.flush();
       try {
         // A file in it can be open for a moment.
-        await busyRetry(() async => folder.renameSync('${dir.path}/Away-gone'));
+        await busyRetry(() async => folder.renameSync(awayFrom(folder.path)));
       } on FileSystemException catch (e) {
         fail('the folder could not be renamed: $e');
       }
@@ -1008,6 +1008,29 @@ void main() {
     await longPress(tester, page, PointerDeviceKind.touch);
     expect(find.text('New subpage'), findsNothing);
     expect(find.byType(PopupMenuItem<String>), findsNothing);
+    await finish(tester);
+  });
+
+  testWidgets('a binder whose folder is gone says that edits are kept for it, and how they are saved', (tester) async {
+    final appDir = Directory.systemTemp.createTempSync('noted_tree_app');
+    addTearDown(() => appDir.deleteSync(recursive: true));
+    await start(tester, watch: true, appDir: appDir);
+    late String path;
+    await tester.runAsync(() async {
+      final folder = await Directory('${dir.path}/Away').create();
+      path = (await nb.addBinder(folder.path)).path;
+      final page = await nb.createPage(binderPath: path);
+      await nb.flush();
+      await nb.recoveryStoreForTest!.write(
+        folder: path,
+        page: NotedPage.create(PageMeta.create(id: page, title: 'Kept', order: 0)),
+        baseText: null,
+        time: DateTime.now(),
+      );
+      await busyRetry(() async => folder.renameSync(awayFrom(folder.path)));
+    });
+    await until(tester, () => find.byKey(ValueKey('binder-kept-$path')).evaluate().isNotEmpty, what: 'the row under the binder');
+    expect(find.text('Changes to 1 page kept. They are saved when its folder is back where it was, as "Away".'), findsOneWidget);
     await finish(tester);
   });
 
