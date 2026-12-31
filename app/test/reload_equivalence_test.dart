@@ -1010,6 +1010,8 @@ class _Run {
     await nb.load();
     final first = nb.currentId!;
     model[first] = _MPage('pages');
+    // Not the name of its folder, which would follow the titles the steps give it.
+    await BinderStore(dirs['a']!).create(Binder.create(title: 'First', color: binderPalette.first));
     final sa = await nb.addBinder(dirs['a']!.path);
     pathA = sa.path;
     _idA = sa.binder!.id;
@@ -9791,7 +9793,7 @@ void main() {
         final before = Binder.parse(run._aFile.readAsStringSync()).title;
         for (final title in ['Renamed', before]) {
           final from = run.dirs['a']!.path;
-          final to = title == before ? first : '${run.root.path}${run.sep}$title';
+          final to = title == before && how != 'renamed by Noted' ? first : '${run.root.path}${run.sep}$title';
           if (how == 'renamed by Noted') {
             expect(await run.nb.updateBinder(run._sectionA.path, title: title), isTrue);
             run._aTitle = title;

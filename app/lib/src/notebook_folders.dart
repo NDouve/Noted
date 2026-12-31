@@ -348,6 +348,7 @@ extension NotebookFolders on Notebook {
           continue;
         }
         if (r.outcome == CreateOutcome.busy) {
+          if (!await Directory(root).exists()) throw FileSystemException('The default binder folder is not there any more.', root);
           throw claim.problem() ?? const NotebookException('Could not create the binder: the folder is busy. Try again.');
         }
         claim.made = r.folder;
@@ -1638,9 +1639,7 @@ extension NotebookFolders on Notebook {
   // Any other folder is the user's to name.
   Future<bool> _mayFollow(String id, String folder) async {
     final name = _folderName(folder);
-    if (_names.follows(id, name) || folderNameFits(name, 'New binder')) return true;
-    final templates = await listTemplates(TemplateKind.binder);
-    return templates.items.any((t) => folderNameFits(name, t.template.name));
+    return _names.follows(id, name) || folderNameFits(name, 'New binder') || await namedLikeBinderTemplate(name, appTemplatesDirectory);
   }
 
   // Whether [folder] has the name for [title], also one that was cut to the room

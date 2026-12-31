@@ -2,6 +2,22 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
+import 'dart:io';
+
+import 'package:noted_core/noted_core.dart';
+
+import 'binder_folder_name.dart';
+
+/// Whether the folder name [name] is that of a binder template in [templates], with
+/// or without a number. Only reads: as a turn of the template work it would make the
+/// rename command say that the folder is in use.
+Future<bool> namedLikeBinderTemplate(String name, Directory? templates) async {
+  if (templates == null) return false;
+  return (await TemplateStore(templates).scan()).any(
+    (t) => t is ReadableTemplate && t.template.kind == TemplateKind.binder && folderNameFits(name, t.template.name),
+  );
+}
+
 /// Why the last try to name a binder's folder after its title left the name.
 final class FolderNameNote {
   const FolderNameNote(this.reason, {this.title, this.passes = true, this.waitsFor});

@@ -267,6 +267,14 @@ void main() {
     expect(folders(), ['Garden plans']);
   });
 
+  test('the command right after a title change renames the folder: the try in the background is not in its way', () async {
+    final nb = await started();
+    final b = await shelved(nb, 'Shelf seven', titled: 'Orchard');
+    expect(await nb.updateBinder(b.path, title: 'Garden plans'), isTrue);
+    await nb.renameBinderFolderToTitle(b.path);
+    expect(folders(), ['Garden plans']);
+  });
+
   test('a picked folder with the name of a binder template is renamed, one with any other name is not', () async {
     final nb = await started();
     final src = await shelved(nb, 'Source');
