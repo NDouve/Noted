@@ -11,7 +11,7 @@ env:
   OUT: C:\stops
 jobs:
   monkey:
-    name: Release build under UI Automation (seed ${{ matrix.seed }}, tooltips fixed)
+    name: Release build under UI Automation (seed ${{ matrix.seed }}, tooltips and drawer fixed)
     runs-on: windows-latest
     timeout-minutes: 45
     strategy:
@@ -35,7 +35,7 @@ jobs:
         run: |
           $exe = (Resolve-Path app/build/windows/x64/runner/Release/noted.exe).Path
           foreach ($i in 0..11) {
-            $seed = 100 * ('abc'.IndexOf('${{ matrix.seed }}') + 2) + $i
+            $seed = 100 * ('abc'.IndexOf('${{ matrix.seed }}') + 5) + $i
             $since = Get-Date
             & "$env:OUT\Monkey.exe" $exe "$env:OUT\monkey-$seed.log" $seed 120 2
             "seed $seed exit $LASTEXITCODE" | Tee-Object -Append "$env:OUT\summary.txt"
