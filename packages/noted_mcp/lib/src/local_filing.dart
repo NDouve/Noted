@@ -62,6 +62,9 @@ final class LocalFiling {
   /// Test hook: called after each receipt is on the disk, with its state.
   void Function(AiEntryState state)? afterReceipt;
 
+  /// Test hook: called while the log is read without its lock, between the looks.
+  void Function()? whileReading;
+
   /// Test hook: called with every answer made, before what it was made from is
   /// looked at for the last time.
   Future<void> Function()? beforeAnswer;
@@ -123,18 +126,41 @@ final class LocalFiling {
 
   DateTime _now() => (clock?.call() ?? DateTime.now()).toUtc();
 
+  String get _logPath => '${_toolbox.dataDir.path}${Platform.pathSeparator}$aiMcpLogFileName';
+
+  // The receipts Noted keeps beside the log while it shortens it, and after a stop
+  // meanwhile; mostly there are none. Throws when the file can't be read.
+  Future<List<int>> _beside() async {
+    final file = File('$_logPath$inboxReceiptsFileSuffix');
+    switch (await FileSystemEntity.type(file.path, followLinks: false)) {
+      case FileSystemEntityType.notFound:
+        return const [];
+      case FileSystemEntityType.file:
+        return file.readAsBytes();
+      default:
+        throw FileSystemException('Not a file', file.path);
+    }
+  }
+
   // Without the lock nothing is filed. Whether an earlier try may have landed is
   // in the log, if that can be read now.
   Future<String> _unheld(String entryId) async {
-    final file = File('${_toolbox.dataDir.path}${Platform.pathSeparator}$aiMcpLogFileName');
+    final file = File(_logPath);
     try {
       // Not opened while this process holds it: on POSIX that would end the hold.
-      final bytes = await ClosedWriter.readingLog(
-        _toolbox.dataDir,
-        () async => await file.exists() ? await file.readAsBytes() : const <int>[],
-        within: Duration.zero,
-      );
-      final receipts = _Receipts.parse(bytes, _now());
+      final receipts = await ClosedWriter.readingLog(_toolbox.dataDir, () async {
+        Future<List<int>> log() async => await file.exists() ? await file.readAsBytes() : const <int>[];
+        // Noted may be shortening it: the log is the same around the look beside it,
+        // but for lines added, or neither can be relied on.
+        final first = await log();
+        whileReading?.call();
+        final beside = await _beside();
+        final bytes = await log();
+        if (bytes.length < first.length || !_same(bytes.sublist(0, first.length), first)) {
+          throw FileSystemException('The access log changed', file.path);
+        }
+        return _Receipts.parse(bytes, beside, _now());
+      }, within: Duration.zero);
       return (receipts.mayHold(entryId) ? InboxOutcome.unknown : InboxOutcome.notFiled).wire;
     } on Object {
       return InboxOutcome.unknown.wire;
@@ -162,7 +188,7 @@ final class LocalFiling {
     }
     final _Receipts receipts;
     try {
-      receipts = _Receipts.parse(hold.read(), _now());
+      receipts = _Receipts.parse(hold.read(), await _beside(), _now());
     } on FileSystemException {
       final status = InboxOutcome.unknown.wire;
       return (answer: (status: status, data: logBusy), unsent: status, basis: to.basis);
@@ -609,12 +635,16 @@ final class _NotKept implements Exception {
   const _NotKept();
 }
 
-/// The receipts in the access log, for the one filing that holds it.
+/// The receipts in the access log and beside it, for the one filing that holds
+/// the log.
 final class _Receipts implements InboxReceipts {
   _Receipts._(this._rows, this.unreadable);
 
-  factory _Receipts.parse(List<int> log, DateTime now) {
-    final (:rows, :unreadable) = parseInboxReceipts(utf8.decode(log, allowMalformed: true));
+  factory _Receipts.parse(List<int> log, List<int> beside, DateTime now) {
+    final (:rows, :unreadable) = parseInboxReceipts(
+      utf8.decode(log, allowMalformed: true),
+      beside: utf8.decode(beside, allowMalformed: true),
+    );
     return _Receipts._(
       {
         for (final MapEntry(key: (connection, entry), value: row) in rows.entries)
@@ -637,6 +667,13 @@ final class _Receipts implements InboxReceipts {
   late final bool Function(InboxReceiptRow row) append;
   late final DateTime Function() now;
 
+  // The time of a new row of [entry]: never before that of its last one, also when
+  // the clock was set back, since the newest row counts.
+  DateTime _timeOf(String entry) {
+    final time = now(), last = _rows[entry]?.time;
+    return last != null && last.isAfter(time) ? last : time;
+  }
+
   /// Whether an earlier call with [entry] may have put its entry in an inbox.
   bool mayHold(String entry) =>
       unreadable.contains(entry) || (_rows[entry]?.state ?? AiEntryState.voided) != AiEntryState.voided;
@@ -651,7 +688,7 @@ final class _Receipts implements InboxReceipts {
     for (final row in [..._rows.values]) {
       if (row.binder != binder || row.isFinished || row.version.startsWith(_lost)) continue;
       final lost = InboxReceiptRow(
-        time: now(),
+        time: _timeOf(row.entry),
         connection: row.connection,
         binder: row.binder,
         folder: row.folder,
@@ -716,7 +753,7 @@ final class _Receipts implements InboxReceipts {
   void keep(String connectionId, String entryId, InboxReceipt receipt) {
     final (:made, :label, :eol) = _partsOf(receipt.entry);
     final row = InboxReceiptRow(
-      time: now(),
+      time: _timeOf(entryId),
       connection: connectionId,
       binder: receipt.binderId,
       folder: receipt.folderId,
