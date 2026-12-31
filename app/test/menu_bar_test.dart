@@ -13,8 +13,10 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:noted/src/app_settings.dart';
+import 'package:noted/src/menu_bar.dart';
 import 'package:noted/src/microsoft_account.dart';
 import 'package:noted_auth/noted_auth.dart' show MemoryTokenStore;
+import 'package:noted_canvas/noted_canvas.dart' show NotedColors;
 
 import 'support/shell_world.dart';
 
@@ -95,6 +97,30 @@ Future<void> _choose(WidgetTester t, String id) async {
 }
 
 void main() {
+  testWidgets("the bar stands on bg-app: its own hover is surface, a menu item's surface-hover", (t) async {
+    final w = await ShellWorld.open(t);
+    final theme = Theme.of(t.element(find.byType(AppMenuBar)));
+    final ground = t.widget<DecoratedBox>(
+      find.descendant(of: find.byType(AppMenuBar), matching: find.byType(DecoratedBox)).first,
+    );
+    expect((ground.decoration as BoxDecoration).color, theme.colorScheme.surfaceContainerLow);
+    Color? fill(Finder button, WidgetState state) =>
+        t.widget<ButtonStyleButton>(button).style!.overlayColor!.resolve({state});
+    Color? itemFill(Finder item) =>
+        t.widget<MenuItemButton>(item).style!.overlayColor!.resolve({WidgetState.hovered});
+    final top = find.byKey(const ValueKey('menu-top-File'));
+    final toggle = find.byKey(const ValueKey('details-toggle'));
+    for (final state in [WidgetState.hovered, WidgetState.focused, WidgetState.pressed]) {
+      expect(fill(top, state), theme.colorScheme.surface, reason: '$state');
+      // The toggle has its own fill, on which surface would not show.
+      expect(fill(toggle, state), NotedColors.of(t.element(toggle)).surfaceHover, reason: '$state');
+    }
+    await _open(t, 'File');
+    final items = find.byType(MenuItemButton);
+    expect(itemFill(items.first), NotedColors.of(t.element(items.first)).surfaceHover);
+    await w.close(t);
+  });
+
   testWidgets('File lists its items in order, with Page and Binder for a binder page', (t) async {
     final w = await ShellWorld.open(t);
     await _open(t, 'File');

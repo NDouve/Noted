@@ -301,12 +301,14 @@ void main() {
       expect(find.byKey(const ValueKey('brand-mark')), findsOneWidget, reason: 'only the title bar has it');
       expect(find.byKey(const ValueKey('brand-wordmark')), findsNothing);
       expect(t.getTopLeft(find.byKey(const ValueKey('menu-top-File'))).dy, greaterThanOrEqualTo(40));
-      // The menu bar shares the title bar's surface.
+      // The menu bar shares the title bar's ground, bg-app.
       final scheme = Theme.of(t.element(find.byType(TitleBar))).colorScheme;
       final bar = t.widget<DecoratedBox>(
         find.descendant(of: find.byType(AppMenuBar), matching: find.byType(DecoratedBox)).first,
       );
-      expect((bar.decoration as BoxDecoration).color, scheme.surface);
+      expect((bar.decoration as BoxDecoration).color, scheme.surfaceContainerLow);
+      final title = t.widget<DecoratedBox>(find.byKey(const ValueKey('title-bar')));
+      expect((title.decoration as BoxDecoration).color, scheme.surfaceContainerLow);
     });
 
     testWidgets('without the frame (other platforms): no title bar, the menu bar keeps the brand', (t) async {

@@ -117,7 +117,7 @@ class _TitleBarState extends State<TitleBar> {
         child: DecoratedBox(
           key: const ValueKey('title-bar'),
           decoration: BoxDecoration(
-            color: scheme.surface,
+            color: scheme.surfaceContainerLow,
             border: Border(bottom: BorderSide(color: scheme.outline)),
           ),
           child: Stack(

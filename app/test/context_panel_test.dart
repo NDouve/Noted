@@ -123,6 +123,13 @@ void main() {
       await w.close(t);
     });
 
+    testWidgets("the panel's ground is surface-panel", (t) async {
+      final w = await ShellWorld.open(t, size: const Size(1400, 800));
+      final panel = t.widget<DecoratedBox>(find.byKey(const ValueKey('context-panel')));
+      expect((panel.decoration as BoxDecoration).color, DesignColors.light.surfacePanel);
+      await w.close(t);
+    });
+
     testWidgets('actions are outlined with outline-control', (t) async {
       final w = await ShellWorld.open(t, size: const Size(1400, 800));
       final colors = NotedColors.of(t.element(find.byType(Scaffold).first));

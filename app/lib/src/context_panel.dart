@@ -95,7 +95,7 @@ class _ContextPanelState extends State<ContextPanel> {
       child: DecoratedBox(
         key: const ValueKey('context-panel'),
         decoration: BoxDecoration(
-          color: theme.colorScheme.surface,
+          color: NotedColors.of(context).surfacePanel,
           border: Border(left: BorderSide(color: theme.colorScheme.outline)),
         ),
         child: Semantics(
