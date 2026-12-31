@@ -687,6 +687,15 @@ void main() {
         expect(f.requests.cast<AiLinkSteward>().map((r) => r.stewardOp), ['set_box_label', 'edit_box']);
       });
 
+      test('a replace goes before its label and answers $what: the label is said not to be set', () async {
+        final f = await fake();
+        f.answer = (_) => answer;
+        final out = await steward('edit_box', {'page_id': Ids.binderPriv, 'box_id': 'b1', 'content': 'new', 'mode': 'replace', 'label': 'digest'});
+        expect(out.isError, isTrue);
+        expect(out.text, 'The label wasn\'t set. The content may have been saved. Read the box before retrying.');
+        expect(f.requests.cast<AiLinkSteward>().map((r) => r.stewardOp), ['edit_box']);
+      });
+
       test('R-5: the box is created, its label answers $what: the result is kept and the label may have been saved', () async {
         final f = await fake();
         f.answer = (r) => (r as AiLinkSteward).stewardOp == 'set_box_label' ? answer : AiLinkStewardDone({'page': Ids.binderPriv, 'box': 'b1'}).encode();
