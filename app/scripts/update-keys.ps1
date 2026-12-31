@@ -182,8 +182,8 @@ $command = @(Get-Command gh -CommandType Application -ErrorAction SilentlyContin
 if ($command.Count -eq 0) { Stop-Keys 'gh is not installed.' }
 $gh = $command[0].Source
 
-# The environment exists, only main can use it, and it holds a key to replace,
-# or for the first run none.
+# The environment exists, only main can use it, and the first run finds no key
+# there. A switch may: the key in use can be lost with its secret.
 $base = "repos/$Repo/environments/$environmentName"
 $only = "Set it under Settings, Environments, $environmentName, Deployment branches: selected branches, main only."
 $found = Get-FromGitHub $gh $base "the environment $environmentName was not found, or gh can't read it. Make it first. $only"
@@ -198,9 +198,6 @@ if ($rules.Count -ne 1 -or $rules[0].name -cne 'main' -or
 }
 $secrets = @((Get-FromGitHub $gh "$base/secrets" 'gh could not list the secrets.').secrets)
 $held = @($secrets | Where-Object { $_.name -eq $secretName }).Count -ne 0
-if ($FromSpare -and -not $held) {
-  Stop-Keys "$environmentName holds no $secretName to replace. Check -Repo and the environment."
-}
 if (-not $FromSpare -and $held) {
   Stop-Keys ("$environmentName already holds $secretName. If a run of this script that failed left it there: " +
     "gh secret delete $secretName --env $environmentName --repo $Repo")

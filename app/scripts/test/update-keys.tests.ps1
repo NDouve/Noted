@@ -361,7 +361,8 @@ foreach ($bad in @(
 }
 New-Switch
 Set-Content "$case/gh/secrets" '{"total_count":0,"secrets":[]}'
-Test-Refused 'a switch with no secret' 'holds no UPDATE_SIGNING_KEY' -From $old
+Invoke-Keys -From $old
+Test-Switched 'a switch after the secret was lost' $spare
 New-Switch
 Set-Content "$case/gh/environment" '{"deployment_branch_policy":null}'
 Test-Refused 'a switch with an open environment' 'open to more than main' -From $old
