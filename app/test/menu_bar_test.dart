@@ -10,6 +10,7 @@ import 'dart:ui' as ui;
 import 'package:flutter/foundation.dart';
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:noted/src/app_settings.dart';
@@ -96,7 +97,38 @@ Future<void> _choose(WidgetTester t, String id) async {
   await t.pump(const Duration(milliseconds: 50));
 }
 
+/// The text under [finder] has the height it needs, and lies within [parent].
+void _fits(WidgetTester t, Finder finder, Finder parent) {
+  final text = t.renderObject<RenderParagraph>(find.descendant(of: finder, matching: find.byType(RichText), matchRoot: true));
+  expect(text.size.height, greaterThanOrEqualTo(text.getMaxIntrinsicHeight(double.infinity) - 0.5));
+  final inner = t.getRect(finder), outer = t.getRect(parent);
+  expect(inner.top, greaterThanOrEqualTo(outer.top - 0.5));
+  expect(inner.bottom, lessThanOrEqualTo(outer.bottom + 0.5));
+}
+
 void main() {
+  // VIS-02.
+  for (final scale in [1.0, 1.5, 2.0]) {
+    testWidgets('the bar holds its names and the Details toggle with text at $scale', (t) async {
+      t.platformDispatcher.textScaleFactorTestValue = scale;
+      addTearDown(t.platformDispatcher.clearTextScaleFactorTestValue);
+      final w = await ShellWorld.open(t);
+      final bar = find.byType(AppMenuBar);
+      for (final name in ['File', 'Edit', 'View', 'Help']) {
+        final button = find.byKey(ValueKey('menu-top-$name'));
+        _fits(t, find.descendant(of: button, matching: find.text(name)), button);
+        _fits(t, button, bar);
+      }
+      final toggle = find.byKey(const ValueKey('details-toggle'));
+      _fits(t, find.descendant(of: toggle, matching: find.text('Details')), toggle);
+      _fits(t, toggle, bar);
+      _fits(t, find.byKey(const ValueKey('brand-wordmark')), bar);
+      // 36 at 100%, and then as much as its text needs.
+      expect(t.getSize(bar).height, scale == 1 ? 36 : 22 * scale + 8);
+      expect(t.takeException(), isNull);
+      await w.close(t);
+    });
+  }
   testWidgets("the bar stands on bg-app: its own hover is surface, a menu item's surface-hover", (t) async {
     final w = await ShellWorld.open(t);
     final theme = Theme.of(t.element(find.byType(AppMenuBar)));

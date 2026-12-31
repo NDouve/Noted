@@ -72,6 +72,21 @@ void main() {
     return n;
   }
 
+  testWidgets("an export's picture has no box frame or shadow", (t) async {
+    final picture = await render(t, 'noted.plan', (codec) => codec.decode(plan, 1));
+    // The plan keeps clear of the edges: all four are paper.
+    final (w, h) = (picture.width, picture.height);
+    final edges = [
+      for (var x = 0; x < w; x++) ...[x, (h - 1) * w + x],
+      for (var y = 0; y < h; y++) ...[y * w, y * w + w - 1],
+    ];
+    final marked = [
+      for (final i in edges)
+        if (picture.rgba.sublist(i * 4, i * 4 + 3).any((v) => v != 255)) i,
+    ];
+    expect(marked, isEmpty);
+  });
+
   for (final (name, typeId, data) in <(String, String, Object? Function(BoxCodec<Object?>))>[
     ("a plan's picture", 'noted.plan', (codec) => codec.decode(plan, 1)),
     ('a flow box', 'noted.flow', (codec) => codec.create()),

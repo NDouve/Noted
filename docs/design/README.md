@@ -6,7 +6,7 @@ Noted's look is **quiet chrome, content first**. The canvas belongs to the user'
 
 1. **Neutral first, one accent.** The chrome is neutral, with a slight blue-green tint. `accent` is the only brand hue, and it means one thing: *this is selected or active* (the active tool, the active page, a selected box, a focus ring, a link).
 2. **Colour only for meaning.** `conflict` (amber) is for sync conflicts and for read-only and recovery banners. `error` (red) is for errors and for the sync-issue chips and icon (0120). `success` (green) marks what finished well. Binder colours identify binders. Ink colours are the user's. Nothing is coloured for decoration.
-3. **Borders, not shadows.** Boxes sit on the canvas with a hairline (`border-box`) and `radius-lg`. Selection adds a 2px `accent` border plus `shadow-selected`. The only drop shadow is `shadow-popover`, for things that float (menus, dialogs, tooltips).
+3. **Borders lead.** Boxes sit on the canvas with a hairline (`border-box`) and `radius-lg`; a quiet shadow (`shadow-box`) lifts an idle box, and drawings and pictures have none. Selection adds a 2px `accent` border plus `shadow-selected`. `shadow-popover` is for things that float (menus, dialogs, tooltips).
 4. **Both themes are first-class.** The dark theme is named Precision (its id stays `dark`). Every token has a light and a dark value, and every pairing in this book passes WCAG AA in both. Default ink (`ink-default`) flips with the theme; picked ink colours (`ink-*`) never do. Binder colours keep their stored value and show a lifted shade in dark.
 5. **Dense but touchable.** Desktop controls are `control` (36px); on touch devices every control grows to `touch-target` (44px) and rows to 40px.
 

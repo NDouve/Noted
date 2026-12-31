@@ -252,19 +252,27 @@ class DesignColors {
 
 /// The shadow tokens, per theme.
 abstract final class DesignShadows {
-  /// Ring outside a selected box (with an accent border). Boxes have no drop shadow.
+  /// Ring outside a selected box (with an accent border), with shadow-box under it.
   static const List<BoxShadow> shadowSelectedLight = [
     BoxShadow(color: Color(0xFFA9D3CA), offset: Offset(0, 0), blurRadius: 0, spreadRadius: 3),
   ];
-  /// Ring outside a selected box (with an accent border). Boxes have no drop shadow.
+  /// Ring outside a selected box (with an accent border), with shadow-box under it.
   static const List<BoxShadow> shadowSelectedDark = [
     BoxShadow(color: Color(0xFF274744), offset: Offset(0, 0), blurRadius: 0, spreadRadius: 3),
   ];
-  /// Menus, the / menu, tooltips, dialogs. The only drop shadow in the system.
+  /// The quiet shadow that lifts a framed box off the canvas. Drawings and pictures have none.
+  static const List<BoxShadow> shadowBoxLight = [
+    BoxShadow(color: Color.fromRGBO(36, 42, 52, 0.10), offset: Offset(0, 1), blurRadius: 2, spreadRadius: 0),
+  ];
+  /// The quiet shadow that lifts a framed box off the canvas. Drawings and pictures have none.
+  static const List<BoxShadow> shadowBoxDark = [
+    BoxShadow(color: Color.fromRGBO(0, 0, 0, 0.18), offset: Offset(0, 1), blurRadius: 2, spreadRadius: 0),
+  ];
+  /// Menus, the / menu, tooltips, dialogs. The strong drop shadow, for what floats.
   static const List<BoxShadow> shadowPopoverLight = [
     BoxShadow(color: Color.fromRGBO(16, 24, 40, 0.12), offset: Offset(0, 4), blurRadius: 16, spreadRadius: 0),
   ];
-  /// Menus, the / menu, tooltips, dialogs. The only drop shadow in the system.
+  /// Menus, the / menu, tooltips, dialogs. The strong drop shadow, for what floats.
   static const List<BoxShadow> shadowPopoverDark = [
     BoxShadow(color: Color.fromRGBO(0, 0, 0, 0.5), offset: Offset(0, 4), blurRadius: 16, spreadRadius: 0),
   ];

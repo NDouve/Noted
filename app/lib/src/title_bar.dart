@@ -33,6 +33,10 @@ class TitleBar extends StatefulWidget {
   State<TitleBar> createState() => _TitleBarState();
 }
 
+// The wordmark's font size and line height at 100%.
+const double _wordmarkSize = 14;
+const double _wordmarkLine = 20;
+
 class _TitleBarState extends State<TitleBar> {
   final _keys = {
     CaptionButton.minimize: GlobalKey(debugLabel: 'caption minimize'),
@@ -109,6 +113,10 @@ class _TitleBarState extends State<TitleBar> {
     MediaQuery.sizeOf(context); // Rebuilds on a resize, to report again.
     final active = _state.active;
     final textColor = active ? scheme.onSurface : scheme.onSurfaceVariant;
+    // The bar's height is the native caption's: its text grows only as far as
+    // the bar holds the wordmark's line.
+    final scaler = MediaQuery.textScalerOf(context).clamp(maxScaleFactor: DesignMetrics.titleBarHeight / _wordmarkLine);
+    final line = scaler.scale(_wordmarkSize) * _wordmarkLine / _wordmarkSize;
     _queueReport();
     return Material(
       type: MaterialType.transparency,
@@ -138,19 +146,20 @@ class _TitleBarState extends State<TitleBar> {
                     ),
                     Positioned(
                       left: snapToDevicePixel(38, dpr),
-                      top: snapToDevicePixel(10, dpr),
-                      width: 42,
-                      height: 20,
+                      top: snapToDevicePixel((DesignMetrics.titleBarHeight - line) / 2, dpr),
+                      width: 42 * line / _wordmarkLine,
+                      height: line,
                       child: Text(
                         'Noted',
+                        textScaler: scaler,
                         key: const ValueKey('title-bar-wordmark'),
                         softWrap: false,
                         overflow: TextOverflow.visible,
                         style: TextStyle(
                           fontFamily: 'Segoe UI',
                           fontFamilyFallback: const ['Inter'],
-                          fontSize: 14,
-                          height: 20 / 14,
+                          fontSize: _wordmarkSize,
+                          height: _wordmarkLine / _wordmarkSize,
                           fontWeight: FontWeight.w600,
                           color: textColor,
                         ),
@@ -232,6 +241,7 @@ class _TitleBarState extends State<TitleBar> {
             child: Center(
               child: Text(
                 String.fromCharCode(glyph),
+                textScaler: MediaQuery.textScalerOf(context).clamp(maxScaleFactor: 2),
                 style: TextStyle(
                   fontFamily: 'Segoe Fluent Icons',
                   fontFamilyFallback: const ['Segoe MDL2 Assets'],

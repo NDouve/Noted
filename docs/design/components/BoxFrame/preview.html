@@ -7,9 +7,9 @@
 <style>
 body{margin:0;padding:28px 24px;background:var(--bg-canvas);font-family:var(--font-sans);color:var(--text);font-size:14px;line-height:22px}
 .row{display:flex;gap:var(--space-6);align-items:flex-start;flex-wrap:wrap}
-.box{position:relative;width:240px;box-sizing:border-box;padding:14px var(--space-4);background:var(--surface);border:1px solid var(--border-box);border-radius:var(--radius-lg)}
+.box{position:relative;width:240px;box-sizing:border-box;padding:14px var(--space-4);background:var(--surface);border:1px solid var(--border-box);border-radius:var(--radius-lg);box-shadow:var(--shadow-box)}
 .t{font-size:16px;line-height:22px;font-weight:600;margin-bottom:6px}
-.sel{border-color:var(--accent);box-shadow:var(--shadow-selected)}
+.sel{border-color:var(--accent);box-shadow:var(--shadow-selected),var(--shadow-box)}
 .h{position:absolute;width:var(--handle);height:var(--handle);box-sizing:border-box;background:var(--surface);border:1px solid var(--accent)}
 .cf{border:2px solid var(--conflict)}
 .badge{position:absolute;top:-12px;right:12px;padding:2px 8px;border-radius:var(--radius-full);background:var(--conflict);color:var(--on-conflict);font-size:12px;line-height:16px;font-weight:600}
