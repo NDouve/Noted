@@ -5,8 +5,10 @@
 import 'package:flutter/foundation.dart';
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/semantics.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:noted_canvas/noted_canvas.dart';
+import 'package:noted/src/sidebar_tree_rows.dart';
 
 import 'support/ax_tree_model.dart';
 import 'support/shell_world.dart';
@@ -96,27 +98,100 @@ void main() {
     handle.dispose();
   });
 
-  testWidgets('two menu buttons with a child of a bar, in a TooltipAnchor each, are taken', (t) async {
+  testWidgets('two menu buttons of a bar are refused without a TooltipAnchor each, and taken with one', (t) async {
+    // Disabled, and with no expanded state: nothing else gives each one a node.
     final handle = t.ensureSemantics();
-    await t.pumpWidget(
-      two(
-        (message, child) => TooltipAnchor(
-          child: PopupMenuButton<int>(
+    for (final anchored in [false, true]) {
+      binding.model = AxTreeModel();
+      await t.pumpWidget(const SizedBox());
+      await t.pumpWidget(
+        two((message, child) {
+          final button = PopupMenuButton<int>(
             tooltip: message,
+            enabled: false,
+            style: const ButtonStyle(tapTargetSize: MaterialTapTargetSize.padded),
             itemBuilder: (_) => const [PopupMenuItem(value: 1, child: Text('Item'))],
-            child: IgnorePointer(child: child),
-          ),
-        ),
-      ),
-    );
-    final mouse = await hover(t, t.getCenter(find.text('Two')));
-    expect(find.text('Tip Two'), findsOneWidget);
-    await mouse.removePointer();
-    await t.tap(find.text('Two'));
-    await t.pumpAndSettle();
-    expect(find.text('Item'), findsOneWidget);
-    expect(binding.model.refused, isEmpty);
+            child: Text(message.substring(4)),
+          );
+          return anchored ? TooltipAnchor(child: button) : button;
+        }),
+      );
+      final mouse = await hover(t, t.getCenter(find.text('Two')));
+      expect(find.text('Tip Two'), findsOneWidget);
+      expect(binding.model.refused, anchored ? isEmpty : isNotEmpty);
+      await mouse.removePointer();
+      await t.pumpAndSettle();
+    }
     handle.dispose();
+  });
+
+  testWidgets('a tree row and its disclosure keep their tooltips on their own nodes', (t) async {
+    debugDefaultTargetPlatformOverride = TargetPlatform.windows;
+    final handle = t.ensureSemantics();
+    final w = await ShellWorld.open(t);
+    const long = 'A page title that is far too long for the width of the sidebar';
+    await w.run(t, () async {
+      await w.nb.rename(w.first, long);
+      await w.nb.createPage(parentId: w.first);
+      await w.nb.open(w.first);
+      return null;
+    });
+    await w.settle(t);
+
+    expect(
+      t.getSemantics(find.byIcon(Icons.expand_more_rounded).first),
+      isSemantics(tooltip: 'Collapse', hasTapAction: true),
+    );
+
+    final row = find.ancestor(of: find.byIcon(Icons.expand_more_rounded).first, matching: find.byType(SidebarPageRow));
+    final label = find.descendant(of: row, matching: find.text(long));
+    final mouse = await hover(t, t.getCenter(label));
+    expect(t.getSemantics(label), isSemantics(label: long, tooltip: long));
+    for (final at in [
+      find.byIcon(Icons.expand_more_rounded).first,
+      find.descendant(of: row, matching: find.byIcon(Icons.more_horiz_rounded)),
+      label,
+    ]) {
+      await mouse.moveTo(t.getCenter(at));
+      await t.pump(const Duration(seconds: 1));
+    }
+    expect(binding.model.refused, isEmpty);
+    await mouse.removePointer();
+    await w.close(t);
+    handle.dispose();
+    debugDefaultTargetPlatformOverride = null;
+  });
+
+  testWidgets('every node of the window with a tap action has a label or a tooltip', (t) async {
+    debugDefaultTargetPlatformOverride = TargetPlatform.windows;
+    final handle = t.ensureSemantics();
+    final w = await ShellWorld.open(t);
+    await w.addNote(t, 'n1', 'hello');
+    await w.editNote(t, 'n1');
+    final unnamed = <String>[];
+    var taps = 0;
+    void visit(SemanticsNode node) {
+      final data = node.getSemanticsData();
+      if (data.hasAction(SemanticsAction.tap)) {
+        taps++;
+        if (data.label.isEmpty && data.tooltip.isEmpty) {
+          unnamed.add('${node.rect.width.round()}x${node.rect.height.round()}');
+        }
+      }
+      node.visitChildren((child) {
+        visit(child);
+        return true;
+      });
+    }
+
+    visit(t.binding.renderViews.first.owner!.semanticsOwner!.rootSemanticsNode!);
+    await w.close(t);
+    handle.dispose();
+    debugDefaultTargetPlatformOverride = null;
+    expect(taps, greaterThan(10));
+    // As before NotedTooltip: the two page rows' tap (the title is on the node
+    // around it), the page title field (its value), the canvas and the note box.
+    expect(unnamed, ['264x52', '264x52', '663x32', '727x546', '300x34']);
   });
 
   testWidgets('every tooltip of the window is taken', (t) async {

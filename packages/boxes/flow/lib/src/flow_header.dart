@@ -160,12 +160,12 @@ class FlowHeader extends StatelessWidget {
               onTap: () => onLayout!(data.layoutMode == FlowLayoutMode.auto ? FlowLayoutMode.manual : FlowLayoutMode.auto),
             ),
             _DirectionMenu(key: const ValueKey('flow-direction'), direction: data.direction, palette: palette, onPick: onDirection),
-            Semantics(
-              label: arrangeBlocked ?? 'Auto-arrange',
-              button: true,
-              enabled: arrangeBlocked == null,
-              child: NotedTooltip(
-                message: arrangeBlocked ?? 'Auto-arrange',
+            NotedTooltip(
+              message: arrangeBlocked ?? 'Auto-arrange',
+              child: Semantics(
+                label: arrangeBlocked ?? 'Auto-arrange',
+                button: true,
+                enabled: arrangeBlocked == null,
                 child: GestureDetector(
                   key: const ValueKey('flow-arrange'),
                   onTap: arrangeBlocked == null ? onArrange : null,
