@@ -184,11 +184,11 @@ class _Disclosure extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return GestureDetector(
-      behavior: HitTestBehavior.opaque,
-      onTap: onPressed,
-      child: NotedTooltip(
-        message: collapsed ? 'Expand' : 'Collapse',
+    return NotedTooltip(
+      message: collapsed ? 'Expand' : 'Collapse',
+      child: GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onTap: onPressed,
         child: SizedBox(
           width: sidebarSlot,
           height: _slotHeight(context),
@@ -253,7 +253,9 @@ class _RowLabel extends StatelessWidget {
           ),
         );
         final message = path ?? (clipped ? title : null);
-        return message == null ? text : NotedTooltip(message: message, child: text);
+        // The row's node is the title's: a node of its own would take the tooltip
+        // from it.
+        return message == null ? text : NotedTooltip(message: message, ownNode: false, child: text);
       },
     );
   }

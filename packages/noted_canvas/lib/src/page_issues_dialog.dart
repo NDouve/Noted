@@ -459,8 +459,10 @@ class _PageIssuesDialogState extends State<PageIssuesDialog> {
             TextButton(
               key: const ValueKey('issues-silence'),
               onPressed: _silence,
+              // Inside the button: its node is the tooltip's.
               child: NotedTooltip(
                 message: 'Take notes now. The issues stay until you settle them.',
+                ownNode: false,
                 child: Text(_single ? 'Close' : 'Silence'),
               ),
             ),

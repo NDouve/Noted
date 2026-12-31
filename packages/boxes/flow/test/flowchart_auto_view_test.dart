@@ -159,6 +159,16 @@ void main() {
       expect(find.byTooltip('Already laid out automatically'), findsOneWidget);
     });
 
+    testWidgets('its label, button flag, tap and tooltip are on one node', (t) async {
+      final handle = t.ensureSemantics();
+      await pump(t, chart(layout: 'manual'));
+      expect(
+        t.getSemantics(find.byKey(const ValueKey('flow-arrange'))),
+        isSemantics(label: 'Auto-arrange', tooltip: 'Auto-arrange', isButton: true, hasTapAction: true),
+      );
+      handle.dispose();
+    });
+
     testWidgets('in Manual it writes the computed position of every unpinned item, as one commit', (t) async {
       final data = chart(layout: 'manual').withRecords(FlowKind.item, [
         for (final i in chart().items) i.withFields({'pos': [700 - i.id.codeUnitAt(0), 300]}) as FlowItem,

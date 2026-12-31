@@ -22,9 +22,10 @@ class NotedTooltip extends StatelessWidget {
   final Duration? waitDuration;
   final bool? preferBelow;
 
-  /// False for the one tooltip under a [MergeSemantics]: that is its node, and
-  /// one more under it would be merged away. Under an [ExcludeSemantics] no
-  /// tooltip works.
+  /// False for the one tooltip of a node that is already its control's own: under
+  /// a [MergeSemantics] (one more node there would be merged away), inside a
+  /// button, or on a row that has a node. A second such tooltip on one node is
+  /// refused. Under an [ExcludeSemantics] no tooltip works.
   final bool ownNode;
   final Widget child;
 

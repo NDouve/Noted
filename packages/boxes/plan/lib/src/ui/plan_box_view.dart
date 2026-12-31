@@ -723,6 +723,9 @@ class PlanBoxViewState extends State<PlanBoxView> {
           children: [
             Expanded(
               child: NotedTooltip(
+                // The status line names the node around it (the whole box): a node of
+                // its own would leave that one without a label.
+                ownNode: false,
                 // For parts that have no room.
                 message: parts.map((part) => part.text).join(' · '),
                 excludeFromSemantics: true,
