@@ -23,7 +23,8 @@ import 'page_merge.dart';
 final class ReplacedVersions {
   final Map<String, _Box> _boxes = {};
 
-  /// The most replaced versions remembered for a box; the oldest goes first.
+  /// The most replaced versions, and the most files, remembered for a box; the
+  /// oldest goes first.
   static const int limit = 200;
 
   /// Takes in that [page] was saved over [base], the page as it was in the file.
@@ -31,44 +32,43 @@ final class ReplacedVersions {
     for (final n in page.nodes) {
       if (n is! BoxRecord) continue;
       final b = base?.node(n.id);
-      final settled = b is BoxRecord ? _settled(b, n) : const <String>{};
+      final from = b is BoxRecord ? _stateOf(b) : null;
+      final to = _stateOf(n);
       // Never replaced here: nothing to remember yet.
-      if (!_boxes.containsKey(n.id) && b is BoxRecord && settled.isEmpty && sameBoxVersion(n, b)) continue;
+      if (!_boxes.containsKey(n.id) && b is BoxRecord && from == to && sameBoxVersion(n, b)) continue;
       final now = _versionOf(n);
-      final before = b is BoxRecord ? _versionOf(b) : null;
       if (now == null) {
         _boxes.remove(n.id);
         continue;
       }
+      final before = b is BoxRecord ? _versionOf(b) : null;
       final box = _boxes[n.id] ??= _Box(before ?? now);
-      // Another device's version still in the box's conflicts is not gone from
-      // the page, and may be chosen there. One saved here always counts.
-      final recorded = {
-        for (final c in n.conflicts)
-          if (_boxIn(c) case final r?) ?_versionOf(r),
-      };
-      final replaced = recorded.contains(before) ? null : before;
-      for (final v in [...settled, box.last, ?replaced]) {
-        if (v == now) continue;
-        box.replaced.add(v);
-        // One from another device, not seen here before: older than what this
-        // save puts over it.
-        if (!box.order.containsKey(v)) box.order[v] = ++box.count;
+      final open = _recordedIn(n).toSet();
+      final held = {now, ...open};
+      // Nothing is settled while a record can't be read (0298).
+      final file = {?before, if (b is BoxRecord && from != null && to != null) ..._recordedIn(b)};
+      final aside = file.difference(held);
+      for (final v in aside) {
+        box.replaced[v] = true;
       }
-      box.replaced.remove(now);
+      // Shown by a choice made here. One a file brought back stays replaced:
+      // the version it took the place of is still open.
+      if (!box.shown.contains(now) || (aside.isNotEmpty && open.isEmpty)) box.replaced.remove(now);
+      box.shown = {now};
+      final isBack = box.replaced.containsKey(now) && open.contains(box.last);
+      if (box.last != now && !isBack) box.replaced.putIfAbsent(box.last, () => false);
+      // Open again though the file didn't have it: undone here.
+      for (final v in open.difference(file)) {
+        if (box.replaced.containsKey(v)) box.replaced[v] = false;
+      }
+      box.states.addAll([?from, ?to]);
       while (box.replaced.length > limit) {
-        box.replaced.remove(box.replaced.first);
+        box.replaced.remove(box.replaced.keys.first);
       }
-      // An older version that is shown again with the last one recorded was put
-      // back by sync: it stays older than that one.
-      final place = box.order[now];
-      if (place == null ||
-          (box.last != now && !recorded.contains(box.last)) ||
-          [...settled, ?replaced].any((v) => box.order[v]! > place)) {
-        box.order[now] = ++box.count;
+      while (box.states.length > limit) {
+        box.states.remove(box.states.first);
       }
       box.last = now;
-      box.order.removeWhere((v, _) => !box.knows(v));
     }
   }
 
@@ -86,20 +86,30 @@ final class ReplacedVersions {
   /// itself is merged as usual, as is a sealed one, one without a revision and
   /// one with a record this build can't read.
   ///
-  /// A newer version that is recorded here stays recorded when the older one
-  /// comes back without it, until it is settled on this device: a file put back
-  /// reads the same as one where it was settled by keeping the older version.
+  /// A version recorded here stays recorded when a file comes without it that can
+  /// be an older one, until it is settled on this device: a file put back reads
+  /// the same as one where it was settled. That is a file whose box shows a
+  /// version replaced here, or is as it was in a file this device wrote or saved
+  /// over; the second takes away what this device itself typed over or settled.
   PageMerge merge(NotedPage base, NotedPage mine, NotedPage theirs, CodecRegistry codecs, {required int theirsTime}) {
     // What to record in the merged box, by id.
     final record = <String, ({BoxRecord? version, List<BoxConflict> others})>{};
     var arrived = theirs;
+    for (final m in mine.nodes) {
+      if (_boxes[m.id] case final box? when m is BoxRecord) {
+        final now = _versionOf(m);
+        if (!box.shown.contains(now)) box.replaced.remove(now);
+        box.shown = {?now};
+      }
+    }
     for (final t in theirs.nodes) {
       final b = base.node(t.id);
       final m = mine.node(t.id);
       if (t is! BoxRecord || b is! BoxRecord || m is! BoxRecord) continue;
+      _reopen(b, t);
       if (!_older(b, m, t)) {
-        final newer = _newerRecords(b, m, t);
-        if (newer.isNotEmpty) record[t.id] = (version: null, others: newer);
+        final open = _keptOpen(b, m, t);
+        if (open.isNotEmpty) record[t.id] = (version: null, others: open);
         continue;
       }
       if (sameBoxContent(m, b) && _records(b, t)) {
@@ -118,12 +128,15 @@ final class ReplacedVersions {
       arrived = arrived.replaceNode(landed == null ? newer.withoutLanded() : newer.withLanded(landed));
     }
     final merged = mergePage(base, mine, arrived, codecs, theirsTime: theirsTime);
-    if (record.isEmpty) return merged;
     var page = merged.page;
     for (final MapEntry(key: id, value: add) in record.entries) {
       final r = page.node(id);
       if (r is BoxRecord) page = page.replaceNode(_with(r, add.version, add.others, theirsTime));
     }
+    for (final r in page.nodes) {
+      if (r is BoxRecord) _boxes[r.id]?.shown.addAll([?_versionOf(r)]);
+    }
+    if (record.isEmpty) return merged;
     return PageMerge(page, {...merged.conflictedIds, ...record.keys});
   }
 
@@ -135,19 +148,30 @@ final class ReplacedVersions {
     if (sameBoxContent(t, b) || sameBoxContent(t, m)) return false;
     if (![b, m, t].every(conflictsAllReadable)) return false;
     final before = _versionOf(b);
-    return before != null && box.knows(before) && box.replaced.contains(_versionOf(t)) && !_records(t, b);
+    return before != null && box.knows(before) && box.replaced.containsKey(_versionOf(t)) && !_records(t, b);
   }
 
-  // The records of [b], the file's box, that [m] still holds and [t] lacks
-  // though this app saved them after the version [t] is.
-  List<BoxConflict> _newerRecords(BoxRecord b, BoxRecord m, BoxRecord t) {
-    final order = _boxes[t.id]?.order;
-    final then = order?[_versionOf(t)];
-    if (then == null || m.isSealed || ![b, m, t].every(conflictsAllReadable)) return const [];
+  // A version [t] records that [b], the box in the file before it, didn't have is
+  // open again: another device may have undone its settlement.
+  void _reopen(BoxRecord b, BoxRecord t) {
+    final replaced = _boxes[t.id]?.replaced;
+    if (replaced == null || !t.hasRecordedConflicts) return;
+    for (final v in _recordedIn(t).toSet().difference({?_versionOf(b), ..._recordedIn(b)})) {
+      if (replaced.containsKey(v)) replaced[v] = false;
+    }
+  }
+
+  // The records of [b], the file's box, that [m] still holds and [t] lacks,
+  // when [t] can be older than they are.
+  List<BoxConflict> _keptOpen(BoxRecord b, BoxRecord m, BoxRecord t) {
+    final box = _boxes[t.id];
+    if (box == null || m.isSealed || t.isSealed || ![b, m, t].every(conflictsAllReadable)) return const [];
+    final older = box.replaced.containsKey(_versionOf(t));
+    if (!older && !box.states.contains(_stateOf(t))) return const [];
     return [
       for (final c in m.conflicts)
         if (_boxIn(c) case final v?)
-          if ((order![_versionOf(v)] ?? -1) > then && _records(b, v) && !_records(t, v)) c,
+          if (_records(b, v) && !_records(t, v) && (older || box.replaced[_versionOf(v)] != true)) c,
     ];
   }
 
@@ -170,15 +194,25 @@ final class ReplacedVersions {
       ? c.inner.where((i) => i.node != null).expand((i) => _without(i, version))
       : [c];
 
-  // The versions recorded in [b], the file's box, that [n], saved over it,
-  // neither shows nor records: settled here, so replaced by this save. None
-  // while a record of either can't be read (0298).
-  static Set<String> _settled(BoxRecord b, BoxRecord n) {
-    if (identical(b, n) || !b.hasRecordedConflicts || ![b, n].every(conflictsAllReadable)) return const {};
-    return _recordedIn(b).toSet()
-      ..removeAll(_recordedIn(n))
-      ..remove(_versionOf(n));
+  // What [box] shows and records, whatever the order: a hash when it records
+  // anything. Null when that can't be told.
+  static String? _stateOf(BoxRecord box) {
+    final shown = _versionOf(box);
+    if (shown == null || !box.hasRecordedConflicts) return shown;
+    if (!conflictsAllReadable(box)) return null;
+    return _states[box] ??= () {
+      final recorded = [
+        for (final c in box.conflicts)
+          switch (_boxIn(c)) {
+            final v? => _versionOf(v) ?? v.toRaw().text,
+            null => c.node?.text ?? '',
+          },
+      ]..sort();
+      return '${sha256.convert(utf8.encode(jsonEncode([shown, ...recorded])))}';
+    }();
   }
+
+  static final Expando<String> _states = Expando('box state');
 
   // Each version recorded in [box], and inside those; not a sealed one.
   static Iterable<String> _recordedIn(BoxRecord box) sync* {
@@ -216,17 +250,22 @@ final class ReplacedVersions {
 }
 
 final class _Box {
-  _Box(this.last) : order = {last: 0};
+  _Box(this.last) : shown = {last};
 
   // The version this app last saved.
   String last;
 
-  // Those its saves replaced before that, in order.
-  final Set<String> replaced = {};
+  // What the page showed at the last save or merge, and what that merge gave. A
+  // version not in it was chosen since, by typing, settling or an undo.
+  Set<String> shown;
 
-  // The place of each known version in the order they were written.
-  final Map<String, int> order;
-  int count = 0;
+  // The versions replaced since this app saved or read them, the oldest first,
+  // and whether that was here: a save that typed over it, or settled it.
+  final Map<String, bool> replaced = {};
 
-  bool knows(String version) => version == last || replaced.contains(version);
+  // The box in each file a save here wrote or saved over
+  // ([ReplacedVersions._stateOf]).
+  final Set<String> states = {};
+
+  bool knows(String version) => version == last || replaced.containsKey(version);
 }

@@ -543,6 +543,169 @@ void main() {
     }
   });
 
+  group('an open version stays while another is settled and an older file is put back:', () {
+    // The box shows 'a' and records 'c' and 'b', after 'a' with an unknown 'c'
+    // was put back twice over 'b'.
+    late NotedPage first;
+    setUp(() {
+      first = _page([_box('a')]);
+      final back = _page([
+        _box('a').withConflicts([BoxConflict.other(node: _box('c').toRaw(), at: 3)]),
+      ]);
+      a = _Device(first)
+        ..type('b')
+        ..save()
+        ..take(back)
+        ..save()
+        ..take(back)
+        ..save();
+      expect(_texts(a.page), ['a', 'c', 'b'], reason: 'control');
+    });
+
+    BoxConflict recorded(String text) => _boxOf(
+      a.page,
+    ).conflicts.firstWhere((c) => (readNode(c.node!, fallbackId: '') as BoxRecord).snapshotText == text);
+
+    test('Keep this version for one, then the older file', () {
+      a
+        ..page = keepMine(a.page, 'b', conflict: recorded('c'))
+        ..save()
+        ..take(first);
+      expect(_texts(a.page), ['a', 'b']);
+    });
+
+    test('Keep the other version for one, then the older file', () {
+      a
+        ..page = keepOther(a.page, 'b', conflict: recorded('c'))
+        ..save()
+        ..take(first);
+      expect(_texts(a.page), ['c', 'b', 'a']);
+    });
+
+    test('nothing settled, then the file as it was before the version was recorded', () {
+      a = _Device(_page([_box('a')]))
+        ..type('b')
+        ..save();
+      final bare = a.base;
+      a
+        ..take(
+          _page([
+            _box('a').withConflicts([BoxConflict.other(node: _box('c').toRaw(), at: 3)]),
+          ]),
+        )
+        ..save();
+      expect(_texts(a.page), ['b', 'c', 'a'], reason: 'control');
+      a.take(bare);
+      expect(_texts(a.page), ['b', 'c'], reason: 'a was typed over here');
+    });
+
+    test('a settlement undone here opens the version again', () {
+      final open = a.page;
+      a
+        ..page = keepMine(a.page, 'b', conflict: recorded('c'))
+        ..save()
+        ..page = open
+        ..save()
+        ..take(first);
+      expect(_texts(a.page), ['a', 'c', 'b']);
+    });
+  });
+
+  // As the test above, asking after each file taken in where every version that
+  // was open went.
+  test('no open version is lost: random edits, settlements and older files', () {
+    for (var seed = 0; seed < _runs; seed++) {
+      final r = Random(seed);
+      final first = _page([_box('v0')]);
+      final files = [first];
+      final devices = [for (var i = 0; i < 2; i++) _Device(first)];
+      final undo = <_Device, BoxRecord>{};
+      // Per device: the boxes it saved over, and the versions it put aside, by
+      // typing over them or by settling them. In [ended], until they were opened
+      // again, by an undo or in a file that records them.
+      final over = {for (final d in devices) d: <String>{}};
+      final aside = {for (final d in devices) d: <String>{}};
+      final ended = {for (final d in devices) d: <String>{}};
+      final log = <String>[];
+      var count = 0;
+      String state(NotedPage p) {
+        final [shown, ...recorded] = _texts(p);
+        return [shown, ...recorded..sort()].join(' ');
+      }
+
+      void take(_Device d) {
+        final file = files.last;
+        if (writePage(d.base) == writePage(file)) return;
+        final open = _texts(d.page).skip(1).toSet();
+        ended[d]!.removeAll(_texts(file).skip(1).toSet().difference(_texts(d.base).toSet()));
+        d.take(file);
+        final lost = open.difference(_texts(d.page).toSet());
+        log.add('${devices.indexOf(d)} takes ${state(file)}: ${state(d.page)}');
+        if (aside[d]!.contains(_texts(file).first)) {
+          expect(lost, isEmpty, reason: 'an older file, run $seed: $log');
+        } else if (over[d]!.contains(state(file))) {
+          expect(lost.difference(ended[d]!), isEmpty, reason: 'a file saved over here, run $seed: $log');
+        }
+      }
+
+      void save(_Device d) {
+        final before = _texts(d.base), now = _texts(d.page);
+        final gone = before.toSet().difference(now.toSet());
+        if (state(d.base) != state(d.page)) over[d]!.add(state(d.base));
+        aside[d]!.addAll(gone);
+        ended[d]!
+          ..addAll(gone)
+          ..removeAll(now.toSet().difference(before.toSet()));
+        // Shown by a choice, not because a file brought it back.
+        if (gone.contains(before.first) || gone.isNotEmpty && now.length == 1) aside[d]!.remove(now.first);
+        files.add(d.save());
+        log.add('${devices.indexOf(d)} saves ${state(d.page)}');
+      }
+
+      for (var step = 0; step < 24; step++) {
+        final d = devices[r.nextInt(devices.length)];
+        final box = _boxOf(d.page);
+        final conflict = box.conflicts.isEmpty ? null : box.conflicts[r.nextInt(box.conflicts.length)];
+        switch (r.nextInt(9)) {
+          case 0 || 1:
+            undo[d] = box;
+            d.type('v${++count}');
+          case 2 || 3 || 4:
+            files.add(files[r.nextInt(files.length)]); // an older file is put back
+            log.add('back: ${state(files.last)}');
+          case 5 when conflict != null:
+            undo[d] = box;
+            d.page = keepMine(d.page, 'b', conflict: conflict);
+          case 6 when conflict != null:
+            undo[d] = box;
+            d.page = keepOther(d.page, 'b', conflict: conflict);
+            aside[d]!.remove(_texts(d.page).first);
+          case 7 when undo[d] != null:
+            d.page = d.page.replaceNode(undo.remove(d)!);
+            aside[d]!.remove(_texts(d.page).first);
+          default:
+            take(d);
+        }
+        if (r.nextBool()) {
+          take(d);
+          if (writePage(d.page) != writePage(files.last)) save(d);
+        }
+      }
+      for (var quiet = 0, i = 0, saves = 0; quiet < devices.length; i++) {
+        final d = devices[i % devices.length];
+        take(d);
+        if (writePage(d.page) == writePage(files.last)) {
+          quiet++;
+          continue;
+        }
+        quiet = 0;
+        save(d);
+        expect(++saves, lessThanOrEqualTo(12), reason: 'run $seed: $log');
+      }
+      expect({for (final d in devices) writePage(d.page)}, hasLength(1), reason: 'run $seed: $log');
+    }
+  });
+
   test('the records of the version put back are kept, each once and at the top', () {
     final file = _page([
       _box('old').withConflicts([BoxConflict.other(node: _box('older').toRaw(), at: 1)]),
