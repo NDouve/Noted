@@ -505,7 +505,13 @@ class _ImageBoxState extends State<_ImageBox> {
     // A load under way is for what the box held when it began: when it ends,
     // the one for what the box holds then starts.
     final hash = data == null ? null : _loadKey(data.ref);
-    if (_wanted != null && _wanted != hash) _refChanged = true;
+    // What was loaded before the change answers for nothing after it, also when
+    // the box goes back to it: that load reads again, so it also answers a
+    // folder change waiting in [_retry]. The pixels stay until it ends (0132).
+    if (_wanted != null && _wanted != hash) {
+      _refChanged = true;
+      _loadedHash = null;
+    }
     _wanted = hash;
     if (data == null || _loading || _loadedHash == hash) return;
     _loading = true;

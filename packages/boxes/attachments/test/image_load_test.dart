@@ -196,6 +196,48 @@ void main() {
       expect(picture, findsOneWidget);
     });
 
+    // 2026-12-30 verification R-10. The read of the .jpg is held while the box
+    // goes back to its .png.
+    group('back to an earlier file while another is checked (R-10):', () {
+      final jpg = '${contentHash(a)}.jpg';
+
+      Future<void> heldJpg(WidgetTester t) async {
+        store.folder.addAll({nameOf(a): a, jpg: a});
+        await open(t, inFolder(a));
+        await settleReal(t, until: picture);
+        store.gates[jpg] = Completer();
+        await sync(t, inFolder(a, file: jpg));
+        await settleReal(t);
+        expect(store.reads, [nameOf(a), jpg]);
+      }
+
+      testWidgets('it is read again, and found damaged', (t) async {
+        await heldJpg(t);
+        // Its full size: a shorter file is still arriving.
+        store.arrive(nameOf(a), Uint8List(a.length));
+        await sync(t, inFolder(a));
+        final png = store.gates[nameOf(a)] = Completer();
+        store.gates[jpg]!.complete();
+        await settleReal(t);
+        expect(store.reads, [nameOf(a), jpg, nameOf(a)]);
+        expect(picture, findsOneWidget, reason: 'it stays until the check ends');
+        png.complete();
+        final damaged = find.text('This image is damaged');
+        await settleReal(t, until: damaged);
+        expect(damaged, findsOneWidget);
+        expect(picture, findsNothing);
+      });
+
+      testWidgets('a good one keeps the picture', (t) async {
+        await heldJpg(t);
+        await sync(t, inFolder(a));
+        store.gates[jpg]!.complete();
+        await settleReal(t);
+        expect(store.reads, [nameOf(a), jpg, nameOf(a)]);
+        expect(picture, findsOneWidget);
+      });
+    });
+
     testWidgets('a damaged embedded copy replaced by a good one under the same hash is shown', (t) async {
       await open(
         t,
