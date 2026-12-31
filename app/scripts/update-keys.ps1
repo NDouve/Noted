@@ -110,7 +110,8 @@ function Invoke-Program([string]$Program, [string]$Arguments, [byte[]]$Bytes) {
 # repeats what the tool printed.
 function New-KeyPair([string]$Program) {
   $made = Invoke-Program $Program 'keygen' $null
-  $lines = @($made.Out -split '\r?\n' | Where-Object { $_ })
+  # No pipeline: with module logging on, its input goes to the event log.
+  $lines = @(@($made.Out -split '\r?\n') -ne '')
   if ($made.Code -ne 0 -or $lines.Count -ne 2 -or $lines[0] -cnotmatch $keyForm -or $lines[1] -cnotmatch $keyForm) {
     Stop-Keys 'the signing tool did not make a key pair.'
   }

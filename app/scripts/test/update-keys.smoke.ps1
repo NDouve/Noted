@@ -327,6 +327,13 @@ function Test-Switched([string]$Name, [string]$NewFile) {
   Test-NoPrivateKey $Name
 }
 
+# With PowerShell's module logging on, what goes down a pipeline is written to
+# the event log: nothing that can hold a private key may.
+$ast = [Management.Automation.Language.Parser]::ParseFile((Join-Path (Split-Path -Parent $PSScriptRoot) 'update-keys.ps1'), [ref]$null, [ref]$null)
+$piped = @($ast.FindAll({ param($n) $n -is [Management.Automation.Language.PipelineAst] -and $n.PipelineElements.Count -gt 1 }, $true) |
+    Where-Object { $_.Extent.Text -match '\$(made|lines|derived|opened|plain|back|inUse|spare)\b|\.Private' })
+Check 'no private key goes down a pipeline' ($piped.Count -eq 0) (@($piped | ForEach-Object { $_.Extent.Text }) -join '; ')
+
 New-Switch
 Invoke-Keys -From $old
 Test-Switched 'a switch' $spare
