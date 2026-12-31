@@ -236,7 +236,7 @@ void main() {
     test('refused, the label isn\'t sent either', () async {
       await answering((op) => op == 'edit_box' ? AiLinkResponse.error(AiLinkCode.stale, 'No revision was given.') : written);
       final out = await edit({'label': 'digest'});
-      expect(out, (text: 'No revision was given.', error: true));
+      expect(out, (text: 'No revision was given. The label wasn\'t set.', error: true));
       expect([for (final r in sent()) r.stewardOp], ['edit_box']);
     });
 

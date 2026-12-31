@@ -14,7 +14,7 @@ import '../format/page_format.dart' show decodePageBytes, readPage;
 import '../json/raw_json.dart';
 import '../model/bounds.dart';
 import '../model/box_seal.dart';
-import '../model/box_types.dart' show isEncryptedBox;
+import '../model/box_types.dart' show PageBoxTypes, isEncryptedBox;
 import '../model/page.dart';
 import 'steward_write.dart' show stewardDocumentHash;
 
@@ -384,15 +384,22 @@ ArchiveCopy? buildArchiveCopy({
 // ---------------------------------------------------------------------------
 // Verify
 
+/// A test seam: called with the box id right before a copy on an archive page is
+/// decoded. Null in production.
+void Function(String boxId)? archiveDecodeHookForTest;
+
 /// Whether [page] holds the archive copy: a sealed record [boxId] of type [typeId] whose
 /// top-level blocks deep-equal [blocks] and whose `seal.rollover` is
-/// [rollover].
+/// [rollover]. False without decoding it when the page's own header doesn't
+/// allow the type; what stands above the page is the caller's to ask.
 bool archiveHolds(NotedPage page, {required String boxId, required String typeId, required List<Object?> blocks, required String rollover}) {
   final n = page.node(boxId);
   if (n is! BoxRecord || !n.isSealed) return false;
   // The type first: a box of another or unsupported type is never read (invariant 2).
   if (n.typeId != typeId || !_typeOk(n)) return false;
+  if (page.meta.boxTypeChoice(typeId) == false) return false;
   if (n.seal?.rollover != rollover) return false;
+  archiveDecodeHookForTest?.call(n.id);
   final held = rolloverBlocksOf(n.data);
   return held != null && _blocksEqual(held, blocks);
 }
@@ -433,6 +440,7 @@ BoxRecord? unfinishedArchiveCopy(
     if (n.typeId != typeId || !_typeOk(n)) continue;
     final s = n.seal;
     if (s == null || s.rollover == null || s.source?.box != sourceBox || s.after != after) continue;
+    archiveDecodeHookForTest?.call(n.id);
     final blocks = rolloverBlocksOf(n.data);
     if (blocks == null || !rolloverStartsWith(live, blocks)) continue;
     if (best == null) {
