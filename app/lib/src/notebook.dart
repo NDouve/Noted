@@ -30,6 +30,7 @@ import 'device_storage.dart';
 import 'export/exclusive_create.dart';
 import 'icloud_folders.dart';
 import 'page_attachments.dart';
+import 'page_parts.dart';
 import 'recovery_lock.dart';
 import 'recovery_store.dart';
 import 'save_trouble.dart';
@@ -2925,6 +2926,9 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   // What this session's saves of the open page replaced, by page id: an older
   // file put back doesn't take the newer text away (S-2).
   final Map<String, ReplacedVersions> _replacedHere = {};
+  // Whether the page made beside a page for a recovery entry is as it was made,
+  // by generation.
+  final Map<String, bool Function()> _besidePages = {};
   // Where each page's file lives: _standalone or a binder's path.
   final Map<String, String> _loc = {};
   final Map<String, BinderSection> _binders = {};
@@ -19270,8 +19274,8 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
         markLanded: false,
       ).page;
       final lost =
-          mergeLosesRecord(base: eb, mine: e.page, theirs: np, merged: result) ?? _ownEditsMissing(eb, e.page, result);
-      final lostMine = _ownEditsMissing(nb ?? NotedPage.create(page.meta), page, result);
+          mergeLosesRecord(base: eb, mine: e.page, theirs: np, merged: result) ?? ownEditsMissing(eb, e.page, result);
+      final lostMine = ownEditsMissing(nb ?? NotedPage.create(page.meta), page, result);
       if (lost != null || lostMine != null) {
         return KeepOutcome(
           KeepKind.refused,
@@ -19862,6 +19866,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     _landedText.remove(gen);
     _dropConsumed(gen);
     _superseded.remove(gen);
+    _noteBesidePage(gen, null);
     _forgetAi(gen);
   }
 
@@ -20909,7 +20914,8 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       }
       // An entry with no base (a deleted page kept by a rollback, or a new
       // page) has no common base with a file that stands at its path: that is
-      // a conflict copy (0053), merged as one, in its recovery form (0120).
+      // a conflict copy (0053), merged as one, in its recovery form (0120); a
+      // title or line it alone has goes on a page beside it (_heldWithBeside).
       // Otherwise what the file learned since the base (a recorded conflict)
       // is taken as it is, so a repeat replay over it changes nothing.
       final noBase = e.baseText == null;
@@ -21004,7 +21010,8 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       // another writer deleted meanwhile).
       _landedText[e.key] = (out: back, theirs: theirs, copyPath: null);
       await _persistLanded(rec, e.key);
-      if (!await _deleteEntry(rec, e, _pageHolds(path, back))) _retireKept(label);
+      final held = await _heldWithBeside(e, loc, result, label, _pageHolds(path, back));
+      if (!await _deleteEntry(rec, e, held)) _retireKept(label);
       return true;
     }
     throw _ReplayFailure(
@@ -21149,7 +21156,8 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
         _landedProblems[id] = (path: path, why: notice);
         // The copy is what justifies the delete: it must hold the merged page
         // at the unlink. Kept: the next pass checks this copy again.
-        if (!await _deleteEntry(rec, e, _pageHolds(copy, mergedText))) wait("the saved page of $label can't be checked just now", 'the copy beside the file could not be shown to hold the edits');
+        final held = await _heldWithBeside(e, loc, merged, label, _pageHolds(copy, mergedText));
+        if (!await _deleteEntry(rec, e, held)) wait("the saved page of $label can't be checked just now", 'the copy beside the file could not be shown to hold the edits');
         _knownUnreadable(loc, key, path, notice);
         return true;
       }
@@ -21185,7 +21193,8 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
         }
         // The page read back holds the edits (or records them as lost): it must
         // still hold those bytes at the unlink. Kept: settled again, not merged.
-        if (!await _deleteEntry(rec, e, _pageHolds(path, back!))) {
+        final held = await _heldWithBeside(e, loc, now, label, _pageHolds(path, back!));
+        if (!await _deleteEntry(rec, e, held)) {
           wait("the saved page of $label can't be checked just now", 'the page changed, or could not be read, before the entry was deleted');
         }
         return true;
@@ -21207,33 +21216,6 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
 
   static String _landedThenChanged(String label) =>
       'The edits kept for $label were saved, but the page changed right after; check it';
-
-  // Why an edit of [mine] (relative to [base]) is not in [result], or null if
-  // each one is: a box it added or changed is there (with its content, or
-  // conflicted, or changed again since: all fine) and not back as in [base];
-  // a box it deleted is not back exactly as in [base]; a title it changed is
-  // not [base]'s again. What [mine] didn't touch isn't looked at, so what
-  // another writer deleted of those doesn't count.
-  static String? _ownEditsMissing(NotedPage base, NotedPage mine, NotedPage result) {
-    final baseById = {for (final n in base.nodes) n.id: n};
-    final mineIds = {for (final n in mine.nodes) n.id};
-    for (final m in mine.nodes) {
-      final b = baseById[m.id];
-      if (b != null && b.toRaw() == m.toRaw()) continue;
-      final x = result.node(m.id);
-      if (x == null) return 'box ${m.id} is missing';
-      if (b != null && x.toRaw() == b.toRaw()) return 'the edit of box ${m.id} was undone';
-    }
-    for (final b in base.nodes) {
-      if (mineIds.contains(b.id)) continue;
-      final x = result.node(b.id);
-      if (x != null && x.toRaw() == b.toRaw()) return 'box ${b.id}, deleted, is back';
-    }
-    if (mine.meta.title != base.meta.title && result.meta.title == base.meta.title) {
-      return 'the title is the old one again';
-    }
-    return null;
-  }
 
   // Reads page text during a replay; a format problem becomes a plain
   // _ReplayFailure naming what was read ([what], e.g. 'the saved file of "T"').

@@ -349,59 +349,9 @@ extension NotebookUnfinishedSaves on Notebook {
 
   static String _nameOfFile(String path) => path.split(RegExp(r'[\\/]')).last;
 
-  static String _textHash(String text) => contentHash(utf8.encode(text));
-
-  // Everything a page holds, a hash for each part: the title and the other page
-  // fields, the boxes and the lines between them. Not where a box or the page is
-  // placed, nor a box's revision.
-  static Set<String> _partsOf(NotedPage page) {
-    RawJson content(CanvasNode node) {
-      final raw = node.toRaw();
-      if (!raw.isObject) return raw; // a foreign one
-      var o = RawObject.parse(raw.text);
-      for (final place in const ['x', 'y', 'width', 'height']) {
-        o = o.remove(place);
-      }
-      final noted = o['noted'];
-      return (noted == null || !noted.isObject
-              ? o
-              : o.set(
-                  'noted',
-                  RawObject.parse(noted.text).remove('rev').toRaw(),
-                ))
-          .toRaw();
-    }
-
-    return {
-      ..._pagePartsOf(page).values,
-      for (final node in page.nodes) _textHash('box ${content(node).text}'),
-    };
-  }
-
-  // The parts of [_partsOf] that are in no box, each with a name of its own.
-  static Map<String, String> _pagePartsOf(NotedPage page) => {
-    for (final (key, value) in page.top.entries)
-      if (key == 'edges' && value.isArray)
-        for (final (i, edge) in (value.decode()! as List).indexed)
-          'edge $i': _textHash('edge ${jsonEncode(edge)}')
-      else if (key != 'nodes' && key != 'noted')
-        'top $key': _textHash('top $key ${value.text}'),
-    for (final (key, value) in page.meta.fields.entries)
-      if (key != 'parentId' && key != 'order')
-        'page $key': _textHash('page $key ${value.text}'),
-  };
-
-  // Whether [saved] holds a title, a line or another page field that [page] has
-  // not. The merge keeps the page's own, and only the AI access of both.
-  static bool _hasMoreThanBoxes(NotedPage saved, NotedPage page) {
-    final there = _pagePartsOf(page).values.toSet();
-    return _pagePartsOf(saved).entries.any(
-      (e) =>
-          e.key != 'page format' &&
-          e.key != 'page $aiAccessKey' &&
-          !there.contains(e.value),
-    );
-  }
+  // The page made beside the page of the recovery entry [gen]; null: forgotten.
+  void _noteBesidePage(String gen, bool Function()? holds) =>
+      holds == null ? _besidePages.remove(gen) : _besidePages[gen] = holds;
 
   // What is known of the file at [path]; null, or not [there]: it is forgotten.
   void _notePageTemp(String path, {required bool there}) =>
@@ -430,8 +380,8 @@ extension NotebookUnfinishedSaves on Notebook {
           identity: identity,
           pageId: page?.id,
           title: page?.meta.title,
-          text: page == null ? null : _textHash(writePage(page)),
-          parts: page == null ? null : _partsOf(page),
+          text: page == null ? null : textHash(writePage(page)),
+          parts: page == null ? null : partsOf(page),
         );
     try {
       await syncHook?.call('unfinished-read', path);
@@ -584,7 +534,7 @@ extension NotebookUnfinishedSaves on Notebook {
     final id = u.pageId;
     if (_recovery
             ?.entriesOfPage(id)
-            .any((e) => _textHash(e.pageText) == u.text) ??
+            .any((e) => textHash(e.pageText) == u.text) ??
         false) {
       return true;
     }
@@ -720,7 +670,7 @@ extension NotebookUnfinishedSaves on Notebook {
       // While it can't be read it may hold what the entry holds.
       if (seen.state == _Seen.notNow) return wait();
       final u = _unfinishedOf(path, loc, seen);
-      if (u == null || u.text != _textHash(e.pageText)) continue;
+      if (u == null || u.text != textHash(e.pageText)) continue;
       if (!await _deleteTemp(u, stillRedundant: () => rec.entryHoldsText(e))) {
         return wait();
       }
@@ -861,6 +811,7 @@ extension NotebookUnfinishedSaves on Notebook {
           "The unfinished save couldn't be put in recovery, so it was left as it is.",
         );
       }
+      if (beside != null) _noteBesidePage(entry.key, beside);
       await syncHook?.call('unfinished-kept', path);
       if (!await _deleteTemp(
         u,
@@ -906,19 +857,79 @@ extension NotebookUnfinishedSaves on Notebook {
   Future<bool Function()?> _keepBesidePage(_Unfinished u, NotedPage saved) async {
     final id = u.pageId;
     final loc = _loc[id] ?? u.loc;
-    final st = _storeOf(loc);
-    final NotedPage now;
-    switch (await _read(st.pathFor(id))) {
+    switch (await _read(_storeOf(loc).pathFor(id))) {
       case StoredMissing():
         return null; // the page is made again, with all of it
       case StoredBytes(:final pageText):
-        now = readPage(pageText);
+        final now = readPage(pageText);
+        if (!hasMoreThanBoxes(saved, now)) return null;
+        return _makeBesidePage(saved, now, loc, u.loc);
       default:
         throw const NotebookException(
           "The page's file can't be read right now. Try again in a moment.",
         );
     }
-    if (!_hasMoreThanBoxes(saved, now)) return null;
+  }
+
+  // What must hold when the entry [e] of a replay goes, beside [held]. [now] is
+  // the page file that takes its place, which another writer may have put there
+  // since Keep both looked: a title, a line or a page field of [e] that it has
+  // not is on a page beside it first, made here if none is. An entry with a base
+  // was merged with those; an AI write has only boxes.
+  Future<bool Function()> _heldWithBeside(
+    RecoveryEntry e,
+    String loc,
+    NotedPage now,
+    String label,
+    bool Function() held,
+  ) async {
+    if (e.baseText != null || e.ai != null || !hasMoreThanBoxes(e.page, now)) return held;
+    var beside = _besidePages[e.key];
+    if (beside == null || !beside()) {
+      try {
+        beside =
+            await _besidePageOf(e.page, loc) ??
+            await _makeBesidePage(e.page, now, loc, loc);
+      } on NotebookException catch (ex) {
+        if (!_disposed) _backoff.schedule();
+        throw _ReplayFailure(
+          "the title, lines or page settings kept for $label can't be put on a page of their own just now",
+          detail: ex.message,
+          transient: true,
+        );
+      }
+      _noteBesidePage(e.key, beside);
+    }
+    final there = beside;
+    return () => held() && there();
+  }
+
+  // The page made of [saved] in [loc] before a restart, if it is still as it was
+  // made: whether it still is.
+  Future<bool Function()?> _besidePageOf(NotedPage saved, String loc) async {
+    final st = _storeOf(loc);
+    final shape = pageShapeOf(saved);
+    for (final MapEntry(key: id, value: meta) in _metas.entries.toList()) {
+      if (id == saved.id || _loc[id] != loc || meta.title != saved.meta.title) continue;
+      final path = st.pathFor(id);
+      if (await _read(path) case StoredBytes(:final pageText)) {
+        final page = Notebook._tryRead(pageText);
+        if (page != null && pageShapeOf(page) == shape) return _pageHolds(path, pageText);
+      }
+    }
+    return null;
+  }
+
+  // Makes the page of [_keepBesidePage] beside the page that is [now] in [loc].
+  // The files it shows are in that page's folder there and in [savedIn].
+  Future<bool Function()> _makeBesidePage(
+    NotedPage saved,
+    NotedPage now,
+    String loc,
+    String savedIn,
+  ) async {
+    final id = saved.id;
+    final st = _storeOf(loc);
     final copy =
         NotedTemplate.forPage(
           name: saved.meta.title,
@@ -940,7 +951,7 @@ extension NotebookUnfinishedSaves on Notebook {
         );
     // Its files first: they are in the page's folder.
     final files = AttachmentCopy();
-    final from = {_assetsDir(loc, id).path, _assetsDir(u.loc, id).path};
+    final from = {_assetsDir(loc, id).path, _assetsDir(savedIn, id).path};
     try {
       for (final dir in from.map(Directory.new)) {
         if (!dir.existsSync()) continue;

@@ -636,6 +636,91 @@ void main() {
       }
     }
 
+    // Sync brings the page back after Keep both looked for it, so the merge
+    // meets a page nothing was made beside.
+    for (final MapEntry(key: what, value: change) in savedAs.entries) {
+      for (final cut in [false, true]) {
+        test('a $what only the save has is kept when sync brings the page back meanwhile${cut ? ', over a restart' : ''}', () async {
+          temp().writeAsStringSync(change(_more));
+          var nb = await start();
+          final reached = Completer<void>(), never = Completer<void>();
+          nb.syncHook = (p, _) async {
+            if (p != 'unfinished-kept') return;
+            page().writeAsStringSync(_more);
+            if (!cut) return;
+            reached.complete();
+            await never.future;
+          };
+          final before = beside().map((f) => f.path).toSet();
+          final keeping = nb.keepUnfinishedSave(temp().path);
+          if (cut) {
+            unawaited(keeping.catchError((Object _) {}));
+            await reached.future;
+            nb = await restart(nb);
+            never.complete();
+          } else {
+            await keeping;
+          }
+          expect(temp().existsSync(), isFalse, reason: 'control');
+          expect(w.recFiles(), isEmpty, reason: 'control');
+          expect(onDisk().meta.title, 'Plan');
+          final kept = [
+            for (final f in beside())
+              if (!before.contains(f.path)) readPage(f.readAsStringSync()),
+          ].where((p) => p.nodes.length == 2).single;
+          expect(kept.meta.title, what == 'title' ? 'Plan B' : 'Plan');
+          expect(writePage(kept), contains(switch (what) {
+            'title' => 'Plan B',
+            'line' => '"why"',
+            _ => '{"x": [1, 2.50]}',
+          }));
+        });
+      }
+    }
+
+    test('a title only the save has is kept when sync puts another file in place of the page made again', () async {
+      temp().writeAsStringSync(_more.replaceFirst('"Plan"', '"Plan B"'));
+      final nb = await start();
+      nb.syncHook = (p, _) async {
+        if (p == 'recover-published') page().writeAsStringSync(_more);
+      };
+      await nb.keepUnfinishedSave(temp().path);
+      expect(onDisk().meta.title, 'Plan', reason: 'control');
+      expect(w.recFiles(), isEmpty, reason: 'control');
+      expect([for (final f in beside()) readPage(f.readAsStringSync()).meta.title], contains('Plan B'));
+    });
+
+    test('a title only the save has is kept when the page then turns unreadable', () async {
+      temp().writeAsStringSync(_more.replaceFirst('"Plan"', '"Plan B"'));
+      final nb = await start();
+      nb.syncHook = (p, _) async {
+        if (p == 'unfinished-kept') page().writeAsStringSync(_old);
+        if (p == 'recover-published') page().writeAsStringSync('not a page');
+      };
+      await nb.keepUnfinishedSave(temp().path);
+      expect(page().readAsStringSync(), 'not a page', reason: 'control');
+      expect(w.recFiles(), isEmpty, reason: 'control');
+      expect([for (final f in beside()) readPage(f.readAsStringSync()).meta.title], contains('Plan B'));
+    });
+
+    test('a page made beside the original is not made twice, over a restart', () async {
+      page().writeAsStringSync(_more);
+      temp().writeAsStringSync(_more.replaceFirst('"Plan"', '"Plan B"'));
+      var nb = await start();
+      final reached = Completer<void>(), never = Completer<void>();
+      nb.syncHook = (p, _) async {
+        if (p != 'unfinished-removed') return;
+        reached.complete();
+        await never.future;
+      };
+      unawaited(nb.keepUnfinishedSave(temp().path).catchError((Object _) {}));
+      await reached.future;
+      nb = await restart(nb);
+      never.complete();
+      expect(w.recFiles(), isEmpty);
+      expect(readPage(beside().single.readAsStringSync()).meta.title, 'Plan B');
+    });
+
     test('the page beside the original gives no more AI access than either', () async {
       page().writeAsStringSync(
         _more.replaceFirst('"title"', '"ai": "guarded", "title"'),

@@ -1,0 +1,94 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+import 'dart:convert';
+
+import 'package:noted_core/noted_core.dart';
+
+/// The hash of [text] that [partsOf] and the unfinished saves compare by.
+String textHash(String text) => contentHash(utf8.encode(text));
+
+/// Everything a page holds, a hash for each part: the title and the other page
+/// fields, the boxes and the lines between them. Not where a box or the page is
+/// placed, nor a box's revision.
+Set<String> partsOf(NotedPage page) {
+  RawJson content(CanvasNode node) {
+    final raw = node.toRaw();
+    if (!raw.isObject) return raw; // a foreign one
+    var o = RawObject.parse(raw.text);
+    for (final place in const ['x', 'y', 'width', 'height']) {
+      o = o.remove(place);
+    }
+    final noted = o['noted'];
+    return (noted == null || !noted.isObject ? o : o.set('noted', RawObject.parse(noted.text).remove('rev').toRaw()))
+        .toRaw();
+  }
+
+  return {
+    ..._pagePartsOf(page).values,
+    for (final node in page.nodes) textHash('box ${content(node).text}'),
+  };
+}
+
+// The parts of [partsOf] that are in no box, each with a name of its own.
+Map<String, String> _pagePartsOf(NotedPage page) => {
+  for (final (key, value) in page.top.entries)
+    if (key == 'edges' && value.isArray)
+      for (final (i, edge) in (value.decode()! as List).indexed) 'edge $i': textHash('edge ${jsonEncode(edge)}')
+    else if (key != 'nodes' && key != 'noted')
+      'top $key': textHash('top $key ${value.text}'),
+  for (final (key, value) in page.meta.fields.entries)
+    if (key != 'parentId' && key != 'order') 'page $key': textHash('page $key ${value.text}'),
+};
+
+/// Whether [saved] holds a title, a line or another page field that [page] has
+/// not. The merge keeps the page's own, and only the AI access of both.
+bool hasMoreThanBoxes(NotedPage saved, NotedPage page) {
+  final there = _pagePartsOf(page).values.toSet();
+  return _pagePartsOf(
+    saved,
+  ).entries.any((e) => e.key != 'page format' && e.key != 'page $aiAccessKey' && !there.contains(e.value));
+}
+
+/// Why an edit of [mine] (relative to [base]) is not in [result], or null if
+/// each one is: a box it added or changed is there (with its content, or
+/// conflicted, or changed again since: all fine) and not back as in [base];
+/// a box it deleted is not back exactly as in [base]; a title it changed is
+/// not [base]'s again. What [mine] didn't touch isn't looked at, so what
+/// another writer deleted of those doesn't count.
+String? ownEditsMissing(NotedPage base, NotedPage mine, NotedPage result) {
+  final baseById = {for (final n in base.nodes) n.id: n};
+  final mineIds = {for (final n in mine.nodes) n.id};
+  for (final m in mine.nodes) {
+    final b = baseById[m.id];
+    if (b != null && b.toRaw() == m.toRaw()) continue;
+    final x = result.node(m.id);
+    if (x == null) return 'box ${m.id} is missing';
+    if (b != null && x.toRaw() == b.toRaw()) return 'the edit of box ${m.id} was undone';
+  }
+  for (final b in base.nodes) {
+    if (mineIds.contains(b.id)) continue;
+    final x = result.node(b.id);
+    if (x != null && x.toRaw() == b.toRaw()) return 'box ${b.id}, deleted, is back';
+  }
+  if (mine.meta.title != base.meta.title && result.meta.title == base.meta.title) {
+    return 'the title is the old one again';
+  }
+  return null;
+}
+
+/// [page] without what a page made of it has of its own: the ids, the content
+/// revisions, its place in the tree and its AI access.
+String pageShapeOf(NotedPage page) {
+  final meta = page.meta.withPlacement(parentId: null, order: 0);
+  var text = writePage(
+    page.withMeta(PageMeta.tryRead(meta.fields.remove(aiAccessKey)) ?? meta),
+  ).replaceAll('"${page.id}"', '"#"');
+  for (final (i, n) in page.nodes.indexed) {
+    text = text.replaceAll('"${n.id}"', '"#$i"');
+    final rev = n is BoxRecord ? n.rev : null;
+    if (rev != null) text = text.replaceAll('"$rev"', '"@"');
+  }
+  return text;
+}
