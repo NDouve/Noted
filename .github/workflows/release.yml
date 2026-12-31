@@ -1,10 +1,12 @@
 # Makes a test release of one commit, by hand only: the Windows installer and
 # zip, and with "all" the macOS zip and the Android apk, with SHA-256 sums and
-# notes, as a DRAFT pre-release on GitHub. It never publishes; the maintainer does that on
-# the release's page, which also makes the tag.
+# notes, as a DRAFT pre-release on GitHub, with the signed update file that
+# installed copies read (docs/testing/signing.md). The draft is published on the
+# release's page, or by the publish job when "publish" is ticked; either makes
+# the tag.
 #
-# A dry run (the default) builds the same files and keeps them as an artifact.
-# Nothing is signed (docs/testing/signing.md).
+# A dry run (the default) builds the same files and keeps them as artifacts,
+# signed with a key made for that run alone. Windows' own signing isn't set up.
 name: Test release
 
 on:
@@ -26,6 +28,11 @@ on:
         description: Only build the files; make no release
         required: true
         default: true
+        type: boolean
+      publish:
+        description: Publish the draft after checking its files (main only, never in a dry run)
+        required: true
+        default: false
         type: boolean
 
 permissions:
@@ -50,6 +57,9 @@ jobs:
       version: ${{ steps.check.outputs.version }}
       tag: ${{ steps.check.outputs.tag }}
       flutter: ${{ steps.check.outputs.flutter }}
+      # Public keys, and only outside a dry run.
+      key_in_use: ${{ steps.check.outputs.key_in_use }}
+      key_spare: ${{ steps.check.outputs.key_spare }}
     steps:
       - name: A real release is started from main
         if: ${{ !inputs.dry_run && github.ref != 'refs/heads/main' }}
@@ -231,14 +241,152 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
+  # The program that signs, built where there is no secret, from the workflow's
+  # own commit (main), never from the commit being released. It waits for
+  # collect so that no job that builds the released commit is still running,
+  # which could replace the artifact.
+  tool:
+    name: Signing tool
+    needs: [check, collect]
+    if: ${{ !cancelled() && needs.check.result == 'success' && needs.collect.result == 'success' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.workflow_sha }}
+          path: tools
+          persist-credentials: false
+      - name: Read the Flutter version
+        id: flutter
+        run: |
+          version=$(sed -nE 's/^  FLUTTER_VERSION: *([0-9]+\.[0-9]+\.[0-9]+)[[:space:]]*$/\1/p' tools/.github/workflows/ci.yml)
+          if ! printf '%s' "$version" | grep -qE '^[0-9]+\.[0-9]+\.[0-9]+$'; then
+            echo "::error::No FLUTTER_VERSION line in ci.yml"
+            exit 1
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: ${{ steps.flutter.outputs.version }}
+          channel: stable
+          cache: false
+      - name: Compile
+        working-directory: tools
+        run: |
+          flutter pub get --enforce-lockfile
+          dart compile exe app/tool/update_sign.dart -o "$RUNNER_TEMP/update_sign"
+      - name: Test the signing steps
+        run: bash tools/.github/scripts/test/release_sign_test.sh "$RUNNER_TEMP/update_sign"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: update-sign-tool
+          path: ${{ runner.temp }}/update_sign
+          if-no-files-found: error
+          retention-days: 1
+
+  # A dry run signs with a pair made and dropped in one step. It is a job of its
+  # own so that a dry run never names the environment that holds the real key.
+  sign-dry:
+    name: Sign (dry run)
+    needs: [check, collect, tool]
+    if: >-
+      ${{ !cancelled() && needs.check.result == 'success' && needs.collect.result == 'success' &&
+      needs.tool.result == 'success' && inputs.dry_run }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions: {}
+    env:
+      VERSION: ${{ needs.check.outputs.version }}
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: update-sign-tool
+          path: tool
+      - uses: actions/download-artifact@v4
+        with:
+          name: Noted-test-release
+          path: release
+      - name: Sign with a throwaway pair
+        shell: bash
+        run: |
+          chmod +x tool/update_sign
+          (cd release/files && sha256sum -c SHA256SUMS.txt)
+          mkdir update
+          setup="release/files/Noted-setup-$VERSION.exe"
+          pair=$(tool/update_sign keygen)
+          printf '%s\n' "${pair%%$'\n'*}" | tool/update_sign sign "$setup" "$VERSION" "$COMMIT" update
+          tool/update_sign check "$setup" update "${pair#*$'\n'}"
+          unset pair
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Noted-update-file
+          path: update/*
+          if-no-files-found: error
+          retention-days: 14
+
+  # The only job that sees the private key, in one step. It runs no code but the
+  # compiled tool: no checkout, no cache, no package fetch, and no action but
+  # GitHub's own artifact ones.
+  sign:
+    name: Sign
+    needs: [check, collect, tool]
+    if: >-
+      ${{ !cancelled() && needs.check.result == 'success' && needs.collect.result == 'success' &&
+      needs.tool.result == 'success' &&
+      !inputs.dry_run && github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment: release-signing
+    permissions: {}
+    env:
+      VERSION: ${{ needs.check.outputs.version }}
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: update-sign-tool
+          path: tool
+      - uses: actions/download-artifact@v4
+        with:
+          name: Noted-test-release
+          path: release
+      - name: Check the files
+        shell: bash
+        run: |
+          chmod +x tool/update_sign
+          (cd release/files && sha256sum -c SHA256SUMS.txt)
+          mkdir update
+      - name: Sign
+        shell: bash
+        env:
+          UPDATE_SIGNING_KEY: ${{ secrets.UPDATE_SIGNING_KEY }}
+        # printf is the shell's own: the key is on no command line.
+        run: |
+          printf '%s\n' "$UPDATE_SIGNING_KEY" | tool/update_sign sign "release/files/Noted-setup-$VERSION.exe" "$VERSION" "$COMMIT" update
+      - name: Check what was signed
+        shell: bash
+        env:
+          KEY_IN_USE: ${{ needs.check.outputs.key_in_use }}
+          KEY_SPARE: ${{ needs.check.outputs.key_spare }}
+        run: |
+          tool/update_sign check "release/files/Noted-setup-$VERSION.exe" update "$KEY_IN_USE" "$KEY_SPARE"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Noted-update-file
+          path: update/*
+          if-no-files-found: error
+          retention-days: 14
+
   draft:
     name: Draft pre-release
-    needs: [check, collect]
-    # The only job that can write, and never in a dry run.
+    needs: [check, collect, sign]
+    # This job and publish are the only ones that can write, and never in a
+    # dry run.
     # !cancelled() and the results: without them a job left out above would
     # skip this one.
     if: >-
       ${{ !cancelled() && needs.check.result == 'success' && needs.collect.result == 'success' &&
+      needs.sign.result == 'success' &&
       !inputs.dry_run && github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -250,20 +398,62 @@ jobs:
       VERSION: ${{ needs.check.outputs.version }}
       TAG: ${{ needs.check.outputs.tag }}
     steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.workflow_sha }}
+          path: tools
+          persist-credentials: false
       - uses: actions/download-artifact@v4
         with:
           name: Noted-test-release
           path: release
+      - uses: actions/download-artifact@v4
+        with:
+          name: Noted-update-file
+          path: update
       - name: Make the draft
         run: |
           set -euo pipefail
           # This token sees drafts; the check job's didn't.
-          used=$(gh api --paginate "repos/$GH_REPO/releases?per_page=100" --jq '.[].tag_name')
-          if grep -qxF "$TAG" <<< "$used"; then
-            echo "::error title=Not released::There is a release or draft $TAG already."
-            exit 1
-          fi
+          REPO="$GH_REPO" bash tools/.github/scripts/release_number.sh
           (cd release/files && sha256sum -c SHA256SUMS.txt)
-          gh release create "$TAG" release/files/* \
+          gh release create "$TAG" release/files/* update/noted-update.json update/noted-update.json.sig \
             --draft --prerelease --target "$COMMIT" \
             --title "Noted $VERSION (test build)" --notes-file release/notes.md
+
+  publish:
+    name: Publish
+    needs: [check, tool, draft]
+    if: >-
+      ${{ !cancelled() && needs.check.result == 'success' && needs.tool.result == 'success' &&
+      needs.draft.result == 'success' && inputs.publish &&
+      !inputs.dry_run && github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      VERSION: ${{ needs.check.outputs.version }}
+      TAG: ${{ needs.check.outputs.tag }}
+      KEY_IN_USE: ${{ needs.check.outputs.key_in_use }}
+      KEY_SPARE: ${{ needs.check.outputs.key_spare }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.workflow_sha }}
+          path: tools
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: update-sign-tool
+          path: tool
+      - uses: actions/download-artifact@v4
+        with:
+          name: Noted-test-release
+          path: release
+      - name: Check the draft's files, then publish
+        run: |
+          chmod +x tool/update_sign
+          TOOL=tool/update_sign SUMS=release/files/SHA256SUMS.txt bash tools/.github/scripts/release_publish.sh
