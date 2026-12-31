@@ -12,7 +12,7 @@ You need Windows 10 or 11 (64-bit). You don't need an administrator password or 
 2. Open it. Windows will probably show a warning first: see below.
 3. Choose **Install**, then **Finish**. Noted is in the Start menu.
 
-To update, choose **Update** at the top right of Noted when it is there. Noted saves, closes, installs the newer version and opens again. It asks GitHub for the newest version about once a day; **Settings > Check automatically** turns that off, and **Help > Check for updates** asks at once. You can also close Noted and install the newer file as above. Your notes and settings stay.
+To update, choose **Update** at the top right of Noted when it is there. Noted saves, closes, installs the newer version and opens again. It asks GitHub for the newest version shortly after it starts, and then once a day while it is open; **Settings > Check automatically** turns that off, and **Help > Check for updates** asks at once. You can also close Noted and install the newer file as above. Your notes and settings stay.
 
 ### The blue warning
 
