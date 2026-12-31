@@ -698,6 +698,11 @@ final class NotedToolbox {
     // A read the app granted: built from the saved files here (invariant 4).
     if (viaApp && response is AiLinkStewardDone && response.result['granted'] == true) {
       response = await _closed.stewardReadGranted(c, op, args);
+      // The app took a code the saved files don't give here: it is the newer
+      // one, so the server is the old part. Told to a key holder only.
+      if (response case AiLinkError(code: AiLinkCode.badCode) when (await quietAccess.keyProof(c))?.newer ?? false) {
+        response = AiLinkError(AiLinkCode.notWritable, stewardNeedsUpdateText);
+      }
     }
     // The app took the create or the edit without the label: the label is its
     // own op (set_box_label), which an older app refuses. Closed, the server

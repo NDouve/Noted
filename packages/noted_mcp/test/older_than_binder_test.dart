@@ -129,26 +129,29 @@ void main() {
   }
 
   // A steward box whose entry has a newer shape: no `box` or `binder`.
-  void newerStewardBox({List<String> revoked = const [], String? expires}) {
+  // [revokedIn]: the data version of a recorded other version that revokes it.
+  void newerStewardBox({List<String> revoked = const [], String? expires, int? revokedIn}) {
     store();
     final file = File('$trips/${Ids.binderPage}.canvas');
     var page = readPage(file.readAsStringSync());
     final old = page.node('stw');
-    final box = BoxRecord.create(
+    BoxRecord of(int version, List<String> gone, String rev) => BoxRecord.create(
       id: 'stw',
       typeId: stewardBoxTypeId,
-      dataVersion: stewardBoxVersion,
+      dataVersion: version,
       bounds: const Bounds(0, 200, 300, 100),
       data: RawJson.encode({
         ...StewardBoxData.empty().json,
         'codes': [
           {'id': _id, 'hash': aiKeyHash(_key), 'expires': ?expires},
         ],
-        'revoked': revoked,
+        'revoked': gone,
       }),
       snapshotText: '',
-      rev: 'r-stw',
+      rev: rev,
     );
+    var box = of(stewardBoxVersion, revoked, 'r-stw');
+    if (revokedIn != null) box = box.withConflict(BoxConflict.other(node: of(revokedIn, [_id], 'r-other').toRaw(), at: 5));
     page = old == null ? page.insertNode(box) : page.replaceNode(box);
     file.writeAsStringSync(writePage(page));
   }
@@ -500,4 +503,67 @@ void main() {
       }
     });
   });
+
+  // Noted is newer than the server: it grants a steward read, which the server
+  // then can't build from the saved files.
+  group('a steward read a newer Noted granted', () {
+    const reads = ['steward_info', 'list_binder', 'read_inbox'];
+
+    Future<void> fake() async {
+      final f = await FakeNoted.start(data, features: aiLinkFeatures);
+      f.answer = (_) => const AiLinkStewardDone({'granted': true}).encode();
+      addTearDown(f.close);
+    }
+
+    Future<List<String>> read(String code) async => [for (final op in reads) (await toolbox().steward(op, code: code)).text];
+
+    test('tells the code holder to update Noted and its AI server, by code and by alias', () async {
+      newerVersionBox();
+      await fake();
+      expect(await read(token(_id)), everyElement(stewardNeedsUpdateText));
+      expect(await runZoned(() => read(token(_id)), zoneValues: {viaAliasKey: true}), everyElement(stewardNeedsUpdateText));
+    });
+
+    test('answers anyone else with the bad-code answer', () async {
+      newerVersionBox();
+      await fake();
+      expect(await read(_wrongKey), everyElement(badCodeText));
+      expect(await read(token(_unknownId)), everyElement(badCodeText));
+      newerVersionBox(revoked: [_id]);
+      expect(await read(token(_id)), everyElement(badCodeText));
+    });
+  });
+
+  // Revoked only in the other version of a conflicted box, whatever the box.
+  for (final (name, version) in [('its own version', stewardBoxVersion), ('a newer version', stewardBoxVersion + 1)]) {
+    test('a newer code revoked in a recorded other version of $name is not told to update', () async {
+      newerStewardBox(revokedIn: version);
+      expect(await answers(token(_id)), everyElement(badCodeText));
+    });
+
+    test('an older app: a steward code revoked in a recorded other version of $name is not told to update', () async {
+      store();
+      final file = File('$trips/${Ids.binderPage}.canvas');
+      BoxRecord of(int v, List<String> gone, String rev) => BoxRecord.create(
+        id: 'stw',
+        typeId: stewardBoxTypeId,
+        dataVersion: v,
+        bounds: const Bounds(0, 200, 300, 100),
+        data: RawJson.encode(
+          StewardBoxData.empty()
+              .withCode(StewardCode.entry(id: _id, label: 'S', hash: aiKeyHash(_key), created: DateTime.utc(2026), binder: binderId(), box: 'stw'))
+              .withRevoked(gone)
+              .json,
+        ),
+        snapshotText: '',
+        rev: rev,
+      );
+      final box = of(stewardBoxVersion, const [], 'r-stw').withConflict(BoxConflict.other(node: of(version, [_id], 'r-other').toRaw(), at: 5));
+      file.writeAsStringSync(writePage(readPage(file.readAsStringSync()).insertNode(box)));
+      final f = await FakeNoted.start(data, features: const []);
+      f.answer = (_) => AiLinkResponse.error(AiLinkCode.badCode).encode();
+      addTearDown(f.close);
+      expect((await toolbox().steward('steward_info', code: token(_id))).text, badCodeText);
+    });
+  }
 }

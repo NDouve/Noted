@@ -121,13 +121,10 @@ extension NewerRecords on ClosedAccess {
     // ---- steward boxes ----
     for (final b in _stewardBoxes(library)) {
       final box = b.box;
-      // Of a newer version: its own data and its recorded versions, as stored.
-      final later = b.data == null && box.dataVersion > stewardBoxVersion && !stewardBoxIsEncrypted(box) && _typeAllowed(library, b.page, stewardBoxTypeId);
-      final data = later ? _boxJson(box, stewardBoxTypeId, box.dataVersion) : b.data?.json;
-      if (data == null) continue;
-      final revoked = data['revoked'];
-      if (revoked is List && revoked.contains(id)) refused = true;
-      if (later) {
+      // Never an encrypted box, or one its page disallows.
+      final open = !stewardBoxIsEncrypted(box) && _typeAllowed(library, b.page, stewardBoxTypeId);
+      // A recorded other version's tombstones count, whatever its version.
+      if (open) {
         for (final c in box.conflictsAtEveryDepth) {
           final raw = c.node;
           if (raw == null) continue;
@@ -142,6 +139,12 @@ extension NewerRecords on ClosedAccess {
           if (gone is List && gone.contains(id)) refused = true;
         }
       }
+      // Of a newer version: its data as stored.
+      final later = open && b.data == null && box.dataVersion > stewardBoxVersion;
+      final data = later ? _boxJson(box, stewardBoxTypeId, box.dataVersion) : b.data?.json;
+      if (data == null) continue;
+      final revoked = data['revoked'];
+      if (revoked is List && revoked.contains(id)) refused = true;
       final binder = b.page.location.binder!.id;
       if (inFile.contains(binder)) continue; // foreign
       final codes = data['codes'];
