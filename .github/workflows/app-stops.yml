@@ -3,6 +3,7 @@ name: App stops
 on:
   push:
     branches: [lane/app-stops]
+    paths: ['.github/workflows/app-stops.yml', '.github/app-stops/**']
 permissions:
   contents: read
 env:
