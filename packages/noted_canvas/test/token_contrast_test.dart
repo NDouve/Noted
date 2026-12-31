@@ -24,7 +24,8 @@ const _grounds = [
   'conflict-soft',
 ];
 const _binders = ['binder-green', 'binder-orange', 'binder-blue', 'binder-purple', 'binder-teal'];
-const _status = ['surface', 'bg-canvas', 'bg-app', 'bg-sidebar', 'surface-panel'];
+// Hovered rows and error containers are surface-hover.
+const _status = ['surface', 'surface-hover', 'bg-canvas', 'bg-app', 'bg-sidebar', 'surface-panel'];
 
 /// (foreground, background) of every pair that is read.
 final List<(String, String)> _text = [
@@ -34,7 +35,7 @@ final List<(String, String)> _text = [
   ('on-accent', 'accent'),
   ('on-accent', 'error'),
   ('on-conflict', 'conflict'),
-  for (final ground in ['conflict-soft', 'surface', 'bg-canvas', 'surface-panel']) ('conflict', ground),
+  for (final ground in ['conflict-soft', 'surface', 'surface-hover', 'bg-canvas', 'surface-panel']) ('conflict', ground),
   for (final ground in _status) ...[('error', ground), ('success', ground)],
   // Tooltips and the snackbar, on the inverted surface.
   ('surface', 'text'),
@@ -99,6 +100,11 @@ void main() {
         expect(failed, isEmpty);
       });
     }
+    test('VIS-01: the label of a hovered primary button reaches 4.5:1 in $theme', () {
+      // Its hover is on-accent at 12% over the accent.
+      final fill = Color.alphaBlend(of('on-accent').withValues(alpha: 0.12), of('accent'));
+      expect(contrastRatio(of('on-accent'), fill), greaterThanOrEqualTo(4.5));
+    });
     test("VIS-01: the snackbar's action reaches 4.5:1 in $theme", () {
       // The other theme's accent on this theme's text.
       final action = _parse(tokens['accent']![theme == 'light' ? 'dark' : 'light']!);

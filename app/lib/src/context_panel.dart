@@ -129,6 +129,14 @@ class _ContextPanelState extends State<ContextPanel> {
     );
   }
 
+  // A button with no fill of its own stands on surface-panel, where
+  // surface-hover would not show.
+  WidgetStateProperty<Color?> _bareOverlay(ColorScheme scheme) => WidgetStateProperty.resolveWith(
+    (s) => s.contains(WidgetState.hovered) || s.contains(WidgetState.focused) || s.contains(WidgetState.pressed)
+        ? scheme.surface
+        : null,
+  );
+
   Widget _header(BuildContext context, String title) {
     final m = NotedMetrics.of(context);
     final scheme = Theme.of(context).colorScheme;
@@ -165,7 +173,7 @@ class _ContextPanelState extends State<ContextPanel> {
                     minimumSize: const Size.square(36),
                     fixedSize: const Size.square(36),
                     foregroundColor: scheme.onSurfaceVariant,
-                  ),
+                  ).copyWith(overlayColor: _bareOverlay(scheme)),
                 ),
             ],
           ),
@@ -460,7 +468,7 @@ class _ContextPanelState extends State<ContextPanel> {
           style: TextButton.styleFrom(
             foregroundColor: scheme.error,
             minimumSize: const Size(0, 32),
-          ),
+          ).copyWith(overlayColor: _bareOverlay(scheme)),
           onPressed: on ? () => command.run() : null,
           child: const Text('Delete box'),
         ),
