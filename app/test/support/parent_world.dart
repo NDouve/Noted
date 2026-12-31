@@ -39,6 +39,7 @@ class ParentWorld {
 
   /// The user chose Open for the parent on screen and it is not saved yet.
   bool unsavedOpen = false;
+  bool _choosing = false;
 
   /// The file was changed and the notebook has not looked at it since.
   bool _unseen = false;
@@ -150,7 +151,9 @@ class ParentWorld {
   bool get mayBeOpen {
     final m = _onDisk;
     if (m != null && _opens(m)) return true;
-    return (m != null || _unseen) && unsavedOpen && nb.currentId == parent && nb.trouble.kind != TroubleKind.preview;
+    // While the choice is being made, the header on screen tells if it was taken.
+    final chosen = unsavedOpen || _choosing && nb.current?.page.meta.aiAccess == AiAccess.open;
+    return (m != null || _unseen) && chosen && nb.currentId == parent && nb.trouble.kind != TroubleKind.preview;
   }
 
   bool get _isOpen =>
@@ -182,6 +185,17 @@ class ParentWorld {
   bool get childOpen => nb.aiAccessFor(child).value == AiAccess.open && nb.aiAccessFor(grandchild).value == AiAccess.open;
 
   Future<void> check() => nb.checkFile(file.path);
+
+  /// The user chooses [a] for the parent.
+  Future<void> choose(AiAccess a) async {
+    _choosing = true;
+    try {
+      await nb.setAiAccess(parent, a);
+      unsavedOpen = a == AiAccess.open && nb.current?.page.meta.aiAccess == a;
+    } finally {
+      _choosing = false;
+    }
+  }
 
   /// Puts the parent's file in state [b].
   Future<void> spoil(Bad b) async {

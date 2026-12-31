@@ -535,6 +535,15 @@ void main() {
     });
   }
 
+  test('the oracle of the search allows nothing for a choice of Open that was refused', () async {
+    await w.stand(Stand.edited);
+    w.spoilBinder(another: false);
+    await w.nb.checkBinderFile(w.binderFile.path);
+    await expectLater(w.choose(AiAccess.open), throwsA(isA<NotebookException>()));
+    await w.put(AiAccess.guarded); // no check has seen it
+    expect(w.mayBeOpen, isFalse);
+  });
+
   // Many short sequences instead of a comparison with an earlier build. The
   // oracle ([ParentWorld.mayBeOpen]) reads the parent's file itself, at the end
   // of each step and in every listener, onPageContent and syncHook.
@@ -584,10 +593,7 @@ void main() {
         'rename': (n) => w.run(n, () => tryIt(() => w.nb.rename(w.parent, 'Name ${r.nextInt(99)}')), checked: false),
         'choose': (n) async {
           final a = r.nextBool() ? AiAccess.open : AiAccess.guarded;
-          await w.run('$n ${a.name}', () => tryIt(() async {
-            w.unsavedOpen = a == AiAccess.open;
-            await w.nb.setAiAccess(w.parent, a);
-          }), checked: false);
+          await w.run('$n ${a.name}', () => tryIt(() => w.choose(a)), checked: false);
         },
         'flush': (n) => w.run(n, () => tryIt(w.nb.flush), checked: false),
         'keep an edit': (n) async {
