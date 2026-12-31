@@ -29,8 +29,10 @@ import 'autosave_timer.dart';
 import 'binder_folder_name.dart';
 import 'device_storage.dart';
 import 'export/exclusive_create.dart';
+import 'find_wait.dart';
 import 'icloud_folders.dart';
 import 'kept_edits_hold.dart';
+import 'known_copies.dart';
 import 'page_attachments.dart';
 import 'page_parts.dart';
 import 'recovery_lock.dart';
@@ -1025,7 +1027,7 @@ class BinderSection {
   String? _holdReason;
 
   // When a folder tick looks for this missing binder's folder again; null: at the next one.
-  _FindWait? _findWait;
+  FindWait? _findWait;
 
   // A hold was cleared and what it kept is still to land (L).
   bool _landDue = false;
@@ -3106,9 +3108,12 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   // (by the key of the listed folder) and where an unavailable one went.
   Map<String, List<String>> _alsoIn = const {};
   Map<String, List<String>> _movedTo = const {};
-  // Folders seen in this session with the id of a listed binder whose own folder was there too, by
-  // key, with that id: copies, not that folder under another name (see [_carryKept]).
-  final Map<String, String> _knownCopies = {};
+  // Tells a copy of a listed binder from its own folder under another name (see [_carryKept]).
+  final KnownCopies _knownCopies = KnownCopies(_key);
+
+  /// How that tells folders apart; tests replace the identity it reads.
+  @visibleForTesting
+  KnownCopies get knownCopiesForTest => _knownCopies;
   // Kept edits that [_carryKept] copied and whose old entries are still there, with the copy's file (see [_settleCarried]).
   final List<({_Rekey key, String file, String to, String id})> _carriedKept = [];
   // Ids found in more than one folder in the last pass, with those folders.
@@ -3887,6 +3892,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     final redo = _saveAfterLoad && _launchHold == null;
     _saveAfterLoad = false;
     if (redo) await _saveSettings();
+    await _saveKnownCopies();
     _listSettled = false;
     await _binderSeam('settings-loaded', settingsFile?.path ?? '');
     // The hold lifted and both files read: unused folder access is pruned (R5.3).
@@ -3986,6 +3992,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     _binderIds.clear();
     _removedBinders.clear();
     _settings = f;
+    _knownCopies.load(f[KnownCopies.field]?.decode());
     _settingsKind = f.containsKey('binderIds') ? _SettingsKind.current : _SettingsKind.upgrade;
     final removed = f['removedBinders']?.decode();
     for (final id in removed is List ? removed : const []) {
@@ -12899,6 +12906,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     final key = _key(path);
     final recorded = _binderIds[key];
     if (recorded != null && recorded != binder.id) return false;
+    _knownCopies.own(binder.id, path);
     final changed = recorded != binder.id;
     _binderIds[key] = binder.id;
     final cleared = _removedBinders.remove(binder.id);
@@ -12930,6 +12938,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
           }
         : null;
     final removed = List<String>.of(_removedBinders);
+    final copies = _copyRecords();
     await _afterSaves(() async {
       await createFolderCoordinated(f.parent);
       _settings = _settings
@@ -12942,6 +12951,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       if (removed.isNotEmpty || _settings.containsKey('removedBinders')) {
         _settings = _settings.set('removedBinders', RawJson.encode(removed));
       }
+      _settings = copies.isEmpty ? _settings.remove(KnownCopies.field) : _settings.set(KnownCopies.field, RawJson.encode(copies));
       final tmp = File('${f.path}.tmp');
       await tmp.writeAsString('${_settings.toRaw().text}\n', flush: true);
       // Under no registered root today, so it runs directly (N4).
@@ -12953,6 +12963,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
         () => tmp.rename(f.path),
       );
       _savedIds = {for (final e in (ids ?? const <String, String>{}).entries) _key(resolveStoredPath(e.key)): e.value};
+      _knownCopies.saved(copies);
     }, what: 'settings file write').catchError((Object e) {
       debugPrint('Saving ${f.path} failed: $e');
     });
@@ -26379,7 +26390,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       if (at != null) {
         final others = paths.where((p) => _key(p) != _key(at)).toList();
         if (others.isEmpty) return;
-        if (File('$at$sep$binderFileName').existsSync()) _knownCopies.addAll({for (final p in others) _key(p): id});
+        if (File('$at$sep$binderFileName').existsSync()) _knownCopies.found(id, others);
         ((_binders[at]?.available ?? false) ? alsoIn : movedTo)[_key(at)] = others;
         return;
       }
@@ -26441,6 +26452,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       closed = true;
     }
     if (recorded || closed) await _saveSettings();
+    await _saveKnownCopies();
     if (_disposed) return;
     if (changed || recorded || holds != _keptHolds.length) notifyListeners();
     if (seenAgain) _spawnOutside(() => unawaited(_findMissing()));
@@ -27145,6 +27157,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     } else if (_defaultGone && defaultExists) {
       await _folderBack(_standalone);
     }
+    await _saveKnownCopies(); // before a look for a renamed folder, which may be stopped
     for (final b in _binders.values.toList()) {
       if (_disposed) return;
       if (!identical(_binders[b.path], b)) continue;
@@ -29058,6 +29071,8 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       }).timeout(const Duration(seconds: 3), onTimeout: () {});
       if (rec.indexEntries.any((e) => _superseded.containsKey(e.key))) _exitLandedLeft = true;
     }
+    // For the edits that leaving kept.
+    await _saveKnownCopies().timeout(const Duration(seconds: 3), onTimeout: () {});
     return true;
   }
 

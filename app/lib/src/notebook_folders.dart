@@ -633,7 +633,7 @@ extension NotebookFolders on Notebook {
     final fromKey = Notebook._key(from), toKey = Notebook._key(to);
     _leftFolders[fromKey] = id;
     _leftFolders.remove(toKey); // back in a folder it left
-    _knownCopies.remove(toKey);
+    _knownCopies.own(id, to);
     _renameSeq++;
     if (_disposed || !identical(_binders[from], section)) return false;
     bool isIn(String path) => Notebook._key(path).startsWith('$fromKey/');
@@ -936,7 +936,7 @@ extension NotebookFolders on Notebook {
   // one folder there has the id and every other could be read; otherwise the
   // binder stays "not found" and the next folder check looks again. Runs in a
   // `_checking` job. Reads only, apart from the list itself. On a [tick] it looks only when
-  // something may have changed (see [_FindWait]).
+  // something may have changed (see [FindWait]).
   Future<void> _findRenamed(BinderSection section, {bool tick = false}) async {
     final from = section.path;
     final id = _binderIds[Notebook._key(from)];
@@ -968,7 +968,7 @@ extension NotebookFolders on Notebook {
     final before = section._findWait;
     if (tick && before != null && !await _findDue(before, from)) return;
     final parentTime = await _parentTime(from);
-    _FindWait wait({String? unsure, FolderReservations? kept}) => _FindWait.after(before, now(), folderCheckInterval, parentTime, unsure: unsure, kept: kept);
+    FindWait wait({String? unsure, FolderReservations? kept}) => FindWait.after(before, now(), folderCheckInterval, parentTime, unsure: unsure, kept: kept);
     final (path: to, :unsure) = await _folderWithId(id!, from);
     if (to == null || _pullOnly(to) || _nameKeptByList(to)) {
       section._findWait = wait(unsure: unsure);
@@ -1057,6 +1057,18 @@ extension NotebookFolders on Notebook {
     if (!_disposed) notifyListeners();
   }
 
+  // What `binders.json` keeps to tell copies from the folders of the binders that have edits kept.
+  Map<String, Object?> _copyRecords() => _knownCopies.records({
+    for (final b in _binders.values)
+      if (_binderIds[Notebook._key(b.path)] case final id? when _editKeptFor(b.path)) id,
+  });
+
+  // Saves that when it isn't on disk as it is now: edits are kept, or none are any more, or a copy was seen.
+  Future<void> _saveKnownCopies() async {
+    if (_disposed || _settingsHeld != null || bindersFile == null) return;
+    if (_knownCopies.due(_copyRecords(), now())) await _saveSettings();
+  }
+
   // Whether [x] and [y] keep the same edit, whatever folder each is for.
   static bool _sameEdit(RecoveryEntry x, RecoveryEntry y) =>
       x.pageId == y.pageId && x.pageText == y.pageText && x.baseText == y.baseText && x.ai == y.ai;
@@ -1077,7 +1089,8 @@ extension NotebookFolders on Notebook {
     final rec = _recovery;
     if (rec == null || _namers > 0 || reservationKey(from) == reservationKey(to)) return null;
     // A copy that was beside the folder while that was there: the folder may come back.
-    if (_knownCopies[Notebook._key(to)] == _binderIds[Notebook._key(from)]) return null;
+    final id = _binderIds[Notebook._key(from)];
+    if (id == null || _knownCopies.mayBeCopy(id, to)) return null;
     List<RecoveryEntry> of(String folder) => [
       for (final e in rec.indexEntries)
         if (FolderReservations.within(e.folder, folder)) e,
@@ -1094,6 +1107,8 @@ extension NotebookFolders on Notebook {
       }
       if (rec.damagedAiWrites.any((d) => FolderReservations.within(d.folder, from) || FolderReservations.within(d.folder, to))) return null;
       if (copies.any((c) => Notebook._key(c.folder) != Notebook._key(to) || !entries.any((e) => _sameEdit(c, e)))) return null;
+      // A stopped try's copies: that session had told the folder from a copy.
+      if (copies.isEmpty && !_knownCopies.mayFollow(id, to)) return null;
       final pages = {for (final e in entries) e.pageId};
       final there = PageStore(Directory(to));
       for (final page in pages) {
@@ -1395,9 +1410,9 @@ extension NotebookFolders on Notebook {
 
   // Whether a folder tick looks for a renamed folder again: the wait [w] is over, or what it
   // rests on has changed.
-  Future<bool> _findDue(_FindWait w, String from) async {
+  Future<bool> _findDue(FindWait w, String from) async {
     final left = w.next.difference(now());
-    if (left <= Duration.zero || left > _FindWait.longest) return true; // or the clock was set back
+    if (left <= Duration.zero || left > FindWait.longest) return true; // or the clock was set back
     if (await _parentTime(from) != w.parentTime) return true;
     if (w.kept case final kept? when !_reservationsHold(kept)) return true;
     final unsure = w.unsure;
@@ -1980,38 +1995,4 @@ class _FolderRename {
 
   // Past the move: the folder may be watched again.
   bool over = false;
-}
-
-// After a look for a renamed folder found nothing: when a folder tick looks again.
-class _FindWait {
-  _FindWait._(this.next, this.delay, this.parentTime, this.unsure, this.kept);
-
-  // Each look that nothing but time asked for doubles the wait.
-  factory _FindWait.after(
-    _FindWait? before,
-    DateTime now,
-    Duration interval,
-    int parentTime, {
-    String? unsure,
-    FolderReservations? kept,
-  }) {
-    final first = (interval > Duration.zero ? interval : const Duration(seconds: 3)) * 2;
-    final next = before != null && !now.isBefore(before.next) && before.parentTime == parentTime ? before.delay * 2 : first;
-    final delay = next > longest ? longest : next;
-    return _FindWait._(now.add(delay), delay, parentTime, unsure, kept);
-  }
-
-  static const longest = Duration(minutes: 1);
-
-  final DateTime next;
-  final Duration delay;
-
-  // The parent folder's modified time before the look.
-  final int parentTime;
-
-  // The first binder file there that couldn't be read.
-  final String? unsure;
-
-  // What recovery kept, when that stood in the way.
-  final FolderReservations? kept;
 }

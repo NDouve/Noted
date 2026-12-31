@@ -674,13 +674,14 @@ if either side has it.
 ## 9. The binder list (`binders.json`)
 
 This device's own list of binders and standalone folders, kept beside its settings. It is local to the device and is never synced. Beyond the fields the app has always
-written (`format` 1, `binders`, `standaloneFolders`), it holds two optional fields that record which binder each folder held, so the app can find binders another
-device made and remember the ones this device removed. `format` stays 1.
+written (`format` 1, `binders`, `standaloneFolders`), it holds optional fields that record which binder each folder held, so the app can find binders another
+device made, remember the ones this device removed and tell a renamed folder from a copy. `format` stays 1.
 
 - `binderIds`: an object from a folder path, as written in `binders`, to the `binderId` of the binder file found there (16 lowercase hex characters). Written for listed binders only; it may be `{}`. A file with no `binderIds` was written by an older build: on the first launch of a build that finds binders, every binder this device does not list is recorded as removed instead of added.
 - `removedBinders`: an array of binder ids this device took out of its list (at most 1000, oldest dropped first). Discovery never lists such a binder again; opening its folder by hand does, and clears the id.
+- `keptCopies`: an object from a `binderId` to `{"folder", "copies"}`, only for listed binders with edits in recovery. `folder` is the identity of the binder's own folder (its volume and file id on Windows, its inode elsewhere; `null` where there is none), and `copies` lists other folders seen with that id, each as `{"path", "folder"}`. After a restart in which the binder's folder is missing, its kept edits follow it only to a folder with that same identity that isn't one of the copies. With no record, a malformed one or no identity they wait.
 
-Both are optional. An older build keeps fields it does not know, so it keeps both; a `binderIds` key whose path has left `binders` (an older build removed that binder) is read as a removal. Discovery reads shared storage and never writes a file or folder there.
+All are optional. An older build keeps fields it does not know, so it keeps them; a `binderIds` key whose path has left `binders` (an older build removed that binder) is read as a removal. Discovery reads shared storage and never writes a file or folder there.
 
 A file that is locked or damaged is never rewritten, renamed or copied. While it can't be read, binders and extra page folders are hidden and binder and folder changes are refused; the app reads it again and carries on once it can. A file that stays missing is created again as `{"format":1,"binders":[],"binderIds":{}}`, never over another file.
 

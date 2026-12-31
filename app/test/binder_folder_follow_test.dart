@@ -652,6 +652,241 @@ void main() {
       expect(copy.readAsStringSync(), was);
     });
 
+    test('an edit kept while the only other folder is a known copy: not put into the copy after a restart either', () async {
+      final t = await started();
+      twin('Copy', t.id);
+      final copy = File('${at('Old')}$sep${t.page}.canvas').copySync('${at('Copy')}$sep${t.page}.canvas');
+      final was = copy.readAsStringSync();
+      await t.nb.discoverBinders();
+      expect(t.nb.binderAlsoIn(at('Old')), hasLength(1));
+      await keep(t, t.page, 'Kept');
+      Directory(at('Old')).renameSync('${root.path}${sep}gone');
+      await t.nb.checkFolders();
+      await close(t.nb);
+
+      final again = make();
+      await again.load();
+      for (var i = 0; i < 2; i++) {
+        await again.checkFolders();
+        await again.discoverBinders();
+      }
+      expect(copy.readAsStringSync(), was);
+      expect(keptFor(), ['Old']);
+      stillAway(again, t.id, 'the other folder is a copy');
+    });
+
+    // What tells a copy from the renamed folder after a restart is saved in `binders.json`.
+    group('after a restart', () {
+      late ({Notebook nb, String page, String sub, String id}) t;
+      late File copy;
+      late String was;
+
+      File pageIn(String folder) => File('${at(folder)}$sep${t.page}.canvas');
+      Map<String, Object?>? record() => (saved()['keptCopies'] as Map<String, Object?>?)?[t.id] as Map<String, Object?>?;
+      void put(Object? value) {
+        final all = saved()..remove('keptCopies');
+        if (value != null) all['keptCopies'] = value;
+        binders().writeAsStringSync(jsonEncode(all));
+      }
+
+      Future<void> copied() async {
+        twin('Copy', t.id);
+        copy = pageIn('Old').copySync(pageIn('Copy').path);
+        was = copy.readAsStringSync();
+        await t.nb.discoverBinders();
+        expect(t.nb.binderAlsoIn(at('Old')), hasLength(1));
+      }
+
+      void oldGoes() => Directory(at('Old')).renameSync('${root.path}${sep}gone');
+
+      // A new start, with two looks. [plain]: folders have no identity there.
+      Future<Notebook> again({bool plain = false}) async {
+        if (opened.contains(t.nb)) await close(t.nb);
+        final nb = make();
+        if (plain) nb.knownCopiesForTest.identityOf = (_) => null;
+        await nb.load();
+        for (var i = 0; i < 2; i++) {
+          await nb.checkFolders();
+          await nb.discoverBinders();
+        }
+        return nb;
+      }
+
+      void waits(Notebook nb, String folder, String why) {
+        stillAway(nb, t.id, why);
+        expect(keptFor(), ['Old'], reason: why);
+        expect(readPage(pageIn(folder).readAsStringSync()).meta.title, isNot('Kept'), reason: why);
+      }
+
+      setUp(() async => t = await started());
+
+      test('a copy that got another name meanwhile is still a copy', () async {
+        await copied();
+        await keep(t, t.page, 'Kept');
+        await t.nb.checkFolders();
+        expect(((record()!['copies'] as List).single as Map)['path'], at('Copy'));
+        oldGoes();
+        await close(t.nb);
+        renameOnDisk('Copy', 'Copy 2');
+        waits(await again(), 'Copy 2', 'a renamed copy');
+      });
+
+      test('a copy that got another name in the session is still a copy, with or without an identity', () async {
+        await copied();
+        await keep(t, t.page, 'Kept');
+        for (final plain in [false, true]) {
+          if (plain) {
+            t.nb.knownCopiesForTest.identityOf = (_) => null;
+            await t.nb.discoverBinders();
+          }
+          oldGoes();
+          renameOnDisk('Copy', 'Copy 2');
+          await t.nb.checkFolders();
+          waits(t.nb, 'Copy 2', 'plain: $plain');
+          renameOnDisk('Copy 2', 'Copy');
+          if (plain) break;
+          await t.nb.recoveryStoreForTest!.transaction((tx) => tx.delete(t.nb.recoveryStoreForTest!.indexEntries.single));
+          Directory('${root.path}${sep}gone').renameSync(at('Old'));
+          await t.nb.checkFolders();
+          await keep(t, t.page, 'Kept');
+        }
+      });
+
+      test('the folder itself under another name gets the edit', () async {
+        await copied();
+        await keep(t, t.page, 'Kept');
+        await t.nb.checkFolders();
+        await close(t.nb);
+        copy.parent.deleteSync(recursive: true);
+        renameOnDisk('Old', 'New');
+        final nb = await again();
+        expect(last(byId(nb, t.id).path), 'New');
+        expect(titleNow(t.page), 'Kept');
+        expect(entries(), isEmpty);
+        expect(record(), isNull);
+      });
+
+      test('no record, or one that can\'t be read: the edit waits, also for a folder that was only renamed', () async {
+        await keep(t, t.page, 'Kept');
+        await t.nb.checkFolders();
+        final good = record()!;
+        expect(good['folder'], isA<String>());
+        await close(t.nb);
+        renameOnDisk('Old', 'New');
+        final folder = good['folder'];
+        for (final bad in <Object?>[
+          null,
+          'x',
+          <Object?>[],
+          <String, Object?>{},
+          {t.id: null},
+          {t.id: <Object?>[]},
+          {t.id: {'folder': folder}},
+          {t.id: {'copies': <Object?>[]}},
+          {t.id: {'folder': 7, 'copies': <Object?>[]}},
+          {t.id: {'folder': null, 'copies': <Object?>[]}},
+          {t.id: {'folder': folder, 'copies': 'x'}},
+          {t.id: {'folder': folder, 'copies': <Object?>[{'path': 7, 'folder': null}]}},
+          {t.id: {'folder': folder, 'copies': <Object?>[{'path': at('Copy')}]}},
+        ]) {
+          put(bad);
+          final nb = make();
+          await nb.load();
+          await nb.checkFolders();
+          waits(nb, 'New', '$bad');
+          await close(nb);
+        }
+        put({t.id: good});
+        final nb = make();
+        await nb.load();
+        await nb.checkFolders();
+        expect((last(byId(nb, t.id).path), titleNow(t.page)), ('New', 'Kept'), reason: 'the record as it was');
+      });
+
+      for (final before in [false, true]) {
+        test('the copy could not be saved${before ? ', over a record from before it was there' : ''}: the edit waits', () async {
+          if (before) {
+            await keep(t, t.page, 'Kept');
+            await t.nb.checkFolders();
+            expect(record()!['copies'], isEmpty);
+          }
+          registerCoordinator(root.path, _Refuser((w) => w.intents.any((i) => i.path.endsWith('binders.json.tmp'))));
+          await copied();
+          if (!before) await keep(t, t.page, 'Kept');
+          await t.nb.checkFolders();
+          oldGoes();
+          await t.nb.checkFolders();
+          expect(record()?['copies'], before ? isEmpty : null);
+          unregisterCoordinator(root.path);
+          waits(await again(), 'Copy', 'nothing on disk tells of the copy');
+          expect(copy.readAsStringSync(), was);
+        });
+      }
+
+      test('a folder without an identity: the edit waits, also for one that was only renamed', () async {
+        t.nb.knownCopiesForTest.identityOf = (_) => null;
+        await t.nb.checkFolders();
+        await close(t.nb);
+        final nb = make();
+        nb.knownCopiesForTest.identityOf = (_) => null;
+        await nb.load();
+        t = (nb: nb, page: t.page, sub: t.sub, id: t.id);
+        await keep(t, t.page, 'Kept');
+        await nb.checkFolders();
+        expect(record(), {'folder': null, 'copies': <Object?>[]});
+        await close(nb);
+        renameOnDisk('Old', 'New');
+        waits(await again(plain: true), 'New', 'no identity');
+      });
+
+      test('the user opens the copy on purpose: it is listed, and the edit stays the old folder\'s', () async {
+        await copied();
+        await keep(t, t.page, 'Kept');
+        oldGoes();
+        await t.nb.checkFolders();
+        final nb = await again();
+        waits(nb, 'Copy', 'the copy');
+        nb.questioner = (_, _) async => true;
+        await nb.removeBinder(at('Old'));
+        final opened = await nb.addBinderChecked(at('Copy'), create: false, expectId: t.id);
+        expect((opened.added, opened.section.available), (true, true));
+        await nb.checkFolders();
+        expect((last(byId(nb, t.id).path), byId(nb, t.id).available), ('Copy', true));
+        expect(copy.readAsStringSync(), was);
+        expect(keptFor(), ['Old']);
+        expect(record(), isNull, reason: 'nothing is kept for the folder it is listed in');
+      });
+
+      test('the folder comes back: it gets the edit, and the record goes', () async {
+        await copied();
+        await keep(t, t.page, 'Kept');
+        oldGoes();
+        await t.nb.checkFolders();
+        final nb = await again();
+        expect(record()!['copies'], hasLength(1), reason: 'kept over the restart');
+        Directory('${root.path}${sep}gone').renameSync(at('Old'));
+        await nb.checkFolders();
+        await nb.checkFolders();
+        expect(readPage(pageIn('Old').readAsStringSync()).meta.title, 'Kept');
+        expect(entries(), isEmpty);
+        expect(saved().containsKey('keptCopies'), isFalse);
+        expect(copy.readAsStringSync(), was);
+      });
+
+      test('the record is saved on leaving, and goes with the binder', () async {
+        await copied();
+        expect(record(), isNull, reason: 'nothing is kept');
+        await keep(t, t.page, 'Kept');
+        expect(await t.nb.prepareToExit(), isTrue);
+        expect(record()!['copies'], hasLength(1));
+        oldGoes();
+        final nb = await again();
+        nb.questioner = (_, _) async => true;
+        await nb.removeBinder(at('Old'));
+        expect(saved().containsKey('keptCopies'), isFalse);
+      });
+    });
+
     test('an edit kept for a page that is not in the folder it is in now: the binder waits', () async {
       final t = await started();
       final gone = await keep(t, t.sub, 'New page');
