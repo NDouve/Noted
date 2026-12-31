@@ -45,9 +45,14 @@ const _sites = {
   '_savePageAsTemplateNow': ['the save', "the source's sweep"],
   'saveBinderAsTemplate': ['the save', "the sources' sweeps"],
   '_deleteTemplateNow': ['a delete that is no rollback of a save'],
-  '_instantiateBinder': ['the new binder', "the template's sweeps"],
-  'createBinder': ['removing the new folder again'],
-  'createBinderFromTemplateInDefault': ['removing the new folder again'],
+  '_instantiateBinder': [
+    'a new binder in a folder that was chosen',
+    "the template's sweeps",
+  ],
+  'createBinder': ['the new binder, the making of its folder included'],
+  'createBinderFromTemplateInDefault': [
+    'the new binder, the making of its folder included',
+  ],
   '_listTemplatesNow': ['the scan of one folder'],
   '_landKeptAssetsNow': ['the kept files of one page'],
   '_mergeConflictCopy': [
@@ -72,7 +77,8 @@ const _operations = {
   '_savePageAsTemplateNow', 'saveBinderAsTemplate', '_saveTemplate',
   '_undoTemplateSave', '_deleteTemplateNow', '_cleanTemplateAssets',
   '_instantiateBinder', 'createBinderFromTemplateInDefault', 'createBinder',
-  '_listTemplatesNow',
+  '_listTemplatesNow', 'createBinderFromTemplate', '_newBinderFolder',
+  'addBinder', 'addBinderChecked', '_listBinder', '_openBinder',
   // The copy beside a file, kept files and a merged conflict copy.
   '_publishConflictCopy', '_landKeptAssetsNow', '_landFiles',
   '_removeEmptyDirs', '_mergeConflictCopy', '_mergeOwnCopyRounds',
@@ -95,6 +101,8 @@ const _steps = {
   '_renameStoreFile', '_writeNew', '_restoreText', '_deleteIfUnchanged',
   '_publishConflictCopy', '_putBack', '_removeDir', '_moveFilesOneByOne',
   '_expireRecord', '_expireRecordNow', '_keepAndDeleteCopy',
+  '_newBinderFolder', 'addBinder', 'addBinderChecked', '_listBinder',
+  '_openBinder', 'createBinderFromTemplate', '_instantiateBinder',
 };
 
 /// Calls that run a closure given to them once for each of several.
@@ -107,6 +115,9 @@ const _forEach = {
 
 /// Steps of `TemplateStore(…)`, whose names are too common for [_steps].
 const _templateSteps = {'save', 'delete'};
+
+/// The publish of a binder file, `binders.create(…)`: likewise.
+const _binderStep = 'create';
 
 /// A step that takes its own check, by method and step, with the reason.
 const _ownCheck = {
@@ -189,7 +200,10 @@ class _Checks extends RecursiveAstVisitor<void> {
         _steps.contains(name) ||
         (_templateSteps.contains(name) &&
             target is MethodInvocation &&
-            target.methodName.name == 'TemplateStore');
+            target.methodName.name == 'TemplateStore') ||
+        (name == _binderStep &&
+            target is SimpleIdentifier &&
+            target.name == 'binders');
     if (step &&
         _operations.contains(_method) &&
         !_ownCheck.containsKey((_method, name))) {
@@ -401,6 +415,28 @@ void main() {
       );
     });
 
+    test('the makings of a new binder are listed', () {
+      for (final (name, call) in [
+        ('createBinder', '_newBinderFolder(n)'),
+        ('createBinder', 'addBinder(p)'),
+        ('createBinderFromTemplateInDefault', '_newBinderFolder(n)'),
+        ('createBinderFromTemplateInDefault', 'createBinderFromTemplate(t, p)'),
+        ('createBinderFromTemplate', '_instantiateBinder(t, p)'),
+        ('_newBinderFolder', 'createFolderCoordinated(d)'),
+        ('_newBinderFolder', 'coordinated(w, f)'),
+        ('addBinder', 'addBinderChecked(p)'),
+        ('addBinderChecked', '_listBinder(p)'),
+        ('_listBinder', '_openBinder(p)'),
+        ('_openBinder', 'binders.create(b)'),
+      ]) {
+        expect(
+          of(name, '$call;').single,
+          contains('without `expect:`'),
+          reason: '$name, $call',
+        );
+      }
+    });
+
     test('a check taken in an argument fails, by name or by position', () {
       for (final call in [
         '_landFiles(a, $_capture([1]))',
@@ -420,6 +456,7 @@ void main() {
       for (final call in [
         for (final s in _steps) '$s(x)',
         for (final s in _templateSteps) 'TemplateStore(d).$s(x)',
+        'binders.$_binderStep(x)',
       ]) {
         final arg = call.substring(0, call.length - 1);
         expect(

@@ -128,7 +128,6 @@ class Operation {
     required this.next,
     this.places = false,
     this.letGo = const {},
-    this.from = 1,
     this.shown,
     this.worked,
   });
@@ -146,10 +145,6 @@ class Operation {
 
   /// Pages the operation is meant to end (the expiry of a delete let go).
   final Set<String> letGo;
-
-  /// The first step the root is released at: those before it come before the
-  /// operation's check, by the design.
-  final int from;
 
   /// More to check when the operation has ended, released or not.
   final Future<void> Function(World w)? shown;
@@ -420,11 +415,11 @@ Future<void> everyStep(Operation operation) async {
     final counted = dry.steps.calls;
     expect(
       counted,
-      greaterThanOrEqualTo(operation.from),
+      greaterThan(0),
       reason: '${operation.name}: no coordinated step',
     );
     var points = 0, reached = 0;
-    for (var n = operation.from; ; n++) {
+    for (var n = 1; ; n++) {
       var any = false;
       for (final before in [true, false]) {
         final w = await _runOnce(operation, n, before: before);

@@ -853,6 +853,39 @@ void main() {
     expect(filesIn(folder), isEmpty);
   });
 
+  for (final fromTemplate in [false, true]) {
+    test('a new binder${fromTemplate ? ' from a template' : ''} with the root released once its folder is made: busy, and nothing is written into it', () async {
+      final (nb, section) = await binder();
+      final t = await nb.saveBinderAsTemplate(section.path, name: 'T');
+      final folder = Directory('${nb.defaultBinderFolderPath}/T');
+      var released = 0;
+      coordinateWith(
+        _After((_) {
+          if (released == 0 && folder.existsSync()) {
+            released++;
+            release();
+          }
+        }),
+      );
+      await expectLater(
+        fromTemplate
+            ? nb.createBinderFromTemplateInDefault(t)
+            : nb.createBinder(name: 'T'),
+        throwsA(
+          isA<NotebookException>().having(
+            (e) => e.message,
+            'message',
+            'Could not create the binder: the folder is busy. Try again.',
+          ),
+        ),
+      );
+      expect(released, 1);
+      expect(filesIn(folder), isEmpty, reason: 'written with no coordination');
+      expect(folder.existsSync(), isTrue, reason: 'removed with no coordination');
+      expect([for (final b in nb.binders) b.path], [section.path]);
+    });
+  }
+
   // A deleted page whose folder went to `deleted-attachments`.
   Future<(Notebook, String, DeletedPages, Directory)> trashed() async {
     final nb = await make();

@@ -204,9 +204,6 @@ void main() {
               await binder(w);
               w.given = await saveBinder(w);
             },
-            // The folder is made first, in two steps, and the check is taken
-            // over it (the design's row).
-            from: 3,
             run: (w) {
               if (fails) failAtAttachment(3);
               return attempt(
@@ -240,6 +237,35 @@ void main() {
       );
     }
   });
+
+  test(
+    'a new binder in the default folder',
+    () => everyStep(
+      Operation(
+        'a new binder in the default folder',
+        setUp: tree,
+        run: (w) => attempt(w, () => w.nb.createBinder(name: 'New')),
+        // A binder is listed only once its file is there.
+        shown: (w) async {
+          for (final b in w.nb.binders) {
+            if (!b.available) w.failed('${w.rel(b.path)} is listed: ${b.reason}');
+          }
+          if (w.error case final NotebookException e
+              when !e.message.contains('the folder is busy. Try again.')) {
+            w.failed('the error says: ${e.message}');
+          }
+        },
+        worked: (w) async {
+          expect(w.error, isNull);
+          expect(w.nb.binders, hasLength(1));
+        },
+        next: (w) async {
+          final b = await w.nb.createBinder(name: 'New');
+          if (!b.available) w.failed('registered again: no new binder');
+        },
+      ),
+    ),
+  );
 
   group('copies and landings', () {
     for (final fails in [false, true]) {

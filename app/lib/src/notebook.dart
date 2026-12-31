@@ -10071,8 +10071,9 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   Future<BinderSection> createBinder({String name = 'New binder'}) async {
     _refuseWhileHeld();
     final reservations = isMobilePlatform ? await _recoveryReservations() : null;
-    final path = await _newBinderFolder(name, reservations: reservations);
-    final check = captureCoordinationCheck([path]); // for removing the folder again
+    // For all of it, from the making of the folder to its removal (t2c): over the one it goes into.
+    final check = captureCoordinationCheck([defaultBinderFolderPath]);
+    final path = await _newBinderFolder(name, reservations: reservations, expect: check);
     final key = _key(path);
     if (reservations != null) {
       // Checked again inside the publish's coordination, right before the
@@ -10082,22 +10083,22 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       });
     }
     try {
-      return _showNewBinder(await addBinder(path));
-    } on _ReservationStale {
-      // Nothing was published: the folder made for it goes again, if empty (a
-      // binder file that arrived in it stays).
+      return _showNewBinder(await addBinder(path, expect: check));
+    } on Object catch (e) {
+      // The folder made for it goes again, if empty (a binder file that arrived
+      // in it stays).
       await pruneEmptyFolder(Directory(path), expect: check);
-      throw _keptEditsRefusal;
-    } on StorageBusy {
-      throw const NotebookException('Could not create the binder: the folder is busy. Try again.');
-    } on FileSystemException catch (e) {
-      throw NotebookException('Could not create the binder: ${e.message}');
+      if (e is _ReservationStale) throw _keptEditsRefusal;
+      if (e is StorageBusy) throw _binderBusy;
+      if (e is FileSystemException) throw NotebookException('Could not create the binder: ${e.message}');
+      rethrow;
     } finally {
       _guardPublish(key, null);
     }
   }
 
   static const _keptEditsRefusal = NotebookException("Kept edits can't be checked right now. Try again.");
+  static const _binderBusy = NotebookException('Could not create the binder: the folder is busy. Try again.');
 
   // Checks, by folder key, run right before a new binder's file is published, or
   // before one that arrived there is listed (see createBinder).
@@ -10144,10 +10145,10 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   /// written, the new folder is removed again.
   Future<BinderSection> createBinderFromTemplateInDefault(NotedTemplate template) async {
     _refuseWhileHeld();
-    final path = await _newBinderFolder(template.name);
-    final check = captureCoordinationCheck([path]);
+    final check = captureCoordinationCheck([defaultBinderFolderPath]); // as [createBinder]'s
+    final path = await _newBinderFolder(template.name, expect: check);
     try {
-      return _showNewBinder(await createBinderFromTemplate(template, path, openCover: false));
+      return _showNewBinder(await createBinderFromTemplate(template, path, openCover: false, expect: check));
     } on Object {
       await pruneEmptyFolder(Directory(path), expect: check);
       rethrow;
@@ -10174,14 +10175,14 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   ///
   /// With [reservations], a name a recovery entry may replay into is taken
   /// too, and the folder is made only if they still hold right before.
-  Future<String> _newBinderFolder(String name, {FolderReservations? reservations}) async {
+  Future<String> _newBinderFolder(String name, {FolderReservations? reservations, required CoordinationCheck expect}) async {
     final root = defaultBinderFolderPath;
     if (_pullOnly(root)) throw NotebookException(pullOnlyMessageFor(root));
     _assertTested(root);
     final builtin = settings?.defaultBinderFolder == null || _key(root) == _key(builtinBinderFolderPath);
     try {
       if (builtin) {
-        await createFolderCoordinated(Directory(root));
+        await createFolderCoordinated(Directory(root), expect: expect);
       } else if (!await Directory(root).exists()) {
         throw const NotebookException(
           'The default binder folder was not found. Choose another one in Settings.',
@@ -10197,7 +10198,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
           continue;
         }
         if (reservations == null) {
-          await createFolderCoordinated(Directory(path), recursive: false);
+          await createFolderCoordinated(Directory(path), recursive: false, expect: expect);
         } else {
           if (_recoveryReserves(path, reservations)) continue;
           await coordinated(
@@ -10207,6 +10208,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
               if (!_reservationsHold(reservations)) throw _keptEditsRefusal;
               Directory(path).createSync();
             },
+            expect: expect,
           );
         }
         // A bookmark of its own, on record before binders.json lists the binder (R5.3).
@@ -10214,7 +10216,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
         return path;
       }
     } on StorageBusy {
-      throw const NotebookException('Could not create the binder: the folder is busy. Try again.');
+      throw _binderBusy;
     } on FileSystemException catch (e) {
       throw NotebookException('Could not create the binder: ${e.message}');
     }
@@ -10300,13 +10302,14 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   /// it and the page files already there become its pages.
   ///
   /// A folder that holds a copy of a binder already listed (the same binder
-  /// id) is refused with a [NotebookException].
-  Future<BinderSection> addBinder(String path) async => (await addBinderChecked(path)).section;
+  /// id) is refused with a [NotebookException]. [expect]: the check of the
+  /// operation it is part of; a refusal under it throws, and lists nothing.
+  Future<BinderSection> addBinder(String path, {CoordinationCheck? expect}) async => (await addBinderChecked(path, expect: expect)).section;
 
   /// [addBinder] that also says whether this call listed the binder (`added`)
   /// and whether its id had been removed from the list before (`wasRemoved`,
   /// for a caller that takes the binder out again: see [removeBinder]).
-  Future<({BinderSection section, bool added, bool wasRemoved})> addBinderChecked(String path) async {
+  Future<({BinderSection section, bool added, bool wasRemoved})> addBinderChecked(String path, {CoordinationCheck? expect}) async {
     path = _normalizePath(path);
     final known = _binders[path];
     if (known != null) return (section: known, added: false, wasRemoved: false);
@@ -10323,7 +10326,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       throw NotebookException(_untestedMessage(path));
     }
     await flush();
-    final r = await _queued(() => _listBinder(path, found: false));
+    final r = await _queued(() => _listBinder(path, found: false, expect: expect));
     if (r == null) throw const NotebookException('Noted is closing.');
     final refused = r.refused;
     if (refused != null) throw NotebookException(refused);
@@ -10360,6 +10363,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     String path, {
     required bool found,
     String? expectId,
+    CoordinationCheck? expect,
   }) async {
     final key = _key(path);
     ({BinderSection? section, bool added, bool wasRemoved, String? refused}) none({String? refused}) =>
@@ -10387,7 +10391,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       _sweepOff++;
     }
     try {
-      final section = await _openBinder(path, create: !found, createFolder: !found, sweep: !found, expectId: expectId);
+      final section = await _openBinder(path, create: !found, createFolder: !found, sweep: !found, expectId: expectId, expect: expect);
       final id = section.binder?.id;
       if (found && (!section.available || id != expectId)) {
         _undoOpen(path);
@@ -11473,11 +11477,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   /// [template]: its settings (with a new binder id) and page tree (with new
   /// ids), then adds it like [addBinder] and shows its cover (unless
   /// [openCover] is false). A folder that has a binder is refused.
-  Future<BinderSection> createBinderFromTemplate(
-    NotedTemplate template,
-    String path, {
-    bool openCover = true,
-  }) async {
+  Future<BinderSection> createBinderFromTemplate(NotedTemplate template, String path, {bool openCover = true, CoordinationCheck? expect}) async {
     _refuseWhileHeld();
     if (template.kind != TemplateKind.binder) {
       throw const NotebookException('That is not a binder template.');
@@ -11500,21 +11500,17 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     final claim = _key(path);
     _claims.add(claim);
     try {
-      return await _instantiateBinder(template, path, openCover: openCover);
+      return await _instantiateBinder(template, path, openCover: openCover, expect: expect);
     } finally {
       _claims.remove(claim);
     }
   }
 
-  Future<BinderSection> _instantiateBinder(
-    NotedTemplate template,
-    String path, {
-    required bool openCover,
-  }) async {
+  Future<BinderSection> _instantiateBinder(NotedTemplate template, String path, {required bool openCover, CoordinationCheck? expect}) async {
     _assertTested(path);
-    // The folder's registration as it is now: the rollback below removes only
-    // what this check still covers, never under a fresh one (t2c, round 2).
-    final folderCheck = captureCoordinationCheck([path]);
+    // The caller's, or the folder's registration as it is now: the rollback below removes
+    // only what this check still covers, never under a fresh one (t2c, round 2).
+    final folderCheck = expect ?? captureCoordinationCheck([path]);
     final dir = Directory(path);
     final binders = BinderStore(dir);
     final raw = template.instantiateBinder();
@@ -11673,9 +11669,9 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
         throw NotebookException('${e.message} $kept', needsAction: true);
       }
       debugPrint('Creating the binder failed: $e');
-      throw NotebookException('Could not create the binder.${_osReason(e)}${kept.isEmpty ? '' : ' $kept'}', needsAction: kept.isNotEmpty);
+      throw NotebookException('${e is StorageBusy ? _binderBusy.message : 'Could not create the binder.${_osReason(e)}'}${kept.isEmpty ? '' : ' $kept'}', needsAction: kept.isNotEmpty);
     }
-    final section = await addBinder(path);
+    final section = await addBinder(path, expect: folderCheck);
     if (openCover && section.available) showCover(section.path);
     return section;
   }
@@ -12171,6 +12167,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     bool createFolder = true,
     bool sweep = true,
     String? expectId,
+    CoordinationCheck? expect,
   }) async {
     BinderSection unavailable(String why, {bool missing = false, List<BinderCopy> copies = const [], bool fileMissing = false}) =>
         BinderSection._(
@@ -12206,7 +12203,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
             title: _folderName(path),
             color: binderPalette[_binders.length % binderPalette.length],
           );
-          if (await binders.create(fresh, beforeOsCall: _publishGuards[_key(path)]) == BinderCreated.created) {
+          if (await binders.create(fresh, beforeOsCall: _publishGuards[_key(path)], expect: expect) == BinderCreated.created) {
             made = true;
             _guardPublish(_key(path), null); // asked right before the publish
             once = (read: BinderFound(fresh), text: fresh.write());
@@ -12326,6 +12323,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     } on _ReservationStale {
       rethrow;
     } on FileSystemException catch (e) {
+      if (e is StorageBusy && expect != null && !BinderStore(dir).file.existsSync()) throw _binderBusy; // not made
       return unavailable('${e.message}${e.path == null ? '' : ': ${e.path}'}');
     }
   }

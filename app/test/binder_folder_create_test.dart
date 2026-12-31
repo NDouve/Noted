@@ -22,6 +22,25 @@ import 'package:noted_core/src/storage/dataless.dart' show debugMarkDataless, de
 
 import 'support/notebook_folder.dart';
 
+/// Releases the root at the call that makes [folder]: before its body, or once
+/// the folder is there. The make names only the folder it goes into.
+class _ReleaseAtMake implements StorageCoordinator {
+  _ReleaseAtMake(this.release, this.folder, {required this.before});
+
+  final void Function() release;
+  final Directory folder;
+  final bool before;
+
+  @override
+  Future<T> coordinate<T>(CoordinatedWrite write, Future<T> Function() body) async {
+    final makes = !folder.existsSync() && write.intents.any((i) => i.path.endsWith('binders'));
+    if (makes && before) release();
+    final r = await body();
+    if (makes && !before) release();
+    return r;
+  }
+}
+
 // Folder-claim split (i): on a phone or tablet New binder takes no name a
 // recovery entry may replay into, and refuses while a recovery file can't be
 // read (verification-3 R-1 and R-6, D-8). Desktop is unchanged.
@@ -210,6 +229,30 @@ void main() {
       await nb.recoverNowForTest();
       expect(Directory(absent).existsSync(), isFalse, reason: 'nothing replays into the absent folder');
       expect(files(Directory(s.path)), [binderFileName]);
+    });
+
+    test('the root released before or after the folder is made: busy, nothing is written, and the retry goes on', () async {
+      await container('c');
+      final nb = build('c');
+      await nb.load();
+      final real = root.resolveSymbolicLinksSync();
+      for (final (name, before) in [('Early', true), ('Late', false)]) {
+        final folder = Directory(inBinders(nb, name));
+        registerCoordinator(
+          real,
+          _ReleaseAtMake(() => unregisterCoordinator(real), folder, before: before),
+        );
+        await expectLater(
+          nb.createBinder(name: name),
+          throwsA(
+            isA<NotebookException>().having((x) => x.message, 'message', 'Could not create the binder: the folder is busy. Try again.'),
+          ),
+        );
+        expect(folder.existsSync(), !before, reason: name);
+        if (!before) expect(folder.listSync(), isEmpty, reason: 'written with no coordination');
+        expect(nb.binders, isEmpty);
+      }
+      expect(last((await nb.createBinder(name: 'Early')).path), 'Early');
     });
 
     // D-8, each kind on its own: a file that can't be read now may be an old
