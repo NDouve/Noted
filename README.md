@@ -1,7 +1,7 @@
 # Noted
 An open-source, OneNote-style notebook for Windows, macOS, iPad and Android, built with Flutter. Pages are freeform canvases; everything on a page is a box. Notes are plain files in a folder you choose.
 
-Noted has had little testing by others: keep a backup of your notes. To report a problem, choose **Help > Report a problem** in Noted, or open an [issue](https://github.com/NDouve/Noted/issues).
+Noted has had little testing by others: keep a backup of your notes. To report a problem, choose **Help > Report a problem** in Noted (on a phone or tablet, the Settings menu), or open an [issue](https://github.com/NDouve/Noted/issues).
 
 ## What works
 - Pages and subpages, binders, templates, search, dark mode.
