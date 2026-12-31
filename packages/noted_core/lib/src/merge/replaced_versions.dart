@@ -43,8 +43,8 @@ final class ReplacedVersions {
       }
       final before = b is BoxRecord ? _versionOf(b) : null;
       final box = _boxes[n.id] ??= _Box(before ?? now);
-      final open = _recordedIn(n).toSet();
-      final held = {now, ...open};
+      final recorded = _recordedIn(n).toSet();
+      final held = {now, ...recorded};
       // Nothing is settled while a record can't be read (0298).
       final file = {?before, if (b is BoxRecord && from != null && to != null) ..._recordedIn(b)};
       final aside = file.difference(held);
@@ -53,12 +53,12 @@ final class ReplacedVersions {
       }
       // Shown by a choice made here. One a file brought back stays replaced:
       // the version it took the place of is still open.
-      if (!box.shown.contains(now) || (aside.isNotEmpty && open.isEmpty)) box.replaced.remove(now);
+      if (!box.shown.contains(now) || (aside.isNotEmpty && recorded.isEmpty)) box.replaced.remove(now);
       box.shown = {now};
-      final isBack = box.replaced.containsKey(now) && open.contains(box.last);
+      final isBack = box.replaced.containsKey(now) && recorded.contains(box.last);
       if (box.last != now && !isBack) box.replaced.putIfAbsent(box.last, () => false);
       // Open again though the file didn't have it: undone here.
-      for (final v in open.difference(file)) {
+      for (final v in recorded.difference(file)) {
         if (box.replaced.containsKey(v)) box.replaced[v] = false;
       }
       box.states.addAll([?from, ?to]);
