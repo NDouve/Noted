@@ -26,6 +26,9 @@ $work = Join-Path ([IO.Path]::GetTempPath()) ('update-keys-' + [Guid]::NewGuid()
 $pwshExe = (Get-Process -Id $PID).Path
 $pathBefore = $env:PATH
 $script:failed = 0
+# Windows PowerShell would put a byte order mark before what is piped to a program.
+$OutputEncoding = New-Object Text.ASCIIEncoding
+if ($onWindows) { [Console]::InputEncoding = New-Object Text.UTF8Encoding($false) }
 
 function Check([string]$Name, [bool]$Good, [string]$Detail = '') {
   if ($Good) { Write-Host "ok   $Name" }
