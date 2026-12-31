@@ -128,6 +128,34 @@ void main() {
     expect('${dataOf()['document']}', contains('typed by the user'));
   });
 
+  test('describe_code tells an approved Organize code as what it is, and any other as no code', () async {
+    final code = await connected();
+    final id = parseAiToken(code)!.id;
+    Future<AiLinkResponse> describe(String code) => nb.handleAiLink(AiLinkDescribeCode(code: code, session: 's', app: 'Test'));
+    List<String> logged() => [
+      for (final e in service.log.entries())
+        if (e.op == 'describe_code') '${e.code} ${e.result}',
+    ];
+
+    final none = (await describe(newAiToken().token)).encode();
+    expect(none, AiLinkResponse.error(AiLinkCode.badCode).encode());
+    // Not approved yet: it can't be told from none, and no one is asked.
+    expect((await describe(code)).encode(), none);
+    expect([...asked, ...logged()], isEmpty);
+
+    expect((await tool(code, 'steward_info')).ok, isTrue);
+    expect(asked, hasLength(1));
+    final binder = nb.binders.single.binder!.id;
+    expect((await describe(code)).encode(), AiLinkResponse.described(kind: 'binder', id: binder, role: 'organize').encode());
+    expect(logged(), ['$id ok']);
+    // With another secret, and once it is revoked.
+    expect((await describe('${code.substring(0, code.length - 4)}AAAA')).encode(), none);
+    await nb.revokeSteward(boxOf(stewardBoxTypeId)!, id);
+    expect((await describe(code)).encode(), none);
+    expect(logged(), ['$id ok']);
+    expect(asked, hasLength(1));
+  });
+
   test('a revoked code is refused and nothing changes', () async {
     final code = await connected();
     expect((await tool(code, 'steward_info')).ok, isTrue);

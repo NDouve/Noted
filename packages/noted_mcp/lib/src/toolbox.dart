@@ -399,8 +399,10 @@ final class NotedToolbox {
   }
 
   /// [pageId] narrows a read of an Open or granted page (box ids are only
-  /// unique per page); a box code ignores it. [range] is a part of a Sheet box.
+  /// unique per page); a box code ignores it. [range] is a part of a Sheet box;
+  /// one that can't be any asks for no grant, so none is logged.
   Future<ToolOutput> readBox(String boxId, {String? code, String? pageId, String? range}) async {
+    if (NotedTools.rangeRefusal(range) case final refusal?) return _error(refusal);
     final c = _clean(code);
     if (c == null) {
       final onPage = pageId == null || pageId.isEmpty ? null : pageId;
@@ -481,6 +483,9 @@ final class NotedToolbox {
     switch (tool) {
       case 'search':
         final refusal = NotedTools.parseSearch(text('query')).$2;
+        return refusal == null ? null : _error(refusal);
+      case 'read_box':
+        final refusal = NotedTools.rangeRefusal(optional('range'));
         return refusal == null ? null : _error(refusal);
       case 'write_box':
         return _writeRefused(text('box_id'), text('mode'), optional('expect_revision'), optional('entry_id'));
@@ -644,7 +649,7 @@ final class NotedToolbox {
     if (running == null && op == 'request_writer_code') return _error(stewardCodesNeedRunningText);
     // An edit with a label that goes to the app: the label first
     // ([_stewardCall]), so a refused label (no Organize, an older app) writes
-    // no content either.
+    // no content either. A replace is the other way round.
     var (:response, :viaApp, :labelRefused, :labelledFirst) = await _stewardCall(c, op, args, running);
     response = _unexpire(response);
     if (labelRefused) {
@@ -765,7 +770,9 @@ final class NotedToolbox {
   // An edit with a label that goes to the app, whether Noted ran at the start
   // or turned up in the closed path's fallback, sends set_box_label first, so
   // a refused label writes no content: [labelRefused] says the response is
-  // that refusal, [labelledFirst] that the label was set before the edit.
+  // that refusal, [labelledFirst] that the label was set before the edit. A
+  // replace goes before its label: the app may refuse it for a revision that is
+  // missing, and then nothing is to be written (0340).
   Future<({AiLinkResponse response, bool viaApp, bool labelRefused, bool labelledFirst})> _stewardCall(
     String code,
     String op,
@@ -783,7 +790,7 @@ final class NotedToolbox {
       args: args,
     );
     final request = asked(op, appArgs);
-    final labelFirst = args['label'] != null && (op == 'edit_box' || op == 'edit_flow_box');
+    final labelFirst = args['label'] != null && (op == 'edit_box' && args['mode'] != 'replace' || op == 'edit_flow_box');
     Future<({AiLinkResponse response, bool viaApp, bool labelRefused, bool labelledFirst})> toApp(LockClass r) async {
       if (labelFirst) {
         final labelArgs = {'page_id': args['page_id'], 'box_id': args['box_id'], 'label': args['label']};
@@ -899,7 +906,8 @@ final class NotedToolbox {
     };
   }
 
-  /// What [code] grants, from the app: kind (box, page or binder), id, role
+  /// What [code] grants, from the app: kind (box, page or binder), id, role (also
+  /// `organize`)
   /// and expiry, as JSON.
   Future<ToolOutput> describeCode(String? code) async {
     final c = _clean(code);

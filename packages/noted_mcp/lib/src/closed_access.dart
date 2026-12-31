@@ -2591,14 +2591,14 @@ final class ClosedAccess {
 
   // Why the steward's box write can't touch [box] of [parsed] at all: it is
   // encrypted, not supported, conflicted, or its type is disallowed on the page
-  // as the bytes hold it. Null: it can.
+  // as the bytes hold it. Null: it can. A recorded version's mark is a conflict first.
   AiLinkError? _writableRefusal(BoxRecord box, NotedPage parsed, LibraryPage page, _Chain chain) {
-    if (isEncrypted(box) || !isSupportedBox(box, page.disallowed)) return _error(AiLinkCode.notWritable);
+    if (isEncryptedBox(box) || !isSupportedBox(box, page.disallowed)) return _error(AiLinkCode.notWritable);
     if (!effectiveBoxTypeAllowed(box.typeId, [parsed.meta, ...chain.metas.skip(1)], binder: page.location.binder).allowed) {
       return _error(AiLinkCode.notWritable);
     }
     if (blocksAiWrite(box)) return AiLinkError(AiLinkCode.conflict, aiConflictText(box));
-    return null;
+    return isEncrypted(box) ? _error(AiLinkCode.notWritable) : null;
   }
 
   // Whether [box]'s data reads as its module reads it ([boxDataReads]). Decoded

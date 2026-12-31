@@ -233,7 +233,8 @@ final class LocalAccess {
     if (!reached) return false;
     switch (tool) {
       case 'describe_code':
-        return true;
+        // An Organize code is described only when it is given.
+        return !code.organizes;
       case 'merge_requests' || 'propose_merge':
         return code.readsPages;
       case 'write_box':

@@ -247,6 +247,15 @@ void main() {
       expect(f.received, isEmpty);
     });
 
+    test('a read_box that is refused for its range never asks the app', () async {
+      final f = await fake();
+      f.answer = (_) => pagesGrant([Ids.priv]);
+      for (final range in refusedRanges) {
+        expect(await toolbox().readBox('n8', range: range, code: codeR), (text: refusedRangeText, isError: true));
+      }
+      expect(f.received, isEmpty);
+    });
+
     test('a grant never opens a Guarded page or a locked binder, even if it names one', () async {
       final f = await fake();
       f.answer = (_) => pagesGrant([...guardedIds, ...privilegedIds]);

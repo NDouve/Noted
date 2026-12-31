@@ -180,6 +180,15 @@ void main() {
       });
     });
 
+    test('its form is known without the box', () {
+      for (final range in ['A1:B9', r' $A$1 ', 'Other!A1', "'It''s 2'!A2", 'XFD1048576']) {
+        expect(isSheetRange(range), isTrue, reason: range);
+      }
+      for (final range in ['', 'Budget', 'Budget!', 'A0', 'XFE1', 'A1048577', 'A1:B', 'A:B', '1:2', 'A1;B2', 'A99999999999999999999']) {
+        expect(isSheetRange(range), isFalse, reason: range);
+      }
+    });
+
     test('a refusal gives the form and the names, on one line', () {
       for (final range in [
         '', 'Budget', 'Budget!', 'Other!A1', '!A1', 'A0', 'XFE1', 'A1048577', 'A1:B', 'A:B', '1:2', 'A1;B2', //
@@ -402,8 +411,25 @@ void main() {
       final lines = linesOf(json, range: 'A1:D3', budget: budget);
       expect(lines[5], matches(r'^1\t0\t… ⟦=COUNTIF.*⟧\t2 ⟦=A2\+1⟧$'));
       expect(lines[6], matches(r'^2\t1\t… ⟦=.*⟧\t30 \(from the imported file\) ⟦=.*⟧$'));
-      expect(lines.last, '3 formulas show …: they take more work than one read allows.');
+      expect(lines.last, '4 formulas show … or the imported file\'s value: they take more work than one read allows.');
       expect(budget.used, lessThan(budget.limit));
+    });
+
+    test('one that shows its imported value is counted; one Noted doesn\'t have isn\'t', () {
+      final lines = linesOf(json, range: 'C2', budget: WorkBudget(1000));
+      expect(lines.last, '1 formula shows the imported file\'s value: it takes more work than one read allows.');
+      final unknown = linesOf(mainOf([
+        [formula('=NOSUCH(1)', cached: 30)],
+      ]), budget: WorkBudget(1000));
+      expect(unknown.join('\n'), allOf(contains('30 (from the imported file)'), isNot(contains('more work'))));
+    });
+
+    test('a search has the imported value, marked, and counts the formula', () {
+      final texts = sheetSearchPlaces(json, budget: WorkBudget(40000))!;
+      final cells = [for (final row in texts.rows) ...row.cells];
+      final kept = cells.singleWhere((c) => c.place.endsWith('!C2'));
+      expect((kept.value, kept.imported), ('30', true));
+      expect(texts.unfinished, 4);
     });
 
     test('only those shown take work', () {

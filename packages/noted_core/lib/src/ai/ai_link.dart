@@ -58,7 +58,8 @@
 ///     server then reads the saved files itself; content is never taken from
 ///     the live screen.
 ///   - `describe_code`: answer `{"ok":true,"kind":"box"|"page"|"binder",
-///     "id":ID,"role":ROLE,"expires":ISO|null}`.
+///     "id":ID,"role":ROLE,"expires":ISO|null}`. An Organize code that is
+///     approved is its binder, with the role `organize`.
 ///   - `merge_requests` (run 2026-11-01-04): the sync-conflict merges the
 ///     user asked the page AI for that this code reaches. A page or binder
 ///     code only; a Reader is enough. Answer `{"ok":true,"merges":[{"id":ID,
@@ -101,6 +102,7 @@ import 'dart:typed_data';
 
 import 'package:crypto/crypto.dart' show Hmac, sha256;
 
+import 'ai_code.dart' show AiCode;
 import 'ai_entry_log.dart' show isAiEntryId;
 
 /// The name of the file in the app's data folder that holds the port.
@@ -1003,13 +1005,17 @@ final class AiLinkDescribed extends AiLinkResponse {
     this.expires,
   });
 
+  /// What [code] is.
+  AiLinkDescribed.of(AiCode code)
+    : this(kind: code.target.kindName, id: code.target.id, role: code.roleName, expires: code.expires?.toUtc().toIso8601String());
+
   /// `box`, `page` or `binder`.
   final String kind;
 
   /// The box id, the page id, or a stable binder id (no title).
   final String id;
 
-  /// The role as stored (`writer`, `reader`, or one this build doesn't know).
+  /// The role as stored (`writer`, `reader`, `organize`, or one this build doesn't know).
   final String role;
 
   /// ISO 8601, or null for a code that doesn't expire.

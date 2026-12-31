@@ -139,8 +139,9 @@ const Map<String, _Allowed> _allowed = {
   // Each behind isDataless: the binder files, the list and the codes; the inbox.
   'packages/noted_mcp/lib/src/local_view.dart::bytesNow::readAsBytesSync': (count: 1, reason: _mcp),
   'packages/noted_mcp/lib/src/local_filing.dart::_LocalPlace.look::readAsBytes': (count: 1, reason: _mcp),
-  // The server's own access log, when its lock can't be had.
+  // The server's own access log, when its lock can't be had, and the receipts beside it.
   'packages/noted_mcp/lib/src/local_filing.dart::LocalFiling._unheld::readAsBytes': (count: 1, reason: _appState),
+  'packages/noted_mcp/lib/src/local_filing.dart::LocalFiling._beside::readAsBytes': (count: 1, reason: _appState),
   'packages/noted_core/lib/src/storage/archive_holds.dart::archiveHoldsSync::readAsBytesSync': (count: 1, reason: _failClosed),
   'packages/noted_mcp/lib/src/closed_writer.dart::ClosedWriter.archiveHoldsFileSync::readAsBytesSync': (count: 1, reason: _failClosed),
   'app/lib/src/notebook.dart::Notebook._stewardRollover::readAsBytes': (count: 1, reason: _failClosed),
