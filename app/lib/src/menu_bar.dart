@@ -3,6 +3,7 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 import 'dart:async';
+import 'dart:math' as math;
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/gestures.dart';
@@ -21,7 +22,8 @@ import 'notebook.dart';
 import 'notebook_search.dart';
 import 'shortcuts_dialog.dart';
 
-/// The height of the menu bar row (`menu-bar-height`, its bottom rule included).
+/// The height of the menu bar row (`menu-bar-height`, its bottom rule included)
+/// with text at 100%.
 const double menuBarHeight = DesignMetrics.menuBarHeight;
 
 /// Below this window width only the brand mark shows, without "Noted".
@@ -1081,7 +1083,8 @@ class AppMenuBarState extends State<AppMenuBar> {
         if (s.contains(WidgetState.hovered) ||
             s.contains(WidgetState.focused) ||
             s.contains(WidgetState.pressed)) {
-          return colors.surfaceHover;
+          // The bar stands on bg-app, where surface-hover would not show.
+          return bar ? scheme.surface : colors.surfaceHover;
         }
         return null;
       }),
@@ -1262,6 +1265,8 @@ class AppMenuBarState extends State<AppMenuBar> {
               style: _itemStyle(context, bar: true).copyWith(
                 backgroundColor: WidgetStatePropertyAll(open ? scheme.primaryContainer : scheme.surface),
                 side: WidgetStatePropertyAll(BorderSide(color: colors.outlineControl)),
+                // It has its own fill: surface would not show on it.
+                overlayColor: _itemStyle(context).overlayColor,
               ),
               child: const Text('Details'),
             ),
@@ -1276,14 +1281,17 @@ class AppMenuBarState extends State<AppMenuBar> {
     final theme = Theme.of(context);
     final m = NotedMetrics.of(context);
     final wide = MediaQuery.sizeOf(context).width >= wordmarkMinWidth;
+    // The bar grows with large text; nothing depends on its height.
+    final body = NotedTypography.of(context).body;
+    final line = MediaQuery.textScalerOf(context).scale(body.fontSize!) * body.height!;
     final menus = [_file(), _edit(), _view(), _help()];
     // The toggle is gone (a narrow window): nothing is left to hold.
     if (!wide && _toggleHeld) SchedulerBinding.instance.addPostFrameCallback((_) => _releaseToggle());
     return SizedBox(
-      height: menuBarHeight,
+      height: math.max(menuBarHeight, line + m.space2),
       child: DecoratedBox(
         decoration: BoxDecoration(
-          color: theme.colorScheme.surface,
+          color: theme.colorScheme.surfaceContainerLow,
           border: Border(bottom: BorderSide(color: theme.colorScheme.outline)),
         ),
         child: TapRegion(

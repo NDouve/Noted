@@ -45,6 +45,7 @@ class NotedMetrics extends ThemeExtension<NotedMetrics> {
     this.narrowLayoutBelow = defaultNarrowLayoutWidth,
     this.shadowSelected = DesignShadows.shadowSelectedLight,
     this.shadowPopover = DesignShadows.shadowPopoverLight,
+    this.shadowBox = DesignShadows.shadowBoxLight,
     this.touch = false,
   });
 
@@ -57,6 +58,7 @@ class NotedMetrics extends ThemeExtension<NotedMetrics> {
       ? NotedMetrics(
           shadowSelected: DesignShadows.shadowSelectedDark,
           shadowPopover: DesignShadows.shadowPopoverDark,
+          shadowBox: DesignShadows.shadowBoxDark,
           touch: touch,
           narrowLayoutBelow: narrowLayoutBelow,
         )
@@ -110,8 +112,11 @@ class NotedMetrics extends ThemeExtension<NotedMetrics> {
   /// Ring outside a selected box (with an accent border).
   final List<BoxShadow> shadowSelected;
 
-  /// The only drop shadow: menus, dialogs, tooltips.
+  /// The strong drop shadow, for what floats: menus, dialogs, tooltips.
   final List<BoxShadow> shadowPopover;
+
+  /// The quiet shadow that lifts a framed box off the canvas.
+  final List<BoxShadow> shadowBox;
 
   /// The last input was touch: [controlSize] is `touch-target` and
   /// [rowSize] is 40.
@@ -166,6 +171,7 @@ class NotedMetrics extends ThemeExtension<NotedMetrics> {
     double? narrowLayoutBelow,
     List<BoxShadow>? shadowSelected,
     List<BoxShadow>? shadowPopover,
+    List<BoxShadow>? shadowBox,
     bool? touch,
   }) => NotedMetrics(
     touch: touch ?? this.touch,
@@ -199,6 +205,7 @@ class NotedMetrics extends ThemeExtension<NotedMetrics> {
     narrowLayoutBelow: narrowLayoutBelow ?? this.narrowLayoutBelow,
     shadowSelected: shadowSelected ?? this.shadowSelected,
     shadowPopover: shadowPopover ?? this.shadowPopover,
+    shadowBox: shadowBox ?? this.shadowBox,
   );
 
   @override
@@ -241,6 +248,7 @@ class NotedMetrics extends ThemeExtension<NotedMetrics> {
         t,
       )!,
       shadowPopover: BoxShadow.lerpList(shadowPopover, other.shadowPopover, t)!,
+      shadowBox: BoxShadow.lerpList(shadowBox, other.shadowBox, t)!,
     );
   }
 }
@@ -454,8 +462,35 @@ ThemeData notedThemeData(
   Brightness brightness, {
   bool touch = false,
   double narrowLayoutBelow = defaultNarrowLayoutWidth,
+}) => _themeData(
+  notedColorScheme(brightness),
+  touch: touch,
+  narrowLayoutBelow: narrowLayoutBelow,
+);
+
+/// The theme of a picture that leaves the app (an export): the light theme
+/// with every ground white, as on paper.
+ThemeData notedPaperThemeData({double narrowLayoutBelow = defaultNarrowLayoutWidth}) {
+  const white = Color(0xFFFFFFFF);
+  return _themeData(
+    notedColorScheme(Brightness.light).copyWith(
+      surface: white,
+      surfaceBright: white,
+      surfaceContainer: white,
+      surfaceContainerHigh: white,
+      surfaceContainerLowest: white,
+    ),
+    narrowLayoutBelow: narrowLayoutBelow,
+  );
+}
+
+/// [notedThemeData] over [scheme], which gives the grounds.
+ThemeData _themeData(
+  ColorScheme scheme, {
+  bool touch = false,
+  required double narrowLayoutBelow,
 }) {
-  final scheme = notedColorScheme(brightness);
+  final brightness = scheme.brightness;
   final colors = NotedColors.forBrightness(brightness);
   final dark = brightness == Brightness.dark;
   final tokens = dark ? DesignColors.dark : DesignColors.light;
@@ -527,8 +562,8 @@ ThemeData notedThemeData(
     fontFamily: DesignType.fontFamily,
     fontFamilyFallback: DesignType.fontFamilyFallback,
     textTheme: notedTextTheme(tokens.text),
-    scaffoldBackgroundColor: tokens.bgCanvas,
-    canvasColor: tokens.surface,
+    scaffoldBackgroundColor: scheme.surfaceContainerLowest,
+    canvasColor: scheme.surface,
     dividerColor: tokens.border,
     hoverColor: tokens.surfaceHover,
     disabledColor: tokens.textDisabled,
@@ -546,19 +581,19 @@ ThemeData notedThemeData(
     outlinedButtonTheme: OutlinedButtonThemeData(
       style: button(
         foreground: tokens.text,
-        background: tokens.surface,
+        background: scheme.surface,
         border: tokens.border,
         hover: tokens.surfaceHover,
-        disabledBackground: tokens.surface,
+        disabledBackground: scheme.surface,
       ),
     ),
     elevatedButtonTheme: ElevatedButtonThemeData(
       style: button(
         foreground: tokens.text,
-        background: tokens.surface,
+        background: scheme.surface,
         border: tokens.border,
         hover: tokens.surfaceHover,
-        disabledBackground: tokens.surface,
+        disabledBackground: scheme.surface,
       ),
     ),
     // Ghost.
@@ -595,7 +630,7 @@ ThemeData notedThemeData(
     ),
     // Menu: `NotedMenuItem` draws the items; this is the container.
     popupMenuTheme: PopupMenuThemeData(
-      color: tokens.surface,
+      color: scheme.surface,
       surfaceTintColor: const Color(0x00000000),
       shadowColor: popoverShadow,
       elevation: 8,
@@ -604,7 +639,7 @@ ThemeData notedThemeData(
       textStyle: type.body,
     ),
     dialogTheme: DialogThemeData(
-      backgroundColor: tokens.surface,
+      backgroundColor: scheme.surface,
       surfaceTintColor: const Color(0x00000000),
       shadowColor: popoverShadow,
       elevation: 8,
@@ -624,7 +659,7 @@ ThemeData notedThemeData(
         borderRadius: metrics.borderMd,
         boxShadow: metrics.shadowPopover,
       ),
-      textStyle: type.small.copyWith(color: tokens.surface),
+      textStyle: type.small.copyWith(color: scheme.surface),
       padding: EdgeInsets.symmetric(
         horizontal: metrics.space2,
         vertical: metrics.space1,
@@ -637,7 +672,7 @@ ThemeData notedThemeData(
     // inverted surface.
     snackBarTheme: SnackBarThemeData(
       actionTextColor: (dark ? DesignColors.light : DesignColors.dark).accent,
-      closeIconColor: tokens.surface,
+      closeIconColor: scheme.surface,
     ),
     extensions: [colors, metrics, type],
   );

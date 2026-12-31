@@ -49,7 +49,8 @@ final class PlanLook {
       error: scheme.error,
       accent: scheme.primary,
       accentSoft: scheme.primaryContainer,
-      grid: colors.paperLine,
+      // On a box the paper's line would not show in dark.
+      grid: onCanvas ? colors.paperLine : scheme.outlineVariant,
       small: typography.small,
       scaler: scaler,
     );

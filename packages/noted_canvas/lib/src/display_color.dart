@@ -44,16 +44,16 @@ Color _lifted(Color ink, Color canvas) {
 
 /// The color an ink stored as [stored] (a stroke, a flow item) is drawn in on a page of
 /// [brightness]. Default ink follows the theme. In dark mode a swatch ink
-/// that would be too faint on the canvas is shown lifted, the way binder
-/// colors are (0071). Every other color is drawn as stored, and the stored
-/// value never changes.
-Color displayInkColor(int stored, Brightness brightness) {
+/// that would be too faint on [ground] (by default the dark canvas) is shown
+/// lifted, the way binder colors are (0071). Every other color is drawn as
+/// stored, and the stored value never changes.
+Color displayInkColor(int stored, Brightness brightness, {Color? ground}) {
   if (stored == defaultInkValue) {
     return NotedColors.forBrightness(brightness).inkDefault;
   }
   if (brightness == Brightness.dark) {
     final lifted = _darkInks[stored];
-    if (lifted != null) return lifted;
+    if (lifted != null) return ground == null ? lifted : _lifted(Color(stored), ground);
   }
   return Color(stored);
 }

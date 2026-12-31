@@ -50,6 +50,31 @@ void main() {
     }
   });
 
+  test('the paper theme is the light one with every ground white', () {
+    const white = Color(0xFFFFFFFF);
+    final paper = notedPaperThemeData(), light = notedThemeData(Brightness.light);
+    final s = paper.colorScheme;
+    for (final (name, color) in [
+      ('surface', s.surface),
+      ('surfaceBright', s.surfaceBright),
+      ('surfaceContainer', s.surfaceContainer),
+      ('surfaceContainerHigh', s.surfaceContainerHigh),
+      ('surfaceContainerLowest', s.surfaceContainerLowest),
+      ('scaffold', paper.scaffoldBackgroundColor),
+      ('canvas', paper.canvasColor),
+      ('popup menu', paper.popupMenuTheme.color!),
+      ('dialog', paper.dialogTheme.backgroundColor!),
+      ('outlined button', paper.outlinedButtonTheme.style!.backgroundColor!.resolve({})!),
+      ('elevated button', paper.elevatedButtonTheme.style!.backgroundColor!.resolve({})!),
+    ]) {
+      expect(color, white, reason: name);
+    }
+    expect(s.onSurface, light.colorScheme.onSurface);
+    expect(s.surfaceContainerLow, light.colorScheme.surfaceContainerLow);
+    expect(s.outlineVariant, light.colorScheme.outlineVariant);
+    expect(paper.extension<NotedColors>()!.success, DesignColors.light.success);
+  });
+
   group('contrast', () {
     for (final (name, c) in [
       ('light', DesignColors.light),
@@ -118,9 +143,9 @@ void precisionTests() {
     final d = DesignColors.dark;
     final l = DesignColors.light;
 
-    test('border-box is unchanged and box-frame is retired', () {
-      expect(l.borderBox, const Color(0xFFE3E6EA));
-      expect(d.borderBox, const Color(0xFF3C424B));
+    test('border-box is the quiet box outline and box-frame is retired', () {
+      expect(l.borderBox, const Color(0xFFCCD9D5));
+      expect(d.borderBox, const Color(0xFF414F59));
       final json = File('../../docs/design/tokens.json').readAsStringSync();
       expect(json, isNot(contains('box-frame')));
     });
@@ -131,8 +156,8 @@ void precisionTests() {
           expect(contrastRatio(c.outlineControl, bg), greaterThanOrEqualTo(3));
         }
       }
-      expect(l.outlineControl, const Color(0xFF717B89));
-      expect(d.outlineControl, const Color(0xFF85909E));
+      expect(l.outlineControl, const Color(0xFF637C77));
+      expect(d.outlineControl, const Color(0xFF95A7B1));
     });
 
     test('scrim, brand and menu shadow tokens', () {

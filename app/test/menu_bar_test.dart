@@ -10,11 +10,14 @@ import 'dart:ui' as ui;
 import 'package:flutter/foundation.dart';
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:noted/src/app_settings.dart';
+import 'package:noted/src/menu_bar.dart';
 import 'package:noted/src/microsoft_account.dart';
 import 'package:noted_auth/noted_auth.dart' show MemoryTokenStore;
+import 'package:noted_canvas/noted_canvas.dart' show NotedColors;
 
 import 'support/shell_world.dart';
 
@@ -94,7 +97,62 @@ Future<void> _choose(WidgetTester t, String id) async {
   await t.pump(const Duration(milliseconds: 50));
 }
 
+/// The text under [finder] has the height it needs, and lies within [parent].
+void _fits(WidgetTester t, Finder finder, Finder parent) {
+  final text = t.renderObject<RenderParagraph>(find.descendant(of: finder, matching: find.byType(RichText), matchRoot: true));
+  expect(text.size.height, greaterThanOrEqualTo(text.getMaxIntrinsicHeight(double.infinity) - 0.5));
+  final inner = t.getRect(finder), outer = t.getRect(parent);
+  expect(inner.top, greaterThanOrEqualTo(outer.top - 0.5));
+  expect(inner.bottom, lessThanOrEqualTo(outer.bottom + 0.5));
+}
+
 void main() {
+  // VIS-02.
+  for (final scale in [1.0, 1.5, 2.0]) {
+    testWidgets('the bar holds its names and the Details toggle with text at $scale', (t) async {
+      t.platformDispatcher.textScaleFactorTestValue = scale;
+      addTearDown(t.platformDispatcher.clearTextScaleFactorTestValue);
+      final w = await ShellWorld.open(t);
+      final bar = find.byType(AppMenuBar);
+      for (final name in ['File', 'Edit', 'View', 'Help']) {
+        final button = find.byKey(ValueKey('menu-top-$name'));
+        _fits(t, find.descendant(of: button, matching: find.text(name)), button);
+        _fits(t, button, bar);
+      }
+      final toggle = find.byKey(const ValueKey('details-toggle'));
+      _fits(t, find.descendant(of: toggle, matching: find.text('Details')), toggle);
+      _fits(t, toggle, bar);
+      _fits(t, find.byKey(const ValueKey('brand-wordmark')), bar);
+      // 36 at 100%, and then as much as its text needs.
+      expect(t.getSize(bar).height, scale == 1 ? 36 : 22 * scale + 8);
+      expect(t.takeException(), isNull);
+      await w.close(t);
+    });
+  }
+  testWidgets("the bar stands on bg-app: its own hover is surface, a menu item's surface-hover", (t) async {
+    final w = await ShellWorld.open(t);
+    final theme = Theme.of(t.element(find.byType(AppMenuBar)));
+    final ground = t.widget<DecoratedBox>(
+      find.descendant(of: find.byType(AppMenuBar), matching: find.byType(DecoratedBox)).first,
+    );
+    expect((ground.decoration as BoxDecoration).color, theme.colorScheme.surfaceContainerLow);
+    Color? fill(Finder button, WidgetState state) =>
+        t.widget<ButtonStyleButton>(button).style!.overlayColor!.resolve({state});
+    Color? itemFill(Finder item) =>
+        t.widget<MenuItemButton>(item).style!.overlayColor!.resolve({WidgetState.hovered});
+    final top = find.byKey(const ValueKey('menu-top-File'));
+    final toggle = find.byKey(const ValueKey('details-toggle'));
+    for (final state in [WidgetState.hovered, WidgetState.focused, WidgetState.pressed]) {
+      expect(fill(top, state), theme.colorScheme.surface, reason: '$state');
+      // The toggle has its own fill, on which surface would not show.
+      expect(fill(toggle, state), NotedColors.of(t.element(toggle)).surfaceHover, reason: '$state');
+    }
+    await _open(t, 'File');
+    final items = find.byType(MenuItemButton);
+    expect(itemFill(items.first), NotedColors.of(t.element(items.first)).surfaceHover);
+    await w.close(t);
+  });
+
   testWidgets('File lists its items in order, with Page and Binder for a binder page', (t) async {
     final w = await ShellWorld.open(t);
     await _open(t, 'File');

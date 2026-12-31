@@ -167,7 +167,7 @@ String? planPictureNotice(PlanData data, Size size, {bool isImageMissing = false
         if (layerOf(item, list) case final layer? when !data.layer(layer).visible) layer,
   };
   final texts = PlanTexts(), scene = PlanScene(data, isPicture: true);
-  final layout = PlanPictureLayout(scene, size, _lookOf(notedThemeData(Brightness.light)), texts)..dispose();
+  final layout = PlanPictureLayout(scene, size, _lookOf(notedPaperThemeData()), texts)..dispose();
   texts.dispose();
   // It is no item that can be mended here.
   final isUnreadable = data.analysis.problems.any((problem) => problem.kind == PlanProblemKind.unreadableImage);

@@ -18,6 +18,7 @@ class DesignColors {
     required this.bgCanvas,
     required this.surface,
     required this.surfaceHover,
+    required this.surfacePanel,
     required this.border,
     required this.borderBox,
     required this.outlineControl,
@@ -35,6 +36,7 @@ class DesignColors {
     required this.onConflict,
     required this.conflictSoft,
     required this.error,
+    required this.success,
     required this.inkDefault,
     required this.inkBlue,
     required this.inkOrange,
@@ -46,33 +48,36 @@ class DesignColors {
     required this.binderPurple,
     required this.binderTeal,
     required this.paperLine,
+    required this.paperLineStrong,
     required this.paperDot,
     required this.paperMargin,
   });
 
   static const DesignColors light = DesignColors(
-    bgApp: Color(0xFFF4F5F7),
-    bgSidebar: Color(0xFFF7F8FA),
-    bgCanvas: Color(0xFFFFFFFF),
-    surface: Color(0xFFFFFFFF),
-    surfaceHover: Color(0xFFEEF0F3),
-    border: Color(0xFFDCDFE4),
-    borderBox: Color(0xFFE3E6EA),
-    outlineControl: Color(0xFF717B89),
+    bgApp: Color(0xFFE0E7E7),
+    bgSidebar: Color(0xFFE9EEEC),
+    bgCanvas: Color(0xFFD8E2E1),
+    surface: Color(0xFFFBFDFB),
+    surfaceHover: Color(0xFFDFE9E6),
+    surfacePanel: Color(0xFFE5ECEA),
+    border: Color(0xFFBFCFCA),
+    borderBox: Color(0xFFCCD9D5),
+    outlineControl: Color(0xFF637C77),
     overlayScrim: Color(0x29000000),
     brandBlueStart: Color(0xFF2F86C8),
     brandBlueEnd: Color(0xFF0D4A78),
     menuShadowColor: Color(0x1F101828),
-    text: Color(0xFF1B1F24),
-    textMuted: Color(0xFF5B6470),
-    textDisabled: Color(0xFF9AA1AB),
-    accent: Color(0xFF1F5FD6),
-    accentSoft: Color(0xFFE6EEFD),
+    text: Color(0xFF17312F),
+    textMuted: Color(0xFF435C58),
+    textDisabled: Color(0xFF8A9996),
+    accent: Color(0xFF116A60),
+    accentSoft: Color(0xFFD5EAE5),
     onAccent: Color(0xFFFFFFFF),
-    conflict: Color(0xFFB45309),
+    conflict: Color(0xFF915214),
     onConflict: Color(0xFFFFFFFF),
-    conflictSoft: Color(0xFFFDF0E1),
-    error: Color(0xFFC62828),
+    conflictSoft: Color(0xFFF9E6CC),
+    error: Color(0xFFA52C31),
+    success: Color(0xFF276E49),
     inkDefault: Color(0xFF202124),
     inkBlue: Color(0xFF1F5FD6),
     inkOrange: Color(0xFFC2410C),
@@ -83,34 +88,37 @@ class DesignColors {
     binderBlue: Color(0xFF2563EB),
     binderPurple: Color(0xFF7C3AED),
     binderTeal: Color(0xFF0F766E),
-    paperLine: Color(0xFFDBE3EE),
-    paperDot: Color(0xFFC6CED9),
-    paperMargin: Color(0xFFF2C4C4),
+    paperLine: Color(0xFFBFCFCA),
+    paperLineStrong: Color(0xFFA9BDB7),
+    paperDot: Color(0xFFC4CFCE),
+    paperMargin: Color(0xFFDCA8A8),
   );
 
   static const DesignColors dark = DesignColors(
-    bgApp: Color(0xFF16181C),
-    bgSidebar: Color(0xFF1B1D21),
-    bgCanvas: Color(0xFF1E2126),
-    surface: Color(0xFF24282E),
-    surfaceHover: Color(0xFF2C3138),
-    border: Color(0xFF353A42),
-    borderBox: Color(0xFF3C424B),
-    outlineControl: Color(0xFF85909E),
+    bgApp: Color(0xFF141C23),
+    bgSidebar: Color(0xFF202B33),
+    bgCanvas: Color(0xFF172128),
+    surface: Color(0xFF27343D),
+    surfaceHover: Color(0xFF344550),
+    surfacePanel: Color(0xFF202C35),
+    border: Color(0xFF485862),
+    borderBox: Color(0xFF414F59),
+    outlineControl: Color(0xFF95A7B1),
     overlayScrim: Color(0x29000000),
     brandBlueStart: Color(0xFF2F86C8),
     brandBlueEnd: Color(0xFF0D4A78),
     menuShadowColor: Color(0x80000000),
-    text: Color(0xFFE6E8EB),
-    textMuted: Color(0xFFA0A8B3),
-    textDisabled: Color(0xFF6B727C),
-    accent: Color(0xFF7AA7FF),
-    accentSoft: Color(0xFF22314D),
-    onAccent: Color(0xFF0F1A2E),
-    conflict: Color(0xFFF0A44B),
+    text: Color(0xFFF1F5F4),
+    textMuted: Color(0xFFBAC8CE),
+    textDisabled: Color(0xFF74838C),
+    accent: Color(0xFF7CD3C6),
+    accentSoft: Color(0xFF274744),
+    onAccent: Color(0xFF102B28),
+    conflict: Color(0xFFFFD08A),
     onConflict: Color(0xFF1B1F24),
-    conflictSoft: Color(0xFF3A2A14),
-    error: Color(0xFFFF8A80),
+    conflictSoft: Color(0xFF4A3A22),
+    error: Color(0xFFFF9B96),
+    success: Color(0xFF8FD5AA),
     inkDefault: Color(0xFFF2F3F5),
     inkBlue: Color(0xFF1F5FD6),
     inkOrange: Color(0xFFC2410C),
@@ -121,12 +129,13 @@ class DesignColors {
     binderBlue: Color(0xFF7AA7FF),
     binderPurple: Color(0xFFB79CFF),
     binderTeal: Color(0xFF3CC8B4),
-    paperLine: Color(0xFF2F353D),
-    paperDot: Color(0xFF3B424B),
-    paperMargin: Color(0xFF5A3434),
+    paperLine: Color(0xFF242F36),
+    paperLineStrong: Color(0xFF313C43),
+    paperDot: Color(0xFF2D373E),
+    paperMargin: Color(0xFF593437),
   );
 
-  /// Window chrome behind the sidebar and toolbar.
+  /// Window chrome: the title bar and menu bar, and behind the sidebar and toolbar.
   final Color bgApp;
 
   /// Sidebar (page tree) background.
@@ -140,6 +149,9 @@ class DesignColors {
 
   /// Hover fill for rows, menu items and ghost buttons.
   final Color surfaceHover;
+
+  /// Ground of the Details panel.
+  final Color surfacePanel;
 
   /// Hairlines: toolbar and sidebar edges, table cells, control outlines.
   final Color border;
@@ -192,6 +204,9 @@ class DesignColors {
   /// Formula errors (#DIV/0!, #REF!), failed saves, destructive actions.
   final Color error;
 
+  /// Something finished well: the bar of a done flow item.
+  final Color success;
+
   /// Display colour of default ink (stored as #FF202124). Flips with the theme; picked ink colours never do.
   final Color inkDefault;
 
@@ -222,8 +237,11 @@ class DesignColors {
   /// Binder colour chip and stripe.
   final Color binderTeal;
 
-  /// Graph and ruled page-background lines. Decoration: stays below text contrast on purpose.
+  /// Graph and ruled page-background lines, and a floor plan's grid on the canvas. Decoration: stays below text contrast on purpose.
   final Color paperLine;
+
+  /// Every fifth page-background line, for drafting. Decoration.
+  final Color paperLineStrong;
 
   /// Dot-grid page background.
   final Color paperDot;
@@ -234,19 +252,27 @@ class DesignColors {
 
 /// The shadow tokens, per theme.
 abstract final class DesignShadows {
-  /// Ring outside a selected box (with an accent border). Boxes have no drop shadow.
+  /// Ring outside a selected box (with an accent border), with shadow-box under it.
   static const List<BoxShadow> shadowSelectedLight = [
-    BoxShadow(color: Color(0xFFE6EEFD), offset: Offset(0, 0), blurRadius: 0, spreadRadius: 3),
+    BoxShadow(color: Color(0xFFA9D3CA), offset: Offset(0, 0), blurRadius: 0, spreadRadius: 3),
   ];
-  /// Ring outside a selected box (with an accent border). Boxes have no drop shadow.
+  /// Ring outside a selected box (with an accent border), with shadow-box under it.
   static const List<BoxShadow> shadowSelectedDark = [
-    BoxShadow(color: Color(0xFF22314D), offset: Offset(0, 0), blurRadius: 0, spreadRadius: 3),
+    BoxShadow(color: Color(0xFF274744), offset: Offset(0, 0), blurRadius: 0, spreadRadius: 3),
   ];
-  /// Menus, the / menu, tooltips, dialogs. The only drop shadow in the system.
+  /// The quiet shadow that lifts a framed box off the canvas. Drawings and pictures have none.
+  static const List<BoxShadow> shadowBoxLight = [
+    BoxShadow(color: Color.fromRGBO(36, 42, 52, 0.10), offset: Offset(0, 1), blurRadius: 2, spreadRadius: 0),
+  ];
+  /// The quiet shadow that lifts a framed box off the canvas. Drawings and pictures have none.
+  static const List<BoxShadow> shadowBoxDark = [
+    BoxShadow(color: Color.fromRGBO(0, 0, 0, 0.18), offset: Offset(0, 1), blurRadius: 2, spreadRadius: 0),
+  ];
+  /// Menus, the / menu, tooltips, dialogs. The strong drop shadow, for what floats.
   static const List<BoxShadow> shadowPopoverLight = [
     BoxShadow(color: Color.fromRGBO(16, 24, 40, 0.12), offset: Offset(0, 4), blurRadius: 16, spreadRadius: 0),
   ];
-  /// Menus, the / menu, tooltips, dialogs. The only drop shadow in the system.
+  /// Menus, the / menu, tooltips, dialogs. The strong drop shadow, for what floats.
   static const List<BoxShadow> shadowPopoverDark = [
     BoxShadow(color: Color.fromRGBO(0, 0, 0, 0.5), offset: Offset(0, 4), blurRadius: 16, spreadRadius: 0),
   ];
