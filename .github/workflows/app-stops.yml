@@ -16,7 +16,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        seed: [1, 2, 3, 4]
+        seed: [5, 6, 7, 8]
     steps:
       - uses: actions/checkout@v4
       - uses: subosito/flutter-action@v2
@@ -37,6 +37,7 @@ jobs:
             "seed $seed exit $LASTEXITCODE" | Tee-Object -Append "$env:OUT\summary.txt"
             Start-Sleep 5
             .github/app-stops/events.ps1 -Since $since | Tee-Object "$env:OUT\events-$seed.txt"
+            .github/app-stops/digest.ps1 -Log "$env:OUT\monkey-$seed.log"
           }
           exit 0
       - name: Read the dumps
@@ -47,14 +48,14 @@ jobs:
         if: always()
         with: { name: 'monkey-${{ matrix.seed }}', path: 'C:\stops', retention-days: 7 }
 
-  checklist:
-    name: Checklist (leg ${{ matrix.leg }})
+  walked:
+    name: Checklist, walked (leg ${{ matrix.leg }})
     runs-on: windows-latest
     timeout-minutes: 150
     strategy:
       fail-fast: false
       matrix:
-        leg: [1, 2, 3, 4, 5, 6, 7, 8]
+        leg: [1, 2, 3]
     steps:
       - uses: actions/checkout@v4
       - uses: subosito/flutter-action@v2
@@ -68,7 +69,8 @@ jobs:
         working-directory: app
         run: |
           $watch = Start-Process "$env:OUT\Watch.exe" "$env:OUT\watch.log","$env:OUT\stop" -PassThru
-          foreach ($i in 1..4) {
+          Start-Process "$env:OUT\Monkey.exe" attach,"$env:OUT\stop","$env:OUT\walk.log",3
+          foreach ($i in 1..3) {
             $since = Get-Date
             # Even legs with the tool's own trace.
             $v = @(); if (${{ matrix.leg }} % 2 -eq 0) { $v = @('-v') }
@@ -81,6 +83,8 @@ jobs:
           }
           New-Item "$env:OUT\stop" | Out-Null; $watch.WaitForExit(5000) | Out-Null
           Get-Content "$env:OUT\watch.log" | Select-Object -Last 60
+          Get-Content "$env:OUT\walk.log"
+          Select-String -Path "$env:OUT\run-*.log" -Pattern 'ui::AXTree' | Select-Object -First 20 | ForEach-Object { $_.Line }
           exit 0
       - name: Read the dumps
         if: always()
@@ -88,4 +92,4 @@ jobs:
         run: .github/app-stops/dumps.ps1 -Out $env:OUT -Mode debug
       - uses: actions/upload-artifact@v4
         if: always()
-        with: { name: 'checklist-${{ matrix.leg }}', path: 'C:\stops', retention-days: 7 }
+        with: { name: 'walked-${{ matrix.leg }}', path: 'C:\stops', retention-days: 7 }

@@ -94,7 +94,29 @@ public static class Monkey {
     }, IntPtr.Zero);
   }
 
+  // Walks every noted.exe that another program starts, until the stop file exists.
+  static int Attach(string stopFile, string logPath, int walkers) {
+    log = new StreamWriter(logPath, false, new UTF8Encoding(false));
+    while (!File.Exists(stopFile)) {
+      Process p = null;
+      foreach (var q in Process.GetProcessesByName("noted")) p = q;
+      if (p == null) { Thread.Sleep(200); continue; }
+      try {
+        var keep = p.Handle; IntPtr h = IntPtr.Zero;
+        while (!p.HasExited && h == IntPtr.Zero) { Thread.Sleep(100); p.Refresh(); h = p.MainWindowHandle; }
+        if (p.HasExited) continue;
+        stop = false; visited = walks = errors = 0; Log("walking pid " + p.Id);
+        for (int i = 0; i < walkers; i++) { int s = i; var t = new Thread(delegate() { Walk(h, s); }); t.IsBackground = true; t.SetApartmentState(ApartmentState.MTA); t.Start(); }
+        while (!p.HasExited && !File.Exists(stopFile)) Thread.Sleep(100);
+        stop = true; Log("walks " + walks + " nodes " + visited + " errors " + errors + (p.HasExited ? " ended 0x" + p.ExitCode.ToString("X8") : ""));
+        Thread.Sleep(1000);
+      } catch (Exception e) { Log(e.GetType().Name + " " + e.Message); Thread.Sleep(500); }
+    }
+    return 0;
+  }
+
   public static int Main(string[] a) {
+    if (a[0] == "attach") return Attach(a[1], a[2], int.Parse(a[3]));
     string exe = a[0], logPath = a[1]; int seed = int.Parse(a[2]), seconds = int.Parse(a[3]), walkers = int.Parse(a[4]);
     SetProcessDPIAware();
     log = new StreamWriter(logPath, false, new UTF8Encoding(false));
