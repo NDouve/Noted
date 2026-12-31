@@ -155,9 +155,24 @@ bool attachmentMissing(AttachmentRef ref, AttachmentStore? store) {
       downloadOf(ref, store) != AttachmentDownload.onDevice;
 }
 
+const String _unreadStoredValue =
+    "its box also holds file data this version of Noted can't read, which is kept as it is.";
+
+// Tells the user why [ref] was [notDone] and ends its conversion: thrown, so
+// the box counts as one that couldn't be converted (0134).
+Never _refuse(AttachmentRef ref, AttachmentStore store, String notDone, String why) {
+  final message = '"${ref.name}" was $notDone: $why';
+  store.notify(message);
+  throw FileSystemException(message);
+}
+
+const String _damagedStoredData = 'the data stored in the page is damaged, and is kept as it is.';
+
 /// [ref] kept the [to] way, or null if it stays as it is: already that way,
-/// still syncing, or (embedding) over [embedLimitBytes], in which case its
-/// name is added to [overLimit].
+/// still syncing, damaged in the folder, or (embedding) over [embedLimitBytes],
+/// in which case its name is added to [overLimit]. Throws a
+/// [FileSystemException] when its file can't be stored, and, after telling the
+/// user, when the move would lose a stored value or damaged data.
 Future<AttachmentRef?> convertAttachment(
   AttachmentRef ref,
   AttachmentStorage to,
@@ -175,12 +190,8 @@ Future<AttachmentRef?> convertAttachment(
       }
       // Embedding would replace the ref and drop the damaged data the page
       // still holds, so that box is left as it is and the user is told.
-      if (ref.damagedData != null) {
-        store.notify(
-          '"${ref.name}" was not embedded: the data stored in the page is damaged, and is kept as it is.',
-        );
-        return null;
-      }
+      if (ref.damagedData != null) _refuse(ref, store, 'not embedded', _damagedStoredData);
+      if (ref.moveLosesStored) _refuse(ref, store, 'not embedded', _unreadStoredValue);
       // Verified first: a damaged or still arriving file is never embedded.
       final read = await readAttachment(ref, store);
       final bytes = read.bytes;
@@ -189,10 +200,12 @@ Future<AttachmentRef?> convertAttachment(
         overLimit.add(ref.name);
         return null;
       }
-      return ref.embedded(bytes);
+      return ref.embedded(bytes).withSize(bytes.length);
     case AttachmentStorage.folder:
       final bytes = ref.bytes;
+      if (ref.isDamaged) _refuse(ref, store, 'not moved to the folder', _damagedStoredData);
       if (bytes == null) return null;
+      if (ref.moveLosesStored) _refuse(ref, store, 'not moved to the folder', _unreadStoredValue);
       // The embedded copy is dropped only for a file that is stored and
       // verified by hash in the page's own assets folder (never a copy that
       // only reached the recovery folder). A store that cannot prove that is
@@ -217,7 +230,7 @@ Future<AttachmentRef?> convertAttachment(
       if (v.state != AttachmentState.ok) {
         throw FileSystemException('"${ref.name}" was not stored in the page folder', s.fileName);
       }
-      return ref.inFolder(s.fileName);
+      return ref.inFolder(s.fileName).withSize(bytes.length);
   }
 }
 

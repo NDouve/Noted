@@ -7,6 +7,7 @@
 
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
@@ -180,13 +181,10 @@ void main() {
         'file': '$hash.pdf',
       })!;
       store.arrive('$hash.pdf', pdf);
-      final out = await convertAttachment(
-        ref,
-        AttachmentStorage.embedded,
-        store,
-        [],
+      await expectLater(
+        convertAttachment(ref, AttachmentStorage.embedded, store, []),
+        throwsA(isA<FileSystemException>()),
       );
-      expect(out, isNull);
       expect(store.notices.single, contains('not embedded'));
     });
 

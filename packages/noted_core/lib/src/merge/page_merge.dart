@@ -4,6 +4,8 @@
 
 import '../box_api/box_codec.dart';
 import '../box_api/codec_registry.dart';
+import '../json/raw_json.dart';
+import '../model/bounds.dart';
 import '../model/ids.dart';
 import '../model/managed_layout.dart';
 import '../model/page.dart';
@@ -39,7 +41,9 @@ final class PageMerge {
 ///   `conflicts` ([sealedKeep]).
 /// - Geometry, fixed height and the label: last write wins. Theirs is taken
 ///   when mine is unchanged; if both changed, mine is kept (the next save is
-///   the later write). A sealed result keeps its own label.
+///   the later write). A sealed result keeps its own label. The box's codec
+///   can then fit the chosen content and bounds to each other
+///   ([BoxCodec.mergeFrame]).
 /// - Added on one side: kept. Removed on one side: removed if the other side
 ///   is unchanged, otherwise the changed box is kept and flagged `deleted`.
 /// - Order of the nodes (stacking): theirs if only theirs reordered the nodes
@@ -71,6 +75,7 @@ PageMerge mergePage(
   final mineIds = {for (final n in mine.nodes) n.id};
   final conflicted = <String>{};
   final out = <CanvasNode>[];
+  final meta = mergeMeta(base.meta, mine.meta, theirs.meta);
 
   for (final m in mine.nodes) {
     final b = baseById[m.id];
@@ -90,7 +95,7 @@ PageMerge mergePage(
       continue;
     }
     if (m is BoxRecord && t is BoxRecord && (b == null || b is BoxRecord)) {
-      final (node, isConflict) = _mergeBox(b as BoxRecord?, m, t, codecs, theirsTime);
+      final (node, isConflict) = _mergeBox(b as BoxRecord?, m, t, codecs, theirsTime, managed: meta.isManaged);
       out.add(node);
       if (isConflict) conflicted.add(m.id);
       continue;
@@ -152,7 +157,7 @@ PageMerge mergePage(
 
   final merged = NotedPage.fromParts(
     mergeTop(base.top, mine.top, theirs.top),
-    mergeMeta(base.meta, mine.meta, theirs.meta),
+    meta,
     out,
   );
   return PageMerge(merged, conflicted);
@@ -194,8 +199,9 @@ bool _unchanged(CanvasNode a, CanvasNode b) => _same(a, b) || onlyReflowMoved(a,
   BoxRecord m,
   BoxRecord t,
   CodecRegistry codecs,
-  int theirsTime,
-) {
+  int theirsTime, {
+  required bool managed,
+}) {
   if (m.toRaw() == t.toRaw()) return (m, false);
   // Only the recorded versions changed there: theirs is taken as it is, with
   // the entries this build can't read.
@@ -218,6 +224,7 @@ bool _unchanged(CanvasNode a, CanvasNode b) => _same(a, b) || onlyReflowMoved(a,
   final mineChanged = b == null ? contentDiffers(m, t) : changedFromBase(m, b);
   final theirsChanged = b == null ? mineChanged : changedFromBase(t, b);
 
+  final versions = _Versions(codecs);
   BoxRecord r;
   var isConflict = false;
   // Either side sealed: the result is sealed (the seal is sticky) and is
@@ -243,7 +250,7 @@ bool _unchanged(CanvasNode a, CanvasNode b) => _same(a, b) || onlyReflowMoved(a,
     r = m;
     isConflict = true;
   } else {
-    final merged = b != null && (keptRevChanged(m, b) || keptRevChanged(t, b)) ? null : _mergeContent(b, m, t, codecs);
+    final merged = b != null && (keptRevChanged(m, b) || keptRevChanged(t, b)) ? null : _mergeContent(b, m, t, versions);
     if (merged != null) {
       r = merged;
     } else {
@@ -253,8 +260,12 @@ bool _unchanged(CanvasNode a, CanvasNode b) => _same(a, b) || onlyReflowMoved(a,
   }
 
   // Geometry and the layout it comes with, and fixed height: last write wins
-  // (the layout rules are in [mergeBoxGeometry]).
-  r = mergeBoxGeometry(b, m, t, r);
+  // (the layout rules are in [mergeBoxGeometry]). In a conflict of a type whose
+  // data depends on its frame ([BoxCodec.fitsFrame]), or that has no codec here
+  // to tell, nothing is combined: the version kept stays as it is with its own
+  // frame, and the other is recorded with its own.
+  var keepsFrame = isConflict && (codecs.codecFor(r.typeId)?.fitsFrame ?? true);
+  if (!keepsFrame) r = mergeBoxGeometry(b, m, t, r);
   if (!sealed && b != null && !changedFromBase(m, b) && !changedFromBase(t, b)) {
     // No content changed: the revision goes with the layout that won, since a
     // layout change is what minted it.
@@ -282,10 +293,26 @@ bool _unchanged(CanvasNode a, CanvasNode b) => _same(a, b) || onlyReflowMoved(a,
       r = r.withLayoutChange(r.rawLayout, newRev: newId());
     }
   }
-  r = r.withFixedHeight(b != null && m.fixedHeight == b.fixedHeight ? t.fixedHeight : m.fixedHeight);
+  if (!isConflict && !sealed && b != null) {
+    final fitted = _mergeFrame(b, m, t, r, versions, managed: managed);
+    if (fitted != null) {
+      r = fitted;
+    } else {
+      // The content was written outside Noted and doesn't fit the merged frame
+      // as it is: its side is kept whole, whichever it is, and the other side,
+      // with its move, is recorded.
+      final mineWrote = changedFromBase(m, b);
+      r = mineWrote ? m : t;
+      recordOther = mineWrote ? t : m;
+      isConflict = keepsFrame = true;
+    }
+  }
+  if (!keepsFrame) {
+    r = r.withFixedHeight(b != null && m.fixedHeight == b.fixedHeight ? t.fixedHeight : m.fixedHeight);
 
-  // The label: three-way like fixed height; a sealed result keeps its own.
-  if (!sealed) r = r.withRawLabel(mergedLabel(b, m, t));
+    // The label: three-way like fixed height; a sealed result keeps its own.
+    if (!sealed) r = r.withRawLabel(mergedLabel(b, m, t));
+  }
 
   // The conflicts field is core-owned: a three-way choice like the rest.
   final mc = m.conflicts;
@@ -335,18 +362,100 @@ bool _sameList(List<BoxConflict> a, List<BoxConflict> b) {
   return true;
 }
 
+/// The versions of one box in a merge, decoded: each content once.
+final class _Versions {
+  _Versions(this.codecs);
+
+  final CodecRegistry codecs;
+  final List<(BoxRecord, BoxResolution)> _seen = [];
+
+  BoxResolution resolve(BoxRecord box) {
+    for (final (x, resolution) in _seen) {
+      if (sameBoxContent(x, box)) return resolution;
+    }
+    final resolution = codecs.resolve(box);
+    _seen.add((box, resolution));
+    return resolution;
+  }
+}
+
+/// [r], the merged box with its content and bounds chosen, as its codec fits
+/// the two to each other ([BoxCodec.mergeFrame]); [r] itself when the codec
+/// fits no frames ([BoxCodec.fitsFrame]) or has no answer, or this device can't
+/// decode a version. Null when the fit needs other data and [r]'s snapshot isn't
+/// the one its codec gives: a commit would replace a text written outside Noted.
+BoxRecord? _mergeFrame(
+  BoxRecord b,
+  BoxRecord m,
+  BoxRecord t,
+  BoxRecord r,
+  _Versions versions, {
+  required bool managed,
+}) {
+  // One side is the base: the box is the other side's, nothing was combined.
+  if (_same(m, b) || _same(t, b)) return r;
+  if (sameBoxContent(m, b) && sameBoxContent(t, b)) return r;
+  if (b.typeId != r.typeId || m.typeId != r.typeId || t.typeId != r.typeId) return r;
+  final codec = versions.codecs.codecFor(r.typeId);
+  if (codec == null || !codec.fitsFrame) return r;
+  final rb = versions.resolve(b);
+  final rm = versions.resolve(m);
+  final rt = versions.resolve(t);
+  final rr = versions.resolve(r);
+  if (rb is! LiveBox || rm is! LiveBox || rt is! LiveBox || rr is! LiveBox) return r;
+  try {
+    final fit = codec.mergeFrame(
+      base: rb.data,
+      baseBounds: b.bounds,
+      mine: rm.data,
+      mineBounds: m.bounds,
+      theirs: rt.data,
+      theirsBounds: t.bounds,
+      merged: rr.data,
+      mergedBounds: r.bounds,
+      positionFromLayout: m.rawLayout != t.rawLayout,
+    );
+    if (fit == null) return r;
+    var out = r;
+    if (RawJson.encode(codec.encode(fit.data)) != RawJson.encode(codec.encode(rr.data))) {
+      if (r.snapshotText != codec.snapshotText(rr.data)) return null;
+      out = commitBox(r, codec, fit.data, device: r.device, at: r.editedAt);
+      // A revision this merge minted was never saved: the base stays the one
+      // it was minted from.
+      if (r.rev != m.rev && r.rev != t.rev) {
+        out = out.withLayoutRestored(out.rawLayout, rev: out.rev, baseRev: r.baseRev);
+      }
+    }
+    // While the box still fits its columns, the layout places it.
+    final layout = r.layout;
+    if (managed && layout != null && !layout.pinned) {
+      final placed = out.withBounds(Bounds(r.bounds.x, r.bounds.y, fit.bounds.width, fit.bounds.height));
+      if (!layoutMismatch(placed, layout)) return placed;
+    }
+    return out.withBounds(fit.bounds);
+  } on Object {
+    return r;
+  }
+}
+
 /// Merges the content of a box both sides changed, through its codec; null
 /// if this device can't or the codec reports a conflict. It has the stamp of
 /// [m], the version written here (0052).
-BoxRecord? _mergeContent(BoxRecord? b, BoxRecord m, BoxRecord t, CodecRegistry codecs) {
+BoxRecord? _mergeContent(BoxRecord? b, BoxRecord m, BoxRecord t, _Versions versions) {
   if (b == null || b.typeId != m.typeId || t.typeId != m.typeId) return null;
-  final codec = codecs.codecFor(m.typeId);
+  final codec = versions.codecs.codecFor(m.typeId);
   if (codec == null) return null;
-  final rb = codecs.resolve(b);
-  final rm = codecs.resolve(m);
-  final rt = codecs.resolve(t);
+  final rb = versions.resolve(b);
+  final rm = versions.resolve(m);
+  final rt = versions.resolve(t);
   if (rb is! LiveBox || rm is! LiveBox || rt is! LiveBox) return null;
   try {
+    // A snapshot its data doesn't give, whatever the revision: written outside
+    // Noted. The merge would replace that text by the codec's, so nothing is
+    // merged; both sides with the same content need no merge.
+    for (final (x, data) in [(m, rm.data), (t, rt.data)]) {
+      if (x.snapshotText != codec.snapshotText(data)) return sameBoxContent(m, t) ? m : null;
+    }
     final result = codec.merge(rb.data, rm.data, rt.data);
     if (result is Merged<Object?>) return commitBox(m, codec, result.data, device: m.device, at: m.editedAt);
   } on Object {

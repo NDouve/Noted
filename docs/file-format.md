@@ -354,10 +354,9 @@ then `"folder"`). Every box reads both forms whatever the current setting is.
 
 Where the reference sits: an image box's `data` is
 `{"image":<ref>,"width":<px>,"height":<px>,"alt":"<text>"}` and a file box's
-`data` is `{"file":<ref>}`. Other keys in `data` are kept, but re-encoded and written after the known
-keys when the box is saved; unknown keys inside the reference are dropped
-when it is saved. The reference
-(`<ref>`) has these fields:
+`data` is `{"file":<ref>}`. Other keys in `data` and in the reference are kept, but
+re-encoded and written after the known keys when the box is saved. The
+reference (`<ref>`) has these fields:
 
 | Field | Meaning |
 |---|---|
@@ -568,7 +567,16 @@ following the winner: a side without a `layout` (a hold) wins, else a side with
 recovery replay), `layout` is one value that moves with `x` and `width`: the
 side that changed it brings them; if both did, the same order of winners
 applies (original means mine); where `layout` is the same on both sides,
-`x`/`width`, `y` and `height` merge separately, three-way. A box deleted on one
+`x`/`width`, `y` and `height` merge separately, three-way. A drawing whose
+content is in conflict there, or a box of a type the app can't run, combines
+nothing: the version kept and the one recorded each have their own bounds,
+`layout`, fixed height and label. Where a merge would rewrite the content of a
+box whose `text` isn't the one its type gives here for its `data` (written
+outside Noted, or by another version of it), the box is in conflict instead:
+one version keeps its content byte for byte and the other is recorded in
+`conflicts`. For a drawing the version kept also keeps its whole frame, as
+above; for other types the bounds, `layout`, fixed height and label are still
+merged. A box deleted on one
 side and moved only in `y` (by a reflow) on the other stays deleted.
 
 When the same node id differs and one side is a foreign node:
@@ -638,8 +646,10 @@ if either side has it.
   node, in a box's `noted` object, and in the binder file, unknown fields
   keep their position and original text. Inside the `data` of a box the app
   can run, the box module decides: the image and file modules keep unknown
-  keys of `data` but re-encode them and write them after the known keys, and
-  drop unknown keys inside an attachment reference (section 5). A node, a
+  keys of `data` and of an attachment reference, re-encoded and written after
+  the known keys (section 5). An image, file or drawing box whose `data` holds
+  a number too large to write back (`1e999`), in any field, is shown as an
+  unsupported box: read-only, its `data` kept byte for byte. A node, a
   header or a binder file that the app changes is rewritten compactly (no
   spaces between the keys and values it writes; values kept verbatim keep
   their own layout).
