@@ -253,6 +253,11 @@ void main() {
     expect(beside.existsSync(), isFalse, reason: where);
   }
 
+  test('the receipts are kept where the server reads them', () {
+    // The other tests give the trim its files; this is the path it takes itself (LocalFiling reads the same).
+    expect(AccessLogTrim(log).beside.path, '${log.path}$inboxReceiptsFileSuffix');
+  });
+
   test('a whole trim leaves the receipts that count and the last lines, and nothing beside the log', () {
     fill();
     expect(trim(), isTrue);
