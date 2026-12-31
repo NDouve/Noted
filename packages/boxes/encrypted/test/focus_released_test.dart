@@ -14,6 +14,7 @@ import 'package:appflowy_editor/appflowy_editor.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/gestures.dart' show PointerDeviceKind, kSecondaryButton;
 import 'package:flutter/material.dart';
+import 'package:flutter/scheduler.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:leak_tracker/leak_tracker.dart' show forceGC;
@@ -98,7 +99,31 @@ void main() {
       await t.pumpAndSettle();
       expect(find.text('Select and type'), findsOneWidget);
     },
+    "the box's context menu is open": (t) async {
+      // On the box's header: the editor takes a right-click on its text itself.
+      await t.tap(find.text('Encrypted'), buttons: kSecondaryButton, kind: PointerDeviceKind.mouse);
+      await t.pumpAndSettle();
+      expect(find.text('Delete box'), findsOneWidget);
+    },
   };
+
+  /// That the page is still in the state of [away] when the note is looked for.
+  void expectStill(String away, String end) {
+    final window = switch (away) {
+      'the window is hidden' => AppLifecycleState.hidden,
+      'the window is inactive' => AppLifecycleState.inactive,
+      _ => null,
+    };
+    if (window != null) {
+      expect(SchedulerBinding.instance.lifecycleState, window);
+      expect(FocusManager.instance.primaryFocus, FocusManager.instance.rootScope);
+    }
+    expect(k('dialog-field'), away == 'a dialog is open' ? findsOneWidget : findsNothing);
+    expect(find.text('Select and type'), away == 'the context menu is open' ? findsOneWidget : findsNothing);
+    // A box's menu closes when its box goes.
+    final boxMenu = away == "the box's context menu is open" && end != 'the box is deleted';
+    expect(find.text('Delete box'), boxMenu ? findsOneWidget : findsNothing);
+  }
 
   final ends = <String, Future<void> Function(WidgetTester t, CanvasController c)>{
     'the box locks': (t, c) async => access.lockAllNow(),
@@ -109,8 +134,8 @@ void main() {
 
   aways.forEach((away, leave) {
     ends.forEach((name, end) {
-      // The menu closes with its page, and lets go of the note then.
-      if (away == 'the context menu is open' && name == 'the page changes') return;
+      // A menu closes with its page, and lets go of the note then.
+      if (away.endsWith('context menu is open') && name == 'the page changes') return;
       testWidgets('nothing keeps the note when $name while $away', (t) async {
         final c = await open(t);
         final editor = WeakReference<EditorState>(t.widget<AppFlowyEditor>(find.byType(AppFlowyEditor)).editorState);
@@ -125,7 +150,7 @@ void main() {
           }
           await t.pump(const Duration(seconds: 2));
           expect(find.byType(AppFlowyEditor), findsNothing);
-          expect(k('dialog-field'), away == 'a dialog is open' ? findsOneWidget : findsNothing);
+          expectStill(away, name);
           bool kept() => editor.target != null || document.target != null || node.target != null;
           await t.runAsync(() => forceGC(fullGcCycles: 3).timeout(const Duration(seconds: 60)));
           // An object nothing holds sometimes needs a fourth collection. No frame
