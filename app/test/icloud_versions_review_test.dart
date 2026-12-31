@@ -83,6 +83,7 @@ void main() {
     for (var i = 0; i < 3; i++) {
       await f.landVersions([att.path]);
     }
+    // no-fixed-wait: a negative check, no further call follows the three.
     await Future<void>.delayed(const Duration(milliseconds: 300));
     expect(w.channel.callsOf('versions').length, 3);
     expect(f.versionsStuck(att.path), isTrue);
@@ -212,6 +213,7 @@ void main() {
       await w.channel.emit('changed', {'path': file.path});
       // And a pending answer: the delete is refused, its landing is skipped.
       await expectLater(deleteFileIfMatches(file.path, bytes: b('current')), throwsA(isA<StorageBusy>()));
+      // no-fixed-wait: a negative check, nothing is asked or written before the self-test passes.
       await Future<void>.delayed(const Duration(milliseconds: 100));
       expect(w.channel.callsOf('versions'), isEmpty);
       expect(w.channel.callsOf('resolveVersion'), isEmpty);
