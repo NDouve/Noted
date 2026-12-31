@@ -14,6 +14,7 @@ import 'package:noted/src/ai/ai_access_service.dart';
 import 'package:noted/src/ai/ai_link_authority.dart';
 import 'package:noted/src/notebook.dart';
 import 'package:noted/src/previous_versions_dialog.dart';
+import 'package:noted/src/replace_right.dart';
 import 'package:noted/src/steward_actions.dart';
 import 'package:noted/src/steward_history.dart';
 import 'package:noted_box_steward/noted_box_steward.dart';
@@ -166,6 +167,10 @@ void main() {
     expect(all.remove('stewardReplaceConfirmed'), isNotNull);
     service.store.file.writeAsStringSync(jsonEncode(all));
   }
+
+  // The rights to replace text confirmed on this machine.
+  List<Object?> confirmedReplaces() =>
+      (jsonDecode(service.store.file.readAsStringSync()) as Map<String, Object?>)['stewardReplaceConfirmed'] as List<Object?>? ?? const [];
 
   group('the right', () {
     test('off: refused as today; on: replaced, kept first, and not marked as its own', () async {
@@ -479,6 +484,57 @@ void main() {
       refused(await replace(p1, box), AiLinkCode.notApproved, p1, box);
       expect(asked.map((a) => a.replaceOthers), [false, false]);
     });
+
+    // The confirmation can't be removed while the file that holds it is damaged.
+    for (final (name, until) in [('once', true), ('twice', false)]) {
+      test('switched off, and the confirmation cannot be removed $name: the page is saved all the same (R-1)', () async {
+        await boot();
+        final box = await note();
+        final file = service.store.file;
+        final whole = file.readAsStringSync();
+        final off = nb.stewardReplaceChoices(box).singleWhere((c) => !c.allow);
+        final folder = File(nb.pageFileForTest(p1)!).absolute.parent.path;
+        final store = gates.lastWhere((g) => g.directory.absolute.path == folder);
+        store.beforeReplaceOnce = () async {
+          if (until) file.writeAsStringSync(whole);
+        };
+        file.writeAsStringSync('damaged');
+        if (until) {
+          await off.run();
+        } else {
+          await expectLater(off.run(), throwsA(isA<NotebookException>().having((e) => e.message, 'message', replaceRightKeptText)));
+          expect(file.readAsStringSync(), 'damaged');
+          file.writeAsStringSync(whole);
+        }
+        expect(store.beforeReplaceOnce, isNull, reason: 'the page was saved');
+        expect(jsonEncode(dataOf(inFile(p1, box))), isNot(contains('replaceOthers')));
+        expect(confirmedReplaces(), hasLength(until ? 0 : 1));
+      });
+    }
+
+    for (final open in [true, false]) {
+      test('switched off while the question is up, page ${open ? 'open' : 'closed'}: Allow confirms nothing (R-1)', () async {
+        await boot();
+        final box = await note();
+        final p2 = await nb.createPage(binderPath: nb.binderOfPage(p1)!);
+        await nb.open(open ? p1 : p2);
+        unconfirm(p1, box);
+        final shownNow = Completer<void>();
+        final answer = Completer<bool>();
+        decide = (_) {
+          shownNow.complete();
+          return answer.future;
+        };
+        final r = replace(p1, box);
+        await shownNow.future;
+        if (!open) await nb.open(p1);
+        await nb.setStewardReplacesOthers(box, codeId, false);
+        if (!open) await nb.open(p2);
+        answer.complete(true);
+        refused(await r, AiLinkCode.notPermitted, p1, box);
+        expect(confirmedReplaces(), isEmpty);
+      });
+    }
   });
 
   group('the revision and the box as it is', () {
@@ -1526,6 +1582,33 @@ void main() {
       await nb.recoverNowForTest();
       expect(BoxSettings.read(dataOf(inFile(p1, box))['settings'])!.replacesOthers(StewardRef.forCode(codeId)), isFalse);
     });
+
+    for (final how in ['the setting', "the box's menu"]) {
+      test('switched off by $how while the page cannot be saved: allowed again elsewhere, it is asked about (R-1)', () async {
+        await boot();
+        final box = await note();
+        final file = File(nb.pageFileForTest(p1)!);
+        final on = file.readAsStringSync();
+        final rev = revision(p1, box);
+        await leaveUnsaved(() async {
+          final off = how == 'the setting'
+              ? nb.setStewardReplacesOthers(box, codeId, false)
+              : nb.stewardReplaceChoices(box).singleWhere((c) => !c.allow).run();
+          await expectLater(off, throwsA(isA<NotebookException>()), reason: 'the save failed');
+        });
+        expect(confirmedReplaces(), isEmpty);
+        refused(await replace(p1, box, rev: rev), AiLinkCode.busy, p1, box);
+        expect(asked, isEmpty, reason: 'an Allow now would confirm what the user just took away');
+        await nb.recoverNowForTest();
+        expect(file.readAsStringSync(), isNot(contains('replaceOthers')));
+        expect(confirmedReplaces(), isEmpty);
+        // Another computer switches it on.
+        file.writeAsStringSync(on);
+        decide = (_) async => false;
+        refused(await replace(p1, box), AiLinkCode.notApproved, p1, box);
+        expect(asked.single.replaceOthers, isTrue);
+      });
+    }
   });
 
   group('what is kept goes when the box is sealed elsewhere', () {
