@@ -1273,6 +1273,7 @@ begin
     end;
   end;
 end;
+
 procedure CurPageChanged(CurPageID: Integer);
 begin
   if (CurPageID = wpFinished) and Undone then begin
@@ -1390,6 +1391,7 @@ begin
     HookPause('pause-uninstall');
 #endif
   end else if CurUninstallStep = usDone then begin
+    RemoveRunOnce;
     Text := KeptText;
     if DirExists(AppDir) then
       Text := Text + #13#10#13#10 + 'Files that didn''t come with Noted are still in ' + AppDir + '.';
