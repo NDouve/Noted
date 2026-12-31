@@ -15,6 +15,8 @@ import 'library.dart';
 import 'running_probe.dart';
 import 'tools.dart';
 
+part 'closed_newer.dart';
+
 /// What the AI is told for a code that the user has not approved yet.
 const String approveInNotedFirst = 'Approve this code in Noted first. Open Noted: it will ask you.';
 
@@ -1591,8 +1593,6 @@ final class ClosedAccess {
       }
     }
     final inboxes = _binderBoxes(library, binderId, stewardInboxTypeId);
-    // Two inboxes (two computers inserted before syncing) pick none: only
-    // steward_info gets this far, and it says so.
     // Two inboxes (two computers inserted before syncing) pick none: only
     // steward_info gets this far with them, and it says so.
     final inbox = inboxes.length == 1 ? inboxes.single : null;
