@@ -41,6 +41,7 @@ void main() {
     Future<RunResult> run(Plan p) => runPlan(p, devices.make, open: keys.open);
 
     final runs = <Kind, int>{}, words = <Kind, int>{}, groups = <String, List<int>>{}, did = <String, int>{};
+    var contested = 0;
     void say(String s) => stdout.writeln('VERSIONS $s');
     for (var seed = _from; seed < _from + _seeds; seed++) {
       final plan = Plan.ofSeed(seed, devices: _devices, overwrites: _profile == 'overwrites');
@@ -52,11 +53,12 @@ void main() {
       r.did.forEach((k, n) => did[k] = (did[k] ?? 0) + n);
       if (r.kinds.isEmpty) continue;
       final first = r.firstLoss;
-      say('seed $seed: ${r.kinds.map((k) => k.name).join(' ')}${first == null ? '' : ' :: ${first.group}'}');
+      say('seed $seed: ${r.kinds.map((k) => k.name).join(' ')}${first == null ? '' : ' :: ${first.group}${r.isContested ? ' (contested)' : ''}'}');
       for (final f in r.findings.where((f) => f.finding.kind == Kind.refused)) {
         say('  refused ${f.finding.note.split('\n').take(3).join(' / ')}');
       }
       if (first == null) continue;
+      if (r.isContested) contested++;
       (groups[first.group] ??= []).add(seed);
       if (groups[first.group]!.length > 1 || groups.length > _short) continue;
       final short = await shrink(plan, (p) async {
@@ -65,9 +67,11 @@ void main() {
       });
       say('  short: $short\n${(await run(short)).describe()}');
     }
+    say('done: $_seeds seeds from $_from');
     for (final k in Kind.values) {
       say('kind ${k.name}: ${runs[k] ?? 0} runs, ${words[k] ?? 0} findings');
     }
+    say('lost only what one chose while another took it away: $contested runs');
     for (final e in groups.entries.toList()..sort((a, b) => b.value.length - a.value.length)) {
       say('group ${e.value.length} | ${e.key} | seeds ${e.value.take(12).join(' ')}');
     }

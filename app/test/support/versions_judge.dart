@@ -259,6 +259,15 @@ final class VersionsJudge {
     return w.keepers.any((k) => w.removers.every((r) => !r.knows(k)));
   }
 
+  /// Whether [word] is owed only by the rule for two people at once: one chose
+  /// it, and another took it away, neither knowing. Somebody who chose it after
+  /// it was taken away knew.
+  bool isContested(String word) {
+    final w = _words[word];
+    if (w == null || !isOwed(word) || w.removers.isEmpty) return false;
+    return !w.keepers.any((k) => w.removers.every((r) => k.knows(r) && !r.knows(k)));
+  }
+
   /// Whether somebody turned [word] down in the conflict dialog.
   bool wasTurnedDown(String word) => _refusedInDialog.contains(word);
 

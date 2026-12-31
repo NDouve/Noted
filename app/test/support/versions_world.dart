@@ -60,13 +60,17 @@ final class _Trace {
 
 /// A finding with where it began.
 final class Attributed {
-  const Attributed(this.finding, this.step, this.group);
+  const Attributed(this.finding, this.step, this.group, {this.isContested = false});
 
   final Finding finding;
 
   /// The first step after which the word was nowhere on its device, or null.
   final int? step;
   final String group;
+
+  /// Whether the word is owed only because somebody chose it while somebody
+  /// else took it away.
+  final bool isContested;
 }
 
 final class RunResult {
@@ -88,6 +92,8 @@ final class RunResult {
 
   bool has(Kind kind) => findings.any((f) => f.finding.kind == kind);
   bool get breaksRule => findings.any((f) => f.finding.kind.breaksRule);
+  /// Whether every loss is of a word one person chose and another took away.
+  bool get isContested => breaksRule && !findings.any((f) => f.finding.kind.breaksRule && !f.isContested);
   Set<Kind> get kinds => {for (final f in findings) f.finding.kind};
 
   /// The kind and the group of the first loss, by step.
@@ -99,7 +105,7 @@ final class RunResult {
 
   String describe() => [
     for (final (i, h) in log.indexed) '  $i $h',
-    for (final f in findings) '  => ${f.finding}${f.step == null ? '' : ' at ${f.step}'} | ${f.group}',
+    for (final f in findings) '  => ${f.finding}${f.step == null ? '' : ' at ${f.step}'} | ${f.group}${f.isContested ? ' (chosen, and taken away elsewhere)' : ''}',
   ].join('\n');
 }
 
@@ -832,6 +838,7 @@ final class VersionsWorld {
         t.type,
         if (acts.isEmpty) 'untouched' else 'last act ${acts.last.$2}',
       ].join(' | '),
+      isContested: judge.isContested(word),
     );
   }
 

@@ -283,6 +283,19 @@ void main() {
     expect(s.all(_nothing), isEmpty);
   });
 
+  test('a word is contested when it was chosen and taken away at the same time, not one after the other', () {
+    s.typed('A', 'one');
+    s.did('A', removed: 'one');
+    s.did('A', chosen: 'one');
+    expect(s.judge.isOwed('one'), isTrue);
+    expect(s.judge.isContested('one'), isFalse);
+    s.typed('B', 'two');
+    s.sync('B', 'A');
+    s.did('A', chosen: 'two');
+    s.did('B', removed: 'two');
+    expect(s.judge.isContested('two'), isTrue);
+  });
+
   group('the kinds', () {
     test('missing on one device, or in the drive\'s file', () {
       s.typed('A', 'one');

@@ -372,9 +372,10 @@ void main() {
     keeps('R-2 of 12-18, both placed instead, marks written', (w) => takenBack(w, marksFail: false, places: true));
     loses('R-2 of 12-18, both placed instead, marks that can\'t be written', (w) => takenBack(w, marksFail: true, places: true));
 
-    // R-6, RV-4 and R-9 of 12-26: a mark cut short.
+    // RV-4 of 12-26: a mark cut short. R-9 brings a deleted box back, which loses
+    // no text, and no steps here are known to reach R-6.
     keeps('a crash at any write after the choice, then the file from before', (w) async {
-      // One world per point: this one only stands for the plan.
+      // Each point has a world of its own; the test's own isn't used.
       for (final choice in [Choice.keepThis, Choice.keepOther, Choice.placeBoth]) {
         for (var n = 0; n < 24; n++) {
           await check((w) async {
