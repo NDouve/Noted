@@ -207,6 +207,8 @@ jobs:
           }
 
       - name: Test the installer
+        # About 15 minutes. A row that hangs ends here with its log, not with the job.
+        timeout-minutes: 45
         shell: pwsh
         run: |
           $setup = @(Get-ChildItem app/build/Noted-setup-*.exe)

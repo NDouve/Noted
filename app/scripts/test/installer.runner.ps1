@@ -260,7 +260,15 @@ function Get-Entry {
 
 # The processes a process started, and theirs.
 function Get-Descendant([int]$Id) {
-  $all = @(Get-CimInstance Win32_Process | Select-Object ProcessId, ParentProcessId)
+  # Windows gives process ids out again: a process older than its "parent" is
+  # another one's child, such as the runner's own agent, and must not be ended.
+  $all = @(Get-CimInstance Win32_Process | Select-Object ProcessId, ParentProcessId, CreationDate)
+  $born = @{}
+  foreach ($p in $all) { $born[[int]$p.ProcessId] = $p.CreationDate }
+  $all = @($all | Where-Object {
+      $parent = $born[[int]$_.ParentProcessId]
+      -not $parent -or -not $_.CreationDate -or $_.CreationDate -ge $parent
+    })
   $found = @()
   $next = @($Id)
   while ($next.Count) {
