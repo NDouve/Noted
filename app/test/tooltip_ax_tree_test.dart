@@ -9,6 +9,8 @@ import 'package:flutter/semantics.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:noted_canvas/noted_canvas.dart';
 import 'package:noted/src/sidebar_tree_rows.dart';
+import 'package:noted_box_plan/noted_box_plan.dart';
+import 'package:noted_core/noted_core.dart';
 
 import 'support/ax_tree_model.dart';
 import 'support/shell_world.dart';
@@ -192,6 +194,43 @@ void main() {
     // As before NotedTooltip: the two page rows' tap (the title is on the node
     // around it), the page title field (its value), the canvas and the note box.
     expect(unnamed, ['264x52', '264x52', '663x32', '727x546', '300x34']);
+  });
+
+  testWidgets('the status lines of two plan boxes on a page are both taken', (t) async {
+    debugDefaultTargetPlatformOverride = TargetPlatform.windows;
+    final handle = t.ensureSemantics();
+    final w = await ShellWorld.open(t);
+    const codec = PlanCodec();
+    final plan = codec.decode({
+      'v': 1,
+      'units': 'metric',
+      'scaled': true,
+      'walls': [
+        {
+          'id': 's',
+          'a': [0, 0],
+          'b': [4, 0],
+        },
+      ],
+    }, 1);
+    for (final y in [20.0, 240.0]) {
+      w.nb.current!.insertBox(commitBox(createBox(codec, Bounds(40, y, 500, 200)), codec, plan));
+    }
+    await w.settle(t);
+    final lines = find.byWidgetPredicate((x) => x is NotedTooltip && !x.ownNode && (x.excludeFromSemantics ?? false));
+    expect(lines.hitTestable(), findsNWidgets(2));
+    for (var i = 0; i < 2; i++) {
+      final before = binding.model.updates;
+      final mouse = await hover(t, t.getCenter(lines.at(i)));
+      expect(binding.model.updates, greaterThan(before), reason: 'the tooltip shows');
+      await mouse.removePointer();
+      await t.pump(const Duration(seconds: 1));
+    }
+    final refused = [...binding.model.refused];
+    await w.close(t);
+    handle.dispose();
+    debugDefaultTargetPlatformOverride = null;
+    expect(refused, isEmpty);
   });
 
   testWidgets('every tooltip of the window is taken', (t) async {
