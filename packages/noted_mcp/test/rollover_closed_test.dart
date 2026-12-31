@@ -707,22 +707,24 @@ void main() {
   });
 
   // Area invariants R-4: the archive's restrictions count from the moment they
-  // are on disk, at each step between the copy and the removal.
+  // are on disk, at each step between the copy and the removal. An AI box: a note's
+  // type can't be turned off (0111).
   group('the archive page no longer allows the type, so the copy is not decoded', () {
     const parent = 'a300000000000002';
     final ways = <String, void Function()>{
-      'its own header': () => replaceArchive((p) => p.withMeta(p.meta.withBoxType('noted.note', false))),
+      'its own header': () => replaceArchive((p) => p.withMeta(p.meta.withBoxType(aiBoxTypeId, false))),
       'a page above': () => File(pagePath(parent)).writeAsStringSync(
-        writePage(read(parent).withMeta(read(parent).meta.withBoxType('noted.note', false))),
+        writePage(read(parent).withMeta(read(parent).meta.withBoxType(aiBoxTypeId, false))),
       ),
       'the binder': () {
         final f = File('$trips/$binderFileName');
-        f.writeAsStringSync(Binder.parse(f.readAsStringSync()).withBoxType('noted.note', false).write());
+        f.writeAsStringSync(Binder.parse(f.readAsStringSync()).withBoxType(aiBoxTypeId, false).write());
       },
     };
     late int decoded;
     setUp(() {
       decoded = 0;
+      putLive(['one', 'two', 'three'], type: aiBoxTypeId);
       File(pagePath(parent)).writeAsStringSync(writePage(page(parent, 'Parent', ai: 'open')));
       replaceArchive((p) => p.withMeta(p.meta.withPlacement(parentId: parent, order: 1)));
     });
@@ -746,6 +748,7 @@ void main() {
           expect(decoded, 0);
           archiveDecodeHookForTest = null;
           expect(File(pagePath(livePage)).readAsBytesSync(), before);
+          expect(copies().single.typeId, aiBoxTypeId);
           expect(texts(copies().single), ['one', 'two', 'three']);
         });
       }

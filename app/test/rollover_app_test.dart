@@ -359,7 +359,8 @@ void main() {
       expect(r3, isA<AiLinkStewardDone>(), reason: r3 is AiLinkError ? r3.message : '$r3');
     });
 
-    // Area invariants R-4: at each step between the copy and the removal.
+    // Area invariants R-4: at each step between the copy and the removal. An AI box: a
+    // note's type can't be turned off (0111).
     group('the archive page no longer allows the type, so the copy is not decoded', () {
       var decoded = 0;
       late String parent;
@@ -369,11 +370,11 @@ void main() {
         // As a sync brings it: the notebook hasn't read it yet.
         'its own header': () async {
           final p = saved(archive);
-          fileOf(archive).writeAsStringSync(writePage(p.withMeta(p.meta.withBoxType('noted.note', false))));
+          fileOf(archive).writeAsStringSync(writePage(p.withMeta(p.meta.withBoxType(aiBoxTypeId, false))));
         },
-        'a page above': () => nb.setBoxType(parent, 'noted.note', false),
+        'a page above': () => nb.setBoxType(parent, aiBoxTypeId, false),
         // The user's choice counts at once; its save waits behind the job.
-        'the binder': () async => outside.run(() => unawaited(nb.setBinderBoxType(binderPath, 'noted.note', false))),
+        'the binder': () async => outside.run(() => unawaited(nb.setBinderBoxType(binderPath, aiBoxTypeId, false))),
       };
       setUp(() async {
         outside = Zone.current;
@@ -384,6 +385,17 @@ void main() {
       });
       tearDown(() => archiveDecodeHookForTest = null);
 
+      Future<String> makeAiBox() async {
+        final r = await tool('create_ai_box', {'page_id': p2});
+        expect(r, isA<AiLinkStewardDone>(), reason: r is AiLinkError ? r.message : '$r');
+        final id = (r as AiLinkStewardDone).result['box']! as String;
+        await setRollover(p2, id, 'steward');
+        for (final t in ['one', 'two', 'three']) {
+          appendOnDisk(p2, id, t);
+        }
+        return id;
+      }
+
       Future<void> turnOff(String way) async {
         await ways[way]!();
         archiveDecodeHookForTest = (_) => decoded++;
@@ -392,8 +404,10 @@ void main() {
       for (final way in ways.keys) {
         for (final at in ['copied', 'verified', 'the live page is read']) {
           test('$way, at $at: nothing leaves the live box', () async {
-            final id = await makeBox(p2, ['one', 'two', 'three']);
+            final id = await makeAiBox();
             final before = fileOf(p2).readAsBytesSync();
+            final entries = texts(saved(p2).node(id)! as BoxRecord);
+            expect(entries, containsAllInOrder(['one', 'two', 'three']));
             var done = false;
             Future<void> once() async {
               if (done) return;
@@ -408,15 +422,18 @@ void main() {
             final said = err(await tool('rollover_box', args(p2, id, archive)));
             expect(done, isTrue);
             expect(said, endsWith(aiRolloverNotClearedText));
+            // From the clear on, the live page is asked first: the binder is above both.
             if (at == 'copied') expect(said, startsWith('The archive page does not allow this kind of box.'));
+            if (at != 'copied' && way == 'the binder') expect(said, startsWith('This box does not take writes'));
             expect(decoded, 0);
             expect(fileOf(p2).readAsBytesSync(), before);
-            expect(texts(copies(archive).single), ['one', 'two', 'three']);
+            expect(copies(archive).single.typeId, aiBoxTypeId);
+            expect(texts(copies(archive).single), entries);
           });
         }
 
         test('$way, once the live file is replaced: the old bytes are kept', () async {
-          final id = await makeBox(p2, ['one', 'two', 'three']);
+          final id = await makeAiBox();
           final before = fileOf(p2).readAsStringSync();
           final kept = <String>[];
           nb.asideDeleteHookForTest = (path) async {
