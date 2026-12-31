@@ -19,7 +19,7 @@ on:
       - app/pubspec.yaml
       - app/tool/update_sign.dart
       - app/scripts/update-keys.ps1
-      - app/scripts/test/update-keys.tests.ps1
+      - app/scripts/test/update-keys.smoke.ps1
       - app/lib/main.dart
       - app/lib/src/update/**
       - LICENSE
@@ -39,7 +39,7 @@ on:
       - app/pubspec.yaml
       - app/tool/update_sign.dart
       - app/scripts/update-keys.ps1
-      - app/scripts/test/update-keys.tests.ps1
+      - app/scripts/test/update-keys.smoke.ps1
       - app/lib/main.dart
       - app/lib/src/update/**
       - LICENSE
@@ -164,11 +164,11 @@ jobs:
       # With a stand-in gh and throwaway keys; Windows has the DPAPI it needs.
       - name: Check the key script (PowerShell 7)
         shell: pwsh
-        run: ./app/scripts/test/update-keys.tests.ps1 -Tool (Join-Path $env:RUNNER_TEMP 'update_sign.exe')
+        run: ./app/scripts/test/update-keys.smoke.ps1 -Tool (Join-Path $env:RUNNER_TEMP 'update_sign.exe')
 
       - name: Check the key script (Windows PowerShell)
         shell: powershell
-        run: ./app/scripts/test/update-keys.tests.ps1 -Tool (Join-Path $env:RUNNER_TEMP 'update_sign.exe')
+        run: ./app/scripts/test/update-keys.smoke.ps1 -Tool (Join-Path $env:RUNNER_TEMP 'update_sign.exe')
 
       - name: Build the update test app
         shell: pwsh

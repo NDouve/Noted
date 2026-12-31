@@ -47,7 +47,7 @@ $allowed = @{
   # stdin as exact bytes. The maintainer runs it by hand.
   'update-keys.ps1'           = @('[Diagnostics.Process]::Start($info)', '$dart[0].Source')
   # PowerShell itself with that script, and the signing tool built for the test.
-  'update-keys.tests.ps1'     = @('$pwshExe', '$Tool')
+  'update-keys.smoke.ps1'     = @('$pwshExe', '$Tool')
   # The scripts under test (in process), powershell.exe, the .NET compiler,
   # and a scriptblock.
   'ScratchGuard.ps1'          = @('$Script', '$ps', '$csc', '$safe', '$Query', '([scriptblock]::Create($text))')

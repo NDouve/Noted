@@ -11,7 +11,7 @@
   The script is copied into a fake app folder, so the real update_keys.dart is
   never written. gh is a fake first on PATH.
 
-  Run: pwsh app/scripts/test/update-keys.tests.ps1 [-Tool <update_sign>]
+  Run: pwsh app/scripts/test/update-keys.smoke.ps1 [-Tool <update_sign>]
 #>
 param(
   [string]$Tool,
