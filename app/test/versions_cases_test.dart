@@ -528,6 +528,26 @@ void main() {
       await w.leave(0);
       await w.wait(0, const Duration(minutes: 2));
     });
+
+    loses('an Undo of an encrypted box takes what was typed in it since', (w) async {
+      final box = await w.insert(0, BoxKind.encrypted);
+      expect(await w.type(0, box), isNotNull);
+      await w.undo(0);
+    });
+
+    // Nothing is lost here, but one person is asked what they answered (the limit
+    // in 0348).
+    for (final what in [Choice.keepThis, Choice.keepOther]) {
+      loses(
+        'one person: a choice taken back on one device, then ${what.name} on the other, is asked about again',
+        plan: const Plan(isAlone: true, hasQuestion: true, steps: []),
+        (w) async {
+          await w.step(const Step(0, StepKind.settle));
+          await w.step(const Step(0, StepKind.undo));
+          await w.step(Step(1, StepKind.settle, b: what == Choice.keepThis ? 0 : 2));
+        },
+      );
+    }
   });
 }
 

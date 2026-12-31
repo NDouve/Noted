@@ -544,14 +544,13 @@ final class VersionsWorld {
         final whole = from.lastIndexWhere((s) => before.containsKey(s.made) && !after.containsKey(s.made));
         final at = what == 'undo' && whole >= 0 ? whole : from.lastIndexWhere(explains);
         final step = at < 0 ? null : from[at];
-        // With the box goes what the person typed in it since without a step.
-        final inIt = <String>{if (at == whole && at >= 0) for (final s in from.skip(at)) ...?s.added[step!.made]};
         if (step != null) {
           from.removeRange(at, from.length);
           to.add(step);
         }
         // Only what that step put there (or takes away): an Undo that takes
-        // anything else with it lost it.
+        // anything else with it lost it: so does one that takes an encrypted box
+        // with what was typed in it since, which was no step.
         final its = (what == 'undo' ? step?.added : step?.took) ?? const {};
         for (final b in boxes) {
           _judgeOn(d)!.undid(
@@ -559,7 +558,7 @@ final class VersionsWorld {
             box: b,
             away: live(was, b).difference(live(now, b)),
             back: const {},
-            gone: went[b]!.intersection({...?its[b], if (b == step?.made) ...inIt}),
+            gone: went[b]!.intersection({...?its[b]}),
           );
         }
         for (final b in boxes) {
