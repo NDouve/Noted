@@ -274,6 +274,141 @@ void main() {
     expect(_texts(a.page), ['mine']);
   });
 
+  group('a recorded version, settled here and put back by sync:', () {
+    final theirs = _page([_box('theirs')]);
+
+    // The box shows 'newest' and records 'theirs', here and in the file; this
+    // device never replaced 'theirs' itself.
+    setUp(() {
+      final file = _page([
+        _box('newest').withConflicts([BoxConflict.other(node: _boxOf(theirs).toRaw(), at: 3)]),
+      ]);
+      a = _Device(file);
+    });
+
+    test('Keep this version: the newer text stays each time, and it is recorded again', () {
+      a
+        ..page = keepMine(a.page, 'b')
+        ..save();
+      expect(_texts(a.page), ['newest'], reason: 'control');
+      a.take(theirs);
+      expect(_texts(a.page), ['newest', 'theirs']);
+      for (var i = 2; i <= 5; i++) {
+        a
+          ..save()
+          ..take(theirs);
+        expect(_texts(a.page).toSet(), {'newest', 'theirs'}, reason: 'time $i');
+      }
+    });
+
+    test('settled by a text made of both: that text stays', () {
+      a
+        ..type('merged')
+        ..page = keepMine(a.page, 'b')
+        ..save()
+        ..take(theirs);
+      expect(_texts(a.page), ['merged', 'theirs']);
+    });
+
+    test('the one recorded inside another version counts too', () {
+      final deep = _box('other').withConflict(BoxConflict.other(node: _boxOf(theirs).toRaw(), at: 3));
+      a = _Device(_page([_box('newest').withConflict(BoxConflict.other(node: deep.toRaw(), at: 5))]));
+      a
+        ..page = a.page.replaceNode(_boxOf(a.page).withoutConflicts())
+        ..save()
+        ..take(theirs);
+      expect(_texts(a.page), ['newest', 'theirs']);
+    });
+
+    test('Keep the other version: it is shown, and coming back it changes nothing (guard)', () {
+      a
+        ..page = keepOther(a.page, 'b')
+        ..save();
+      expect(_texts(a.page), ['theirs']);
+      expect(a.take(theirs), isFalse);
+      expect(_texts(a.page), ['theirs']);
+      a.take(_page([_box('newest')]));
+      expect(_texts(a.page), ['theirs', 'newest'], reason: 'the version not chosen is the older one');
+    });
+
+    test('one still recorded is not replaced by a save (guard)', () {
+      a
+        ..page = a.page.replaceNode(_boxOf(a.page).withLabel(BoxLabel.values.last))
+        ..save()
+        ..take(theirs);
+      expect(_texts(a.page), ['theirs']);
+    });
+
+    test('a sealed record, and one this build can\'t read, are left as they are (guard)', () {
+      final sealed = _box('theirs').withSeal(
+        BoxSeal.tryRead(RawJson.parse('{"box":"b","rev":"rev-theirs","at":1,"by":"steward"}'))!,
+      );
+      a = _Device(_page([_box('newest').withConflicts([BoxConflict.other(node: sealed.toRaw(), at: 3)])]));
+      a
+        ..page = a.page.replaceNode(_boxOf(a.page).withoutConflicts())
+        ..save()
+        ..take(theirs);
+      expect(_texts(a.page), ['theirs'], reason: 'sealed: merged as before');
+
+      final b = _box('newest');
+      final records = '[{"future":1},{"node":${_boxOf(theirs).toRaw().text},"at":3}]';
+      final fields = b.fields.set('noted', b.noted.set('conflicts', RawJson.trusted(records)).toRaw());
+      a = _Device(_read(_page([b]).replaceNode(BoxRecord.tryRead(fields, fields.toRaw())!)));
+      final before = _boxOf(a.page).noted['conflicts']!.text;
+      a
+        ..page = a.page.replaceNode(_boxOf(a.page).withLabel(BoxLabel.values.last))
+        ..save();
+      expect(_boxOf(a.page).noted['conflicts']!.text, before);
+    });
+
+    test('two devices settle it in different ways: the same page within 3 exchanges, both texts kept', () {
+      for (final bWins in [true, false]) {
+        final file = a.base;
+        final c = _Device(file)
+          ..page = keepMine(file, 'b')
+          ..save();
+        final d = _Device(file)
+          ..page = keepOther(file, 'b')
+          ..save();
+        // Both were written over the same file; sync keeps one of them.
+        var (from, to) = bWins ? (d, c) : (c, d);
+        var last = from.base;
+        var exchanges = 0;
+        for (; to.take(last); (from, to) = (to, from)) {
+          last = to.save();
+          expect(++exchanges, lessThanOrEqualTo(3));
+        }
+        for (final x in [c, d]) {
+          if (writePage(x.page) != writePage(last)) x.take(last);
+        }
+        expect(writePage(c.page), writePage(d.page));
+        expect(_texts(c.page).toSet(), {'newest', 'theirs'}, reason: 'neither choice took the other text away');
+      }
+    });
+
+    test('the limit holds with many recorded versions settled at once', () {
+      const n = ReplacedVersions.limit + 20;
+      a = _Device(
+        _page([
+          _box('newest').withConflicts([
+            for (var i = 0; i < n; i++) BoxConflict.other(node: _box('t$i').toRaw(), at: i),
+          ]),
+        ]),
+      );
+      a
+        ..page = a.page.replaceNode(_boxOf(a.page).withoutConflicts())
+        ..save();
+      final settled = a.page;
+      a.take(_page([_box('t${n - 1}')]));
+      expect(_texts(a.page), ['newest', 't${n - 1}']);
+      a
+        ..base = settled
+        ..page = settled
+        ..take(_page([_box('t0')]));
+      expect(_texts(a.page), ['t0'], reason: 'the oldest are forgotten');
+    });
+  });
+
   test('the box moved there: the move and the newer text are both kept', () {
     final moved = _boxOf(old)
         .withBounds(const Bounds(300, 200, 50, 60))

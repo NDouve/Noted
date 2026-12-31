@@ -157,6 +157,27 @@ void main() {
     }
   });
 
+  test('a recorded version settled here with Keep this version, then put back: the newer text stays', () async {
+    final theirs = (await save('old'))
+        .replaceAll('"old"', '"theirs"')
+        .replaceAll(RegExp(r'"rev"\s*:\s*"[^"]*"'), '"rev": "00000000000000aa"');
+    final newest = readPage(await save('newest'));
+    // Another device recorded it, so this one never showed or replaced it.
+    final version = readPage(theirs).node(box)! as BoxRecord;
+    final conflicted = writePage(
+      newest.replaceNode(
+        (newest.node(box)! as BoxRecord).withConflict(BoxConflict.other(node: version.toRaw(), at: 3)),
+      ),
+    );
+    await arrives(conflicted);
+    expect(texts(nb.current!.page), ['newest', 'theirs'], reason: 'control');
+    nb.current!.resolveKeepMine(box);
+    await nb.flush();
+    expect(texts(readPage(page.readAsStringSync())), ['newest'], reason: 'control');
+    await arrives(theirs);
+    await holds(['newest', 'theirs']);
+  });
+
   test('the newer file comes back after it: no conflict is left (guard)', () async {
     final old = await save('old');
     final newer = await save('new');

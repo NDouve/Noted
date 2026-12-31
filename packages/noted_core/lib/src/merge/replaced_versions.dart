@@ -14,7 +14,9 @@ import 'page_merge.dart';
 
 /// The versions of one page's boxes that this app's own saves of the open page
 /// replaced, so a file that brings one back (a sync client puts an older file in
-/// place of a newer one) doesn't take the newer text away.
+/// place of a newer one) doesn't take the newer text away. A version recorded in
+/// the file's box that a save here no longer holds was settled here, and counts
+/// as replaced by that save.
 ///
 /// Kept in memory only, as revisions and hashes of the stored bytes: no box data
 /// is held or decoded.
@@ -29,8 +31,9 @@ final class ReplacedVersions {
     for (final n in page.nodes) {
       if (n is! BoxRecord) continue;
       final b = base?.node(n.id);
+      final settled = b is BoxRecord ? _settled(b, n) : const <String>{};
       // Never replaced here: nothing to remember yet.
-      if (!_boxes.containsKey(n.id) && b is BoxRecord && sameBoxVersion(n, b)) continue;
+      if (!_boxes.containsKey(n.id) && b is BoxRecord && settled.isEmpty && sameBoxVersion(n, b)) continue;
       final now = _versionOf(n);
       final before = b is BoxRecord ? _versionOf(b) : null;
       if (now == null) {
@@ -45,7 +48,7 @@ final class ReplacedVersions {
           if (_boxIn(c) case final r?) ?_versionOf(r),
       };
       final replaced = recorded.contains(before) ? null : before;
-      for (final v in [box.last, ?replaced]) {
+      for (final v in [...settled, box.last, ?replaced]) {
         if (v == now) continue;
         box.replaced.add(v);
         // One from another device, not seen here before: older than what this
@@ -61,7 +64,7 @@ final class ReplacedVersions {
       final place = box.order[now];
       if (place == null ||
           (box.last != now && !recorded.contains(box.last)) ||
-          (box.order[replaced] ?? -1) > place) {
+          [...settled, ?replaced].any((v) => box.order[v]! > place)) {
         box.order[now] = ++box.count;
       }
       box.last = now;
@@ -166,6 +169,26 @@ final class ReplacedVersions {
   static Iterable<BoxConflict> _without(BoxConflict c, BoxRecord version) => _isVersion(c, version)
       ? c.inner.where((i) => i.node != null).expand((i) => _without(i, version))
       : [c];
+
+  // The versions recorded in [b], the file's box, that [n], saved over it,
+  // neither shows nor records: settled here, so replaced by this save. None
+  // while a record of either can't be read (0298).
+  static Set<String> _settled(BoxRecord b, BoxRecord n) {
+    if (identical(b, n) || !b.hasRecordedConflicts || ![b, n].every(conflictsAllReadable)) return const {};
+    return _recordedIn(b).toSet()
+      ..removeAll(_recordedIn(n))
+      ..remove(_versionOf(n));
+  }
+
+  // Each version recorded in [box], and inside those; not a sealed one.
+  static Iterable<String> _recordedIn(BoxRecord box) sync* {
+    for (final c in box.conflicts) {
+      final v = _boxIn(c);
+      if (v == null) continue;
+      if (_versionOf(v) case final version?) yield version;
+      yield* _recordedIn(v);
+    }
+  }
 
   static bool _records(BoxRecord box, BoxRecord version) => box.conflicts.any((c) => _isVersion(c, version));
 
