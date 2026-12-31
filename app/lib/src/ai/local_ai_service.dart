@@ -304,17 +304,30 @@ class LocalAiService extends ChangeNotifier {
   }
 
   /// Reads the grants file and the binders' folders again. A folder that only has
-  /// another name gets its new path in the file.
+  /// another name gets its new path in the file. One that ends after a later one
+  /// changes nothing: it read the file before a change that one has seen.
   Future<void> refresh() async {
+    final turn = ++_begun;
     _read();
-    _server = await _findServer();
-    rows = await _rows();
+    final server = await _findServer();
+    if (!_show(turn, await _rows())) return;
+    _server = server;
     if (_followRenames()) {
       _read();
-      rows = await _rows();
+      if (!_show(turn, await _rows())) return;
     }
     loaded = true;
     _notify();
+  }
+
+  // The refreshes begun, and the latest of them whose rows were shown.
+  int _begun = 0, _shown = 0;
+
+  bool _show(int turn, List<LocalBinderRow> read) {
+    if (turn < _shown) return false;
+    _shown = turn;
+    rows = read;
+    return true;
   }
 
   void _read() {

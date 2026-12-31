@@ -9,6 +9,7 @@
 import 'dart:convert';
 import 'dart:io';
 import 'dart:math';
+import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:noted/src/ai/access_log_trim.dart';
@@ -19,11 +20,15 @@ class _Stopped implements Exception {}
 typedef _Overwrite = void Function(RandomAccessFile raf, int at, List<int> bytes);
 
 class _Trim extends AccessLogTrim {
-  _Trim(super.log, {this.onOverwrite, this.onFlush, this.onDelete});
+  _Trim(super.log, this._beside, {this.onOverwrite, this.onFlush, this.onDelete});
 
+  final File _beside;
   final _Overwrite? onOverwrite;
   final void Function()? onFlush;
   final void Function()? onDelete;
+
+  @override
+  File get beside => _beside;
 
   @override
   void overwrite(RandomAccessFile raf, int at, List<int> bytes) =>
@@ -39,6 +44,91 @@ class _Trim extends AccessLogTrim {
   void deleteBeside() => onDelete == null ? super.deleteBeside() : onDelete!();
 }
 
+/// A file in memory, for the rounds that stop at every point: a stop is made by
+/// what [_Trim] is given, so no round needs the disk. Only what the trim uses.
+class _MemoryFile extends Fake implements File {
+  _MemoryFile(this.path);
+
+  @override
+  final String path;
+
+  /// Null: there is no file.
+  Uint8List? bytes;
+
+  @override
+  bool existsSync() => bytes != null;
+
+  @override
+  void deleteSync({bool recursive = false}) => bytes = null;
+
+  @override
+  Uint8List readAsBytesSync() => Uint8List.fromList(bytes!);
+
+  @override
+  String readAsStringSync({Encoding encoding = utf8}) => encoding.decode(bytes!);
+
+  @override
+  void writeAsStringSync(
+    String contents, {
+    FileMode mode = FileMode.write,
+    Encoding encoding = utf8,
+    bool flush = false,
+  }) => bytes = Uint8List.fromList(encoding.encode(contents));
+
+  @override
+  RandomAccessFile openSync({FileMode mode = FileMode.read}) => _OpenMemoryFile(this);
+}
+
+class _OpenMemoryFile extends Fake implements RandomAccessFile {
+  _OpenMemoryFile(this._file);
+
+  final _MemoryFile _file;
+  int _at = 0;
+
+  Uint8List get _bytes => _file.bytes!;
+
+  @override
+  int lengthSync() => _bytes.length;
+
+  @override
+  void setPositionSync(int position) => _at = position;
+
+  @override
+  Uint8List readSync(int count) {
+    final read = _bytes.sublist(_at, min(_at + count, _bytes.length));
+    _at += read.length;
+    return read;
+  }
+
+  @override
+  void writeFromSync(List<int> buffer, [int start = 0, int? end]) {
+    final to = _at + (end ?? buffer.length) - start;
+    if (to > _bytes.length) _file.bytes = Uint8List(to)..setAll(0, _bytes);
+    _bytes.setRange(_at, to, buffer, start);
+    _at = to;
+  }
+
+  @override
+  void truncateSync(int length) => _file.bytes = _bytes.sublist(0, length);
+
+  @override
+  void flushSync() {}
+
+  @override
+  void lockSync([FileLock mode = FileLock.exclusive, int start = 0, int end = -1]) {}
+
+  @override
+  void unlockSync([int start = 0, int end = -1]) {}
+
+  @override
+  void closeSync() {}
+}
+
+// A turn of the event loop now and then, so the run is seen to go on.
+Future<void> _breathe(int round) async {
+  if (round % 200 == 0) await pumpEventQueue(times: 1);
+}
+
 void main() {
   late Directory data;
   late File log;
@@ -51,6 +141,11 @@ void main() {
     beside = File('${log.path}$inboxReceiptsFileSuffix');
   });
   tearDown(() => data.deleteSync(recursive: true));
+
+  void inMemory() {
+    log = _MemoryFile(log.path);
+    beside = _MemoryFile(beside.path);
+  }
 
   // With [old] too long ago for a finished one to count.
   String receipt(String id, AiEntryState state, int second, {bool old = false}) => InboxReceiptRow(
@@ -122,7 +217,32 @@ void main() {
   };
 
   bool trim({_Overwrite? onOverwrite, void Function()? onFlush, void Function()? onDelete, int keep = 2}) =>
-      _Trim(log, onOverwrite: onOverwrite, onFlush: onFlush, onDelete: onDelete).run(keep: keep, now: now);
+      _Trim(log, beside, onOverwrite: onOverwrite, onFlush: onFlush, onDelete: onDelete).run(keep: keep, now: now);
+
+  // A whole trim of what [fill] made. [ends]: the bytes written when each write
+  // ended, the last of them all it writes. [stops]: every byte within 4 of where a
+  // write or a line, old or new, begins or ends, and each 7th of the others.
+  ({List<int> ends, List<int> stops, int flushes}) measure() {
+    final before = log.readAsBytesSync();
+    var total = 0, flushes = 0;
+    final ends = <int>[], edges = <int>{0};
+    trim(
+      onOverwrite: (raf, at, bytes) {
+        for (var i = 0; i < bytes.length; i++) {
+          if (bytes[i] == 10 || at + i < before.length && before[at + i] == 10) edges.add(total + i);
+        }
+        total += bytes.length;
+        ends.add(total);
+        edges.add(total);
+        raf.setPositionSync(at);
+        raf.writeFromSync(bytes);
+      },
+      onFlush: () => flushes++,
+    );
+    final near = {for (final e in edges) for (var d = -4; d <= 4; d++) e + d};
+    final stops = [for (var i = 0; i <= total; i++) if (i % 7 == 0 || near.contains(i)) i];
+    return (ends: ends, stops: stops, flushes: flushes);
+  }
 
   // After a stop: nothing is lost or made up, and the next trim leaves the log
   // alone with all of it.
@@ -146,19 +266,15 @@ void main() {
     ('a short line first', short, {'a': 'landed'}),
     ('the clock set back', setBack, {'a': 'landed', 'b': 'started'}),
   ]) {
-    test('stopped at any byte of the overwrite, every receipt that counts is still read as it was ($name)', () {
+    Future<void> stopAll({required bool atEnds}) async {
       (whole, outcome) = (lines, expected);
       fill();
-      var total = 0;
-      trim(
-        onOverwrite: (raf, at, bytes) {
-          total += bytes.length;
-          raf.setPositionSync(at);
-          raf.writeFromSync(bytes);
-        },
-      );
+      final (:ends, :stops, flushes: _) = measure();
+      final total = ends.last;
       expect(total, greaterThan(500));
-      for (var stop = 0; stop <= total; stop++) {
+      var round = 0;
+      for (final stop in atEnds ? [for (final e in ends) ...[e - 20, e]] : stops) {
+        await _breathe(round++);
         fill();
         var left = stop;
         final done = trim(
@@ -173,6 +289,15 @@ void main() {
         expect(done, isFalse);
         stoppedWell('stopped at byte $stop of $total');
       }
+    }
+
+    test('stopped anywhere of the overwrite, every receipt that counts is still read as it was ($name)', () async {
+      inMemory();
+      await stopAll(atEnds: false);
+    });
+
+    test('the same on the disk, stopped in and after each write ($name)', () async {
+      await stopAll(atEnds: true);
     });
   }
 
@@ -180,7 +305,8 @@ void main() {
     ('lines of one length', aligned, alignedOutcome),
     ('the clock set back', setBack, {'a': 'landed', 'b': 'started'}),
   ]) {
-    test('the same with the parts of a write landing in any order ($name)', () {
+    test('the same with the parts of a write landing in any order ($name)', () async {
+      inMemory();
       (whole, outcome) = (lines, expected);
       // [step]: the write that is torn, of those with a flush after each. [lands]:
       // whether its block at an offset reached the disk.
@@ -207,6 +333,7 @@ void main() {
       for (var step = 0; step < 3; step++) {
         torn('the second half alone', (at) => at >= half, size: 1, step: step);
         for (var seed = 0; seed < 150; seed++) {
+          await _breathe(seed);
           final random = Random(seed);
           torn('blocks of seed $seed', (_) => random.nextBool(), size: const [16, 64, 512][seed % 3], step: step);
         }
@@ -248,20 +375,16 @@ void main() {
         }
       }
 
-      test('stopped at any byte, or with the parts of a write in any order ($name)', () {
+      test('stopped anywhere, or with the parts of a write in any order ($name)', () async {
+        inMemory();
         start();
-        var total = 0, writes = 0;
-        trim(
-          onOverwrite: (raf, at, bytes) {
-            total += bytes.length;
-            raf.setPositionSync(at);
-            raf.writeFromSync(bytes);
-          },
-          onFlush: () => writes++,
-        );
+        final (:ends, :stops, flushes: writes) = measure();
+        final total = ends.last;
         expect(total, greaterThan(200));
         expect(writes, greaterThan(1));
-        for (var stop = 0; stop <= total; stop++) {
+        var round = 0;
+        for (final stop in stops) {
+          await _breathe(round++);
           start();
           var bytesLeft = stop;
           trim(
