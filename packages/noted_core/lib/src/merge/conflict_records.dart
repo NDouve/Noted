@@ -10,9 +10,14 @@ import 'conflict_copy.dart' show sameBoxVersion;
 // of its own. Files written before that nest them, and are read as they are; a
 // merge that writes the list anyway lifts them out ([flatRecords]).
 
+// An entry this build can't read ([conflictEntryReadable]: a deletion that also
+// names a version) is kept exactly as written, and nothing stands in for it, nor
+// it for anything else.
+
 // The version [entry] holds, when it is a box with `conflicts` of its own that
 // this build knows whole; null for every other entry, which stays as written.
 ({BoxRecord box, List<BoxConflict> inner})? _nested(BoxConflict entry) {
+  if (!conflictEntryReadable(entry.raw)) return null;
   final box = _boxIn(entry);
   if (box == null || !box.hasRecordedConflicts || !conflictsAllReadable(box)) return null;
   final inner = box.conflicts;
@@ -25,11 +30,31 @@ bool _knownFields(BoxConflict e) {
 }
 
 /// Whether [records] hold [entry], or the version it records as recorded at
-/// another time; a deletion, and an entry with a field this build doesn't know,
-/// only as written.
+/// another time; a deletion, and an entry this build can't read or with a field
+/// it doesn't know, only as written.
 bool holdsRecord(List<BoxConflict> records, BoxConflict entry) =>
     records.contains(entry) ||
-    !entry.deleted && _knownFields(entry) && records.any((r) => r.node == entry.node);
+    !entry.deleted &&
+        conflictEntryReadable(entry.raw) &&
+        _knownFields(entry) &&
+        recordsNode(records, entry.node);
+
+/// Whether one of [records] records [node] as another version.
+bool recordsNode(List<BoxConflict> records, RawJson? node) =>
+    records.any((r) => !r.deleted && r.node == node);
+
+/// Whether one of [records] is a deletion of the box and nothing else.
+bool recordsDeletion(List<BoxConflict> records) =>
+    records.any((r) => r.deleted && r.node == null);
+
+/// Whether [records] hold what [entry] says, at whatever time it was recorded:
+/// its version, or a deletion; one this build can't read, only as written.
+bool recordsSame(List<BoxConflict> records, BoxConflict entry) {
+  if (!conflictEntryReadable(entry.raw)) return records.contains(entry);
+  return entry.deleted
+      ? recordsDeletion(records)
+      : recordsNode(records, entry.node);
+}
 
 /// [entries], to be recorded in [box], with every version once and at the top:
 /// one recorded inside another is lifted out, unless it is there already or is
@@ -40,9 +65,9 @@ List<BoxConflict> flatRecords(BoxRecord box, List<BoxConflict> entries) {
   // What is held at the top already, by version.
   final have = <BoxRecord>[
     for (final e in entries)
-      if (_nested(e) == null) ?_boxIn(e),
+      if (!e.deleted && _nested(e) == null) ?_boxIn(e),
   ];
-  var deleted = entries.any((e) => e.deleted);
+  var deleted = recordsDeletion(entries);
   void add(BoxConflict e, {required bool lifted}) {
     final nested = _nested(e);
     if (nested == null && !lifted) {
@@ -85,14 +110,18 @@ BoxConflict _stripped(BoxConflict e, BoxRecord box) => BoxConflict.other(
 /// [flatRecords]: its version, and each one recorded inside it.
 bool holdsLifted(BoxRecord box, BoxConflict entry) {
   if (_nested(entry) == null) return false;
-  final have = [for (final c in box.conflicts) ?_boxIn(c)];
-  final deleted = box.conflicts.any((c) => c.deleted);
+  final records = box.conflicts;
+  final have = [
+    for (final c in records)
+      if (!c.deleted) ?_boxIn(c),
+  ];
+  final deleted = recordsDeletion(records);
   bool holds(BoxConflict e) {
     if (e.deleted) return deleted;
     final version = _boxIn(e);
     final nested = _nested(e);
     if (version == null || (nested == null && version.hasRecordedConflicts)) {
-      return box.conflicts.any((c) => c.node == e.node);
+      return recordsNode(records, e.node);
     }
     return (_sameRecorded(version, box) ||
             have.any((h) => _sameRecorded(version, h))) &&

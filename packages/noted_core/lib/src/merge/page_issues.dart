@@ -312,12 +312,13 @@ List<BoxConflict> recordsSettledBetween(BoxRecord base, BoxRecord mine, Iterable
 }
 
 /// Those of [records] that [box] still records, at any depth, or that are the
-/// version of one of [boxes]. A deletion is open while [box] itself records it.
+/// version of one of [boxes]. A deletion, also one that names a version, is open
+/// while [box] itself records it.
 List<BoxConflict> recordsStillOpen(Iterable<BoxConflict> records, BoxRecord box, Iterable<BoxRecord> boxes) {
   final on = _everyRecord(box);
   return [
     for (final k in records)
-      if (k.node == null ? box.conflicts.contains(k) : _isThere(k.node!, box.id, boxes, on)) k,
+      if (k.node == null || k.deleted ? box.conflicts.contains(k) : _isThere(k.node!, box.id, boxes, on)) k,
   ];
 }
 
@@ -476,7 +477,7 @@ bool _isThere(RawJson node, String boxId, Iterable<CanvasNode> nodes, Iterable<B
           ? n is BoxRecord && sameBoxVersion(version, n)
           : n is! BoxRecord && _withoutRecords(n.toRaw()) == bytes);
   return nodes.any(same) ||
-      records.any((k) => k.node != null && same(readNode(k.node!, fallbackId: boxId)));
+      records.any((k) => k.node != null && !k.deleted && same(readNode(k.node!, fallbackId: boxId)));
 }
 
 // Whether none of [box]'s data may be decoded: it is marked encrypted, or it is

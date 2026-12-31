@@ -275,4 +275,186 @@ void main() {
     expect(_versions(merged), ['theirs']);
     expect(writePage(merged), isNot(contains('rev-old')));
   });
+
+  group('an entry that is a deletion and a version at once', () {
+    // Which of the two it is can't be read, so it is only ever kept as written.
+    BoxConflict both(BoxRecord version, {int at = 3}) => BoxConflict.tryRead(
+      RawJson.trusted('{"deleted":true,"node":${version.toRaw().text},"at":$at}'),
+    )!;
+    final withC = both(_box('B', records: [_record(_box('C'))]));
+    final deletion = BoxConflict.deleted(at: 4);
+    List<String> raw(NotedPage p) => [
+      for (final c in _boxOf(p).conflicts) c.raw.text,
+    ];
+    NotedPage copied(NotedPage original, NotedPage copy) {
+      final merged = _read(
+        mergeConflictCopy(
+          original,
+          copy,
+          CodecRegistry(),
+          copyTime: 9,
+          topOfChain: true,
+        ).page,
+      );
+      expect(
+        verifyConflictCopyMerge(merged, original, copy, topOfChain: true),
+        isNull,
+      );
+      expect(consumedCopyHeld(merged, copy, topOfChain: true), isNull);
+      return merged;
+    }
+
+    test('stays beside a deletion of a conflict copy, on either side', () {
+      final odd = _page(_box('live', records: [withC]));
+      final plain = _page(_box('live', records: [deletion, nested()]));
+      for (final merged in [copied(odd, plain), copied(plain, odd)]) {
+        expect(raw(merged), containsAll([withC.raw.text, deletion.raw.text]));
+      }
+    });
+
+    test('stays beside a deletion of the other side of a merge', () {
+      final merged = _merge(
+        _page(_box('live')),
+        _page(_box('live', records: [withC])),
+        _page(_box('live', records: [deletion, nested()])),
+      );
+      expect(raw(merged), containsAll([withC.raw.text, deletion.raw.text]));
+    });
+
+    test('a page without it is refused, whatever else it records', () {
+      final original = _page(_box('live', records: [withC]));
+      final copy = _page(_box('live', records: [deletion]));
+      final without = _page(
+        _box(
+          'live',
+          records: [
+            deletion,
+            _record(_box('B', records: [_record(_box('C'))])),
+            _record(_box('B')),
+            _record(_box('C')),
+          ],
+        ),
+      );
+      expect(
+        verifyConflictCopyMerge(without, original, copy, topOfChain: true),
+        isNotNull,
+      );
+      expect(consumedCopyHeld(without, original, topOfChain: true), isNotNull);
+      expect(
+        mergeLosesRecord(
+          base: null,
+          mine: original,
+          theirs: copy,
+          merged: without,
+        ),
+        isNotNull,
+      );
+    });
+
+    test('never stands in for the version it names', () {
+      final b = _record(_box('B'));
+      final odd = both(_box('B'));
+      final page = _page(_box('live', records: [odd]));
+      // Recorded by the other side, or shown there.
+      for (final merged in [
+        copied(page, _page(_box('live', records: [b]))),
+        copied(_page(_box('live', records: [b])), page),
+        _merge(_page(_box('live')), page, _page(_box('live', records: [b]))),
+      ]) {
+        expect(raw(merged), unorderedEquals([odd.raw.text, b.raw.text]));
+      }
+      final shown = _record(_box('B'), at: 9);
+      expect(
+        raw(copied(page, _page(_box('B')))),
+        unorderedEquals([odd.raw.text, shown.raw.text]),
+      );
+      expect(
+        raw(_merge(_page(_box('live0')), page, _page(_box('B')))),
+        unorderedEquals([odd.raw.text, shown.raw.text]),
+      );
+      // The checks refuse a page with only the odd one.
+      final original = _page(_box('live', records: [b]));
+      expect(
+        verifyConflictCopyMerge(page, original, page, topOfChain: true),
+        isNotNull,
+      );
+      expect(
+        consumedCopyHeld(page, _page(_box('B')), topOfChain: true),
+        isNotNull,
+      );
+    });
+
+    test('never stands in for a node of another app', () {
+      const text = '{"id":"b","type":"text","text":"theirs"}';
+      final foreign = readPage(
+        writePage(_page(_box('live'))).replaceFirst(
+          RegExp(r'"nodes":\s*\[[\s\S]*\](?=\s*[,}])'),
+          '"nodes":[$text]',
+        ),
+      );
+      expect(foreign.node('b'), isA<ForeignNode>());
+      final odd = BoxConflict.tryRead(
+        const RawJson.trusted('{"deleted":true,"node":$text,"at":3}'),
+      )!;
+      final page = _page(_box('live', records: [odd]));
+      expect(_boxOf(copied(page, foreign)).conflicts, hasLength(2));
+      expect(
+        verifyConflictCopyMerge(page, page, foreign, topOfChain: true),
+        isNotNull,
+      );
+      expect(consumedCopyHeld(page, foreign, topOfChain: true), isNotNull);
+    });
+
+    test('stays when edits another writer replaced are recorded again', () {
+      final base = _page(_box('live'));
+      final mine = _page(_box('mine', records: [withC]));
+      final now = _page(_box('now', records: [deletion]));
+      final out = recordLostEdits(base, mine, mine, now, at: 9);
+      expect(out.recordsLost, isFalse);
+      expect(
+        raw(out.page),
+        containsAll([withC.raw.text, deletion.raw.text]),
+      );
+      // Nor does it stand in for the edit itself, or for a deletion.
+      final edit = _page(_box('B'));
+      final odd = both(_box('B'));
+      final other = _page(_box('now', records: [odd]));
+      expect(
+        raw(recordLostEdits(base, edit, edit, other, at: 9).page),
+        unorderedEquals([odd.raw.text, _record(_box('B'), at: 9).raw.text]),
+      );
+      final none = NotedPage.create(
+        PageMeta.create(id: 'p', title: '', order: 0),
+      );
+      expect(
+        raw(recordLostEdits(base, none, none, other, at: 9).page),
+        unorderedEquals([
+          odd.raw.text,
+          BoxConflict.deleted(at: 9).raw.text,
+        ]),
+      );
+    });
+
+    test('stays when a replay takes the file\'s box', () {
+      final base = _page(_box('live'));
+      final mine = _page(_box('mine', records: [withC]));
+      final file = _page(
+        _box('theirs', records: [_record(_box('mine')), deletion]),
+      );
+      expect(
+        raw(settledInFile(base, mine, file)),
+        containsAll([withC.raw.text, deletion.raw.text]),
+      );
+    });
+
+    test('a version still owed is asked for beside it', () {
+      final odd = both(_box('B'));
+      final disk = _page(_box('now', records: [odd]));
+      final copy = _box('old', records: [_record(_box('B'))]);
+      final open = withoutSettledRecords(copy, [_record(_box('old'))], disk);
+      expect(open?.conflicts.map((c) => c.raw.text), contains(_record(_box('B')).raw.text));
+      // As written on the box, it is still open there.
+      expect(recordsStillOpen([odd], _boxOf(disk), const []), [odd]);
+    });
+  });
 }

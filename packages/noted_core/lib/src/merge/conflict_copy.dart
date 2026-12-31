@@ -119,7 +119,7 @@ PageMerge mergeConflictCopy(
       // The copy's node isn't a Noted box: keep it as a conflicting version.
       // Not again when an earlier merge recorded this node.
       final other = BoxConflict.other(node: c.toRaw(), at: copyTime);
-      out.add(o.conflicts.any((x) => x.node == other.node) ? o : o.withConflict(other));
+      out.add(recordsNode(o.conflicts, other.node) ? o : o.withConflict(other));
       conflicted.add(o.id);
     } else {
       // A node Noted doesn't own differs: keep both, nothing is dropped.
@@ -181,7 +181,7 @@ RawJson recordedForm(BoxRecord c, {required BoxRecord within}) =>
 bool _records(BoxRecord d, CanvasNode x) {
   final whole = x.toRaw();
   final plain = x is BoxRecord ? x.withoutConflicts().toRaw() : whole;
-  return d.conflicts.any((k) => k.node == plain || k.node == whole);
+  return recordsNode(d.conflicts, plain) || recordsNode(d.conflicts, whole);
 }
 
 (BoxRecord, bool) _mergeBox(BoxRecord o, BoxRecord c, int copyTime) {
@@ -222,7 +222,7 @@ bool _records(BoxRecord d, CanvasNode x) {
   if (want.length != r.conflicts.length) r = r.withConflicts(flatRecords(r, want));
   if (isConflict) {
     final other = BoxConflict.other(node: recordedForm(loser, within: r), at: copyTime);
-    if (!r.conflicts.any((x) => x.node == other.node)) {
+    if (!recordsNode(r.conflicts, other.node)) {
       r = r.withConflicts(flatRecords(r, [...r.conflicts, other]));
     }
   }
@@ -367,7 +367,7 @@ String? mergeLosesRecord({
         holds = (d) => want.every((e) => _holdsEntry(d, e));
       }
       if (at is BoxRecord) {
-        if (!holds(at) && !at.conflicts.any((k) => k.node == x.toRaw())) return loss(x);
+        if (!holds(at) && !recordsNode(at.conflicts, x.toRaw())) return loss(x);
       } else {
         moved.add((x, (d) => _mayBeMoved(x, d, side, other) && sameBoxVersion(d, x) && holds(d)));
       }
@@ -408,9 +408,9 @@ bool _holdsEntry(BoxRecord d, String entry) {
   const known = {'node', 'at', 'device', 'deleted'};
   if (RawObject.parse(entry).entries.any((e) => !known.contains(e.$1))) return false;
   final c = BoxConflict.tryRead(raw)!;
-  if (c.deleted) return d.conflicts.any((k) => k.deleted && k.node == null);
+  if (c.deleted) return recordsDeletion(d.conflicts);
   // Recorded, or lifted out with all it recorded itself ([flatRecords]).
-  if (d.conflicts.any((k) => k.node == c.node) || holdsLifted(d, c)) return true;
+  if (recordsNode(d.conflicts, c.node) || holdsLifted(d, c)) return true;
   if (!_nodeIsVersion(c.node!, d)) return false;
   // [d] is the version itself: it must hold what that version recorded too,
   // without what goes when it is shown.
@@ -650,7 +650,7 @@ String? verifyConflictCopyMerge(
       if (o is BoxRecord) {
         // Recorded as a conflicting version of the box with its id.
         final d = onDisk.node(o.id);
-        if (d is! BoxRecord || !d.conflicts.any((k) => k.node == c.toRaw())) {
+        if (d is! BoxRecord || !recordsNode(d.conflicts, c.toRaw())) {
           return 'foreign node ${c.id} is missing or changed';
         }
       } else if (!held.contains(c) && !take((d) => _sameModuloId(d, c))) {
@@ -829,7 +829,7 @@ String? consumedCopyHeld(
   for (final c in copy.nodes) {
     if (c is! ForeignNode || touched.contains(c.id)) continue;
     final at = onDisk.node(c.id);
-    if (at is BoxRecord && at.conflicts.any((k) => k.node == c.toRaw())) continue;
+    if (at is BoxRecord && recordsNode(at.conflicts, c.toRaw())) continue;
     if (claim((d) => _sameModuloId(d, c)) == null) return 'foreign node ${c.id} is missing or changed';
   }
   return null;
@@ -910,7 +910,7 @@ List<BoxConflict> _missingRecords(BoxRecord x, BoxRecord m) {
   final have = x.conflicts;
   final out = <BoxConflict>[];
   void add(BoxConflict c) {
-    if (have.any((k) => k.node == c.node) || out.any((k) => k.node == c.node)) return;
+    if (recordsNode(have, c.node) || recordsNode(out, c.node)) return;
     if (!_nodeIsVersion(c.node!, x)) {
       out.add(c);
       return;
@@ -927,21 +927,22 @@ List<BoxConflict> _missingRecords(BoxRecord x, BoxRecord m) {
   }
 
   for (final c in m.conflicts) {
-    if (!c.deleted) {
+    if (conflictEntryReadable(c.raw) && !c.deleted) {
       add(c);
-    } else if (!have.any((k) => k.deleted) && !out.any((k) => k.deleted)) {
+    } else if (!recordsSame(have, c) && !recordsSame(out, c)) {
       out.add(c);
     }
   }
   return out;
 }
 
-/// The records [b] holds that [mn] doesn't: those the user settled by hand.
+/// The records [b] holds that [mn] doesn't: those the user settled by hand,
+/// never one that can't be read here.
 List<BoxConflict> _settledRecords(BoxRecord b, BoxRecord mn) {
   final mine = mn.conflicts;
   return [
     for (final c in b.conflicts)
-      if (c.deleted ? !mine.any((k) => k.deleted) : !mine.any((k) => k.node == c.node)) c,
+      if (conflictEntryReadable(c.raw) && !recordsSame(mine, c)) c,
   ];
 }
 
@@ -1039,7 +1040,7 @@ List<BoxConflict> _heldRecords(CanvasNode? b) => b is BoxRecord ? b.conflicts : 
     switch (m) {
       case BoxRecord():
         if (x == null) {
-          restore.add((i, m.conflicts.any((c) => c.deleted) ? m : _withRecords(m, [BoxConflict.deleted(at: at)])));
+          restore.add((i, recordsDeletion(m.conflicts) ? m : _withRecords(m, [BoxConflict.deleted(at: at)])));
         } else if (x is BoxRecord) {
           // Records [mine] removed (the user settled the conflict) that are back:
           // a box exactly as in the base is replaced by [mine]'s; otherwise only
@@ -1048,7 +1049,7 @@ List<BoxConflict> _heldRecords(CanvasNode? b) => b is BoxRecord ? b.conflicts : 
           var xx = x;
           // A flag counts as back only if it is the settled one itself: a newer
           // deletion by another writer stands.
-          bool isSettled(BoxConflict c) => settled.any((s) => s.deleted ? c == s : c.node == s.node);
+          bool isSettled(BoxConflict c) => settled.any((s) => s.deleted ? c == s : !c.deleted && c.node == s.node);
           if (settled.isNotEmpty && x.conflicts.any(isSettled)) {
             if (x.toRaw() == b!.toRaw()) {
               repl[m.id] = m;
@@ -1064,7 +1065,7 @@ List<BoxConflict> _heldRecords(CanvasNode? b) => b is BoxRecord ? b.conflicts : 
             final node = xx.withoutConflicts().toRaw();
             var r = withStickySeal(m, xx);
             r = _withRecords(r, [
-              if (!r.conflicts.any((c) => c.node == node)) BoxConflict.other(node: node, at: at, device: xx.device),
+              if (!recordsNode(r.conflicts, node)) BoxConflict.other(node: node, at: at, device: xx.device),
               ..._missingRecords(r, xx),
             ]);
             if (!identical(r, x)) repl[m.id] = r;
@@ -1074,7 +1075,7 @@ List<BoxConflict> _heldRecords(CanvasNode? b) => b is BoxRecord ? b.conflicts : 
           final contentChanged = b is! BoxRecord || mn is! BoxRecord || !sameBoxVersion(b, mn);
           if (contentChanged && !sameBoxVersion(xx, m) && !_derivedFrom(xx, m)) {
             final node = m.withoutConflicts().toRaw();
-            if (!xx.conflicts.any((c) => c.node == node)) {
+            if (!recordsNode(xx.conflicts, node)) {
               add.add(BoxConflict.other(node: node, at: at, device: m.device));
             }
           }
@@ -1103,7 +1104,7 @@ List<BoxConflict> _heldRecords(CanvasNode? b) => b is BoxRecord ? b.conflicts : 
           if (x.toRaw() != m.toRaw() && !held.contains(m)) beside[m.id] = [m.copyWithId(newId()) ?? m];
         } else if (x is BoxRecord) {
           final node = m.toRaw();
-          if (!x.conflicts.any((c) => c.node == node)) {
+          if (!recordsNode(x.conflicts, node)) {
             repl[m.id] = _withRecords(x, [BoxConflict.other(node: node, at: at)]);
           }
         }
@@ -1116,7 +1117,7 @@ List<BoxConflict> _heldRecords(CanvasNode? b) => b is BoxRecord ? b.conflicts : 
     if (b is BoxRecord && x is BoxRecord) {
       if (b.conflicts.isNotEmpty && x.toRaw() == b.toRaw()) {
         removed.add(b.id); // "Delete it" of a conflicted box, undone as it was: deleted again
-      } else if (!x.conflicts.any((c) => c.deleted)) {
+      } else if (!recordsDeletion(x.conflicts)) {
         repl[b.id] = _withRecords(x, [BoxConflict.deleted(at: at)]);
       }
     } else if (b is ForeignNode && x is ForeignNode && x.toRaw() == b.toRaw()) {
@@ -1252,7 +1253,7 @@ NotedPage settledInFile(NotedPage base, NotedPage mine, NotedPage theirs) {
     final had = _heldRecords(b);
     final learned = [
       for (final c in t.conflicts)
-        if (!had.any((k) => c.deleted ? k.deleted : k.node == c.node)) c,
+        if (!recordsSame(had, c)) c,
     ];
     if (learned.isEmpty) continue;
     final match = sameBoxVersion(t, m) || learned.any((c) => !c.deleted && _nodeIsVersion(c.node!, m));

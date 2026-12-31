@@ -374,7 +374,7 @@ bool _unchanged(CanvasNode a, CanvasNode b) => _same(a, b) || onlyReflowMoved(a,
     final o = recordOther ?? t;
     // Its own records are in [want] already, but for those settled on this side.
     final other = BoxConflict.other(node: recordedForm(o, within: r), at: theirsTime, device: o.device);
-    if (!r.conflicts.any((c) => c.node == other.node)) {
+    if (!recordsNode(r.conflicts, other.node)) {
       r = r.withConflicts(flatRecords(r, [...r.conflicts, other]));
     }
   }
