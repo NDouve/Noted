@@ -101,8 +101,8 @@ extension NotebookCorrect on Notebook {
   Future<void> _switchReplacing(CanvasController c, String boxId, StewardRef ref, String binderId, {required bool on}) async {
     final settings = boxSettingsWithReplaceOthers(c.boxSettingsOf(boxId), ref, on: on);
     Future<void> save() => _commitStewardSettings(c, boxId, settings);
-    if (!await switchReplaceRight(aiAccess?.store, binder: binderId, steward: ref.id, page: c.page.id, box: boxId, on: on, savePage: save)) {
-      throw const NotebookException(replaceRightKeptText);
+    if (await switchReplaceRight(aiAccess?.store, binder: binderId, steward: ref.id, page: c.page.id, box: boxId, on: on, savePage: save) case final told?) {
+      throw NotebookException(told);
     }
   }
 

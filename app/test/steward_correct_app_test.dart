@@ -537,6 +537,28 @@ void main() {
       });
     }
 
+    test('switched off, and neither the page nor the confirmation can be changed: the user is told of both (R-1)', () async {
+      await boot();
+      final box = await note();
+      final file = service.store.file;
+      final whole = file.readAsStringSync();
+      final off = nb.stewardReplaceChoices(box).singleWhere((c) => !c.allow);
+      for (final g in gates) {
+        g.failReplace = const FileSystemException('disk full');
+      }
+      file.writeAsStringSync('damaged');
+      await expectLater(off.run(), throwsA(isA<NotebookException>().having((e) => e.message, 'message', replaceRightNothingText)));
+      for (final g in gates) {
+        g.failReplace = null;
+      }
+      // As it says: on and off again clears it.
+      file.writeAsStringSync(whole);
+      expect(confirmedReplaces(), hasLength(1));
+      await nb.setStewardReplacesOthers(box, codeId, true);
+      await nb.setStewardReplacesOthers(box, codeId, false);
+      expect(confirmedReplaces(), isEmpty);
+    });
+
     for (final open in [true, false]) {
       test('switched off while the question is up, page ${open ? 'open' : 'closed'}: Allow confirms nothing (R-1)', () async {
         await boot();
