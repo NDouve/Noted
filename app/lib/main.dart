@@ -46,6 +46,7 @@ import 'src/notebook.dart';
 import 'src/onedrive_sync.dart';
 import 'src/open_files.dart';
 import 'src/previous_versions_dialog.dart';
+import 'src/problem_log.dart';
 import 'src/recovery_lock.dart';
 import 'src/recovery_notice.dart';
 import 'src/recovery_store.dart';
@@ -153,6 +154,7 @@ Future<void> main(List<String> args) async {
   // second MainActivity never starts a second engine.
   debugPrint('NOTED_MAIN_START');
   WidgetsFlutterBinding.ensureInitialized();
+  installProblemLog();
   // Android: publishes by rename where SELinux refuses `link`. Before any
   // storage is read or written (the order is checked by a test).
   useRenamePublishOnAndroid();

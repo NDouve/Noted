@@ -245,12 +245,12 @@ void main() {
     await w.close(t);
   });
 
-  testWidgets('Help lists only Keyboard shortcuts without a Microsoft client id', (
+  testWidgets('Help lists no Accounts without a Microsoft client id', (
     t,
   ) async {
     final w = await ShellWorld.open(t);
     await _open(t, 'Help');
-    expect(_shown(t), ['app.help.shortcuts']);
+    expect(_shown(t), ['app.help.gettingStarted', 'app.help.shortcuts', 'app.help.reportProblem', 'app.help.about']);
     await _choose(t, 'app.help.shortcuts');
     expect(find.text('Keyboard shortcuts'), findsWidgets);
     expect(find.byKey(const ValueKey('shortcuts-list')), findsOneWidget);
@@ -260,12 +260,18 @@ void main() {
     await w.close(t);
   });
 
-  testWidgets('Help with a Microsoft client id adds Accounts and About; Accounts opens the Accounts dialog', (t) async {
+  testWidgets('Help with a Microsoft client id adds Accounts; it opens the Accounts dialog', (t) async {
     final account = MicrosoftAccount.create(clientId: 'test-client', store: MemoryTokenStore())!;
     addTearDown(account.dispose);
     final w = await ShellWorld.open(t, microsoft: account);
     await _open(t, 'Help');
-    expect(_shown(t), ['app.help.shortcuts', 'app.help.accounts', 'app.help.about']);
+    expect(_shown(t), [
+      'app.help.gettingStarted',
+      'app.help.shortcuts',
+      'app.help.accounts',
+      'app.help.reportProblem',
+      'app.help.about',
+    ]);
     expect(find.text('Accounts…'), findsOneWidget);
     await _choose(t, 'app.help.accounts');
     expect(find.byKey(const ValueKey('accounts-dialog')), findsOneWidget);
