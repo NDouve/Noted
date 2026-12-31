@@ -225,7 +225,7 @@ void main() {
     });
 
     test(
-      "an encrypted box's label shows; its content stays a placeholder",
+      'an encrypted box, or one that records an encrypted version, shows its id and the placeholder only',
       () async {
         final p = readPage(File(aiOpenPath()).readAsStringSync());
         final enc = BoxRecord.create(
@@ -236,12 +236,36 @@ void main() {
           data: RawJson.encode({'cipher': 'xyz'}),
           snapshotText: '',
           rev: 'r',
-        ).withLabel(BoxLabel.source);
-        File(aiOpenPath()).writeAsStringSync(writePage(p.insertNode(enc)));
-        final out = (await toolbox().readBox('enc1', pageId: Ids.aiOpen)).text;
-        expect(out, contains('**encrypted** · box `enc1` · label: source'));
-        expect(out, contains('[encrypted box]'));
-        expect(out, isNot(contains('xyz')));
+        );
+        final headers = {
+          'its own type': enc,
+          for (final key in ['encrypted', 'cipher'])
+            for (final depth in [1, 2])
+              '$key at depth $depth': withMarkedVersion(box('enc1', 'noted.note', simpleNote('xyz'), const Bounds(0, 900, 100, 40)), key, depth: depth),
+        };
+        for (final MapEntry(key: what, value: b) in headers.entries) {
+          final sealed = b
+              .withLabel(BoxLabel.source)
+              .withSeal(
+                BoxSeal(
+                  rev: 'r-old',
+                  at: 1,
+                  by: 'steward',
+                  from: 1000,
+                  to: 2000,
+                  reason: 'why it was sealed',
+                  source: BoxSealSource(page: Ids.aiOpen, box: 'aiA', title: 'Where from'),
+                ),
+              );
+          File(aiOpenPath()).writeAsStringSync(writePage(p.insertNode(sealed)));
+          const shown = '**encrypted** · box `enc1`\n\n[encrypted box]';
+          expect((await toolbox().readBox('enc1', pageId: Ids.aiOpen)).text, shown, reason: what);
+          final page = (await toolbox().readPage(Ids.aiOpen)).text;
+          expect(page, contains(shown), reason: what);
+          for (final hidden in ['xyz', 'label: source', 'why it was sealed', 'Where from', '1970-']) {
+            expect(page, isNot(contains(hidden)), reason: what);
+          }
+        }
       },
     );
   });

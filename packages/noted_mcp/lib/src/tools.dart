@@ -404,13 +404,13 @@ final class NotedTools {
     return data is Map ? boxContentRevision(data) : null;
   }
 
-  // The box's label and seal from its saved header (an encrypted box's too;
-  // nothing in them is content): ` · label: snapshot · sealed: true`, then a
+  // The box's label and seal from its saved header, none for an encrypted box
+  // ([isEncrypted]): ` · label: snapshot · sealed: true`, then a
   // line with `from`, `to`, `reason` and the source. The reason and the source
   // title are plain text, escaped; the title is shown only when this caller
   // can read the source page.
   String _boxMeta(CanvasNode n, Set<String> disallowed) {
-    if (n is! BoxRecord) return '';
+    if (n is! BoxRecord || isEncrypted(n)) return '';
     final b = StringBuffer();
     final label = n.label;
     if (label != null) b.write(' · label: ${label.name}');
