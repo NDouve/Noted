@@ -257,7 +257,7 @@ void main() {
       await _help(t, 'app.help.reportProblem');
       expect(
         find.text(
-          'Noted sends nothing by itself. Read this, then copy or save it and add it to your report.',
+          'Noted never sends this by itself. Read it, then copy or save it and add it to your report.',
         ),
         findsOneWidget,
       );
