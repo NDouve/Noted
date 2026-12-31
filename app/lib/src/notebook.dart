@@ -2968,9 +2968,9 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   // change drops what it found.
   int _renameSeq = 0;
   // The rename of a binder's folder that runs now (one at a time, see [_renameBinderFolder]).
-  _FolderRename? _renaming;
+  FolderRename? _renaming;
   // A folder found again that is being listed where it is now.
-  _FolderRename? _relisting;
+  FolderRename? _relisting;
   // The settings that wait for a folder move, by the page or binder asked for (see [_setting]).
   final Map<String, ({String title, Future<bool> done})> _settingsWaiting = {};
   // Binders whose folder may be named after their title now, by id, and those being tried.

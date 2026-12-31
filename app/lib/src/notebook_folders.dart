@@ -998,7 +998,7 @@ extension NotebookFolders on Notebook {
     final parentTime = await parentTimeOf(from);
     FindWait wait({String? unsure, FolderReservations? kept}) => FindWait.after(before, now(), folderCheckInterval, parentTime, unsure: unsure, kept: kept);
     final (path: to, :unsure, twin: _) = await _folderWithId(id!, from);
-    if (to == null || _pullOnly(to) || _nameKeptByList(to)) {
+    if (to == null || _pullOnly(to) || _nameKeptByList(to) || !_mayTakeTo(id, from, to)) {
       section._findWait = wait(unsure: unsure);
       return;
     }
@@ -1028,14 +1028,14 @@ extension NotebookFolders on Notebook {
       final same = await _lockRunUngated(Directory(to), () => _idOnDisk(Directory(to))) == id;
       // From here to the end of [_listAt] nothing is awaited: an edit kept for [to], or
       // for a folder in it, may be another binder's, and would land in this one.
-      if (!same || !may() || (kept != null && !_reservationsHold(kept))) {
+      if (!same || !may() || !_mayTakeTo(id, from, to) || (kept != null && !_reservationsHold(kept))) {
         await _settleRekeys(carried, const {});
         return;
       }
       final open = _openIn(from);
       final places = _placesIn(from);
       // Ended below, however this goes.
-      _relisting = _FolderRename(from, to, {
+      _relisting = FolderRename(from, to, {
         for (final e in _loc.entries)
           if (e.value == from) e.key,
       });
@@ -1085,13 +1085,19 @@ extension NotebookFolders on Notebook {
     if (!_disposed) notifyListeners();
   }
 
-  // What `binders.json` keeps to tell copies from the folders of the binders that have edits kept.
+  // Whether a title or a cover change waits for the binder [id] listed in [path].
+  bool _typedWaitsFor(String id, String path) => _heldTitles.anyIn(id) || (_coverPending[Notebook._key(path)]?.isNotEmpty ?? false);
+
+  // Whether what [_typedWaitsFor] may go with the binder from [from] to [to]: as kept edits, never into a copy.
+  bool _mayTakeTo(String id, String from, String to) => !_typedWaitsFor(id, from) || _knownCopies.mayTake(id, to);
+
+  // What `binders.json` keeps to tell copies from the folders of the binders that something waits for.
   Map<String, Object?> _copyRecords() => _knownCopies.records({
     for (final b in _binders.values)
-      if (_binderIds[Notebook._key(b.path)] case final id? when _editKeptFor(b.path)) id,
+      if (_binderIds[Notebook._key(b.path)] case final id? when _editKeptFor(b.path) || _typedWaitsFor(id, b.path)) id,
   });
 
-  // Saves that when it isn't on disk as it is now: edits are kept, or none are any more, or a copy was seen.
+  // Saves that when it isn't on disk as it is now: something waits, or nothing does any more, or a copy was seen.
   Future<void> _saveKnownCopies() async {
     if (_disposed || _settingsHeld != null || bindersFile == null) return;
     if (_knownCopies.due(_copyRecords(), now())) await _saveSettings();
@@ -1643,7 +1649,7 @@ extension NotebookFolders on Notebook {
 
   // The folder [from] keeps its name for now: said in Binder settings while its name and
   // [title] are these. Without a title it isn't tried by itself until the binder is opened.
-  _RenameEnd _keepsName(String id, String from, String? title, String why, {bool again = false, int? waitsFor}) {
+  RenameEnd _keepsName(String id, String from, String? title, String why, {bool again = false, int? waitsFor}) {
     _names.kept(id, _folderName(from), FolderNameNote(why, title: title, waitsFor: waitsFor));
     return (reason: why, again: again);
   }
@@ -1791,7 +1797,7 @@ extension NotebookFolders on Notebook {
   // Names the folder of the binder [id] after its title, unless it is already.
   // Returns why it was not, or null; [again] when only something that passes stood
   // in the way. Without [byUser] only a folder that [_mayFollow] is renamed.
-  Future<_RenameEnd> _renameBinderFolder(String id, {required bool byUser}) async {
+  Future<RenameEnd> _renameBinderFolder(String id, {required bool byUser}) async {
     final section = _binderWithId(id);
     final path = section?.path;
     if (path == null) return const (reason: 'That binder is not available.', again: false);
@@ -1810,7 +1816,7 @@ extension NotebookFolders on Notebook {
   }
 
   // One `_checking` job, in the caller's turn at naming.
-  Future<_RenameEnd> _renameNow(String id, {required bool byUser}) async {
+  Future<RenameEnd> _renameNow(String id, {required bool byUser}) async {
     const done = (reason: null, again: false);
     final section = _binderWithId(id);
     if (section == null) return const (reason: 'That binder is not available.', again: false);
@@ -1858,17 +1864,17 @@ extension NotebookFolders on Notebook {
   // when the name was taken meanwhile. What the binder is, is asked again right
   // before the move; from the move to the end of [_listAt] nothing is awaited, so
   // no job sees the old folder listed and gone.
-  Future<_RenameEnd?> _moveFolderOf(BinderSection section, String id, String title, FolderClaim claim) async {
+  Future<RenameEnd?> _moveFolderOf(BinderSection section, String id, String title, FolderClaim claim) async {
     final from = section.path, to = claim.path;
     if (_renameBlocker(section) case final why?) return (reason: why, again: true);
     final places = _placesIn(from);
-    final r = _renaming = _FolderRename(from, to, {
+    final r = _renaming = FolderRename(from, to, {
       for (final e in _loc.entries)
         if (e.value == from) e.key,
     });
     _renameSeq++;
     var asked = false, moved = false;
-    _RenameEnd? end;
+    RenameEnd? end;
     try {
       // The watcher holds the folder open, which makes the move fail on Windows.
       await _watchers.remove(from)?.cancel();
@@ -2016,21 +2022,4 @@ extension NotebookFolders on Notebook {
   /// Whether a binder's folder is being renamed, or about to be.
   @visibleForTesting
   bool get renamingForTest => _renaming != null || _renameRuns.isNotEmpty;
-}
-
-// How a rename of a binder's folder ended: why it kept its name, or null.
-typedef _RenameEnd = ({String? reason, bool again});
-
-// The rename that runs now.
-class _FolderRename {
-  _FolderRename(this.from, this.to, this.pages);
-
-  final String from, to;
-
-  // The binder's pages: they are not listed for a moment.
-  final Set<String> pages;
-  final Completer<void> done = Completer<void>();
-
-  // Past the move: the folder may be watched again.
-  bool over = false;
 }

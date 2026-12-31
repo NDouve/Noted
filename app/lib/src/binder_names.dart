@@ -2,6 +2,7 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
+import 'dart:async' show Completer;
 import 'dart:io';
 import 'dart:math' show max;
 
@@ -22,6 +23,23 @@ abstract final class KeepsName {
   static const noAccess =
       'Noted has no access to the folder it is in, so it keeps its name. To rename it, remove the binder from the sidebar, '
       'rename its folder in Finder or Files, then open it again.';
+}
+
+/// How a rename of a binder's folder ended: why it kept its name, or null.
+typedef RenameEnd = ({String? reason, bool again});
+
+/// The rename, or the listing at another folder, that runs now.
+class FolderRename {
+  FolderRename(this.from, this.to, this.pages);
+
+  final String from, to;
+
+  /// The binder's pages: they are not listed for a moment.
+  final Set<String> pages;
+  final Completer<void> done = Completer<void>();
+
+  /// Past the move: the folder may be watched again.
+  bool over = false;
 }
 
 /// When the folder [path] is in last had an entry added, removed or renamed; -1 when

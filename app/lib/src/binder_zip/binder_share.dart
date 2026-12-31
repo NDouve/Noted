@@ -247,8 +247,8 @@ class BinderZipShare {
         try {
           now = await notebook.binderZipJob(binderPath, () async {
             // Edits not on disk (a failed save) refuse it here too; memory only.
-            if (notebook.binderHasUnsavedEdits(binderPath)) return null;
-            return _list();
+            final l = _list();
+            return notebook.binderHasUnsavedEdits(binderPath, files: l.files.keys) ? null : l;
           }, metadataOnly: true) ?? (throw const BinderZipException(binderZipUnsavedMessage));
         } on NotebookException catch (e) {
           throw BinderZipException(e.message);

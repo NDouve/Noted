@@ -380,6 +380,27 @@ void main() {
       expect(titleIn(at('Garden plans'), t.page), 'Typed');
     });
 
+    for (final late in [false, true]) {
+      test('once its page was gone, a file of it that is back ${late ? 'while a .zip is made' : 'before a .zip is made'} and can\'t be read stops the .zip', () async {
+        final t = await kept();
+        final said = <String>[];
+        final sub = t.nb.attachmentNotices.listen(said.add);
+        addTearDown(sub.cancel);
+        File('${root.path}${sep}gone$sep${t.page}.canvas').deleteSync();
+        Directory('${root.path}${sep}gone').renameSync(at('Old'));
+        await t.nb.checkFolders();
+        await realIoUntil(() => said.isNotEmpty, 'the notice that it is gone');
+        await t.nb.flush();
+        void back() => File('${at('Old')}$sep${t.page}.canvas').writeAsStringSync('half a pa');
+        if (!late) back();
+        final work = Directory('${root.path}${sep}zip')..createSync();
+        final share = BinderZipShare(t.nb, at('Old'), topName: 'Old', workDir: work, afterCapture: (round) async => late && round == 1 ? back() : null);
+        await expectLater(share.run(), throwsA(isA<BinderZipException>().having((e) => e.message, 'message', binderZipUnsavedMessage)));
+        expect(work.existsSync() ? work.listSync(recursive: true).whereType<File>() : isEmpty, isEmpty);
+        expect(heldOnDisk(), ['Typed']);
+      });
+    }
+
     test('until it is given, its binder has unsaved edits: a .zip of it is refused, and no other binder has them', () async {
       final t = await kept();
       final file = File('${root.path}${sep}gone$sep${t.page}.canvas');
@@ -832,6 +853,65 @@ void main() {
       expect(keptFor(), ['Old']);
       stillAway(again, t.id, 'the other folder is a copy');
     });
+
+    // Titles and cover changes that wait go where kept edits would.
+    for (final (what, restarted) in [('cover change', false), ('title', false), ('title', true)]) {
+      for (final copy in [true, false]) {
+        final where = copy ? 'is not put into a copy that was there before' : 'goes with the folder under its new name';
+        test('a $what that waits $where${restarted ? ', after a restart either' : ''}', () async {
+          final t = await started();
+          var nb = t.nb;
+          if (copy) {
+            twin('Copy', t.id);
+            File('${at('Old')}$sep${t.page}.canvas').copySync('${at('Copy')}$sep${t.page}.canvas');
+            await nb.discoverBinders();
+            expect(nb.binderAlsoIn(at('Old')), hasLength(1));
+          }
+          if (what == 'cover change') {
+            registerCoordinator(root.path, _Refuser((w) => w.intents.any((i) => i.path.contains('noted-binder'))));
+            await nb.updateBinder(at('Old'), description: 'Typed');
+            expect(nb.coverPendingCountForTest(at('Old')), 1);
+            unregisterCoordinator(root.path);
+          }
+          final away = '${root.path}${sep}gone';
+          Directory(at('Old')).renameSync(away);
+          if (what == 'title') {
+            expect(nb.holdTitle(t.page, 'Typed', nb.pageTitleOf(t.page)!, awayIn: t.id), isTrue);
+            await nb.flush();
+          }
+          if (restarted) {
+            await close(nb);
+            nb = make();
+            await nb.load();
+          }
+          if (!copy) Directory(away).renameSync(at('New'));
+          for (var i = 0; i < 2; i++) {
+            await nb.checkFolders();
+            await nb.discoverBinders();
+          }
+          await nb.flush();
+          final folder = copy ? 'Copy' : 'New';
+          String now(String folder) => what == 'title'
+              ? readPage(File('${at(folder)}$sep${t.page}.canvas').readAsStringSync()).meta.title
+              : Binder.parse(File('${at(folder)}$sep$binderFileName').readAsStringSync()).description;
+          if (!copy) {
+            expect(last(byId(nb, t.id).path), 'New');
+            await realIoUntil(() => nb.heldTitleOf(t.page) == null && nb.coverPendingCountForTest(at('New')) == 0, 'the $what');
+            await nb.flush();
+            expect(now(folder), 'Typed');
+            return;
+          }
+          stillAway(nb, t.id, 'the other folder is a copy');
+          expect(now('Copy'), isNot('Typed'));
+          Directory(away).renameSync(at('Old'));
+          await nb.checkFolders();
+          await realIoUntil(() => nb.heldTitleOf(t.page) == null && nb.coverPendingCountForTest(at('Old')) == 0, 'the $what in its own folder');
+          await nb.flush();
+          expect(now('Old'), 'Typed');
+          expect(now('Copy'), isNot('Typed'));
+        });
+      }
+    }
 
     // What tells a copy from the renamed folder after a restart is saved in `binders.json`.
     group('after a restart', () {

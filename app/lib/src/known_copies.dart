@@ -12,12 +12,13 @@ import 'package:noted_core/src/storage/exclusive_publish.dart' show folderIdenti
 import 'device_storage.dart' show resolveStoredPath, storedPath;
 
 /// What tells a listed binder's own folder from other folders with its id, for
-/// the edits kept for it: they follow a renamed folder and never go into a copy.
+/// what waits for it (kept edits, held titles, cover changes): that follows a
+/// renamed folder and never goes into a copy.
 ///
-/// Known in the session, and saved in `binders.json` ([field]) while edits are
-/// kept for the binder. After a restart in which its folder wasn't seen, a folder
+/// Known in the session, and saved in `binders.json` ([field]) while something
+/// waits for the binder. After a restart in which its folder wasn't seen, a folder
 /// is taken for it only when the saved record proves it: no record, one that can't
-/// be read, or a folder without an identity proves nothing, and the edits wait.
+/// be read, or a folder without an identity proves nothing, and it waits.
 class KnownCopies {
   KnownCopies(this._key);
 
@@ -106,7 +107,10 @@ class KnownCopies {
     return was != null && was == identityOf(path);
   }
 
-  /// The records to save for the binders [ids], which have edits kept. None for one
+  /// Whether what waits for the binder [id] may go with it to [path]: no copy, and known to be its own.
+  bool mayTake(String id, String path) => !mayBeCopy(id, path) && mayFollow(id, path);
+
+  /// The records to save for the binders [ids], which something waits for. None for one
   /// that nothing is known of: it would read as "no copies".
   Map<String, Object?> records(Iterable<String> ids) => {
     for (final id in ids)
