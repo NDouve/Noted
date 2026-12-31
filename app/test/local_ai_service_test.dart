@@ -212,6 +212,94 @@ void main() {
     expect(w.row(w.second).readerGone, isFalse, reason: 'the one a grant uses');
   });
 
+  // Codex 2026-12-29 run-diff R-1: the saved name can be removed in the settings.
+  String readerId(String key) =>
+      w.access.store.codes().singleWhere((c) => !c.isRevoked && c.target.id == w.row(key).binderId).id;
+
+  for (final how in ['Disconnect all', 'the next save']) {
+    test('$how revokes a Reader whose saved name was removed and whose label was changed', () async {
+      await w.allow([w.first, w.second]);
+      final id = readerId(w.first);
+      expect(await w.access.removeAlias(w.onDisk.first.readerAlias, id), isNull);
+      await w.access.rename(id, 'Mine');
+      w.access.store.recordUse(id);
+      await w.access.setExpires(id, DateTime.now().add(const Duration(days: 9)));
+      if (how == 'Disconnect all') {
+        expect(await w.ai.disconnectAll(), isNull);
+        expect(w.liveReaders, isEmpty);
+      } else {
+        expect(await w.ai.save({w.first: _nothing}), isNull);
+        expect(w.liveReaders, {w.onDisk.single.readerAlias});
+      }
+      expect(w.access.store.read().code(id)!.isRevoked, isTrue);
+    });
+  }
+
+  test('a Reader that a grant names by one of its saved names stays, whatever its other names are', () async {
+    await w.allow([w.first]);
+    final id = readerId(w.first);
+    for (final name in ['A name', 'Zed', localReaderAlias('0' * 16), localReaderAlias('f' * 16)]) {
+      expect(w.access.names.save(name, w.access.names.lastCode!), AiAliasSave.saved);
+    }
+    expect(await w.ai.save({}), isNull);
+    expect(w.access.store.read().code(id)!.isRevoked, isFalse);
+    expect(w.row(w.first).readerGone, isFalse);
+    expect(await w.ai.disconnectAll(), isNull);
+    expect(w.access.store.read().code(id)!.isRevoked, isTrue);
+  });
+
+  test('a stop at each step of making a Reader leaves none that the next save does not find', () async {
+    for (final (step, fail, mend) in <(String, void Function(), void Function())>[
+      ('save the name', () => w.access.names.fail = true, () => w.access.names.fail = false),
+      ('approve', () => w.access.onIssued = (_) => throw StateError('stopped'), () => w.access.onIssued = null),
+    ]) {
+      fail();
+      w.access.failRevoke = true;
+      expect(await w.ai.save({w.first: _read}), isNotNull, reason: step);
+      expect(w.liveReaders, hasLength(1), reason: step);
+      expect(w.readerNames, isEmpty, reason: step);
+      mend();
+      w.access.failRevoke = false;
+      expect(await w.ai.save({}), isNull, reason: step);
+      expect(w.liveReaders, isEmpty, reason: step);
+    }
+  });
+
+  test('while the saved names cannot be read, the Reader a grant uses is not revoked', () async {
+    await w.allow([w.first]);
+    final id = readerId(w.first);
+    final names = w.access.names.file;
+    final whole = names.readAsStringSync();
+    names.writeAsStringSync('damaged');
+    expect(await w.ai.save({}), isNotNull);
+    expect(w.access.store.read().code(id)!.isRevoked, isFalse);
+    names.writeAsStringSync(whole);
+    await w.ai.refresh();
+    expect(w.row(w.first).nowText, 'Allowed now: read');
+    // With nothing allowed there is no name to look for.
+    names.writeAsStringSync('damaged');
+    await w.ai.disconnectAll();
+    expect(w.access.store.read().code(id)!.isRevoked, isTrue);
+  });
+
+  test('a Reader of an earlier Noted without a saved name is kept and named by Disconnect all, not by a save', () async {
+    await w.allow([w.first]);
+    final binder = AiCodeTarget.binder(w.row(w.second).binderId!);
+    Future<String> old(AiCodeTarget target, {String label = localReaderLabel, DateTime? expires}) async =>
+        parseAiToken(await w.access.issue(target, role: AiCodeRole.reader, label: label, expires: expires))!.id;
+    await old(AiCodeTarget.binder(newId()), label: 'the user\'s own');
+    await old(AiCodeTarget.page(newId()));
+    await old(AiCodeTarget.binder(newId()), expires: DateTime.utc(2020));
+    final id = await old(binder);
+    expect(await w.ai.save({}), isNull);
+    final said = await w.ai.disconnectAll();
+    expect(said, allOf(startsWith('Disconnected. No binder is allowed.'), contains('left for Home.'), contains('Binder settings')));
+    expect(w.onDisk, isEmpty);
+    expect(w.access.store.read().code(id)!.isRevoked, isFalse);
+    await w.access.revoke(id);
+    expect(await w.ai.disconnectAll(), isNull);
+  });
+
   test('a folder renamed in its parent keeps its grant, and opening the screen writes the new path', () async {
     await w.allow([w.first, w.second], fallback: LocalGrantFallback.nothing, phrase: 'p1');
     final [other, was] = w.onDisk;

@@ -17,6 +17,10 @@ import 'local_server.dart';
 /// is another one: a label is shown and logged, a name never.
 const String localReaderLabel = 'AI apps on this computer';
 
+/// The field that marks a code in this device's code store as made by Connect an
+/// AI. It stays when the code's saved name is removed or its label changed.
+const String localReaderMark = 'madeBySetup';
+
 /// Derives a phrase's key; a test passes a cheap one.
 typedef LocalKeyDerive = Future<Uint8List> Function(String phrase, String salt);
 
@@ -462,10 +466,36 @@ class LocalAiService extends ChangeNotifier {
     final r = grants!.removeAll();
     if (r == LocalGrantSave.saved || r == LocalGrantSave.unconfirmed) {
       final left = await _revokeLeftovers();
-      return (r == LocalGrantSave.saved ? null : saveText(r)) ?? left;
+      return (r == LocalGrantSave.saved ? null : saveText(r)) ?? left ?? _maybeOurs();
     }
     return saveText(r);
   });
+
+  // The live Reader codes that look like Noted's own but have neither its mark (an
+  // earlier Noted made none) nor a saved name: the user's own can look the same,
+  // so they are named, not revoked. Null when there is none.
+  String? _maybeOurs() {
+    final saved = access.aliases!.read();
+    if (!saved.usable) return null;
+    final titles = {for (final s in _binders()) ?s.binder?.id: s.title};
+    final left = [
+      for (final c in access.store.read().codes)
+        if (c.label == localReaderLabel &&
+            _isBinderReader(c) &&
+            c.extra[localReaderMark] != true &&
+            !c.isRevoked &&
+            !c.isExpired(DateTime.now()) &&
+            saved.namesOf(c.id).isEmpty)
+          titles[c.target.id] ?? 'a binder that is not in Noted now',
+    ];
+    return left.isEmpty
+        ? null
+        : 'Disconnected. No binder is allowed. A Reader code called "$localReaderLabel" is left for '
+              "${left.toSet().join(', ')}. Noted can't tell whether it was made here, so it still works. "
+              "If you don't need it, revoke it in Binder settings, AI access.";
+  }
+
+  static bool _isBinderReader(AiCode c) => c.role == AiCodeRole.reader && c.target.kind == AiCodeTargetKind.binder;
 
   /// Puts a new, empty list in the place of a damaged one, which is kept.
   Future<String?> startOver() => _run(() async {
@@ -656,10 +686,11 @@ class LocalAiService extends ChangeNotifier {
   }
 
   // A Reader code for the binder, saved under a name of Noted's own and approved.
-  // Its id goes in [made] as soon as it exists.
+  // Its id goes in [made] as soon as it exists; the mark is saved with it, so a stop
+  // at any step leaves none that can't be told as Noted's own.
   Future<String> _makeReader(String binderId, List<String> made) async {
     final name = localReaderAlias(newId());
-    final code = await access.issue(AiCodeTarget.binder(binderId), role: AiCodeRole.reader, label: localReaderLabel);
+    final code = await access.issue(AiCodeTarget.binder(binderId), role: AiCodeRole.reader, label: localReaderLabel, extra: const {localReaderMark: true});
     final id = parseAiToken(code)!.id;
     made.add(id);
     final saved = access.aliases!.save(name, code);
@@ -672,8 +703,8 @@ class LocalAiService extends ChangeNotifier {
 
   // Revokes the Reader codes of Noted's own that no grant on disk names, and those
   // just [made] that none names or when the disk can't say. A code is Noted's own
-  // only by its name, its label, its role and its target together. Null when none
-  // is left.
+  // by its mark, or by its name, its label, its role and its target together. One
+  // that a grant names by any of its saved names stays. Null when none is left.
   Future<String?> _revokeLeftovers({List<String> made = const []}) async {
     final file = grants!.read();
     final ids = <String>{};
@@ -682,24 +713,24 @@ class LocalAiService extends ChangeNotifier {
       ids.addAll(made);
     } else {
       final used = {for (final g in file.grants?.grants ?? const <LocalGrant>[]) g.readerAlias};
-      final names = {
-        for (final a in access.aliases!.read().aliases)
-          ?a.codeId: a.name,
-      };
+      final saved = access.aliases!.read();
       try {
-        final store = access.store.read();
-        for (final MapEntry(key: id, value: name) in names.entries) {
-          final c = store.code(id);
-          if (isLocalReaderAlias(name) &&
-              !used.contains(name) &&
-              c != null &&
-              c.label == localReaderLabel &&
-              c.role == AiCodeRole.reader &&
-              c.target.kind == AiCodeTargetKind.binder) {
-            ids.add(id);
+        for (final c in access.store.read().codes) {
+          if (!_isBinderReader(c)) continue;
+          final names = saved.namesOf(c.id);
+          if (names.any(used.contains)) continue;
+          if (c.extra[localReaderMark] == true) {
+            // Names that can't be read may be the ones the grants use.
+            if (saved.usable || used.isEmpty) {
+              if (!c.isRevoked || names.isNotEmpty) ids.add(c.id);
+            } else {
+              done = done && c.isRevoked;
+            }
+          } else if (c.label == localReaderLabel && names.any(isLocalReaderAlias)) {
+            ids.add(c.id);
           }
         }
-        ids.addAll(made.where((id) => !names.containsKey(id)));
+        ids.addAll(made.where((id) => saved.namesOf(id).isEmpty));
       } on AiAccessUnreadable {
         done = false;
       }

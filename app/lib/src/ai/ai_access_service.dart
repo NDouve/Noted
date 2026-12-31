@@ -247,22 +247,28 @@ class AiAccessService extends ChangeNotifier implements AiBoxAccess {
     }
   }
 
-  /// Issues a code for [target]. Returns the code text, shown once and never
-  /// stored. Throws an [AiAccessException] if the store can't be written.
+  /// Issues a code for [target], stored with the fields [extra] in the same
+  /// save. Returns the code text, shown once and never stored. Throws an
+  /// [AiAccessException] if the store can't be written.
   Future<String> issue(
     AiCodeTarget target, {
     required AiCodeRole role,
     required String label,
     DateTime? expires,
+    Map<String, Object?> extra = const {},
   }) async {
     final name = label.trim();
     try {
-      final issued = store.issue(
-        target: target,
-        role: role,
-        label: name.isEmpty ? 'AI connection' : name,
-        expires: expires,
-      );
+      final issued = store.update((d) {
+        final issued = d.issue(
+          target: target,
+          role: role,
+          label: name.isEmpty ? 'AI connection' : name,
+          expires: expires,
+        );
+        if (extra.isNotEmpty) d.put(AiCode.fromJson({...extra, ...issued.record.toJson()})!);
+        return issued;
+      });
       removeAliasesOf(issued.retired);
       changed();
       return issued.code;
