@@ -546,19 +546,23 @@ extension NotebookFolders on Notebook {
   // Lists the folder of [claim] as a binder. With [made] (the id of the binder
   // this notebook put in it) it is listed only while it holds that binder, and
   // nothing in it is made or swept. Without [create], a folder with no binder
-  // file is refused instead of given one.
+  // file is refused instead of given one. With [expectId] only that binder is
+  // listed, as one that discovery found is.
   Future<({BinderSection section, bool added, bool wasRemoved})> _listClaimed(
     FolderClaim claim, {
     String? made,
     bool create = true,
+    String? expectId,
   }) async {
     await _flushSaves();
-    final r = await _queued(() => _listBinder(claim.path, found: false, made: made, making: create ? claim : null));
+    final r = await _queued(() => _listBinder(claim.path, found: expectId != null, expectId: expectId, made: made, making: create ? claim : null));
     if (r == null) throw const NotebookException('Noted is closing.');
     final refused = r.refused;
     if (refused != null) throw NotebookException(refused);
-    return (section: r.section!, added: r.added, wasRemoved: r.wasRemoved);
+    return (section: r.section ?? (throw _changedBinder), added: r.added, wasRemoved: r.wasRemoved);
   }
+
+  static const _changedBinder = NotebookException("The binder in that folder has changed or can't be read now. Try again.");
 
   /// Lists the folder of [claim], which its caller just filled with the binder
   /// [binderId]: only while it holds that binder, and nothing in it is made or
@@ -1309,7 +1313,7 @@ extension NotebookFolders on Notebook {
       (throw const NotebookException('That binder is not there any more.'));
 
   /// Opens the binder held at [path] (see [keptEditsHolds]) as Open binder… does, which puts
-  /// what is kept for the folder back into it: asks first.
+  /// what is kept for the folder back into it: asks first, and opens only that binder.
   Future<void> openHeldBinder(String path) async {
     final hold = _holdAt(path);
     final id = _keptHolds[Notebook._key(path)]!.id;
@@ -1317,13 +1321,15 @@ extension NotebookFolders on Notebook {
         ? 'Noted keeps unsaved edits for ${_pagesText(hold.pages)} of ${hold.place}.'
         : 'Noted may keep unsaved edits for ${hold.place}.';
     if (!await _ask(UserQuestion.openWithKeptEdits, says) || _disposed) return;
-    if ((await _readCandidate('$path${Platform.pathSeparator}$binderFileName')).id != id) {
-      _spawnOutside(() => unawaited(discoverBinders()));
-      throw const NotebookException("The binder in that folder has changed or can't be read now. Try again.");
+    try {
+      if ((await _readCandidate('$path${Platform.pathSeparator}$binderFileName')).id != id) throw _changedBinder;
+      final section = (await addBinderChecked(path, create: false, expectId: id)).section;
+      _setKeptHold(path, null);
+      if (section.available) showCover(section.path);
+    } on NotebookException {
+      _spawnOutside(() => unawaited(discoverBinders())); // the row says what is there now
+      rethrow;
     }
-    final section = await addBinderChecked(path, create: false);
-    _setKeptHold(path, null);
-    if (section.section.available) showCover(section.section.path);
   }
 
   /// Deletes the edits kept for the folder of the binder held at [path], after asking: exactly
@@ -1583,24 +1589,15 @@ extension NotebookFolders on Notebook {
     return r.done.future;
   }
 
-  // Whether the folder name [folder] is the one for [title], with or without a
-  // number, ignoring case.
-  static bool _nameFits(String folder, String title) {
-    final name = folder.toLowerCase();
-    if (binderFolderNameForTitle(title)?.toLowerCase() == name) return true;
-    final n = int.tryParse(RegExp(r' (\d{1,3})$').firstMatch(name)?[1] ?? '') ?? 0;
-    return n > 1 && binderFolderNameForTitle(title, number: n)?.toLowerCase() == name;
-  }
-
   // Whether [folder] still has a name Noted gave it: directly in the default binder
   // folder, and called "New binder" or like a binder template. Any other folder is
   // the user's to name.
   Future<bool> _hasDefaultName(String folder) async {
     if (!_inDefaultFolder(folder)) return false;
     final name = _folderName(folder);
-    if (_nameFits(name, 'New binder')) return true;
+    if (folderNameFits(name, 'New binder')) return true;
     final templates = await listTemplates(TemplateKind.binder);
-    return templates.items.any((t) => _nameFits(name, t.template.name));
+    return templates.items.any((t) => folderNameFits(name, t.template.name));
   }
 
   bool _inDefaultFolder(String folder) {
@@ -1660,7 +1657,7 @@ extension NotebookFolders on Notebook {
     final why = switch (binder) {
       _ when section == null || binder == null => 'That binder is not available.',
       Binder(:final title) when binderFolderNameForTitle(title) == null => 'The binder has no title.',
-      Binder(:final title) when _nameFits(_folderName(path), title) => "The folder has the binder's title.",
+      Binder(:final title) when folderNameFits(_folderName(path), title) => "The folder has the binder's title.",
       _ => _renameBlocker(section, open: true),
     };
     return why == null ? null : (text: why, passes: why == _inUse || why == _changesHere);
@@ -1705,7 +1702,7 @@ extension NotebookFolders on Notebook {
     for (final id in _renameWanted.toList()) {
       final s = _binderWithId(id);
       final title = s?.binder?.title;
-      if (s == null || title == null || !_inDefaultFolder(s.path) || _nameFits(_folderName(s.path), title) || _cantRenameAt.contains(Notebook._key(s.path))) {
+      if (s == null || title == null || !_inDefaultFolder(s.path) || folderNameFits(_folderName(s.path), title) || _cantRenameAt.contains(Notebook._key(s.path))) {
         _renameWanted.remove(id);
         continue;
       }
@@ -1760,7 +1757,7 @@ extension NotebookFolders on Notebook {
     // The title as it is on disk, not as a section last read it.
     final title = await _lockRunUngated(Directory(from), () => _titleOnDisk(from, id));
     if (title == null) return const (reason: "The binder's file can't be read now. Try again.", again: true);
-    if (_nameFits(_folderName(from), title)) return done;
+    if (folderNameFits(_folderName(from), title)) return done;
     if (!byUser && !await _hasDefaultName(from)) return done;
     if (appleMode()) {
       final walk = folderWalk(from);

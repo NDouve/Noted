@@ -238,6 +238,51 @@ void main() {
     expect(titleAt('Work'), 'Their title');
   });
 
+  for (final step in ['recheck', 'opened', 'listed']) {
+    test('Open it, when another binder comes into the folder while it is opened (at $step): refused, and the edit stays kept', () async {
+      final nb = await started();
+      final e = await keep(nb, at('Work'));
+      arrive('Work');
+      await nb.discoverBinders();
+      var replaced = false;
+      nb.binderHook = (point, path) async {
+        if (point != step || replaced) return;
+        replaced = true;
+        File('${at('Work')}$sep$binderFileName').writeAsStringSync(Binder.create(id: 'bbbbbbbbbbbbbbbb', title: 'A third one', color: 'red').write());
+      };
+      await expectLater(nb.openHeldBinder(at('Work')), throwsA(isA<NotebookException>()));
+      expect(replaced, isTrue);
+      await nb.recoverNowForTest();
+      expect(nb.binders, isEmpty);
+      expect(titleAt('Work'), 'Their title');
+      expect(e.file.existsSync(), isTrue);
+    });
+  }
+
+  test('Open it, when an open by hand that was under way lists another binder there: refused', () async {
+    final nb = await started();
+    await keep(nb, at('Work'));
+    arrive('Work');
+    await nb.discoverBinders();
+    final opening = Completer<void>(), go = Completer<void>();
+    nb.binderHook = (point, path) async {
+      if (point != 'recheck' || opening.isCompleted) return;
+      opening.complete();
+      await go.future;
+    };
+    final byHand = nb.addBinder(at('Work'));
+    await opening.future;
+    final held = nb.openHeldBinder(at('Work')).then<Object?>((_) => null, onError: (Object e) => e);
+    // no-fixed-wait: it checks the binder in this time, and then waits for that open
+    await Future<void>.delayed(const Duration(milliseconds: 200));
+    File('${at('Work')}$sep$binderFileName').writeAsStringSync(Binder.create(id: 'bbbbbbbbbbbbbbbb', title: 'A third one', color: 'red').write());
+    go.complete();
+    await byHand;
+    expect(await held, isA<NotebookException>());
+    expect(nb.binders.single.title, 'A third one');
+    expect(nb.cover, isNull);
+  });
+
   test('Discard: asks, deletes what was there when it asked and nothing else, and the binder is listed', () async {
     final nb = await started();
     final a = await keep(nb, at('Work')), b = await keep(nb, at('Work'), id: otherPage), other = await keep(nb, at('Else'));

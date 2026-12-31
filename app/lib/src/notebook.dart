@@ -10370,10 +10370,12 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   /// for a caller that takes the binder out again: see [removeBinder]).
   ///
   /// Without [create], a folder with no binder file is refused, also when the
-  /// file goes after the caller saw it: nothing is made in it.
-  Future<({BinderSection section, bool added, bool wasRemoved})> addBinderChecked(String path, {bool create = true}) async {
+  /// file goes after the caller saw it: nothing is made in it. With [expectId]
+  /// anything but that binder is refused, also when it is listed there already.
+  Future<({BinderSection section, bool added, bool wasRemoved})> addBinderChecked(String path, {bool create = true, String? expectId}) async {
     path = _normalizePath(path);
     final known = _binders[path];
+    if (known != null && expectId != null && known.binder?.id != expectId) throw NotebookFolders._changedBinder;
     if (known != null) return (section: known, added: false, wasRemoved: false);
     _refuseWhileHeld();
     final claim = await _takeFolder(path, _FolderUse.adding);
@@ -10396,7 +10398,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       } else {
         create = false;
       }
-      return await _listClaimed(claim, create: create);
+      return await _listClaimed(claim, create: create, expectId: expectId);
     } finally {
       claim.release();
     }
@@ -10425,9 +10427,9 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   }
 
   // Lists the binder in [path]: one step for a hand add (Open binder…, New
-  // binder in another folder…) and for a binder discovery found. Runs inside
-  // `_checking`. A found binder never creates a file or folder, never sweeps
-  // set-aside files and is listed only if it still is the binder [expectId].
+  // binder in another folder…) and for a binder discovery found, or held and the
+  // user said to open. Runs inside `_checking`. A [found] binder never creates a file
+  // or folder, never sweeps set-aside files and is listed only if it still is [expectId].
   // [made] is the id of a binder this notebook just put in the folder it made:
   // the same holds for it, and a folder that holds anything else is refused and
   // left as it is. A folder with no binder file is refused, unless its claim
@@ -10455,7 +10457,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     // Already there, or a copy of a binder listed from another folder.
     final listedHere = _binders.values.where((b) => _key(b.path) == key).firstOrNull;
     if (listedHere != null) {
-      if (own && listedHere.binder?.id != made) return none();
+      if (want != null && listedHere.binder?.id != want) return none();
       return (section: listedHere, added: false, wasRemoved: false, refused: null);
     }
     final read = await _lockRunUngated(Directory(path), () => _binderStore(Directory(path)).read());
