@@ -52,8 +52,9 @@ void main() {
   });
   tearDown(() => data.deleteSync(recursive: true));
 
-  String receipt(String id, AiEntryState state, int second) => InboxReceiptRow(
-    time: DateTime.utc(2026, 12, 30, 10, 0, second),
+  // With [old] too long ago for a finished one to count.
+  String receipt(String id, AiEntryState state, int second, {bool old = false}) => InboxReceiptRow(
+    time: DateTime.utc(2026, old ? 9 : 12, old ? 1 : 30, 10, 0, second),
     connection: localConnectionId,
     binder: 'bd',
     folder: 'vol 7',
@@ -223,6 +224,99 @@ void main() {
       expect(beside.existsSync(), isFalse);
       expect(log.readAsStringSync(), before);
     }
+  });
+
+  group('a receipt that landed too long ago to count goes, and no older one of its entry comes back:', () {
+    final started = receipt('a', AiEntryState.started, 1, old: true);
+    final landed = receipt('a', AiEntryState.landed, 2, old: true);
+    for (final (name, lines, left) in [
+      ('beside the log', [other(1), landed, other(2), other(3)], started),
+      ('beside the log, with one that counts', [other(1), landed, receipt('c', AiEntryState.started, 14), other(2), other(3)], started),
+      ('in the last lines', [other(1), started, landed], null),
+    ]) {
+      void start() {
+        whole = lines;
+        fill();
+        if (left != null) beside.writeAsStringSync('$left\n');
+      }
+
+      void neverStarted(String where) {
+        expect(read()['a'], isNot('started'), reason: where);
+        for (final keep in [2, 100]) {
+          trim(keep: keep);
+          expect(read()['a'], isNot('started'), reason: '$where, after a trim to $keep');
+        }
+      }
+
+      test('stopped at any byte, or with the parts of a write in any order ($name)', () {
+        start();
+        var total = 0, writes = 0;
+        trim(
+          onOverwrite: (raf, at, bytes) {
+            total += bytes.length;
+            raf.setPositionSync(at);
+            raf.writeFromSync(bytes);
+          },
+          onFlush: () => writes++,
+        );
+        expect(total, greaterThan(200));
+        expect(writes, greaterThan(1));
+        for (var stop = 0; stop <= total; stop++) {
+          start();
+          var bytesLeft = stop;
+          trim(
+            onOverwrite: (raf, at, bytes) {
+              final n = min(bytesLeft, bytes.length);
+              bytesLeft -= n;
+              raf.setPositionSync(at);
+              raf.writeFromSync(bytes, 0, n);
+              if (n < bytes.length || bytesLeft == 0) throw _Stopped();
+            },
+          );
+          neverStarted('stopped at byte $stop of $total');
+        }
+        for (var step = 0; step < writes; step++) {
+          for (var seed = 0; seed < 40; seed++) {
+            start();
+            final random = Random(seed);
+            var now = 0;
+            trim(
+              onOverwrite: (raf, at, bytes) {
+                for (var i = 0; i < bytes.length; i += 64) {
+                  if (now == step && random.nextBool()) continue;
+                  raf.setPositionSync(at + i);
+                  raf.writeFromSync(bytes, i, min(i + 64, bytes.length));
+                }
+              },
+              onFlush: () {
+                if (now++ == step) throw _Stopped();
+              },
+            );
+            neverStarted('write $step, seed $seed');
+          }
+        }
+      });
+
+      test('stopped before the delete, or the delete fails ($name)', () {
+        for (final error in [_Stopped(), const FileSystemException('held')]) {
+          start();
+          trim(onDelete: () => throw error);
+          neverStarted('$error');
+        }
+      });
+    }
+
+    test('what is beside the log can\'t be deleted: nothing is trimmed', () {
+      whole = [other(1), landed, other(2), other(3)];
+      fill();
+      beside.writeAsStringSync('$started\n');
+      final before = log.readAsStringSync();
+      expect(trim(onDelete: () => throw const FileSystemException('held')), isFalse);
+      expect(log.readAsStringSync(), before);
+      expect(trim(), isTrue);
+      expect(log.readAsLinesSync(), [other(2), other(3)]);
+      expect(beside.existsSync(), isFalse);
+    });
   });
 
   test('a copy another program holds stays for the next trim, and the trim counts', () {

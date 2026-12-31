@@ -85,26 +85,36 @@ class AccessLogTrim {
     final texts = [for (final l in lines) _text(l)];
     final receipts = inboxReceiptLinesToKeep(texts, now);
     final first = lines.length - keep;
-    final left = [
-      for (final (i, l) in lines.indexed)
-        if (i >= first || (isInboxReceiptLine(texts[i]) ? receipts.contains(i) : parseAiEntryRow(texts[i])?.inWindow(now) ?? false)) l,
-    ];
-    if (left.length == lines.length) {
+    bool stays(int i) =>
+        i >= first ||
+        (isInboxReceiptLine(texts[i]) ? receipts.contains(i) : parseAiEntryRow(texts[i])?.inWindow(now) ?? false);
+    if ([for (var i = 0; i < first; i++) i].every(stays)) {
       // The log holds what is beside it, on the disk.
       if (had) _dropBeside();
       return false;
     }
+    // What is beside the log is older than what this trim drops, and would count
+    // again without it.
+    if (receipts.isEmpty && had && !_dropBeside()) return false;
+    // Nor does a receipt stay that a later one of its entry replaced: a stop
+    // could leave it without that one.
+    final last = inboxReceiptLinesToKeep(texts, _noneTooOld);
+    final out = (BytesBuilder()..add([
+          for (final (i, l) in lines.indexed)
+            if (stays(i) && (last.contains(i) || !isInboxReceiptLine(texts[i]))) ...l,
+        ])).takeBytes();
     if (receipts.isNotEmpty) {
       final copy = [
         for (final (i, t) in texts.indexed)
           if (receipts.contains(i)) '$t\n',
       ].join();
       beside.writeAsStringSync(copy, flush: true);
+    }
+    if (last.isNotEmpty) {
       // The old receipts go first: the end of an old line after the start of a
       // new one could read as a receipt that never was. No part of a line with
       // these bytes in it is JSON. The last one of each entry goes after the
       // others are gone from the disk, or an older one could count again.
-      final last = inboxReceiptLinesToKeep(texts, _noneTooOld);
       for (final older in [true, false]) {
         var at = 0;
         for (final (i, l) in lines.indexed) {
@@ -118,12 +128,11 @@ class AccessLogTrim {
     }
     // Opened with FileMode.append, the file is still read-write: the lines that
     // stay are written over its start and only then is it shortened.
-    final out = (BytesBuilder()..add([for (final l in left) ...l])).takeBytes();
     overwrite(raf, 0, out);
     flush(raf);
     raf.truncateSync(out.length);
     flush(raf);
-    if (had || receipts.isNotEmpty) _dropBeside();
+    if (receipts.isNotEmpty) _dropBeside();
     return true;
   }
 
@@ -142,12 +151,15 @@ class AccessLogTrim {
   @protected
   void deleteBeside() => beside.deleteSync();
 
-  // Held by another program, it waits for the next trim: the log holds all of it.
-  void _dropBeside() {
+  // Emptied first: a delete the disk never saw leaves nothing in it. False: another
+  // program holds it, and the next trim removes it.
+  bool _dropBeside() {
     try {
+      beside.writeAsStringSync('', flush: true);
       deleteBeside();
+      return true;
     } on FileSystemException {
-      // The next trim removes it.
+      return false;
     }
   }
 

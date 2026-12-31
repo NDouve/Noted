@@ -80,6 +80,12 @@ const List<Site> writeSites = [
     _private,
   ),
   (
+    'app/lib/src/ai/access_log_trim.dart',
+    'beside.writeAsStringSync(\'\', flush: true);',
+    1,
+    _private,
+  ),
+  (
     'app/lib/src/ai/ai_entry_log.dart',
     'final raf = file.openSync(mode: FileMode.append);',
     1,

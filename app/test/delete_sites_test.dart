@@ -560,6 +560,7 @@ const List<Site> writeSites = [
   ('app/lib/src/ai/ai_access_service.dart', 'raf = mcpLog.openSync(mode: FileMode.append);', 1, '$_outsideMark: the MCP access log in app data'),
   ('app/lib/src/ai/access_log_trim.dart', 'raf = log.openSync(mode: FileMode.append);', 1, '$_outsideMark: the MCP access log in app data'),
   ('app/lib/src/ai/access_log_trim.dart', 'beside.writeAsStringSync(copy, flush: true);', 1, '$_outsideMark: the receipts beside that log'),
+  ('app/lib/src/ai/access_log_trim.dart', 'beside.writeAsStringSync(\'\', flush: true);', 1, '$_outsideMark: the same file emptied before it is deleted'),
   ('app/lib/src/ai/ai_entry_log.dart', 'final raf = file.openSync(mode: FileMode.append);', 1, '$_outsideMark: the log of entry_id appends in app data, only appended to'),
   ('app/lib/src/ai/ai_link_server.dart', 'file.parent.createSync(recursive: true);', 1, _appState),
   ('app/lib/src/ai/ai_link_server.dart', 'tmp.writeAsStringSync(', 1, _appTemp),
