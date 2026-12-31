@@ -23,11 +23,18 @@ import 'device_storage.dart' show isMobilePlatform;
 import 'microsoft_account.dart';
 import 'notebook.dart';
 import 'problem_report_dialog.dart';
+import 'update/app_update.dart';
+import 'update/update_ui.dart';
 
 /// The gear at the bottom of the sidebar: a menu to choose the theme, the
 /// toolbar and the default folders for new pages and binders.
 class SettingsMenu extends StatelessWidget {
-  const SettingsMenu({super.key, required this.settings, this.notebook, this.microsoft});
+  const SettingsMenu({super.key, required this.settings, this.notebook, this.microsoft, this.update});
+
+  /// The app's own updating; its switch shows in a copy that can update.
+  final AppUpdate? update;
+
+  static const String _updatesId = 'check-updates';
 
   static const String _aboutId = 'about-noted';
   static const String _accountsId = 'accounts';
@@ -48,7 +55,7 @@ class SettingsMenu extends StatelessWidget {
     final nb = notebook;
     final canPick = nb != null && nb.pickFolder != null;
     return ListenableBuilder(
-      listenable: Listenable.merge([settings, ?nb]),
+      listenable: Listenable.merge([settings, ?nb, ?update]),
       builder: (context, _) => Align(
         alignment: Alignment.centerLeft,
         child: PopupMenuButton<String>(
@@ -58,6 +65,10 @@ class SettingsMenu extends StatelessWidget {
           onSelected: (id) {
             if (id == _aboutId) {
               unawaited(showAboutNoted(context));
+              return;
+            }
+            if (id == _updatesId) {
+              settings.checkForUpdates = !settings.checkForUpdates;
               return;
             }
             if (id == _reportId && nb != null) {
@@ -156,6 +167,8 @@ class SettingsMenu extends StatelessWidget {
                   icon: Icons.folder_open_rounded,
                 ),
               ],
+              if (update?.canUpdate ?? false)
+                checkForUpdatesEntry(context, value: _updatesId, on: settings.checkForUpdates),
               const NotedMenuDivider(),
               if (nb?.aiAccess != null)
                 const NotedMenuItem<String>(

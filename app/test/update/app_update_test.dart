@@ -1,0 +1,372 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+// The click's order, every step that can fail, the hand-over around the exit,
+// and the start afterwards.
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:flutter_test/flutter_test.dart';
+import 'package:noted/src/update/app_update.dart';
+import 'package:noted/src/update/update_file.dart';
+import 'package:noted/src/update/update_run.dart';
+import 'package:noted/src/update/update_test_hook.dart';
+
+import '../support/real_io.dart';
+import 'update_world.dart';
+
+const String unsaved = "Not updated: some of your changes aren't saved yet.";
+
+void main() {
+  late UpdateWorld w;
+  setUp(() async => w = await UpdateWorld.create());
+  tearDown(() => w.dispose());
+
+  AppUpdate update() => w.update;
+
+  // Nothing changed: still open, no close asked for, no return.json.
+  void stayed(String message) {
+    expect((update().state, update().message), (UpdateState.failed, message));
+    expect(update().takeNotice(), message);
+    expect(update().takeNotice(), isNull, reason: 'shown once');
+    expect(update().offered, isNotNull, reason: 'the button is back');
+    expect(w.closes, 0);
+    expect(w.inR('return.json').existsSync(), isFalse);
+  }
+
+  // The exit as main.dart runs it.
+  Future<void> exit() async {
+    update().exitStarted();
+    await update().beforeExit();
+  }
+
+  test('a copy the installer did not make offers nothing and does not look', () async {
+    w.inA('.setup-complete').deleteSync();
+    await w.github.publish(2);
+    await update().start(afterUpdate: false);
+    expect(update().canUpdate, isFalse);
+    expect(await update().checkNow(), UpdateAnswer.cannot);
+    expect(w.github.requests, isEmpty);
+  });
+
+  test('the click saves, writes return.json, starts the setup and asks to close', () async {
+    await w.offer();
+    w.onClose = exit;
+    await update().update();
+    expect(w.document.calls, ['commitAndFlush', 'allSaved', 'allSaved']);
+    expect(w.closes, 1);
+    expect(update().state, UpdateState.restarting);
+    expect(jsonDecode(w.inR('return.json').readAsStringSync()), {
+      'page': 'page-1',
+      'from': '0.1.0-build1',
+      'to': '0.1.0-build2',
+    });
+    expect(w.inU('closing'), 'install');
+    expect(w.inU('cancel'), isNull);
+    expect(File(joinPath(w.u, 'setup.exe')).readAsBytesSync(), w.github.setup);
+    expect(w.system.starts.single.line, contains('/NOTEDPID=4242'));
+  });
+
+  test('a shown cover is written in place of the page', () async {
+    await w.offer();
+    w.document.coverPath = r'C:\binders\Work';
+    await update().update();
+    expect(jsonDecode(w.inR('return.json').readAsStringSync())['cover'], r'C:\binders\Work');
+  });
+
+  test('the update file that no longer passes its check stops the click', () async {
+    await w.offer();
+    w.github.files['/d/v0.1.0-build2/$updateFileName'] = [...w.github.files['/d/v0.1.0-build2/$updateFileName']!, 32];
+    await update().update();
+    stayed("Not updated: the download didn't pass its check.");
+    expect(w.system.starts, isEmpty);
+  });
+
+  test('offline at the click stops it', () async {
+    await w.offer();
+    await w.github.stop();
+    await update().update();
+    stayed("Not updated: the update couldn't be downloaded.");
+  });
+
+  test('a folder that cannot be made stops it', () async {
+    await w.offer();
+    Directory(w.r).deleteSync(recursive: true);
+    File(w.r).writeAsStringSync('');
+    await update().update();
+    expect(update().message, "Not updated: Noted couldn't prepare the update.");
+    expect(w.closes, 0);
+  });
+
+  test('a download that fails stops it and leaves no setup', () async {
+    await w.offer();
+    w.github.files['/d/v0.1.0-build2/Noted-setup-0.1.0-build2.exe'] = [1, 2, 3];
+    await update().update();
+    stayed("Not updated: the update couldn't be downloaded.");
+    expect(Directory(w.r).listSync(recursive: true).whereType<File>(), isEmpty);
+  });
+
+  test('something unsaved stops it before anything is started', () async {
+    await w.offer();
+    w.document.saved = false;
+    await update().update();
+    stayed(unsaved);
+    expect(w.system.starts, isEmpty);
+  });
+
+  test('a save that throws stops it', () async {
+    await w.offer();
+    w.document.flushError = const FileSystemException('disk');
+    await update().update();
+    stayed("Not updated: Noted couldn't prepare the update.");
+  });
+
+  test('a setup changed on disk is not started', () async {
+    await w.offer();
+    w.system.beforeHold = (path) => File(path).writeAsStringSync('other');
+    await update().update();
+    stayed("Not updated: the download didn't pass its check.");
+    expect(w.system.starts, isEmpty);
+  });
+
+  test('a setup Windows refuses to start stops it', () async {
+    await w.offer();
+    w.system.refuseStart = true;
+    await update().update();
+    stayed("Not updated: Windows didn't let the new version's setup run.");
+  });
+
+  test('a setup that ends without ready stops it and is told to cancel', () async {
+    await w.offer();
+    w.system.setup = (_, process) => process.ended = true;
+    await update().update();
+    stayed("Not updated: Windows didn't let the new version's setup run.");
+    expect(w.inU('cancel'), '');
+  });
+
+  test('each refusal in ready is one sentence, and cancel is written', () async {
+    await w.offer();
+    for (final (code, message) in [
+      ('busy-window', 'Not updated: another Noted window is open.'),
+      ('busy-server', "Not updated: the AI server is using Noted's files."),
+      ('busy-setup', 'Not updated: another Noted setup is running.'),
+      ('refused', "Not updated: Noted couldn't prepare the update."),
+    ]) {
+      w.system.setup = (folder, _) => writeWhole(joinPath(folder, 'ready'), code);
+      await update().update();
+      stayed(message);
+      expect(w.inU('cancel'), '', reason: code);
+    }
+  });
+
+  test('a setup that says nothing is given up after the time limit', () async {
+    final slow = await UpdateWorld.create(
+      times: const UpdateTimes(
+        firstCheck: Duration(days: 1),
+        ready: Duration(milliseconds: 5),
+        readyPoll: Duration(milliseconds: 1),
+      ),
+    );
+    addTearDown(slow.dispose);
+    await slow.offer();
+    slow.system.setup = null;
+    await slow.update.update();
+    expect(slow.update.message, "Not updated: Windows didn't let the new version's setup run.");
+    expect(slow.inU('cancel'), '');
+  });
+
+  test('a close request that throws cancels the setup', () async {
+    await w.offer();
+    w.onClose = () async => throw StateError('no window');
+    await update().update();
+    expect(update().state, UpdateState.failed);
+    expect(w.inU('cancel'), '');
+  });
+
+  test('a close that never reaches the app cancels the setup', () async {
+    final stuck = await UpdateWorld.create(
+      times: const UpdateTimes(
+        firstCheck: Duration(days: 1),
+        readyPoll: Duration(milliseconds: 1),
+        close: Duration(milliseconds: 1),
+      ),
+    );
+    addTearDown(stuck.dispose);
+    await stuck.offer();
+    await stuck.update.update();
+    await realIoUntil(() => stuck.update.state == UpdateState.failed, 'the watch gives up');
+    expect(stuck.update.message, "Not updated: Noted didn't close.");
+    expect(stuck.inU('cancel'), '');
+  });
+
+  test('choosing to stay cancels the setup', () async {
+    await w.offer();
+    w.onClose = () async {
+      update().exitStarted();
+      update().exitCancelled();
+    };
+    await update().update();
+    expect((update().state, update().message), (UpdateState.failed, unsaved));
+    expect(w.inU('cancel'), '');
+    expect(w.inU('closing'), isNull);
+    expect(w.inR('return.json').existsSync(), isFalse);
+  });
+
+  test('something typed since the look tells the setup to abort', () async {
+    await w.offer();
+    w.onClose = () async {
+      w.document.saved = false;
+      await exit();
+    };
+    await update().update();
+    expect(w.inU('closing'), 'abort');
+    expect(w.inR('return.json').existsSync(), isTrue, reason: 'the old Noted reopens the page');
+  });
+
+  test('closing the window while the setup is awaited cancels it', () async {
+    await w.offer();
+    // The request arrives while `ready` is awaited.
+    w.system.setup = (_, _) => Future<void>(exit);
+    await update().update();
+    await realIoUntil(() => w.inU('cancel') == '', 'cancel is written');
+    expect(w.inU('closing'), isNull);
+    expect(w.closes, 0);
+  });
+
+  test('a window being closed during the download starts no setup', () async {
+    await w.offer();
+    update().addListener(() {
+      if (update().percent == 100) update().exitStarted();
+    });
+    await update().update();
+    expect(w.system.starts, isEmpty);
+    expect(w.closes, 0);
+  });
+
+  test('after an update the page or cover is shown, then the trial and return.json go', () async {
+    for (final (json, shown) in [
+      ('{"page":"p9"}', 'show page=p9 cover=null'),
+      ('{"cover":"/b"}', 'show page=null cover=/b'),
+    ]) {
+      final after = await UpdateWorld.create();
+      addTearDown(after.dispose);
+      after.inR('return.json').writeAsStringSync(json);
+      after.inA('.update-trial').writeAsStringSync('0.1.0.1');
+      expect(after.update.started, isFalse);
+      await after.update.start(afterUpdate: true);
+      expect(after.document.calls, [shown]);
+      expect(after.update.started, isTrue);
+      expect(after.inA('.update-trial').existsSync(), isFalse);
+      expect(after.inR('return.json').existsSync(), isFalse);
+    }
+  });
+
+  test('a normal start deletes the trial and leaves return.json', () async {
+    w.inR('return.json').writeAsStringSync('{"page":"p9"}');
+    w.inA('.update-trial').writeAsStringSync('');
+    await update().start(afterUpdate: false);
+    expect(w.document.calls, isEmpty);
+    expect(w.inA('.update-trial').existsSync(), isFalse);
+    expect(w.inR('return.json').existsSync(), isTrue);
+  });
+
+  test('a load that failed still counts as started', () async {
+    w.document.loadError = StateError('no list');
+    w.inA('.update-trial').writeAsStringSync('');
+    await update().start(afterUpdate: true);
+    expect(update().started, isTrue);
+    expect(w.inA('.update-trial').existsSync(), isFalse);
+  });
+
+  test('a normal exit deletes the trial', () async {
+    w.inA('.update-trial').writeAsStringSync('');
+    await exit();
+    expect(w.inA('.update-trial').existsSync(), isFalse);
+  });
+
+  test('a result is shown once and removed, updated is silent', () async {
+    for (final (result, message) in [
+      ('updated', ''),
+      ('not-started', "Not updated: the new version didn't start, so you have the old one back."),
+      ('not-installed', "Not updated: the new version couldn't be installed."),
+      ('busy-window', 'Not updated: another Noted window is open.'),
+      ('unsaved', unsaved),
+    ]) {
+      final after = await UpdateWorld.create();
+      addTearDown(after.dispose);
+      after.inR('result.json').writeAsStringSync('{"result":"$result","build":2}\n');
+      await after.update.start(afterUpdate: false);
+      expect(after.update.message, message, reason: result);
+      expect(after.update.takeNotice(), message.isEmpty ? null : message);
+      expect(after.inR('result.json').existsSync(), isFalse);
+      expect(after.settings.notStartedUpdateBuild, result == 'not-started' ? 2 : null);
+    }
+  });
+
+  test('a build that did not start is offered by Help only', () async {
+    final w2 = await UpdateWorld.create(
+      times: const UpdateTimes(firstCheck: Duration.zero, every: Duration(days: 1)),
+    );
+    addTearDown(w2.dispose);
+    w2.settings.notStartedUpdateBuild = 2;
+    await w2.github.publish(2);
+    await w2.update.start(afterUpdate: false);
+    await realIoUntil(() => w2.github.requests.length >= 3, 'the automatic check ran');
+    expect(w2.update.offered, isNull);
+    expect(await w2.update.checkNow(), UpdateAnswer.found);
+    expect(w2.update.offered!.build, 2);
+  });
+
+  test('the automatic check runs by itself unless switched off', () async {
+    for (final on in [true, false]) {
+      final auto = await UpdateWorld.create(
+        times: const UpdateTimes(firstCheck: Duration.zero, every: Duration(milliseconds: 5)),
+      );
+      addTearDown(auto.dispose);
+      auto.settings.checkForUpdates = on;
+      await auto.github.publish(2);
+      await auto.update.start(afterUpdate: false);
+      if (on) {
+        await realIoUntil(() => auto.update.offered != null, 'offered');
+      } else {
+        // no-fixed-wait: a negative check, over several check intervals.
+        await Future<void>.delayed(const Duration(milliseconds: 100));
+        expect(auto.github.requests, isEmpty);
+      }
+    }
+  });
+
+  test('Help says when nothing newer is found and when it cannot look', () async {
+    await update().start(afterUpdate: false);
+    expect(await update().checkNow(), UpdateAnswer.none);
+    await w.github.stop();
+    expect(await update().checkNow(), UpdateAnswer.failed);
+  });
+
+  test('the test hook writes the state and clicks the button for R\\click', () async {
+    await w.offer();
+    final hook = UpdateTestHook(update(), w.r, poll: const Duration(milliseconds: 5));
+    addTearDown(hook.dispose);
+    w.system.setup = (folder, _) => writeWhole(joinPath(folder, 'ready'), 'busy-window');
+    Map<String, Object?>? state() {
+      final text = readSmall(joinPath(w.r, 'test-state.json'));
+      return text == null ? null : jsonDecode(text) as Map<String, Object?>;
+    }
+
+    hook.start();
+    await realIoUntil(() => state()?['state'] == 'offered', 'offered');
+    expect(state(), {
+      'state': 'offered',
+      'message': '',
+      'version': '0.1.0-build1',
+      'page': 'page-1',
+      'started': true,
+      'pid': 4242,
+    });
+    w.inR('click').writeAsStringSync('');
+    await realIoUntil(() => state()?['state'] == 'failed', 'clicked');
+    expect(state()!['message'], 'Not updated: another Noted window is open.');
+    expect(w.inR('click').existsSync(), isFalse);
+  });
+}

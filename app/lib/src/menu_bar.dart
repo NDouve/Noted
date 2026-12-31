@@ -23,6 +23,8 @@ import 'notebook.dart';
 import 'notebook_search.dart';
 import 'problem_report_dialog.dart';
 import 'shortcuts_dialog.dart';
+import 'update/app_update.dart';
+import 'update/update_ui.dart';
 
 /// The height of the menu bar row (`menu-bar-height`, its bottom rule included).
 const double menuBarHeight = DesignMetrics.menuBarHeight;
@@ -203,6 +205,7 @@ class AppMenuBar extends StatefulWidget {
     this.settings,
     this.microsoft,
     this.showBrand = true,
+    this.update,
   });
 
   /// Whether the bar starts with the brand mark: false where the title bar
@@ -213,6 +216,9 @@ class AppMenuBar extends StatefulWidget {
   final AppSettings? settings;
   final NotebookSearch search;
   final MicrosoftAccount? microsoft;
+
+  /// The app's own updating (Windows); null: no button and no Help item.
+  final AppUpdate? update;
 
   /// The page tree's actions, or null while the tree is not on screen.
   final PageTreeActions? Function() treeActions;
@@ -369,6 +375,17 @@ class AppMenuBarState extends State<AppMenuBar> {
             // Chosen here, so the first-start offer of it is answered too.
             widget.settings?.answerGettingStartedOffer();
           },
+        ),
+      );
+    }
+    final update = widget.update;
+    if (update != null) {
+      r.register(
+        Command(
+          id: AppCommands.helpCheckUpdates,
+          label: 'Check for updates',
+          icon: Icons.system_update_alt_rounded,
+          invoke: () => showUpdateCheck(context, update),
         ),
       );
     }
@@ -989,6 +1006,7 @@ class AppMenuBarState extends State<AppMenuBar> {
     _appItem(AppCommands.helpShortcuts),
     if (widget.microsoft != null) _appItem(AppCommands.helpAccounts),
     _appItem(AppCommands.helpReportProblem),
+    if (widget.update != null) _appItem(AppCommands.helpCheckUpdates),
     _appItem(AppCommands.helpAbout),
   ];
 
@@ -1259,6 +1277,40 @@ class AppMenuBarState extends State<AppMenuBar> {
     );
   }
 
+  // The Update button, left of Details, only while a newer version is known. It
+  // takes no focus by itself.
+  Widget _updateButton(BuildContext context, AppUpdate update) {
+    final colors = NotedColors.of(context);
+    final m = NotedMetrics.of(context);
+    return ListenableBuilder(
+      listenable: update,
+      builder: (context, _) {
+        final label = updateButtonLabel(update);
+        if (label == null) return const SizedBox.shrink();
+        return Padding(
+          padding: EdgeInsets.only(right: m.space2),
+          child: _FocusRing(
+            builder: (node) => TextButton(
+              key: const ValueKey('update-button'),
+              focusNode: node,
+              onPressed: update.working
+                  ? null
+                  : () {
+                      // From the keyboard: the focus goes back to where it was.
+                      if (_holding) _exit(restoreFocus: true);
+                      unawaited(update.update());
+                    },
+              style: _itemStyle(context, bar: true).copyWith(
+                side: WidgetStatePropertyAll(BorderSide(color: colors.outlineControl)),
+              ),
+              child: Text(label, maxLines: 1, overflow: TextOverflow.ellipsis),
+            ),
+          ),
+        );
+      },
+    );
+  }
+
   // The Details toggle at the bar's right end, bound to the same state as
   // View > Details: `surface` when closed, `accent-soft` when open, outlined
   // with `outline-control`.
@@ -1334,7 +1386,10 @@ class AppMenuBarState extends State<AppMenuBar> {
                   ] else
                     SizedBox(width: m.space4),
                   for (var i = 0; i < 4; i++) _topMenu(context, i, menus[i]),
-                  const Spacer(),
+                  if (widget.update case final update?)
+                    Expanded(child: Align(alignment: Alignment.centerRight, child: _updateButton(context, update)))
+                  else
+                    const Spacer(),
                   if (wide) _detailsToggle(context),
                 ],
               ),

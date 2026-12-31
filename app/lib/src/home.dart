@@ -45,6 +45,7 @@ import 'onedrive_sync.dart';
 import 'webdav_sync.dart' show WebDavScope;
 import 'settings_menu.dart';
 import 'sidebar_geometry.dart';
+import 'update/app_update.dart';
 import 'window_channel.dart';
 
 /// The snack bar for an attachment notice. A long one (it names a file and
@@ -61,7 +62,10 @@ SnackBar attachmentNoticeBar(String message) {
 
 /// Sidebar with the page tree, and the open page's canvas.
 class Home extends StatefulWidget {
-  const Home({super.key, required this.notebook, this.settings, this.search, this.microsoft, this.window});
+  const Home({super.key, required this.notebook, this.settings, this.search, this.microsoft, this.window, this.update});
+
+  /// The app's own updating (Windows); null: none.
+  final AppUpdate? update;
 
   /// The Windows runner's custom frame, when it is on (its title bar is above
   /// the Navigator): a press on it closes menus, the drawer and Details. Null
@@ -189,6 +193,8 @@ class _HomeState extends State<Home> {
     _notices = notebook.attachmentNotices.listen(_showNotice);
     _kept = notebook.keptNotices.listen(_showKept);
     _keptCleared = notebook.keptNoticesCleared.listen(_hideKept);
+    widget.update?.addListener(_updateChanged);
+    WidgetsBinding.instance.addPostFrameCallback((_) => _updateChanged());
     final settings = widget.settings;
     if (settings != null) {
       unawaited(
@@ -254,6 +260,13 @@ class _HomeState extends State<Home> {
       messenger?.hideCurrentSnackBar();
       messenger?.showSnackBar(SnackBar(content: Text(e.message)));
     }
+  }
+
+  // Why an update didn't happen, once.
+  void _updateChanged() {
+    if (!mounted) return;
+    final message = widget.update?.takeNotice();
+    if (message != null) _showNotice(message);
   }
 
   // A one-line notice about attachments (a file too large to embed).
@@ -446,6 +459,7 @@ class _HomeState extends State<Home> {
     unawaited(_notices?.cancel());
     unawaited(_kept?.cancel());
     unawaited(_keptCleared?.cancel());
+    widget.update?.removeListener(_updateChanged);
     _searchCommands.dispose();
     _findRequests.dispose();
     notebook.removeListener(_dropStaleReveal);
@@ -595,6 +609,7 @@ class _HomeState extends State<Home> {
     notebook: notebook,
     settings: widget.settings,
     search: _search,
+    update: widget.update,
     microsoft: widget.microsoft,
     treeActions: () => _tree.currentState,
     openDrawer: (then) {
@@ -731,7 +746,12 @@ class _HomeState extends State<Home> {
               ),
             ),
             if (widget.settings != null)
-              SettingsMenu(settings: widget.settings!, notebook: notebook, microsoft: widget.microsoft),
+              SettingsMenu(
+                settings: widget.settings!,
+                notebook: notebook,
+                microsoft: widget.microsoft,
+                update: widget.update,
+              ),
           ],
         ),
       ),

@@ -49,6 +49,9 @@ const String _landingOut =
     'the landing temp of a kept file (.noted-land-<sha256>-RANDOM.landing.tmp), created exclusively inside the coordinated write of its folder, then published by replaceIfUnchanged';
 
 const List<Site> writeSites = [
+  ('app/lib/src/update/update_run.dart', 'tmp.writeAsStringSync(text, flush: true);', 1, _private),
+  ('app/lib/src/update/update_feed.dart', 'final out = part.openSync(mode: FileMode.write);', 1, _private),
+  ('app/lib/src/update/update_feed.dart', 'out.writeFromSync(chunk);', 1, _private),
   (
     'app/lib/src/ai/ai_access_service.dart',
     'raf = mcpLog.openSync(mode: FileMode.append);',

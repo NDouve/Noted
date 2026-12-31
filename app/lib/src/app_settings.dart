@@ -160,6 +160,31 @@ class AppSettings extends ChangeNotifier {
     _write();
   }
 
+  /// Whether Noted looks for a newer version by itself (`"checkForUpdates"`):
+  /// on unless switched off.
+  bool get checkForUpdates => _raw['checkForUpdates'] != false;
+
+  set checkForUpdates(bool value) {
+    if (checkForUpdates == value) return;
+    _raw = {..._raw, 'checkForUpdates': value};
+    notifyListeners();
+    _write();
+  }
+
+  /// The build of an update that didn't start here (`"notStartedUpdateBuild"`),
+  /// which the automatic check no longer offers.
+  int? get notStartedUpdateBuild {
+    final v = _raw['notStartedUpdateBuild'];
+    return v is int ? v : null;
+  }
+
+  set notStartedUpdateBuild(int? value) {
+    if (value == null || value == notStartedUpdateBuild || _readFailed) return;
+    _raw = {..._raw, 'notStartedUpdateBuild': value};
+    notifyListeners();
+    _write();
+  }
+
   /// The folder new top-level pages are created in, as chosen on this device
   /// (`"defaultPageFolder"`), or null for the built-in default.
   String? get defaultPageFolder => _folder('defaultPageFolder');
