@@ -3716,7 +3716,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   Future<void> _load() => _inFlight('load', () => _loadInner());
 
   Future<void> _loadInner() async {
-    final entries = await _scan(store);
+    final (:entries, :scan, verdict: _, other: _) = await _scanWithVerdict(store);
     _metas.clear();
     _loc.clear();
     _binders.clear();
@@ -3724,7 +3724,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     _defaultGone = false;
     _away.clear();
     _realKeys.clear();
-    _adoptDefault(entries);
+    _adoptDefault(entries, scan);
     _binderIds.clear();
     _removedBinders.clear();
     _settingsKind = _SettingsKind.fresh;
@@ -4348,12 +4348,12 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     }
   }
 
-  // Lists the page [e] a scan of [loc] read. The page on screen takes its file
+  // Lists the page [e] that [scan] of [loc] read. The page on screen takes its file
   // in later ([_mergeOpen]): until then its header is not its file's.
-  void _listScanned(ReadablePage e, String loc) {
+  void _listScanned(ReadablePage e, String loc, int scan) {
     final id = e.meta.id;
-    final newer = _unread.seenSinceScan(_key(e.path)); // a check has looked at the file after the scan read it
-    if (newer && id != currentId && _pathId[_key(e.path)] == id) return; // and has listed the page
+    final newer = !_unread.listing(_key(e.path), scan); // a check or a later scan may know better
+    if (newer && id != currentId && _pathId[_key(e.path)] == id && _loc[id] == loc) return; // and has listed the page
     _metas[id] = e.meta;
     _refusedOpen.remove(id);
     _loc[id] = loc;
@@ -4365,7 +4365,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   }
 
   // The pages found in the default folder.
-  void _adoptDefault(List<PageEntry> entries) {
+  void _adoptDefault(List<PageEntry> entries, int scan) {
     final dupes = <UnreadablePage>[];
     for (final e in entries.whereType<ReadablePage>()) {
       if (_notThePage(e.meta.id, e.path)) {
@@ -4373,7 +4373,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
         dupes.add(UnreadablePage(e.path, 'duplicate page id ${e.meta.id}'));
         continue;
       }
-      _listScanned(e, _standalone);
+      _listScanned(e, _standalone, scan);
     }
     _unreadable = [...entries.whereType<UnreadablePage>(), ...dupes];
     _pendingCopies.addAll(entries.whereType<ConflictCopyPage>().map((c) => c.path));
@@ -10662,7 +10662,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       }
       if (await BinderStore(dir).file.exists()) return unavailable('This folder holds a binder.');
       final pages = storeFactory(dir);
-      final entries = await _scan(pages);
+      final (:entries, :scan, verdict: _, other: _) = await _scanWithVerdict(pages);
       final bad = <UnreadablePage>[...entries.whereType<UnreadablePage>()];
       _takeCopies(path, entries, bad, merge: true);
       for (final e in entries.whereType<ReadablePage>()) {
@@ -10671,7 +10671,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
           bad.add(UnreadablePage(e.path, 'duplicate page id ${e.meta.id}'));
           continue;
         }
-        _listScanned(e, path);
+        _listScanned(e, path, scan);
       }
       return StandaloneFolder._(path, available: true, store: pages, unreadable: bad);
     } on FileSystemException catch (e) {
@@ -12171,7 +12171,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
         opening: true,
         expectId: want,
       );
-      final entries = scanned.entries;
+      final (:entries, :scan, verdict: _, other: _) = scanned;
       final heldOther = scanned.verdict == BinderVerdict.other ? scanned.other : null;
       if (heldOther != null) {
         other = heldOther;
@@ -12219,7 +12219,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
           bad.add(UnreadablePage(e.path, 'duplicate page id ${e.meta.id}'));
           continue;
         }
-        _listScanned(e, path);
+        _listScanned(e, path, scan);
         try {
           final m = await File(e.path).lastModified();
           if (m.isAfter(latest)) latest = m;
@@ -21964,8 +21964,8 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   // scan's own turn: another binder's file holds the folder (G2, without
   // throwing) and the pages are listed read-only; a file that isn't there or
   // can't be read sweeps nothing. [expectId]: the id a binder being opened
-  // must have (its section is not listed yet); the verdict then holds nothing.
-  Future<({List<PageEntry> entries, BinderVerdict verdict, Binder? other})> _scanWithVerdict(
+  // must have (its section is not listed yet); the verdict then holds nothing. [scan]: see [UnreadPages.scanning].
+  Future<({List<PageEntry> entries, BinderVerdict verdict, Binder? other, int scan})> _scanWithVerdict(
     PageStore st, {
     bool createFolder = true,
     bool sweep = true,
@@ -22031,7 +22031,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       // The coordination check is taken in the step that decides to sweep (t2c):
       // the arguments below are evaluated with no await between. The scan asks
       // the check again after each await and before each OS call of the sweep.
-      _unread.scanning(dir);
+      final scan = _unread.scanning(dir);
       final entries = await st.scan(
         createFolder: createFolder && !_pullOnly(st.directory.path),
         stamps: true,
@@ -22088,7 +22088,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
           }
         }
       }
-      return (entries: entries, verdict: verdict, other: other);
+      return (entries: entries, verdict: verdict, other: other, scan: scan);
     }).then((r) {
       if (!_disposed) {
         for (final o in lookAt) {
@@ -27022,9 +27022,9 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
 
   Future<void> _folderBack(String loc) async {
     if (loc == _standalone) {
-      final entries = await _scan(store);
+      final (:entries, :scan, verdict: _, other: _) = await _scanWithVerdict(store);
       _defaultGone = false;
-      _adoptDefault(entries);
+      _adoptDefault(entries, scan);
     } else {
       final fresh = await _openFolder(loc);
       if (_disposed) return;

@@ -5,6 +5,7 @@
 // A page under one that is missing, unreadable or only previewed is Guarded,
 // and stays so until a readable file is there (0109).
 
+import 'dart:async';
 import 'dart:io';
 import 'dart:math';
 
@@ -385,6 +386,107 @@ void main() {
       });
     }
 
+    // Two scans at once: the folder is free between a scan and the listing of
+    // what it read, so another one can begin there, or end.
+    group('of two scans of the binder,', () {
+      late Future<void> other;
+      setUp(() async {
+        other = Future.value();
+        final id = 'f' * 16;
+        w.binderFile.writeAsStringSync(w.binderFile.readAsStringSync().replaceAll(w.binderId, id));
+        await w.nb.checkBinderFile(w.binderFile.path);
+        w.binderId = id;
+      });
+
+      /// The first scan reads [first]; [between] runs before it is listed.
+      Future<void> scan(AiAccess first, Future<void> Function() between) async {
+        await w.put(first);
+        w.beforeListOnce = between;
+        await w.run('the first is listed', () => w.nb.useThisBinder(w.binder));
+        expect(w.beforeListOnce, isNull);
+      }
+
+      test('the first is listed after a newer check, the second has begun', () async {
+        final listFirst = Completer<void>(), listSecond = Completer<void>();
+        await scan(AiAccess.open, () async {
+          await w.put(AiAccess.guarded);
+          await w.check();
+          w.beforeListOnce = () {
+            listFirst.complete();
+            return listSecond.future;
+          };
+          other = w.nb.reopenForTest(w.binder);
+          await listFirst.future;
+        });
+        expectHeld('the first');
+        listSecond.complete();
+        await w.run('the second is listed', () => other);
+        expectHeld('the second');
+        expect(w.loose, isEmpty);
+      });
+
+      test('the first is listed after a newer check, the second lists nothing', () async {
+        await scan(AiAccess.open, () async {
+          await w.put(AiAccess.guarded);
+          await w.check();
+          await w.nb.scanLocationForTest(w.binder);
+        });
+        expectHeld('the first');
+        await w.run('looked', w.nb.checkFolders);
+        expectHeld('looked');
+        await w.run('Open', () async {
+          await w.put(AiAccess.open);
+          await w.check();
+        });
+        expect(w.childOpen, isTrue);
+        expect(w.loose, isEmpty);
+      });
+
+      for (final bad in [Bad.gone, Bad.notAPage]) {
+        test('the second finds the file ${bad.name}, before the first is listed', () async {
+          await scan(AiAccess.open, () async {
+            await w.spoil(bad);
+            await w.nb.reopenForTest(w.binder);
+          });
+          expectHeld('the first');
+          await w.run('looked', w.nb.checkFolders);
+          expectHeld('looked');
+          await w.run('a new page', () => w.nb.createPage(parentId: w.child));
+          expectHeld('a new page');
+          expect(w.nb.registeredPathForTest(w.parent), isNull, reason: 'the folder check saw the file');
+          await w.run('Open', () async {
+            await w.put(AiAccess.open);
+            await w.check();
+          });
+          expect(w.childOpen, isTrue);
+          expect(w.loose, isEmpty);
+        });
+      }
+
+      test('the second lists nothing and the file is as it was: Open again after a folder check', () async {
+        await scan(AiAccess.open, () => w.nb.scanLocationForTest(w.binder));
+        await w.run('looked', w.nb.checkFolders);
+        expect(w.childOpen, isTrue);
+        expect(w.loose, isEmpty);
+      });
+
+      for (final late in [false, true]) {
+        for (final (first, second) in [(AiAccess.guarded, AiAccess.open), (AiAccess.open, AiAccess.guarded)]) {
+          test('no check between, the second counts: ${second.name} after ${first.name}${late ? ', the first listed last' : ''}', () async {
+            Future<void> again() async {
+              await w.put(second);
+              await w.nb.reopenForTest(w.binder);
+            }
+
+            await scan(first, late ? again : () async {});
+            if (!late) await w.run('the second is listed', again);
+            expect(w.childOpen, second == AiAccess.open);
+            expect(w.loose, isEmpty);
+          });
+        }
+      }
+    });
+
     // A read-only binder that moved is taken in at its new place, which another
     // binder's file holds by then: the old listing is put back.
     for (final twice in [false, true]) {
@@ -699,6 +801,23 @@ void main() {
             await w.nb.checkBinderFile(w.binderFile.path);
           }, checked: false);
         },
+        'two scans': (n) async {
+          final change = r.nextInt(3), bad = Bad.values[r.nextInt(Bad.readFails.index)], ends = r.nextBool();
+          await w.run('$n ${['', bad.name, 'guarded'][change]}${ends ? ', the second ends first' : ''}', () async {
+            var second = Future<void>.value();
+            w.beforeListOnce = () async {
+              if (change == 1) await w.spoil(bad);
+              if (change == 2) await w.put(AiAccess.guarded);
+              final begun = Completer<void>();
+              w.beforeListOnce = () async => begun.complete();
+              second = w.nb.reopenForTest(w.binder);
+              await (ends ? second : Future.any([begun.future, second]));
+            };
+            await w.nb.reopenForTest(w.binder);
+            await second;
+            w.beforeListOnce = null;
+          }, checked: w.file.parent.path == w.binder);
+        },
         'move': (n) => w.run(n, () => tryIt(() => w.nb.moveToLocation(w.parent, binderPath: r.nextBool() ? w.other : w.binder)), checked: false),
         'delete and Undo': (n) => w.run(n, () => tryIt(() async {
           if (!w.file.existsSync()) w.readable(); // Undo writes a file that is there
@@ -733,6 +852,6 @@ void main() {
       expect(w.childOpen, isTrue, reason: 'seed $seed, settled: ${done.join('; ')}');
     }
     printOnFailure('$sequences sequences of $steps steps: $kinds');
-    expect(kinds.length, 19, reason: 'every step was tried');
+    expect(kinds.length, 20, reason: 'every step was tried');
   }, timeout: const Timeout(Duration(minutes: 3)));
 }

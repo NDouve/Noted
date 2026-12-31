@@ -89,8 +89,10 @@ class UnreadPages {
   final Map<String, bool> _waits = {}; // by id; false: the file didn't read
   final Map<String, (String, PageMeta?)> _headers = {}; // the last text of each
 
-  // The files a check has looked at since the last scan of their folder began.
-  final Set<String> _seen = {};
+  // Scans are numbered as they begin to read. By path key: the last scan that had
+  // begun when the file was last looked at; and the last scan of each folder.
+  int _scans = 0;
+  final Map<String, int> _seen = {}, _latest = {};
 
   Iterable<String> get ids => _waits.keys;
   bool has(String? id) => _waits.containsKey(id);
@@ -117,15 +119,20 @@ class UnreadPages {
     _headers.remove(id);
   }
 
-  /// A scan of folder [dir] starts to read its files.
-  void scanning(String dir) => _seen.removeWhere((key) => key.startsWith('$dir/'));
+  /// A scan starts to read the files of the folder at [dir]: its number.
+  int scanning(String dir) => _latest[dir] = ++_scans;
 
   /// A check has looked at the file at [key], and what it saw is applied.
-  void seen(String key) => _seen.add(key);
+  void seen(String key) => _seen[key] = _scans;
 
-  /// Whether a check has, after the last scan of its folder began: what that
-  /// scan read of the file may be older.
-  bool seenSinceScan(String key) => _seen.contains(key);
+  /// Scan [scan] lists the file at [key]. False if what it read may be older than
+  /// what a check or a later scan of the folder saw: also one that found no page
+  /// there, or lists nothing.
+  bool listing(String key, int scan) {
+    if ((_seen[key] ?? 0) >= scan || (_latest[key.substring(0, key.lastIndexOf('/'))] ?? 0) > scan) return false;
+    _seen[key] = scan - 1;
+    return true;
+  }
 
   /// Whether every one of the headers [inUse] of [id] lets the pages under it
   /// do no more than [inFile] does. The page is released then.
