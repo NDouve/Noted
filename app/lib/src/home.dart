@@ -46,6 +46,7 @@ import 'webdav_sync.dart' show WebDavScope;
 import 'settings_menu.dart';
 import 'sidebar_geometry.dart';
 import 'update/app_update.dart';
+import 'update/old_copies_ui.dart';
 import 'update/update_ui.dart';
 import 'window_channel.dart';
 
@@ -810,6 +811,7 @@ class _HomeState extends State<Home> {
     if (notebook.readOnlyReason != null && notebook.trouble.kind != TroubleKind.preview)
       ReadOnlyBanner(key: const ValueKey('read-only-banner'), reason: notebook.readOnlyReason!),
     if (widget.settings case final settings?) GettingStartedOffer(notebook: notebook, settings: settings),
+    if (widget.update case final update?) OldCopiesBand(notebook: notebook, update: update),
   ];
 
   // "Binder / Page", or "Pages / Page" for a standalone page.

@@ -47,6 +47,7 @@ AppUpdate createHookedUpdate({
     settings: settings,
     system: system,
     feed: UpdateFeed(keys: [?test?.key], api: test?.base, loopback: test != null),
+    oldCopiesScript: oldCopiesScriptOf(system),
     close: close,
     times: const UpdateTimes(firstCheck: Duration(seconds: 1)),
   );
@@ -56,7 +57,8 @@ AppUpdate createHookedUpdate({
 }
 
 /// Writes `R\test-state.json` at each change and clicks the button when the
-/// file `R\click` appears.
+/// file `R\click` appears. The file `R\oldcopies` runs the list and the move
+/// of old copies and writes both answers to `R\test-oldcopies.json`.
 class UpdateTestHook {
   UpdateTestHook(this.update, this.folder, {this.poll = const Duration(milliseconds: 250)});
 
@@ -91,7 +93,25 @@ class UpdateTestHook {
       removeIfThere(click);
       unawaited(update.update());
     }
+    final ask = joinPath(folder, 'oldcopies');
+    if (update.started && File(ask).existsSync()) {
+      removeIfThere(ask);
+      unawaited(_oldCopies());
+    }
     report();
+  }
+
+  // An answer that was none is null.
+  Future<void> _oldCopies() async {
+    final copies = update.oldCopies;
+    await copies.look();
+    final list = copies.found;
+    final move = await copies.move();
+    try {
+      writeWhole(joinPath(folder, 'test-oldcopies.json'), jsonEncode({'list': list?.json, 'move': move?.json}));
+    } on FileSystemException {
+      // The test then sees no answer.
+    }
   }
 
   void report() {
@@ -103,6 +123,7 @@ class UpdateTestHook {
       'page': update.document.pageId ?? '',
       'started': update.started,
       'pid': update.system.processId,
+      'refresh': update.oldCopies.refreshResult ?? '',
     });
     if (state == _written) return;
     try {

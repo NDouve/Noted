@@ -14,6 +14,7 @@ import 'package:cryptography/dart.dart';
 import 'package:flutter/foundation.dart';
 import 'package:noted/src/app_settings.dart';
 import 'package:noted/src/app_version.dart';
+import 'package:noted/src/update/old_copies_run.dart';
 import 'package:noted/src/update/app_update.dart';
 import 'package:noted/src/update/update_document.dart';
 import 'package:noted/src/update/update_feed.dart';
@@ -249,6 +250,7 @@ class UpdateWorld {
     bool installed = true,
     Duration deadline = const Duration(seconds: 60),
     Duration setupDeadline = const Duration(minutes: 30),
+    OldCopiesScript? script,
   }) async {
     final dir = await Directory.systemTemp.createTemp('noted_update');
     final github = await FakeGitHub.start();
@@ -274,6 +276,7 @@ class UpdateWorld {
         await world.onClose?.call();
       },
       times: times,
+      oldCopiesScript: script,
       version: () async => const AppVersion('0.1.0', '1'),
       firstFrame: () async {},
     );
@@ -370,3 +373,58 @@ class FakeFeed implements UpdateFeed {
     progress(100);
   }
 }
+
+/// old-copies.ps1 without PowerShell: each mode's answer, and what was asked.
+class FakeScript implements OldCopiesScript {
+  Object? list = oldList();
+  Object? move = oldMove();
+  Object? server = {'result': 'none'};
+
+  /// Holds a mode's answer until completed.
+  final holds = <String, Completer<void>>{};
+  final calls = <List<String>>[];
+
+  /// What was there at the call of `-RefreshServer`.
+  void Function()? onRefresh;
+
+  List<String> get modes => [for (final c in calls) c.first];
+
+  @override
+  Future<List<int>?> run(List<String> arguments, Duration limit) async {
+    calls.add(arguments);
+    final mode = arguments.first;
+    if (mode == '-RefreshServer') onRefresh?.call();
+    await holds[mode]?.future;
+    final answer = switch (mode) {
+      '-List' => list,
+      '-Move' => move,
+      _ => server,
+    };
+    return answer == null ? null : utf8.encode(jsonEncode(answer));
+  }
+}
+
+const String oldToken = 'abababababababababababababababababababababababababababababababab';
+const String oldCopy = r'C:\Users\someone\AppData\Local\Noted-app\Noted';
+const String thisCopy = r'C:\Users\someone\AppData\Local\Programs\Noted\noted.exe';
+
+Map<String, Object?> oldShortcut([String where = 'desktop']) =>
+    {'kind': 'shortcut', 'name': 'Noted', 'where': where, 'target': '$oldCopy\\noted.exe'};
+
+Map<String, Object?> oldList({bool empty = false}) => {
+  'copies': [
+    if (!empty) {'path': oldCopy},
+  ],
+  'opens': [
+    if (!empty) oldShortcut(),
+    if (!empty) {'kind': 'association', 'name': '.canvas pages', 'where': '', 'target': '$oldCopy\\noted.exe'},
+  ],
+  'token': oldToken,
+};
+
+Map<String, Object?> oldMove({String result = 'done', List<Map<String, Object?>>? left}) => {
+  'result': result,
+  'moved': [if (result == 'done') oldShortcut()],
+  'removed': [if (result == 'done' && left == null) oldCopy],
+  'left': left ?? [],
+};

@@ -78,6 +78,7 @@ abstract final class AppCommands {
   static const String helpReportProblem = 'app.help.reportProblem';
   static const String helpGettingStarted = 'app.help.gettingStarted';
   static const String helpCheckUpdates = 'app.help.checkForUpdates';
+  static const String helpOldCopies = 'app.help.oldCopies';
 
 }
 

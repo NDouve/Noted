@@ -432,6 +432,7 @@ void main() {
       'page': 'page-1',
       'started': true,
       'pid': 4242,
+      'refresh': '',
     });
     w.inR('click').writeAsStringSync('');
     await realIoUntil(() => state()?['state'] == 'failed', 'clicked');

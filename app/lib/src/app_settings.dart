@@ -185,6 +185,17 @@ class AppSettings extends ChangeNotifier {
     _write();
   }
 
+  /// Whether the old copies of Noted were asked about (`"oldCopiesAsked"`):
+  /// the band isn't shown again.
+  bool get oldCopiesAsked => _raw['oldCopiesAsked'] == true;
+
+  set oldCopiesAsked(bool value) {
+    if (oldCopiesAsked == value || _readFailed) return;
+    _raw = {..._raw, 'oldCopiesAsked': value};
+    notifyListeners();
+    _write();
+  }
+
   /// The folder new top-level pages are created in, as chosen on this device
   /// (`"defaultPageFolder"`), or null for the built-in default.
   String? get defaultPageFolder => _folder('defaultPageFolder');

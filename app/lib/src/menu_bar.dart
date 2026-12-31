@@ -24,6 +24,7 @@ import 'notebook_search.dart';
 import 'problem_report_dialog.dart';
 import 'shortcuts_dialog.dart';
 import 'update/app_update.dart';
+import 'update/old_copies_ui.dart';
 import 'update/update_ui.dart';
 
 /// The height of the menu bar row (`menu-bar-height`, its bottom rule included).
@@ -388,6 +389,7 @@ class AppMenuBarState extends State<AppMenuBar> {
           invoke: () => showUpdateCheck(context, update),
         ),
       );
+      if (update.oldCopies.available) r.register(oldCopiesCommand(context, update.oldCopies));
     }
     final ms = widget.microsoft;
     if (ms != null) {
@@ -1007,6 +1009,7 @@ class AppMenuBarState extends State<AppMenuBar> {
     if (widget.microsoft != null) _appItem(AppCommands.helpAccounts),
     _appItem(AppCommands.helpReportProblem),
     if (widget.update != null) _appItem(AppCommands.helpCheckUpdates),
+    if (widget.update?.oldCopies.available ?? false) _appItem(AppCommands.helpOldCopies),
     _appItem(AppCommands.helpAbout),
   ];
 

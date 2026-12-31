@@ -17,6 +17,7 @@ import 'package:noted/src/app_settings.dart';
 import 'package:noted/src/app_version.dart';
 import 'package:noted/src/notebook.dart';
 import 'package:noted/src/update/app_update.dart';
+import 'package:noted/src/update/old_copies_run.dart';
 import 'package:noted/src/update/update_run.dart';
 import 'package:noted/src/update/update_ui.dart';
 import 'package:noted_core/noted_core.dart' show Bounds;
@@ -45,6 +46,7 @@ class Fixture {
     bool installed = true,
     bool offered = true,
     Size size = const Size(1280, 800),
+    OldCopiesScript? script,
   }) async {
     final f = Fixture();
     f.dir = Directory.systemTemp.createTempSync('noted_update_ui');
@@ -55,6 +57,7 @@ class Fixture {
       t,
       size: size,
       update: (nb, settings) => f.update = AppUpdate(
+        oldCopiesScript: script,
         document: f.document,
         settings: settings,
         system: f.system,
