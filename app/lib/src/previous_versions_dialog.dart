@@ -103,9 +103,10 @@ class _PreviousVersionsDialogState extends State<PreviousVersionsDialog> {
 
   bool get _here => identical(widget.notebook.current, widget.page);
 
-  // A box that was encrypted or sealed meanwhile shows no earlier text.
+  // A box that was encrypted or sealed meanwhile shows no earlier text, also while a
+  // version is being restored.
   Future<void> _boxChanged() async {
-    if (_busy || _entries.isEmpty) return;
+    if (_entries.isEmpty) return;
     final left = await widget.notebook.previousVersions(widget.boxId);
     if (!mounted) return;
     setState(() {

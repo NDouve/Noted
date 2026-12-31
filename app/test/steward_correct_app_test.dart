@@ -1288,6 +1288,38 @@ void main() {
       expect(answer, isTrue);
     });
 
+    for (final (what, seal) in [('sealed', true), ('encrypted', false)]) {
+      testWidgets('a box $what while a version is being restored: its text and the list go at once, and stay gone (R-6)', (tester) async {
+        final box = await versions(tester);
+        await until(tester, () => shows('line 59'));
+        final held = (await tester.runAsync(() async => Completer<void>()))!;
+        var keeping = false;
+        historyHook = (step, _) async {
+          if (step != 'published') return;
+          keeping = true;
+          await held.future;
+        };
+        final restore = tester.widget<FilledButton>(find.byKey(const ValueKey('versions-restore')));
+        await tester.runAsync(() async {
+          restore.onPressed!();
+        });
+        await until(tester, () => keeping);
+        expect(shows('line 59'), isTrue);
+        await tester.runAsync(() async {
+          final c = nb.current!;
+          final b = shown(box);
+          c.applyExternal(c.page.replaceNode(seal ? b.withSeal(BoxSeal(rev: b.rev, at: 1, by: 'steward')) : _with(b, {'encrypted': true})));
+        });
+        await until(tester, () => !shows('line 59'));
+        expect(find.byType(ListTile), findsNothing);
+        await tester.runAsync(() async => held.complete());
+        await until(tester, () => shows('Nothing was restored.') || shows('This box'));
+        expect(find.byKey(const ValueKey('version-text')), findsNothing);
+        expect(find.byType(ListTile), findsNothing);
+        expect(find.byKey(const ValueKey('versions-restore')), findsNothing);
+      });
+    }
+
     testWidgets('the toolbar button asks which, where there is more than one choice', (tester) async {
       final box = await versions(tester);
       await until(tester, () => shows('line 59'));
