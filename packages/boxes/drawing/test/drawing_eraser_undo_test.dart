@@ -90,7 +90,7 @@ void main() {
     expect(refused, isEmpty);
   });
 
-  test('one of them changed elsewhere during the drag: only the other is restored', () {
+  test('one of them changed elsewhere during the drag: both are restored, with the change', () {
     setup({'a': [20, 90], 'b': [20, 90]});
     erase(180, 330, during: () {
       final a = c.page.node('a')! as BoxRecord;
@@ -99,16 +99,12 @@ void main() {
         c.page.replaceNode(commitBox(a, codec, data.copyWith(strokes: [...data.strokes, _line('m', 50)]))),
       );
     });
-    // The first press tells the user and drops a's part (0204).
     c.undo();
-    expect(refused, [false]);
-    expect(ink(), {'a': ['a-20', 'm'], 'b': ['b-90']});
-    c.undo();
-    expect(ink(), {'a': ['a-20', 'm'], 'b': ['b-20', 'b-90']});
+    expect(ink(), {'a': ['a-20', 'a-90', 'm'], 'b': ['b-20', 'b-90']});
     expect(c.canUndo, isFalse);
     c.redo();
     expect(ink(), {'a': ['a-20', 'm'], 'b': ['b-90']});
-    expect(refused, [false]);
+    expect(refused, isEmpty);
   });
 
   /// One drag that left [after], from [before]: one Undo and one Redo.
@@ -232,15 +228,6 @@ void main() {
       expect(c.page.node('b')?.toRaw(), b);
     }
 
-    test('sync adds a stroke to an emptied box', () {
-      run((b) {
-        final d = codec.decode(b.data!.decode(), 1);
-        c.applyExternal(c.page.replaceNode(commitBox(b, codec, d.copyWith(strokes: [_line('m', 60)]))));
-      });
-      expect(ink(), {'b': ['m']});
-      othersComeBack();
-    });
-
     test('sync removes it', () {
       run((_) => c.applyExternal(c.page.removeNode('b')), kept: false);
       othersComeBack(there: false);
@@ -276,6 +263,130 @@ void main() {
       expect(ink(), {'a': ['a-20'], 'b': ['b-20']});
       expect(c.canUndo, isFalse);
     });
+  });
+
+  // What another device does to a box in the middle of the drag that empties it.
+  group('during the drag, a box changed elsewhere keeps the change and gets its ink back:', () {
+    BoxRecord a() => c.page.node('a')! as BoxRecord;
+    DrawingData data() => codec.decode(a().data!.decode(), 1);
+    void put(BoxRecord b) => c.applyExternal(c.page.replaceNode(b));
+    final changes = <String, void Function()>{
+      'moved': () => put(a().withBounds(const Bounds(120, 130, 200, 100))),
+      'resized': () => put(a().withBounds(const Bounds(100, 100, 300, 60))),
+      'a stroke added': () => put(commitBox(a(), codec, data().copyWith(strokes: [...data().strokes, _line('m', 95)]))),
+      'reordered': () => c.applyExternal(c.page.moveNode('a', 1)),
+      'an unknown field': () {
+        final fields = a().fields.set('later', const RawJson.trusted('[1, 2]'));
+        put(BoxRecord.tryRead(fields, fields.toRaw())!);
+      },
+      // The other device has every stroke still, one of them in another color.
+      'a stroke changed': () => put(
+        commitBox(a(), codec, DrawingData(strokes: [
+          for (final y in [20.0, 50.0])
+            Stroke(id: 'a-${y.toInt()}', points: _line('', y).points, color: 0xFF123456),
+        ])),
+      ),
+    };
+    changes.forEach((what, change) {
+      for (final when in ['before the first erased stroke', 'between two', 'after the last']) {
+        test('$what $when', () {
+          setup({'a': [20, 50], 'b': [20]});
+          c.beginToolMark();
+          final s = drawing.eraser.start(_Ctx(c), _at(200, 80))!;
+          c.beginToolSession();
+          if (when == 'before the first erased stroke') change();
+          s.update(_at(200, 135));
+          if (when == 'between two') change();
+          s.update(_at(200, 330));
+          if (when == 'after the last') change();
+          final during = c.page;
+          s.end();
+          c.endToolSession();
+          final left = ink()['a'] ?? const [];
+          c.undo();
+          for (var again = 0; again < 2; again++) {
+            expect(refused, isEmpty);
+            expect(c.canUndo, isFalse);
+            expect(ink()['a'], containsAll(['a-20', 'a-50', if (what == 'a stroke added') 'm']));
+            expect(ink()['a']!.toSet(), hasLength(ink()['a']!.length), reason: 'each stroke once');
+            expect(ink()['b'], ['b-20']);
+            final box = a();
+            switch (what) {
+              case 'moved':
+                expect(box.bounds, const Bounds(120, 130, 200, 100));
+              case 'resized':
+                expect(box.bounds, const Bounds(100, 100, 300, 60));
+              case 'reordered':
+                expect([for (final n in c.page.nodes) n.id], ['b', 'a']);
+              case 'an unknown field':
+                expect(box.fields['later']?.text, '[1, 2]');
+              case 'a stroke changed' when when != 'after the last':
+                expect({for (final s in data().strokes) s.color}, {0xFF123456});
+              case 'a stroke changed':
+                // Theirs came back over the erased ones: nothing of a is undone.
+                expect(box.toRaw(), during.node('a')!.toRaw());
+            }
+            c.redo();
+            expect(refused, isEmpty);
+            expect(ink()['a'] ?? const [], left);
+            expect(ink().containsKey('b'), isFalse);
+            c.undo();
+          }
+        });
+      }
+    });
+  });
+
+  test('random outside changes during one drag, 500 seeds: Undo gives back all it erased', () {
+    var changed = 0;
+    for (var seed = 1; seed <= 500; seed++) {
+      final r = math.Random(seed);
+      setup({for (final id in ['a', 'b', 'c']) id: [for (final y in [20.0, 50.0, 80.0]) if (r.nextInt(3) > 0) y]}, apart: 210);
+      final all = {for (final ids in ink().values) ...ids};
+      final theirs = <String>{};
+      // Each box as another device last left it: place and size.
+      final places = {for (final n in c.page.nodes) n.id: n.bounds};
+      c.beginToolMark();
+      final s = drawing.eraser.start(_Ctx(c), _at(200, 90))!;
+      c.beginToolSession();
+      for (var y = 90 + 30.0 * r.nextInt(5); y < 660; y += 30.0 * (1 + r.nextInt(6))) {
+        s.update(_at(200, y));
+        if (r.nextInt(3) == 0) continue;
+        changed++;
+        final b = c.page.nodes[r.nextInt(c.page.nodes.length)] as BoxRecord;
+        switch (r.nextInt(4)) {
+          case 0:
+            c.applyExternal(c.page.replaceNode(b.withBounds(places[b.id] = Bounds(b.bounds.x + 10, b.bounds.y + 15, 200, 100))));
+          case 1:
+            c.applyExternal(c.page.replaceNode(b.withBounds(places[b.id] = Bounds(b.bounds.x, b.bounds.y, 230, 130))));
+          case 2:
+            final d = codec.decode(b.data!.decode(), 1), id = 'o$changed';
+            c.applyExternal(c.page.replaceNode(commitBox(b, codec, d.copyWith(strokes: [...d.strokes, _line(id, 65)]))));
+            theirs.add(id);
+          case 3:
+            c.applyExternal(c.page.moveNode(b.id, r.nextInt(3)));
+        }
+      }
+      final orderThen = order(c.page);
+      s.end();
+      c.endToolSession();
+      final left = ink();
+      while (c.canUndo) {
+        c.undo();
+      }
+      for (var again = 0; again < 2; again++) {
+        expect({for (final ids in ink().values) ...ids}, {...all, ...theirs}, reason: 'seed $seed');
+        expect([for (final ids in ink().values) ...ids], hasLength(all.length + theirs.length), reason: 'seed $seed');
+        expect({for (final n in c.page.nodes) n.id: n.bounds}, places, reason: 'seed $seed');
+        expect(order(c.page), orderThen, reason: 'seed $seed');
+        if (!c.canRedo) break; // nothing was hit
+        c.redo();
+        expect(ink(), left, reason: 'seed $seed');
+        c.undo();
+      }
+      expect(refused, isEmpty, reason: 'seed $seed');
+    }
+    expect(changed, greaterThan(1000));
   });
 
   test('sealed, newer and conflicted boxes in the way', () {
@@ -390,7 +501,7 @@ void main() {
       await t.pump();
     });
 
-    testWidgets('and a change made elsewhere before that is not undone over', (t) async {
+    testWidgets('and a change made elsewhere before that stays', (t) async {
       setup({'a': [20], 'b': [20, 90]});
       await pump(t);
       final g = await drag(t);
@@ -400,9 +511,10 @@ void main() {
       await g.up();
       c.readOnly = false;
       c.undo();
-      expect(refused, [false]);
-      c.undo();
-      expect(ink(), {'a': ['a-20'], 'b': ['m']});
+      expect(refused, isEmpty);
+      expect(ink()['a'], ['a-20']);
+      expect(ink()['b'], unorderedEquals(['b-20', 'm']));
+      expect(c.canUndo, isFalse);
       await t.pump();
     });
   });
@@ -501,14 +613,17 @@ void main() {
             erase(from, to, during: during ? () => changed = change() : null);
             final parts = [
               for (final id in hits.keys)
-                if (model[id]?.isEmpty ?? false)
+                // Emptied: deleted, but for one that another device changed.
+                if (id != changed && model[id]!.isEmpty)
                   _Part(id, whole: was[id])
                 else
                   _Part(id, give: hits[id]!),
             ];
             for (final p in parts) {
+              if (!model.containsKey(p.box)) p.stale = true;
+            }
+            for (final p in parts) {
               if (p.whole != null) model.remove(p.box);
-              if (p.box == changed) p.stale = true;
             }
             if (parts.length > 1 && parts.any((p) => p.whole != null)) several++;
             if (parts.isNotEmpty) past.add(before);
@@ -552,7 +667,7 @@ void main() {
       refusals += refusedTimes;
     }
     expect(several, greaterThan(100), reason: 'set-up: drags over several boxes that emptied one');
-    expect(refusals, greaterThan(100), reason: 'set-up: outside changes in the way');
+    expect(refusals, greaterThan(50), reason: 'set-up: outside changes in the way');
   });
 }
 

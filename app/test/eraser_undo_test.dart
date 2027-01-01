@@ -79,17 +79,24 @@ void main() {
     return ids;
   }
 
-  void erase(Notebook nb) {
+  Future<void>? finish;
+
+  /// [during] runs after the last erased stroke, before the pen lifts; [finish]
+  /// then ends the drag.
+  void erase(Notebook nb, {Future<void> Function()? during}) {
     final c = nb.current!;
     final eraser = nb.modules.enabled.expand((m) => m.tools).singleWhere((t) => t.stylusRole == StylusRole.eraser);
     ToolPointer at(double y) => ToolPointer(position: Offset(200, y), kind: PointerDeviceKind.mouse, time: Duration.zero);
     c.beginToolMark();
     final s = eraser.start(_Ctx(c), at(110))!;
     c.beginToolSession();
-    s
-      ..update(at(390))
-      ..end();
-    c.endToolSession();
+    s.update(at(390));
+    void end() {
+      s.end();
+      c.endToolSession();
+    }
+
+    during == null ? end() : finish = during().then((_) => end());
   }
 
   Map<String, List<String>> ink(NotedPage page) => {
@@ -142,6 +149,43 @@ void main() {
     await nb.flush();
     expect(ink(readPage(file(page).readAsStringSync())), {ids[0]: ['s0'], ids[1]: ['theirs']});
   });
+
+  for (final what in ['moves', 'draws in']) {
+    test('another device $what a drawing during the drag that empties it: Undo gives the ink back, across saves and a restart', () async {
+      final nb = await start();
+      final page = nb.currentId!;
+      final ids = await draw(nb);
+      NotedPage saved() => readPage(file(page).readAsStringSync());
+      final box = nb.current!.page.node(ids[1])! as BoxRecord;
+      final theirs = what == 'moves'
+          ? box.withBounds(const Bounds(300, 320, 200, 100))
+          : commitBox(box, codec, DrawingData(strokes: [line('s1', 50), line('theirs', 95)]));
+      erase(nb, during: () async {
+        file(page).writeAsBytesSync(utf8.encode(writePage(saved().replaceNode(theirs))));
+        await nb.checkFile(file(page).path);
+      });
+      await finish!;
+      void whole(NotedPage p) {
+        expect(ink(p)[ids[0]], ['s0']);
+        expect(ink(p)[ids[1]], unorderedEquals(['s1', if (what != 'moves') 'theirs']));
+        expect(p.node(ids[1])!.bounds, theirs.bounds);
+      }
+
+      for (var again = 0; again < 2; again++) {
+        await nb.flush();
+        expect(ink(saved())[ids[1]], [if (what != 'moves') 'theirs']);
+        nb.current!.undo();
+        await nb.flush();
+        whole(saved());
+        nb.current!.redo();
+      }
+      nb.current!.undo();
+      await nb.flush();
+      final fresh = await start();
+      await fresh.open(page);
+      whole(fresh.current!.page);
+    });
+  }
 
   test('two pages: Undo on the second leaves the first as it was saved', () async {
     final nb = await start();

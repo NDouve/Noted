@@ -221,11 +221,11 @@ void main() {
     expect((nb.isPendingDelete(d), nb.isHeldDelete(d)), (true, true));
   }
 
-  group('the place goes away while Undo is offered, not noticed yet: it says so, stays, and works once the place is back,', () {
+  group('the place goes away while Undo is offered: it says so, stays, and works once the place is back,', () {
     late Directory place;
 
     // [id] is deleted from [dir], which then goes away, and comes back.
-    Future<void> run(String id, Directory dir) async {
+    Future<void> run(String id, Directory dir, {required bool noticed}) async {
       place = dir;
       File('${assets(id, dir).path}/files/a.txt')
         ..createSync(recursive: true)
@@ -233,8 +233,8 @@ void main() {
       final was = read(id, dir);
       final d = await nb.delete(id);
       await userMove(dir, away.path);
+      if (noticed) await nb.checkFolders();
       await refused(d);
-      await nb.checkFolders();
       await refused(d);
       expect(place.existsSync(), isFalse, reason: 'nothing is made in its place');
       await userMove(away, dir.path);
@@ -246,24 +246,16 @@ void main() {
       expect([for (final f in dir.listSync()) if (f.path.endsWith('.canvas') && f.path.contains(id)) f], hasLength(1));
     }
 
-    test('the default folder', () => run(other, w.pages));
-    test('a binder', () => run(page, binder));
-    test('another page folder', () async {
-      final id = await nb.createPage(folderPath: w.other.path);
-      await nb.flush();
-      await run(id, w.other);
-    });
-  });
-
-  // 0216: a folder that is seen to be gone ends the hold, and the delete with it.
-  test('the place is seen to be gone before Undo is pressed: Undo says that it is too late', () async {
-    final d = await nb.delete(page);
-    await userMove(binder, away.path);
-    await nb.checkFolders();
-    await expectLater(
-      nb.undoDelete(d),
-      throwsA(isA<NotebookException>().having((e) => e.message, 'message', contains("can't be undone any more"))),
-    );
+    for (final noticed in [true, false]) {
+      final when = noticed ? 'after a folder check' : 'before any folder check';
+      test('the default folder, $when', () => run(other, w.pages, noticed: noticed));
+      test('a binder, $when', () => run(page, binder, noticed: noticed));
+      test('another page folder, $when', () async {
+        final id = await nb.createPage(folderPath: w.other.path);
+        await nb.flush();
+        await run(id, w.other, noticed: noticed);
+      });
+    }
   });
 
   test('several pages, and the place goes away after the first is back: the others stay, with their attachments', () async {
@@ -339,10 +331,20 @@ void main() {
     });
   }
 
+  test('the binder is removed from Noted while Undo is offered: it says so, and works once it is added again', () async {
+    attach(page);
+    final was = read(page);
+    final d = await nb.delete(page);
+    await nb.removeBinder(binder.path);
+    await refused(d);
+    await nb.addBinder(binder.path);
+    await nb.undoDelete(d);
+    expect((read(page), File('${assets(page).path}/files/a.txt').existsSync()), (was, true));
+  });
+
   test('another binder takes the folder while Undo is offered: the page is never put into it', () async {
     final d = await nb.delete(page);
     await userMove(binder, away.path);
-    await refused(d);
     await nb.checkFolders();
     final was = File('${away.path}/$binderFileName').readAsStringSync();
     File('${binder.path}/$binderFileName')
@@ -372,8 +374,8 @@ void main() {
       was = read(page);
       d = await nb.delete(page);
       await userMove(binder, away.path);
-      await refused(d);
       await nb.checkFolders();
+      await refused(d);
       asked = [];
       nb.questioner = (q, title) async {
         asked.add(q);

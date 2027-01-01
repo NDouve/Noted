@@ -5,6 +5,7 @@
 // A page or a binder that is in another place than before: its kept edits are
 // found there, and no version of a page is hidden.
 
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
@@ -145,11 +146,27 @@ void main() {
       nb.dispose();
     });
 
-    test('the same, with a restart before it is opened: the edits stay kept, and that is said', () async {
+    test('the same, with a restart before it is opened', () async {
       final p = await renamed(work, job);
       var nb = await start();
       await nb.removeBinder(nb.binders.single.path);
       nb.dispose();
+      nb = await start();
+      await nb.addBinder(job);
+      await nb.flush();
+      expect(boxes(job, p), 1);
+      expect(kept(), 0);
+      nb.dispose();
+    });
+
+    test('the same, kept by a version that didn\'t write whose edits they are: they stay kept, and that is said', () async {
+      final p = await renamed(work, job);
+      var nb = await start();
+      await nb.removeBinder(nb.binders.single.path);
+      nb.dispose();
+      for (final f in rec.listSync().whereType<File>().where((f) => f.path.endsWith('.entry'))) {
+        f.writeAsStringSync(jsonEncode((jsonDecode(f.readAsStringSync()) as Map)..remove('binder')));
+      }
       nb = await start();
       await nb.addBinder(job);
       await nb.flush();
@@ -372,14 +389,13 @@ void main() {
     final row = nb.unreadable.firstWhere((u) => samePath(u.path, moved.path) || samePath(u.path, first.path));
     final other = nb.otherVersion(row);
     expect(other?.text, anyOf('In Elsewhere. The one in Pages is shown.', 'In Pages. The one in Elsewhere is shown.'));
-    // A file with a conflict copy's name isn't shown before the page's own file.
-    final copy = suffix.isNotEmpty;
-    expect(nb.pageTitleOf(a), copy ? 'typed after the move' : 'old title');
+    // The page that was moved is the one shown.
+    expect(nb.pageTitleOf(a), 'typed after the move');
     await nb.openOtherVersion(row);
     await nb.flush();
-    expect(nb.pageTitleOf(a), copy ? 'old title' : 'typed after the move');
+    expect(nb.pageTitleOf(a), 'old title');
     // The other one is offered in turn, and neither file changed.
-    expect(nb.unreadable.where((u) => samePath(u.path, copy ? moved.path : first.path)).map(nb.otherVersion), contains(isNotNull));
+    expect(nb.unreadable.where((u) => samePath(u.path, moved.path)).map(nb.otherVersion), contains(isNotNull));
     expect(moved.readAsStringSync(), text);
     expect(first.readAsStringSync(), contains('old title'));
     nb.dispose();

@@ -62,10 +62,6 @@ class _Store extends FailStore {
   }
 }
 
-// Entries that a re-key or a move combines are over the base of the last one, which may be in
-// no file.
-const _untilAmended = 'fails until 0227 is amended';
-
 const _id = 'aaaabbbbccccdddd';
 const _codec = FileCodec();
 final _bytes = Uint8List.fromList(utf8.encode('the bytes of the only copy'));
@@ -261,7 +257,7 @@ void main() {
     for (final mark in _Mark.values) {
       test('${c.name} by a newer entry that is not saved; the older one is marked: ${mark.name}', () => all(c, mark, combined: false));
     }
-    test('${c.name} by a newer entry that is not saved, an older page file is in another folder, neither is marked', () => all(c, _Mark.none, combined: true), skip: _untilAmended);
+    test('${c.name} by a newer entry that is not saved, an older page file is in another folder, neither is marked', () => all(c, _Mark.none, combined: true));
   }
 
   // The page in the file is older than both entries.
@@ -312,7 +308,7 @@ void main() {
       (page: more.insertNode(_words('newer-box', 200)), base: more, at: w.pages, landed: null),
     ], w.other);
     expect(text, allOf(contains('left-alone'), contains('older-words'), contains('newer-box')));
-  }, skip: _untilAmended);
+  });
 
   for (final removes in [false, true]) {
   test('moved in Noted into a folder that keeps an entry of the page: each of the three is in the page${removes ? ', and what the newer one removed is not' : ''}', () async {
@@ -349,7 +345,48 @@ void main() {
     }
     expect(text.contains('older-words'), !removes);
     expect((await nb.recoveryStoreForTest!.list()).entries.where(nb.isKeptEdit), isEmpty);
-  }, skip: _untilAmended);
+  });
+  }
+
+  // The order in which they are listed says nothing about their age.
+  for (final more in [false, true]) {
+    test('two entries, the newer listed first, moved in Noted into a folder that keeps an entry of the page${more ? ', its base holds more than the older one' : ''}: what the newer one removed stays removed', () async {
+      w.stores[w.pages.path] = _Store(w.pages);
+      w.stores[w.other.path] = _Store(w.other);
+      _Store.refuses = (p) => writePage(p).contains('left-alone') || writePage(p).contains('there-before');
+      final nb = w.make();
+      await nb.load();
+      await nb.flush();
+      await nb.addStandaloneFolder(w.other.path);
+      w.pageFile(_id).writeAsStringSync(writePage(page0));
+      await nb.checkFile(w.pageFile(_id).path);
+      Future<void> keep(Directory d, NotedPage p, NotedPage base, int at) => nb.recoveryStoreForTest!.write(
+        folder: d.path,
+        page: p,
+        baseText: writePage(base),
+        time: DateTime.utc(2026).add(Duration(minutes: at)),
+        freshSlot: true,
+      );
+      NotedPage titled(NotedPage p) => more ? p.withMeta(p.meta.withTitle('Titled between')) : p;
+      await keep(w.pages, titled(page2), titled(page1), 1);
+      await keep(w.pages, page1, page0, 0);
+      await keep(w.other, page0.insertNode(_words('there-before', 250)), page0, 2);
+      expect(await nb.moveToFolder(_id, w.other.path), isTrue);
+      final kept = [...nb.recoveryStoreForTest!.entriesFor(w.other.path, _id)]..sort((a, b) => a.time.compareTo(b.time));
+      expect(
+        [for (final e in kept) if (e.pageText.contains('left-alone')) e.pageText.contains('newer-box')],
+        [false, true],
+        reason: 'the older one is still the older one',
+      );
+      _Store.refuses = null;
+      for (var pass = 0; pass < 4; pass++) {
+        await nb.recoverNowForTest();
+      }
+      final text = w.pageFile(_id, w.other).readAsStringSync();
+      expect(text, allOf(contains('left-alone'), contains('newer-box'), isNot(contains('older-words'))));
+      expect(text, contains('there-before'));
+      expect((await nb.recoveryStoreForTest!.list()).entries.where(nb.isKeptEdit), isEmpty);
+    });
   }
 
   // The newer entry is combined with a third one, which the folder of the page keeps: the

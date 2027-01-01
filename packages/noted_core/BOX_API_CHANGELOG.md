@@ -34,7 +34,7 @@ Host-only (not the Box API), lane data-safety: `CanvasController.recordEditOver(
 
 Host-only (not the Box API), lane data-safety: `BoxFieldHistory` in noted_canvas (additive): undo and redo for a plain text field that commits its box with every key (the sticky label, the steward's rules, an image's alt text). It starts again at an outside change. No version bump.
 
-Host-only (not the Box API), lane data-safety: `CanvasController.deleteBoxes(Map<String, BoxRecord> undoTo, {List<PageChange> also})` in noted_canvas (additive): a tool session deletes several boxes and records that with its other changes as one undo step of independent parts (0204). `recordChange` also records for a session that ends because the page turned read-only. The eraser uses both. No version bump.
+Host-only (not the Box API), lane data-safety: `CanvasController.deleteBoxes(Map<String, BoxRecord> undoTo, {List<PageChange> also})` in noted_canvas (additive): a tool session deletes several boxes and records that with its other changes as one undo step of independent parts (0204). The step is of the page as it is when it is recorded, so an outside change during the session doesn't refuse it. It also records for a session that ends because the page turned read-only. The eraser uses it. No version bump.
 
 Host-only (not the Box API), lane data-safety: `ReplaceResult.superseded(keptPath, {mayBeInstalled})` in noted_core (additive, default false): after `supersededKept`, `mayBeInstalled` says whether an earlier try of the publish may have landed. No version bump.
 

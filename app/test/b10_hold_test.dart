@@ -1184,7 +1184,7 @@ void main() {
       expectAUntouched(w);
     });
 
-    test('16. guard: a deferred copy, a location handler drops the hold: checkFolders re-checks the copy inline, then another checkFile completes', () async {
+    test('16. guard: a deferred copy, the folder goes away and comes back: the hold stays, and the drain promotes the file once the delete is let go', () async {
       final w = await world(chosen: false, withA: false);
       final d = await w.nb.delete(w.p);
       final aPath = '${dir.path}${sep}dupB.canvas';
@@ -1207,10 +1207,15 @@ void main() {
       await w.nb.checkFile(cPath);
       expect(
         w.nb.deleteHoldsForTest(w.p),
-        isFalse,
-        reason: 'the handler dropped the hold',
+        isTrue,
+        reason: 'Undo is still offered',
       );
-      expect(d, isNotNull);
+      expect(w.nb.tree[w.p], isNull);
+      w.nb.discardDeleted(d);
+      for (var i = 0; i < 4 && w.nb.tree[w.p] == null; i++) {
+        await w.nb.checkFolders();
+      }
+      expect(w.nb.deleteHoldsForTest(w.p), isFalse);
       expect(w.nb.tree[w.p], isNotNull, reason: 'the drain promoted the file');
     });
 

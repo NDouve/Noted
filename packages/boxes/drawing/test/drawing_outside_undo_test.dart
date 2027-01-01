@@ -96,7 +96,7 @@ void main() {
     return s;
   }
 
-  test('an emptied box deleted after a merge into it: Undo is refused and the box stays gone', () {
+  test('a box emptied after a merge into it stays, and Undo gives back every stroke', () {
     setup([30]);
     final s = drag(250, 130); // erases s0, the box is empty for now
     expect(dataOf().strokes, isEmpty);
@@ -104,28 +104,23 @@ void main() {
     s.update(_at(250, 150)); // erases the merged stroke too
     s.end();
     c.endToolSession();
-    expect(c.page.node(boxId), isNull, reason: 'emptied, so deleted');
+    expect(dataOf().strokes, isEmpty, reason: 'emptied, but not deleted');
     c.undo();
-    expect(refused, [false]);
-    expect(
-      c.page.node(boxId),
-      isNull,
-      reason: 'not put back over the merged strokes',
-    );
+    expect(refused, isEmpty);
+    expect({for (final s in dataOf().strokes) s.id}, {'s0', 'm'});
   });
 
   test(
-    'a drag that leaves strokes, after a merge into the box: Undo is refused',
+    'a drag that leaves strokes, after a merge into the box: Undo gives back what it took',
     () {
       setup([30, 120]);
       final s = drag(250, 130);
       mergeStroke('m', 160);
       s.end();
       c.endToolSession();
-      final before = c.page;
       c.undo();
-      expect(refused, [false]);
-      expect(identical(c.page, before), isTrue);
+      expect(refused, isEmpty);
+      expect({for (final s in dataOf().strokes) s.id}, {'s0', 's1', 'm'});
     },
   );
 

@@ -1,0 +1,123 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+// The optional `binder` key of a recovery entry, in the store.
+
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:flutter/foundation.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:noted/src/device_storage.dart';
+import 'package:noted/src/recovery_store.dart';
+import 'package:noted_core/noted_core.dart';
+
+import 'support/notebook_folder.dart';
+
+NotedPage _page(String title) => NotedPage.create(PageMeta.create(id: 'p1', title: title, order: 0));
+
+void main() {
+  const a = 'aaaaaaaaaaaaaaaa', b = 'bbbbbbbbbbbbbbbb';
+  late Directory dir;
+  String? now; // the binder in the folder
+  final t = DateTime.utc(2026, 10, 25, 10), later = t.add(const Duration(minutes: 1));
+
+  setUp(() async {
+    dir = await Directory.systemTemp.createTemp('noted_entry_binder_key');
+    now = null;
+  });
+  tearDown(() => deleteTestFolder(dir));
+
+  RecoveryStore store() => RecoveryStore(dir, windows: false)..binderOf = (_) => now;
+  List<File> files([String ext = '.entry']) => [for (final f in dir.listSync().whereType<File>()) if (f.path.endsWith(ext)) f];
+  Map<String, Object?> meta(File f) => jsonDecode(f.readAsStringSync()) as Map<String, Object?>;
+  Future<RecoveryEntry> write(RecoveryStore s, String title, {DateTime? time}) =>
+      s.write(folder: '/Notes', page: _page(title), baseText: null, time: time ?? t);
+
+  test('a write names the binder in its folder, the generation does not, and no binder is no key', () async {
+    final s = store();
+    final plain = await write(s, 'kept');
+    expect(meta(plain.file).keys, ['format', 'folder', 'pageId', 'time', 'base', 'page']);
+    now = a;
+    final named = await write(s, 'kept');
+    expect(named.gen, plain.gen);
+    final read = (await store().list()).entries.single;
+    expect([named.binder, read.binder, meta(read.file)['binder']], [a, a, a]);
+  });
+
+  test('a write never replaces an entry of another binder', () async {
+    final s = store();
+    now = a;
+    await write(s, "a's");
+    now = b;
+    await write(s, "b's", time: later);
+    await write(s, "b's again", time: later);
+    final l = (await store().list()).entries;
+    expect({for (final e in l) e.binder: e.page.meta.title}, {a: "a's", b: "b's again"});
+  });
+
+  test('an unfinished write of one binder is not dropped for a later entry of another', () async {
+    final s = store();
+    now = b;
+    final e = await write(s, "b's", time: later);
+    final other = {...meta(e.file), 'binder': a, 'time': t.toIso8601String()};
+    File('${e.file.path}.1-1.tmp').writeAsStringSync(jsonEncode(other));
+    final l = (await store().list()).entries;
+    expect({for (final e in l) e.binder}, {a, b});
+    expect(files('.tmp'), isEmpty);
+  });
+
+  test('marking the binder changes that key alone, whatever marks are there', () async {
+    final s = store();
+    now = a;
+    final e = await write(s, 'kept');
+    e.file.writeAsStringSync(jsonEncode({...meta(e.file), 'later': {'x': 1}}));
+    expect(await s.writeLandedMark(e, const RecoveryLanded.done()), LandedMarkOutcome.published);
+    final was = meta(e.file);
+    expect(await s.transaction((tx) => tx.markBinder(e, b)), LandedMarkOutcome.published);
+    expect(meta(e.file), {...was, 'binder': b});
+    expect([s.indexEntries.single.binder, s.indexEntries.single.isDone], [b, true]);
+    // Another generation in the file is not touched.
+    final old = s.indexEntries.single;
+    now = b;
+    await s.delete(old);
+    await write(s, 'newer', time: later);
+    expect(await s.transaction((tx) => tx.markBinder(old, a)), LandedMarkOutcome.newer);
+    expect(meta(files().single)['binder'], b);
+  });
+
+  test('what another binder keeps of the page does not count as held for this one', () async {
+    final s = store();
+    now = a;
+    final mine = await write(s, "a's");
+    now = b;
+    await write(s, "b's", time: later);
+    List<HeldPage>? others;
+    s.mayGo = (going, by, rest, looks) async {
+      others = rest();
+      return () => false;
+    };
+    expect(await s.transaction((tx) => tx.mayGo(mine)), isFalse);
+    expect(others, isEmpty);
+  });
+
+  test('mobile: the re-key keeps the key', () async {
+    debugDefaultTargetPlatformOverride = TargetPlatform.iOS;
+    addTearDown(() {
+      debugDefaultTargetPlatformOverride = null;
+      resetDeviceStorage();
+    });
+    resetDeviceStorage();
+    final docs = Directory('${dir.path}/Documents')..createSync();
+    await initDeviceStorage(documents: () async => docs, cache: () async => docs, support: () async => docs);
+    debugDefaultTargetPlatformOverride = TargetPlatform.windows;
+    now = a;
+    await store().write(folder: '${docs.path}/Noted/pages', page: _page('kept'), baseText: null, time: t);
+    debugDefaultTargetPlatformOverride = TargetPlatform.iOS;
+    now = null;
+    expect((await store().list()).entries.single.binder, a);
+    final m = meta(files().single);
+    expect([m['folder'], m['binder']], [startsWith('@documents/'), a]);
+  });
+}

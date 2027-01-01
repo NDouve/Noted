@@ -631,6 +631,31 @@ void main() {
     await finish(tester);
   });
 
+  testWidgets('the folder goes away while the Deleted bar shows: Undo says so and stays, and works once it is back',
+      (tester) async {
+    await start(tester);
+    await deleteVia(tester, b);
+    final away = Directory('${dir.path}-away');
+    addTearDown(() {
+      if (away.existsSync()) away.deleteSync(recursive: true);
+    });
+    await tester.runAsync(() async {
+      await userMove(dir, away.path);
+      await nb.checkFolders();
+    });
+    await tester.runAsync(() => tester.tap(find.text('Undo')));
+    await until(tester, () => heldBar().evaluate().isNotEmpty, what: 'the held bar');
+    expect(find.text('Undo'), findsOneWidget);
+    await tester.runAsync(() async {
+      await userMove(away, dir.path);
+      await nb.checkFolders();
+    });
+    await tester.runAsync(() => tester.tap(find.text('Undo')));
+    await until(tester, () => File('${dir.path}/$b.canvas').existsSync(), what: 'the page');
+    expect(rootIds(), contains(b));
+    await finish(tester);
+  });
+
   // Deletes page [id] (titled [title]) through its menu and waits for its
   // Deleted bar, with the clock frozen so the bar cannot time out meanwhile.
   Future<void> deleteAndWait(WidgetTester tester, String id, String title) async {

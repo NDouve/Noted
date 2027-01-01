@@ -259,10 +259,14 @@ extension _EditorDrafts on CanvasController {
       final deletions = [for (final k in flagged.conflicts) if (k.deleted) k];
       final records = box.rawConflicts;
       if (records == null) {
+        // Not deleted, only of a type the page disallows now.
+        if (deletions.isEmpty) {
+          merged = merged.replaceNode(box);
+          continue;
+        }
         final was = before.node(id);
         final whole = was is BoxRecord && was.noted['conflicts']?.text == box.noted['conflicts']?.text ? was : box;
-        final at = deletions.isEmpty ? _clock() : deletions.first.at;
-        final stored = BoxConflict.other(node: whole.toRaw(), at: at, device: whole.device);
+        final stored = BoxConflict.other(node: whole.toRaw(), at: deletions.first.at, device: whole.device);
         final next = merged.replaceNode(box.withConflicts([stored, ...deletions]));
         merged = pageReadProblem(next) == null ? next : merged.replaceNode(box);
         continue;

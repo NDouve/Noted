@@ -5669,12 +5669,24 @@ expect(nb.unreadable.any((u) => _norm(u.path) == _norm(dup!.path)), isTrue, reas
   static const _launchOrder = ['pages', 'a', 'b', 'x'];
 
   /// Where a launch lists page [id]: its own place, or that of a second file of it
-  /// ([_dups]) that is read earlier.
-  String _launchLoc(String id) => ([
-    model[id]!.loc,
-    for (final d in _dups)
-      if (d.id == id) d.loc,
-  ]..sort((a, b) => _launchOrder.indexOf(a).compareTo(_launchOrder.indexOf(b)))).first;
+  /// ([_dups]) that is read earlier. A page that this device moved from there is
+  /// listed where it was moved to, if its own file is there.
+  String _launchLoc(String id) {
+    final places = {
+      model[id]!.loc,
+      for (final d in _dups)
+        if (d.id == id) d.loc,
+    }.toList()..sort((a, b) => _launchOrder.indexOf(a).compareTo(_launchOrder.indexOf(b)));
+    if (places.length == 1) return places.single;
+    final moved = settings.existsSync() ? (jsonDecode(settings.readAsStringSync()) as Map)['movedPages'] : null;
+    if (moved is Map && moved[id] is Map) {
+      final from = moved[id]['from'] as String, to = moved[id]['to'] as String;
+      for (final loc in places.skip(1)) {
+        if (_norm(dirs[places.first]!.path) == _norm(from) && _norm(dirs[loc]!.path) == _norm(to) && File(_pathOf(id, loc)).existsSync()) return loc;
+      }
+    }
+    return places.first;
+  }
 
   Future<void> _verifyFresh(String where) async {
     // The page a launch makes when it lists no standalone page: every one of the
