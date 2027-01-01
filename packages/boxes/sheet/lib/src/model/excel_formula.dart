@@ -10,10 +10,15 @@ const Set<String> _prefixed = {
   'CONCAT', 'IFNA', 'IFS', 'RANK.EQ', 'STDEV.S', 'TEXTJOIN', 'VAR.S', 'XLOOKUP', //
 };
 
-final RegExp _quotedOrPrefix = RegExp('"(?:[^"]|"")*"|\'(?:[^\']|\'\')*\'|_xlfn\\.(?:_xlws\\.)?', caseSensitive: false);
+final RegExp _quotedOrPrefix = RegExp(
+  '"(?:[^"]|"")*"|\'(?:[^\']|\'\')*\''
+  '|_xlfn\\.(?:_xlws\\.)?(?=[a-z0-9_.]+\\s*\\()',
+  caseSensitive: false,
+);
 
 /// The source of a cell for a formula as an Excel file has it: `=` first and
-/// no `_xlfn.` before a newer function's name.
+/// no `_xlfn.` before a newer function's name. The letters stay where no call
+/// follows, as in a sheet's name.
 String formulaFromExcel(String stored) {
   final source = stored.startsWith('=') ? stored : '=$stored';
   return source.replaceAllMapped(_quotedOrPrefix, (match) => match[0]!.startsWith('_') ? '' : match[0]!);

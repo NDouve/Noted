@@ -152,6 +152,8 @@ void main() {
     expect(formulaFromExcel('_xlfn.XLOOKUP(1,A:A,B:B)&"_xlfn."'), '=XLOOKUP(1,A:A,B:B)&"_xlfn."');
     expect(formulaFromExcel('_xlfn._xlws.FILTER(A1:A2,1)'), '=FILTER(A1:A2,1)');
     expect(formulaFromExcel("'_xlfn.a'!A1"), "='_xlfn.a'!A1");
+    // Unquoted, the same letters are part of a sheet's name.
+    expect(formulaFromExcel('Plan_xlfn.Data!A1+_xlfn.Data!B2'), '=Plan_xlfn.Data!A1+_xlfn.Data!B2');
     expect(formulaFromExcel('=A1'), '=A1');
   });
 
