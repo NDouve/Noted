@@ -9,7 +9,8 @@
 #
 # PACKAGE_DIR holds noted_mcp and noted_mcp.version (default: this script's
 # folder). DIR is ${XDG_DATA_HOME:-$HOME/.local/share}/noted/mcp unless given,
-# the server's own folder; other files in it are left alone.
+# other files in it are left alone. A folder this script makes is for its owner
+# only; one that exists and is open to others is refused and left as it is.
 #
 # The new server is copied beside the old one, must answer as noted_mcp of the
 # package's version, and is then renamed over it: a running server keeps the
@@ -54,9 +55,12 @@ check_folder() {
 
 if [ -z "$given" ]; then
   data=${XDG_DATA_HOME:-}
-  if [ -n "$data" ]; then
-    [[ $data == /* ]] || die "XDG_DATA_HOME is a relative path ($data), which the XDG specification says to ignore; unset it or make it absolute"
-  else
+  # The XDG specification: a relative path there is ignored.
+  if [ -n "$data" ] && [[ $data != /* ]]; then
+    echo "install-mcp-linux: ignoring XDG_DATA_HOME, a relative path ($data)" >&2
+    data=
+  fi
+  if [ -z "$data" ]; then
     [[ ${HOME:-} == /* ]] || die "HOME is not an absolute path"
     data=$HOME/.local/share
   fi
@@ -66,6 +70,10 @@ fi
 # "link/" would be followed by the checks.
 while [[ $target == ?*/ ]]; do target=${target%/}; done
 [[ $target == /* ]] || die "the target must be an absolute path: $target"
+# "link/." is the folder behind the link, so the last part must be a real name.
+case $target/ in
+  */./* | */../*) die "the target must have no '.' or '..' part: $target" ;;
+esac
 
 # The whole package, before anything is made.
 for f in noted_mcp noted_mcp.version; do
@@ -80,6 +88,15 @@ version=${version%$'\r'}
   die "$package/noted_mcp is not a Linux program"
 
 check_folder "$target"
+# Only a folder made here gets its mode set.
+made=
+if [ -e "$target" ]; then
+  mode=$(stat -c %a -- "$target")
+  (((8#$mode & 8#077) == 0)) ||
+    die "$target is open to others (mode $mode) and is left as it is. If it is for noted_mcp alone, run: chmod 700 '$target'; otherwise give another --target"
+else
+  made=1
+fi
 mkdir -p -- "$target"
 check_folder "$target"
 for f in noted_mcp noted_mcp.version noted_mcp.install.lock; do
@@ -88,7 +105,7 @@ for f in noted_mcp noted_mcp.version noted_mcp.install.lock; do
       die "$target/$f is not a plain file of yours; nothing installed"
   fi
 done
-chmod 700 -- "$target"
+[ -z "$made" ] || chmod 700 -- "$target"
 
 # One install at a time.
 exec 9>> "$target/noted_mcp.install.lock"
@@ -153,6 +170,15 @@ swapping=1
 mv -fT -- "$stage/noted_mcp" "$target/noted_mcp"
 mv -fT -- "$stage/noted_mcp.version" "$target/noted_mcp.version"
 swapping=
+
+# Stages of earlier runs that were killed, named as mktemp names them above.
+# Under the lock no run is using one. Only after a success: one of them may hold
+# the last copy of an old version.
+for old in "$target"/.install.??????; do
+  if [[ ${old##*/} =~ ^\.install\.[[:alnum:]]{6}$ ]] && [ -d "$old" ] && [ ! -L "$old" ] && [ -O "$old" ]; then
+    rm -rf -- "$old" || echo "install-mcp-linux: could not remove $old" >&2
+  fi
+done
 
 echo "Installed noted_mcp $version in $target"
 echo "Give your AI client the command $target/noted_mcp (stdio)."

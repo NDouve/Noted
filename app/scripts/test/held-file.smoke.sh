@@ -3,15 +3,17 @@
 # License, v. 2.0. If a copy of the MPL was not distributed with this
 # file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-# Smoke test of an installed noted_mcp on Linux while files are held:
+# Smoke test: a running noted_mcp, and a page another process has locked, both
+# survive a replacement of the installed server.
 #
 #   bash app/scripts/test/held-file.smoke.sh PACKAGE_DIR
 #
 # Installs the package into a temporary XDG_DATA_HOME. Another process takes a
-# POSIX (fcntl) lock on a page file; the server still reads the page and
-# changes nothing. Then the package is installed again while that server runs:
-# it keeps answering, and a new one starts from the new file. Needs dart on
-# PATH. Exits 1 on the first thing that is not as expected.
+# POSIX (fcntl) lock on a page file. The server reads that page, the package is
+# installed again while it runs, it keeps answering, a new one starts from the
+# new file, and the page and the lock are as they were. POSIX locks are
+# advisory: this does not show that a lock stops a reader or a writer. Needs
+# dart on PATH. Exits 1 on the first thing that is not as expected.
 
 set -euo pipefail
 

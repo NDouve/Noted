@@ -394,8 +394,8 @@ jobs:
       - name: Test the Linux scripts
         run: bash app/scripts/test/mcp-linux.tests.sh app/build/noted_mcp-linux-x64
 
-      # Installs the package into a temporary folder; POSIX locks.
-      - name: Held-file smoke test
+      # Installs the package into a temporary folder. POSIX locks are advisory.
+      - name: A running server and a locked page survive a replacement
         run: bash app/scripts/test/held-file.smoke.sh app/build/noted_mcp-linux-x64
 
   connector-deploy:

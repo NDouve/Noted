@@ -133,19 +133,58 @@ expect 'in .local/share/noted/mcp' test -x "$HOME/.local/share/noted/mcp/noted_m
 finds_itself() { XDG_DATA_HOME=$root/self bash "$good/install-mcp-linux.sh" > /dev/null 2>&1; }
 expect 'the installer in the package finds the package' finds_itself
 
-mkdir "$root/cwd"
-relative_refused() { (cd "$root/cwd" && export XDG_DATA_HOME=rel && refuses 'relative path' "$good"); }
-expect 'a relative XDG_DATA_HOME is refused' relative_refused
-expect 'nothing was made for it' is "$(ls -A "$root/cwd")" ''
+mkdir "$root/cwd" "$root/rel-home"
+relative_ignored() {
+  local out
+  out=$(cd "$root/cwd" && HOME=$root/rel-home XDG_DATA_HOME=rel bash "$install" "$good" 2>&1) &&
+    [[ $out == *'ignoring XDG_DATA_HOME'* ]] || {
+    echo "     $out"
+    return 1
+  }
+}
+expect 'a relative XDG_DATA_HOME is warned about and ignored' relative_ignored
+expect 'it installs under HOME instead' is "$(find "$root/rel-home/.local/share" -name noted_mcp | wc -l)" 1
+expect 'nothing is made for the relative path' is "$(ls -A "$root/cwd")" ''
 
 t=$root/upgrade
 old_install "$t"
-chmod 755 "$t"
 expect 'an old version is replaced' installs --target "$t" "$good"
 expect 'by the new server' cmp -s "$good/noted_mcp" "$t/noted_mcp"
-expect 'its folder is closed to others' is "$(mode "$t")" 700
+expect 'its folder stays 700' is "$(mode "$t")" 700
 expect 'another file stays' is "$(cat "$t/other.json")" other
 expect 'no stage is left' is "$(find "$t" -name '.install.*')" ''
+
+expect 'a folder it makes is 700' eval 'installs --target "$root/made" "$good" && is "$(mode "$root/made")" 700'
+
+# A folder of the user's that others can open, such as a bin folder.
+for open in 755 750 701; do
+  t=$root/open-$open
+  old_install "$t"
+  chmod "$open" "$t"
+  expect "an existing $open folder is refused, saying what to do" refuses 'chmod 700' --target "$t" "$good"
+  expect "the $open folder keeps its mode" is "$(mode "$t")" "$open"
+  expect "the $open folder keeps its files" untouched "$t"
+  expect "nothing is added to the $open folder" is "$(ls -A "$t" | tr '\n' ' ')" 'noted_mcp noted_mcp.version other.json '
+done
+
+# --- Stages left by a killed run ---------------------------------------------
+
+t=$root/stale
+old_install "$t"
+mkdir "$t/.install.Ab12Cd" "$t/.install.keep-me" "$t/.install.Abc1234" "$t/.install.Fo12Gn" "$root/stage-target"
+echo x > "$t/.install.Ab12Cd/noted_mcp"
+echo x > "$t/.install.Fi12Le"
+echo x > "$root/stage-target/kept"
+ln -s "$root/stage-target" "$t/.install.Ln12Nk"
+if [ "$(id -u)" = 0 ]; then chown 65534 "$t/.install.Fo12Gn"; else sudo -n chown 0 "$t/.install.Fo12Gn"; fi
+expect 'an install beside old stages' installs --target "$t" "$good"
+expect "a killed run's stage is removed" absent "$t/.install.Ab12Cd"
+expect 'another name stays' test -d "$t/.install.keep-me"
+expect 'a longer name stays' test -d "$t/.install.Abc1234"
+expect 'a file of that name stays' test -f "$t/.install.Fi12Le"
+expect 'a link of that name stays' test -L "$t/.install.Ln12Nk"
+expect 'and what it points to' test -f "$root/stage-target/kept"
+expect "another user's folder of that name stays" test -d "$t/.install.Fo12Gn"
 
 # --- Targets that are refused ----------------------------------------------
 
@@ -154,6 +193,10 @@ ln -s "$root/real" "$root/link"
 expect 'a symlinked target is refused' refuses 'symbolic link' --target "$root/link" "$good"
 expect 'also with a slash after it' refuses 'symbolic link' --target "$root/link/" "$good"
 expect 'what it points to is untouched' untouched "$root/real"
+for tail in /. /./ /.. /../real; do
+  expect "a target ending in $tail is refused" refuses "'.' or '..'" --target "$root/link$tail" "$good"
+done
+expect 'and what the link points to is still untouched' untouched "$root/real"
 
 mkdir "$root/data-link" "$root/elsewhere"
 ln -s "$root/elsewhere" "$root/data-link/noted"
