@@ -900,9 +900,11 @@ extension NotebookFolders on Notebook {
   /// The pages of the binder [path] a title waits for, also those that are gone. Memory only.
   Set<String> titlesWaitFor(String path) => _heldTitles.pagesIn(binderKeyOf(path));
 
-  // Gives the titles kept by [holdTitle] to their pages that can be written again, each held
-  // until it is saved ([titleSaved]). A page that was renamed meanwhile keeps its newer title, and
-  // that is said. The title of a page that isn't listed waits: sync can bring a folder before its pages.
+  /// The page the file at [path] was read as while its stamp was [stamp], or null. Memory only.
+  String? pageReadAs(String path, FileStamp stamp) => _fileStamps[Notebook._key(path)] == stamp ? _pathId[Notebook._key(path)] : null;
+
+  // Gives the titles kept by [holdTitle] to their pages that can be written again, each held until it is saved
+  // ([titleSaved]). A page renamed meanwhile keeps its newer title, which is said; one not listed yet waits.
   Future<void> _giveHeldTitles() => _givingTitles = _givingTitles.then((_) => _inFlight('giveHeldTitles', _giveTitlesNow));
 
   Future<void> _giveTitlesNow() async {
@@ -924,8 +926,7 @@ extension NotebookFolders on Notebook {
       final renamed = now != held.was && now != held.title && !held.local.contains(now);
       // Nobody would see the notice while Noted closes: it is said at the next start.
       if (now == null || (_exiting && renamed)) continue;
-      // Held until it is written: a write can hang, and exit counts what is held.
-      try {
+      try { // held until it is written: a write can hang, and exit counts what is held
         if (!renamed && now != (held = _heldTitles.giving(key, held)).title) {
           await rename(page, held.title, was: now);
           if (open != null) _heldTitles.given[open] = held.title;
@@ -954,8 +955,7 @@ extension NotebookFolders on Notebook {
   Future<bool?> _pageGone(String at, String page) async {
     final s = _binders[_placeOf(at)];
     if (_disposed || _exiting || s == null || !s.available || s.missing || _isLocked(s.path)) return null;
-    final gone = await pageGoneFrom(s.path, page, (path) => _pathId[Notebook._key(path)]);
-    return _disposed || _exiting ? null : gone;
+    return pageGoneFrom(s.path, page, (path) => _pathId[Notebook._key(path)]).then((gone) => _disposed || _exiting ? null : gone);
   }
 
   // The open page, when it is one of the folder [path], also while that is away.

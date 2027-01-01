@@ -18,7 +18,7 @@ import 'package:flutter/foundation.dart' show debugPrint, visibleForTesting;
 import 'package:noted_core/noted_core.dart';
 
 import '../attachment_copy.dart' show isLandingTempName, removeFolderCoordinated;
-import '../held_titles.dart' show mayHoldPage;
+import '../held_titles.dart' show pageIdIn;
 import '../notebook.dart';
 import 'binder_set.dart';
 import 'zip_extract.dart' show createNewFile;
@@ -46,6 +46,11 @@ const String binderZipTooLargeMessage = 'This binder is too large to save as a .
 const String binderZipUnsavedMessage = "Some edits in this binder aren't saved yet. Nothing was saved.";
 const String binderZipUnreadableMessage = "A folder of this binder can't be read. Nothing was saved.";
 const String binderZipKeptChangingMessage = 'This binder kept changing. Try again.';
+
+/// The file [name] can't be told from the page a typed title waits for.
+String binderZipUnknownPageMessage(String name) =>
+    '"$name" can\'t be read, and may be the page a title you typed waits for. '
+    "Wait until it's complete, or move it out of the binder's folder, then try again. Nothing was saved.";
 
 /// A zip a share made, in the app's temp folder, with the identity it was
 /// written with.
@@ -170,6 +175,7 @@ class BinderZipShare {
     this.workDir,
     this.beforeOwnRead,
     this.afterCapture,
+    this.beforePageCheck,
     this.readPause,
     this.archiveLimit = BinderZipLimits.archiveBytes,
   }) : zipName = zipName ?? '$topName.zip';
@@ -190,10 +196,11 @@ class BinderZipShare {
   final Directory? workDir;
 
   /// Test seams: inside the read job of each of Noted's own files, before it
-  /// is copied; after each round's capture, before its check; a pause while
-  /// an attachment is held open.
+  /// is copied; after each round's capture, before its check; inside the read job
+  /// that looks which page a file is; a pause while an attachment is held open.
   final Future<void> Function(List<String> rel)? beforeOwnRead;
   final Future<void> Function(int round)? afterCapture;
+  final Future<void> Function(String name)? beforePageCheck;
   final ZipReadPause? readPause;
 
   final String _sep = Platform.pathSeparator;
@@ -262,8 +269,8 @@ class BinderZipShare {
         }
         final removed = [for (final k in _captured.keys) if (!now.files.containsKey(k)) k];
         if (changed.isEmpty && removed.isEmpty) {
-          if (await _holdsWaitingPage(now)) throw const BinderZipException(binderZipUnsavedMessage);
-          break;
+          changed.addAll(await _checkWaitingPages(now));
+          if (changed.isEmpty) break;
         }
         if (round >= rounds) throw const BinderZipException(binderZipKeptChangingMessage);
         for (final k in [...removed, ...changed]) {
@@ -283,22 +290,33 @@ class BinderZipShare {
     }
   }
 
-  // Whether a page file in [l] is one a title waits for, which was thought gone, by what
-  // is in it (never by its name); also one that changed since or can't be read as a page.
-  Future<bool> _holdsWaitingPage(_Listing l) async {
+  // Refuses while a page file in [l] is one a title waits for, which was thought gone, by what
+  // is in it (never by its name), or can't be told not to be. Each file Noted doesn't know as
+  // it is now is read in a job of its own. The keys of those that changed since [l].
+  Future<List<String>> _checkWaitingPages(_Listing l) async {
     final pages = notebook.titlesWaitFor(binderPath);
-    if (pages.isEmpty) return false;
-    try {
-      return await notebook.binderZipJob(binderPath, () async {
-        for (final f in l.files.values) {
-          if (f.rel.length != 1 || binderSetTop(f.rel.single, folder: false) != BinderSetTop.page) continue;
-          if (await mayHoldPage(f.path, pages) || zipStampOf(f.path) != f.stamp) return true;
+    final changed = <String>[];
+    if (pages.isEmpty) return changed;
+    for (final MapEntry(key: k, value: f) in l.files.entries) {
+      if (f.rel.length != 1 || binderSetTop(f.rel.single, folder: false) != BinderSetTop.page) continue;
+      var id = notebook.pageReadAs(f.path, f.stamp);
+      if (id == null) {
+        try {
+          id = await notebook.binderZipJob(binderPath, () async {
+            await beforePageCheck?.call(f.rel.single);
+            final id = await pageIdIn(f.path);
+            if (zipStampOf(f.path) != f.stamp) changed.add(k);
+            return id;
+          }, metadataOnly: false);
+        } on NotebookException catch (e) {
+          throw BinderZipException(e.message);
         }
-        return false;
-      }, metadataOnly: false);
-    } on NotebookException catch (e) {
-      throw BinderZipException(e.message);
+      }
+      if (changed.lastOrNull == k) continue;
+      if (id == null) throw BinderZipException(binderZipUnknownPageMessage(f.rel.single));
+      if (pages.contains(id)) throw const BinderZipException(binderZipUnsavedMessage);
     }
+    return changed;
   }
 
   _Listing _listOrRefuse(_Listing l) {

@@ -17,10 +17,12 @@ import 'package:noted/src/ai/ai_access_service.dart';
 import 'package:noted/src/app_settings.dart';
 import 'package:noted/src/binder_zip/binder_share.dart';
 import 'package:noted/src/binder_zip/zip_check.dart' show BinderZipException;
+import 'package:noted/src/held_titles.dart' show HeldTitles;
 import 'package:noted/src/notebook.dart';
 import 'package:noted/src/recovery_store.dart' show RecoveryEntry, RecoveryLanded;
 import 'package:noted/src/save_trouble.dart';
 import 'package:noted_core/noted_core.dart';
+import 'package:noted_core/src/format/page_format.dart' show pageParseCount, resetPageParseCount;
 import 'package:noted_core/src/storage/dataless.dart' show debugMarkDataless, debugUnmarkDataless;
 import 'package:noted_mcp/noted_mcp.dart' show NotedLibrary;
 
@@ -415,7 +417,7 @@ void main() {
         if (!late) back();
         final work = Directory('${root.path}${sep}zip')..createSync();
         final share = BinderZipShare(t.nb, at('Old'), topName: 'Old', workDir: work, afterCapture: (round) async => late && round == 1 ? back() : null);
-        await expectLater(share.run(), throwsA(isA<BinderZipException>().having((e) => e.message, 'message', binderZipUnsavedMessage)));
+        await expectLater(share.run(), throwsA(isA<BinderZipException>().having((e) => e.message, 'message', binderZipUnknownPageMessage('${t.page}.canvas'))));
         expect(work.existsSync() ? work.listSync(recursive: true).whereType<File>() : isEmpty, isEmpty);
         expect(heldOnDisk(), ['Typed']);
       });
@@ -439,7 +441,8 @@ void main() {
         if (!late) back();
         final work = Directory('${root.path}${sep}zip')..createSync();
         final share = BinderZipShare(t.nb, at('Old'), topName: 'Old', workDir: work, afterCapture: (round) async => late && round == 1 ? back() : null);
-        await expectLater(share.run(), throwsA(isA<BinderZipException>().having((e) => e.message, 'message', binderZipUnsavedMessage)));
+        final message = half ? binderZipUnknownPageMessage('alternate.canvas') : binderZipUnsavedMessage;
+        await expectLater(share.run(), throwsA(isA<BinderZipException>().having((e) => e.message, 'message', message)));
         expect(heldOnDisk(), ['Typed']);
         if (half) return;
         await t.nb.filesChanged({'${at('Old')}${sep}alternate.canvas'});
@@ -447,6 +450,95 @@ void main() {
         await realIoUntil(() => t.nb.heldTitleOf(t.page) == null, 'the title');
         await t.nb.flush();
         expect(readPage(File('${at('Old')}${sep}alternate.canvas').readAsStringSync()).meta.title, 'Typed');
+      });
+    }
+
+    // A binder back without the page a title waits for, which was said.
+    Future<({Notebook nb, String page, String sub, String id})> pageGone() async {
+      final t = await kept();
+      final said = <String>[];
+      final sub = t.nb.attachmentNotices.listen(said.add);
+      addTearDown(sub.cancel);
+      File('${root.path}${sep}gone$sep${t.page}.canvas').deleteSync();
+      Directory('${root.path}${sep}gone').renameSync(at('Old'));
+      await t.nb.checkFolders();
+      await realIoUntil(() => said.isNotEmpty, 'the notice that it is gone');
+      await t.nb.flush();
+      return t;
+    }
+
+    // Puts a page file the notebook hasn't read in the binder.
+    void newFile(String name, String id, {String nodes = '[]'}) => File('${at('Old')}$sep$name').writeAsStringSync(
+      '{"nodes":$nodes,"edges":[],"noted":{"format":1,"pageId":"$id","title":"$name","order":9}}',
+    );
+
+    BinderZipShare shareOld(Notebook nb, {Future<void> Function(String name)? beforePageCheck}) =>
+        BinderZipShare(nb, at('Old'), topName: 'Old', workDir: Directory('${root.path}${sep}zip')..createSync(), beforePageCheck: beforePageCheck);
+
+    test('once its page was gone, a .zip looks into each file Noted has not read by itself, and a save waits for one at most', () async {
+      final t = await pageGone();
+      final names = ['a.canvas', 'b.canvas', 'c.canvas'];
+      for (final (i, name) in names.indexed) {
+        newFile(name, 'ddddddddddddddd$i');
+      }
+      final looked = <String>[];
+      var saving = Future<void>.value();
+      var saved = false;
+      bool? savedByLast;
+      final share = shareOld(t.nb, beforePageCheck: (name) async {
+        looked.add(name);
+        if (looked.length == 1) {
+          // Zone.root: a save isn't part of this read.
+          saving = Zone.root.run(() => t.nb.rename(t.sub, 'Saved meanwhile').then((_) => saved = true));
+          // no-fixed-wait: shows that the save doesn't land while this read has the lock
+          await Future<void>.delayed(const Duration(milliseconds: 300));
+          expect(saved, isFalse, reason: 'the save waits for this read');
+        }
+        if (looked.length == names.length) savedByLast = titleIn(at('Old'), t.sub) == 'Saved meanwhile';
+      });
+      await share.run();
+      await saving;
+      expect(savedByLast, isTrue);
+      expect(looked.toSet().difference({'${t.sub}.canvas'}), names.toSet(), reason: 'of the pages Noted has read, only the one saved meanwhile is read');
+      expect(share.roundsTaken, lessThanOrEqualTo(2));
+      expect(heldOnDisk(), ['Typed']);
+    });
+
+    test('once its page was gone, a file that changes while a .zip looks into it is captured again', () async {
+      final t = await pageGone();
+      newFile('a.canvas', 'dddddddddddddddd');
+      var looks = 0;
+      final share = shareOld(t.nb, beforePageCheck: (name) async {
+        if (looks++ == 0) newFile('a.canvas', 'dddddddddddddddd', nodes: '[ ]');
+      });
+      await share.run();
+      expect((looks, share.roundsTaken), (2, 2), reason: 'the pages Noted has read are not read again');
+    });
+
+    test('once its page was gone, a page whose boxes can\'t be read does not stop a .zip, which reads no box', () async {
+      final t = await pageGone();
+      newFile('odd.canvas', 'dddddddddddddddd', nodes: '[{"id":"a","id":"b","type":"text","noted":{"type":"noted.note"}}]');
+      expect(() => readPage(File('${at('Old')}${sep}odd.canvas').readAsStringSync()), throwsA(isA<DuplicatePageFieldException>()));
+      resetPageParseCount();
+      await shareOld(t.nb).run();
+      expect(pageParseCount, 0);
+    });
+
+    for (final waits in [true, false]) {
+      test('a file that can\'t be read as a page ${waits ? 'stops a .zip, which names it, while a title waits for a page that was gone' : 'does not stop a .zip while no title waits'}', () async {
+        final t = waits ? await pageGone() : await started();
+        final odd = File('${at('Old')}${sep}odd.canvas')..writeAsStringSync('half a pa');
+        if (!waits) {
+          await shareOld(t.nb).run();
+          return;
+        }
+        final refused = throwsA(
+          isA<BinderZipException>().having((e) => e.message, 'message', allOf(contains('"odd.canvas"'), contains("move it out of the binder's folder"), contains('Nothing was saved.'))),
+        );
+        await expectLater(shareOld(t.nb).run(), refused);
+        expect(heldOnDisk(), ['Typed']);
+        odd.renameSync('${root.path}${sep}odd.canvas');
+        await shareOld(t.nb).run();
       });
     }
 
@@ -750,6 +842,21 @@ void main() {
       await t.nb.flush();
       expect(titleIn(at('Old'), t.page), 'Typed');
       expect(said, ['The title "Second" wasn\'t used: the page was renamed to "Typed" meanwhile.']);
+    });
+
+    test('one settled over newer ones: the page may have had those since, and the saved entry says so', () {
+      final titles = HeldTitles(write: () async {}, say: (_) {});
+      const place = ('aaaaaaaaaaaaaaaa', 'bbbbbbbbbbbbbbbb');
+      final page = Object();
+      titles.hold(place, 'First', 'Original');
+      final first = titles.giving(place, titles[place]!);
+      titles.given[page] = 'First';
+      titles.retitle(place, 'Second', page);
+      titles.retitle(place, 'Third', page);
+      Object? entry() => (titles.toJson()! as List).single;
+      expect(entry(), allOf(containsPair('was', 'Original'), containsPair('since', ['First', 'Second'])));
+      titles.settle(place, first, page);
+      expect(entry(), allOf(containsPair('title', 'Third'), containsPair('was', 'First'), containsPair('since', ['Second'])));
     });
 
     test('of a page in the default folder it comes back after a restart', () async {

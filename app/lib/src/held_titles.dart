@@ -300,20 +300,25 @@ class HeldTitles {
   }
 }
 
-/// Whether the file at [path] holds one of the [pages], or can't be told not to: it is there and
-/// can't be read as a page.
-Future<bool> mayHoldPage(String path, Set<String> pages) async {
+/// The id of the page the file at [path] holds, by its header alone: no box is read. Empty when
+/// there is no file, null when it can't be told.
+Future<String?> pageIdIn(String path) async {
   switch (await readStored(path)) {
     case StoredBytes(:final pageText):
       try {
-        return pages.contains(readPage(pageText).id);
-      } on Exception {
-        return true;
+        final top = RawObject.parse(pageText.startsWith('\uFEFF') ? pageText.substring(1) : pageText);
+        final header = RawObject.parse(top.entries.singleWhere((e) => e.$1 == 'noted').$2.text);
+        header.entries.singleWhere((e) => e.$1 == 'pageId');
+        return PageMeta.tryRead(header)?.id;
+      } on FormatException {
+        return null;
+      } on StateError {
+        return null; // one of them isn't there, or is there twice
       }
     case StoredMissing():
-      return false;
+      return '';
     case StoredNotDownloaded() || StoredFailed():
-      return true;
+      return null;
   }
 }
 
@@ -325,8 +330,8 @@ Future<bool?> pageGoneFrom(String folder, String page, String? Function(String p
     for (final e in await Directory(folder).list(followLinks: false).toList()) {
       final name = e.path.substring(e.parent.path.length + 1);
       if (binderSetTop(name, folder: e is Directory) != BinderSetTop.page) continue;
-      final known = idOf(e.path);
-      if (known == page || (known == null && await mayHoldPage(e.path, {page}))) return false;
+      final id = idOf(e.path) ?? await pageIdIn(e.path);
+      if (id == null || id == page) return false;
     }
     return true;
   } on FileSystemException {
