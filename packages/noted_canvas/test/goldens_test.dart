@@ -170,6 +170,25 @@ void main() {
     });
   });
 
+  // The code package's goldens keep the limit of 0282 beside the others.
+  testWidgets('a limit on all differing pixels catches a faint change of the whole picture', (t) async {
+    final comparator = _scratch();
+    await _show(t, const ColoredBox(color: Color(0xFFF0F0F0)));
+    await _keep(t, comparator, 'flat.png');
+    await t.pumpWidget(const ColoredBox(color: Color(0xFFEEEEEE)));
+    final png = await _png(t);
+    final strict = TolerantGoldenComparator(comparator.basedir.resolve('a_test.dart'), maxShare: 0.005);
+    Future<(bool, Object?)> run(TolerantGoldenComparator c) async {
+      final passed = await t.runAsync(() => c.compare(png, Uri.parse('flat.png')));
+      return (passed ?? false, t.takeException());
+    }
+
+    expect(await run(comparator), (true, null));
+    final (passed, error) = await run(strict);
+    expect(passed, isFalse);
+    expect('$error', contains('100.000 % of the pixels differ at all (limit 0.500 %)'));
+  });
+
   // Each of these changes far fewer than 0.5 % of a 1200×800 picture.
   for (final (name, changed) in [
     ('the 11 px word', _page(word: false)),

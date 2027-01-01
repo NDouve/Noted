@@ -199,7 +199,11 @@ Future<(Uint8List, int, int)> _rgba(List<int> png) async {
 
 /// A [LocalFileComparator] that applies [diffGoldenPixels]' limits.
 final class TolerantGoldenComparator extends LocalFileComparator {
-  TolerantGoldenComparator(super.testFile);
+  TolerantGoldenComparator(super.testFile, {this.maxShare});
+
+  /// The share of the pixels that may differ at all, [goldenNoise] included;
+  /// null for no such limit.
+  final double? maxShare;
 
   /// What differs, or null when the sizes do.
   Future<GoldenDifference?> measure(Uint8List imageBytes, Uri golden) async {
@@ -215,22 +219,30 @@ final class TolerantGoldenComparator extends LocalFileComparator {
     try {
       if (result.passed) return true;
       final difference = await measure(imageBytes, golden);
-      if (difference != null && difference.passes) {
+      final max = maxShare;
+      final overShare = max != null && result.diffPercent > max;
+      if (difference != null && difference.passes && !overShare) {
         debugPrint('Golden $golden differs within the limits: $difference.');
         return true;
       }
       final output = await generateFailureOutput(result, golden, basedir);
-      throw FlutterError(difference == null ? output : '$output\n${difference.failure}.');
+      String percent(double share) => '${(share * 100).toStringAsFixed(3)} %';
+      final why = [
+        ?difference?.failure,
+        if (overShare) '${percent(result.diffPercent)} of the pixels differ at all (limit ${percent(max)})',
+      ];
+      throw FlutterError(why.isEmpty ? output : '$output\n${why.join('; ')}.');
     } finally {
       result.dispose();
     }
   }
 }
 
-/// The body of a `flutter_test_config.dart`'s `testExecutable`.
-Future<void> runWithTolerantGoldens(FutureOr<void> Function() testMain) async {
+/// The body of a `flutter_test_config.dart`'s `testExecutable`, with
+/// [TolerantGoldenComparator.maxShare].
+Future<void> runWithTolerantGoldens(FutureOr<void> Function() testMain, {double? maxShare}) async {
   final base = goldenFileComparator as LocalFileComparator;
-  goldenFileComparator = TolerantGoldenComparator(Uri.parse('${base.basedir}flutter_test_config.dart'));
+  goldenFileComparator = TolerantGoldenComparator(Uri.parse('${base.basedir}flutter_test_config.dart'), maxShare: maxShare);
   await testMain();
 }
 

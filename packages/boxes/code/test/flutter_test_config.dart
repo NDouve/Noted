@@ -6,5 +6,5 @@ import 'dart:async';
 
 import '../../../noted_canvas/test/support/goldens.dart';
 
-// Goldens here are made on Linux.
-Future<void> testExecutable(FutureOr<void> Function() testMain) => runWithTolerantGoldens(testMain);
+// Goldens here are made on Linux. At most 0.5 % of the pixels may differ at all (0282).
+Future<void> testExecutable(FutureOr<void> Function() testMain) => runWithTolerantGoldens(testMain, maxShare: 0.005);
