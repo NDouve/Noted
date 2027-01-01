@@ -65,7 +65,12 @@ void main() {
     final program = joinPath(folder, 'setup.exe');
     expect((start.program, start.folder), (program, folder));
     expect(start.line, '"$program" /VERYSILENT /SUPPRESSMSGBOXES /NORESTART "/NOTEDUPDATE=$folder" /NOTEDPID=4242');
-    expect(system.held.single.released, isFalse, reason: 'held until the app ends');
+    final process = system.processes.single;
+    expect(started!.ended, isFalse);
+    expect((system.held.single.releases, process.releases), (0, 0), reason: 'held while it runs');
+    process.ended = true;
+    expect((started.ended, started.ended), (true, true));
+    expect((system.held.single.releases, process.releases), (1, 1));
   });
 
   test('a setup changed after the download is not started', () async {
@@ -76,7 +81,7 @@ void main() {
       throwsA(isA<SetupChanged>()),
     );
     expect(system.starts, isEmpty);
-    expect(system.held.single.released, isTrue);
+    expect(system.held.single.releases, 1);
   });
 
   test('earlier attempts are cleared, but none while a previous version is set aside', () {

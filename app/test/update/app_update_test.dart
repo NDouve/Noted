@@ -164,6 +164,51 @@ void main() {
     stayed("Not updated: Windows didn't let the new version's setup run.");
   });
 
+  group('the checked setup is held while it runs, and let go once', () {
+    (int, int) releases() => (w.system.held.last.releases, w.system.processes.last.releases);
+
+    test('after it ended by itself', () async {
+      await w.offer();
+      await update().update();
+      expect(update().state, UpdateState.restarting);
+      expect(releases(), (0, 0));
+      w.system.processes.last.ended = true;
+      await realIoUntil(() => w.system.held.last.released, 'the hold is let go');
+      update().exitStarted();
+      update().exitCancelled();
+      expect(releases(), (1, 1));
+    });
+
+    test('after a cancel, not before it has ended', () async {
+      await w.offer();
+      w.onClose = () async {
+        update().exitStarted();
+        update().exitCancelled();
+      };
+      await update().update();
+      expect(w.inU('cancel'), '');
+      final (held, process) = (w.system.held.last, w.system.processes.last);
+      expect(releases(), (0, 0));
+      // Another attempt runs while the first setup still does.
+      await update().update();
+      w.system.processes.last.ended = true;
+      await realIoUntil(() => w.system.held.last.released, 'the second hold is let go');
+      expect((held.releases, process.releases), (0, 0), reason: 'the first still runs');
+      process.ended = true;
+      await realIoUntil(() => held.released, 'the first hold is let go');
+      expect((held.releases, process.releases), (1, 1));
+      expect(releases(), (1, 1));
+    });
+
+    test('after a failed start', () async {
+      await w.offer();
+      w.system.refuseStart = true;
+      await update().update();
+      expect(w.system.held.single.releases, 1);
+      expect(w.system.processes, isEmpty);
+    });
+  });
+
   test('a setup that ends without ready stops it and is told to cancel', () async {
     await w.offer();
     w.system.setup = (_, process) => process.ended = true;
