@@ -1449,7 +1449,7 @@ void sharingTests() {
     }, skip: !Platform.isWindows);
   });
 
-  test('a put-back that fails keeps the system\'s error code', () async {
+  test('a put-back that fails keeps the system\'s error apart, as its cause', () async {
     final dir = Directory.systemTemp.createTempSync('noted_restore_');
     addTearDown(() => dir.deleteSync(recursive: true));
     final target = '${dir.path}${Platform.pathSeparator}a.txt';
@@ -1463,7 +1463,13 @@ void sharingTests() {
         stillAllowed: () => false,
         beforeRestore: () => throw FileSystemException('Held.', target, const OSError('Held.', 32)),
       ),
-      throwsA(isA<FileSystemException>().having((e) => e.osError?.errorCode, 'code', 32).having((e) => e.message, 'message', contains('Could not put the original back'))),
+      throwsA(
+        isA<PutBackFailed>()
+            .having((e) => e.message, 'message', allOf(startsWith('Could not put the original back; it is kept as $target.'), endsWith('Held.')))
+            .having((e) => e.path, 'path', target)
+            .having((e) => e.osError, 'osError', isNull)
+            .having((e) => e.cause.osError?.errorCode, 'cause', 32),
+      ),
     );
   });
 }

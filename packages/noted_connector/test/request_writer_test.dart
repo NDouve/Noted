@@ -16,7 +16,7 @@ import 'package:noted_connector/src/request_writer.dart';
 import 'package:noted_connector/src/storage.dart';
 import 'package:noted_core/noted_core_read.dart';
 import 'package:noted_core/src/storage/exclusive_move.dart' show debugNoReplaceErrno;
-import 'package:noted_core/src/storage/exclusive_publish.dart' show debugLinkErrno, folderIdentity;
+import 'package:noted_core/src/storage/exclusive_publish.dart' show debugLinkErrno, debugPublishAsAndroid, folderIdentity, nonLinkPublisher;
 import 'package:noted_core/src/storage/replace_if_unchanged.dart' show debugBeforeCompare, debugSharingAsWindows, debugSharingRetryDelays;
 
 const String binder = 'b1';
@@ -828,6 +828,26 @@ void main() {
       w.writer.debugHold = (p) => p == 'stage' ? throw held() : null;
       expect((await w.send('e1')).status, 'unknown');
       expect(w.count('e1'), 0);
+    });
+
+    test('a file set aside that another program holds when it is to go back: looked at again', () async {
+      final (w, _) = windows();
+      await w.send('e0');
+      void restore() {
+        debugPublishAsAndroid = null;
+        nonLinkPublisher = null;
+      }
+
+      addTearDown(restore);
+      // The file changed while it was set aside, so it is put back, and that fails.
+      at(w, RequestStep.movingAside, () {
+        w.file.writeAsStringSync(line('e9'), mode: FileMode.append);
+        debugPublishAsAndroid = true;
+        nonLinkPublisher = (from, target, hook, {retainLink = false}) => throw held();
+      });
+      w.writer.pause = (_) async => restore();
+      expect((await w.send('e1')).status, 'queued');
+      expect([w.count('e0'), w.count('e9'), w.count('e1')], [1, 1, 1]);
     });
 
     test('the limit of the lock holds through the looking', () async {

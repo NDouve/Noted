@@ -612,11 +612,16 @@ final class RequestWriter {
   // Whether [e] is what another writer's work on a file looks like: the file is
   // gone, or, on Windows, another process holds it (32, 33) or it is being
   // deleted or replaced (5, which is also what a missing permission gives).
-  static bool _isOthers(Object e) => e is PathNotFoundException || _isHeld(e);
+  static bool _isOthers(Object e) => _cause(e) is PathNotFoundException || _isHeld(e);
 
-  static bool _isHeld(Object e) =>
-      e is FileSystemException &&
-      (isSharingViolation(e, windows: debugSharingAsWindows) || (debugSharingAsWindows ?? Platform.isWindows) && e.osError?.errorCode == 5);
+  // A failed put-back carries the system's error apart.
+  static Object _cause(Object e) => e is PutBackFailed ? e.cause : e;
+
+  static bool _isHeld(Object e) {
+    final cause = _cause(e);
+    return cause is FileSystemException &&
+        (isSharingViolation(cause, windows: debugSharingAsWindows) || (debugSharingAsWindows ?? Platform.isWindows) && cause.osError?.errorCode == 5);
+  }
 
   static String _asidesOf(QueueView view) => (view.setAside.values.expand((a) => a).toList()..sort()).join('/');
 

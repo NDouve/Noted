@@ -994,6 +994,15 @@ Future<({String? kept})?> _putBackIfDataless(
   return (kept: kept);
 }
 
+/// A replace that could not put the original back where it was: it is under the
+/// name [message] gives. The system's error is [cause], apart from [osError],
+/// which stays null so that a reader shows [message] and not the system's text.
+class PutBackFailed extends FileSystemException {
+  const PutBackFailed(super.message, super.path, this.cause);
+
+  final FileSystemException cause;
+}
+
 /// Puts [aside] back at [target] without replacing anything.
 Future<ReplaceResult> _restore(
   File aside,
@@ -1007,12 +1016,11 @@ Future<ReplaceResult> _restore(
       () => publishExclusiveUncoordinated(aside, target, beforeOsCall: hook),
     );
   } on FileSystemException catch (e) {
-    throw FileSystemException(
+    throw PutBackFailed(
       'Could not put the original back; it is kept as ${aside.path} '
       'and the next scan restores it: ${e.message}',
       target,
-      // Kept: a caller tells a file another program holds by it.
-      e.osError,
+      e,
     );
   }
   if (ok) return ReplaceResult(same);
