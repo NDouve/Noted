@@ -149,12 +149,23 @@ void main() {
 
   testWidgets('an update that can no longer go on after the save leaves Noted open and working', (t) async {
     final q = await _Quit.start(t);
+    final attachment = File('${q.w.pages.path}/${q.gone}.assets/a.txt');
+    late DeletedPages deleted;
+    await t.runAsync(() async {
+      attachment.createSync(recursive: true);
+      deleted = await q.nb.delete(q.gone);
+    });
+    expect(attachment.existsSync(), isFalse);
     q.draw();
     q.w.storeFor(q.w.pages).onAttempt = () => Directory(joinPath(q.u, 'closing.tmp')).createSync();
     expect(await q.close(t), AppExitResponse.cancel);
     q.w.storeFor(q.w.pages).onAttempt = null;
     expect(q.inU('closing'), 'abort', reason: 'the first question was answered with yes');
     expect(q.inU('cancel'), '');
+    expect(q.nb.isPendingDelete(deleted), isTrue);
+    await t.runAsync(() => q.nb.undoDelete(deleted));
+    expect(q.w.pageFile(q.gone).existsSync(), isTrue);
+    expect(attachment.existsSync(), isTrue);
     await q.expectOpen(t);
     await q.end(t);
   });

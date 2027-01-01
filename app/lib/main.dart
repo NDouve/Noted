@@ -639,9 +639,11 @@ Future<AiLinkServer?> startAiLink(Notebook notebook, Directory dataFolder) async
 /// What the app does to the notebook before it exits: writes unsaved edits,
 /// then drops a delete that Undo could still reach (its Deleted bar goes away
 /// with the window without ever reporting that it closed). False: the user chose
-/// to stay (the question Your changes will be lost), and nothing is dropped.
-Future<bool> saveBeforeExit(Notebook notebook) async {
+/// to stay (the question Your changes will be lost) or [mayGo], asked last, says
+/// no; nothing is dropped then.
+Future<bool> saveBeforeExit(Notebook notebook, {bool Function()? mayGo}) async {
   if (!await notebook.prepareToExit()) return false;
+  if (!(mayGo?.call() ?? true)) return false;
   await notebook.discardPendingDelete();
   return true;
 }
@@ -774,10 +776,9 @@ class _NotedAppState extends State<NotedApp> {
           // --- Saving at quit has a time limit (R-1 v5) ---------------------------
           // What doesn't save goes to recovery as on leaving a page; the question
           // "Your changes will be lost" can cancel the quit (and keeps a pending delete).
-          if (!await saveBeforeExit(widget.notebook)) {
-            update?.exitCancelled();
-            return AppExitResponse.cancel;
-          }
+          // An update's setup must be able to hear from this exit: asked before
+          // the delete is dropped, while everything still runs.
+          if (!await saveBeforeExit(widget.notebook, mayGo: update?.mayExit)) return stay();
           try {
             await showRecoveryNoticeOnExit(widget.notebook, _navigatorKey);
           } on Object catch (e) {
@@ -789,9 +790,6 @@ class _NotedAppState extends State<NotedApp> {
             debugPrint('The attachments exit notice failed: $e');
           }
           // --- end ---------------------------------------------------------------
-          // While everything still runs: an update's setup must be able to hear
-          // from this exit.
-          if (!(update?.mayExit() ?? true)) return stay();
           // Encrypted boxes lock and the secure copy is cleared (0010).
           await appEncryptedAccess?.quit();
           await widget.aiLink?.dispose();
