@@ -160,7 +160,7 @@ final class SheetModule extends BoxModule<SheetData> {
         throw const ExportRefused('The formulas take too many calculations, so there is no image.');
       }
       final bytes = await context.renderView();
-      return bytes == null ? null : ExportedFile('', bytes);
+      return bytes == null ? null : ExportedFile('', bytes, notice: _pictureNotice(data, sheet, context.size));
     }
     if (format != ExportFormat.csv && format != ExportFormat.xlsx) return null;
     final results = await _calculate(data);
@@ -168,6 +168,25 @@ final class SheetModule extends BoxModule<SheetData> {
     final bytes = made.bytes;
     if (bytes == null) throw ExportRefused(made.notice ?? "This box can't be exported.");
     return ExportedFile('', bytes, notice: made.notice);
+  }
+
+  // What a picture of [sheet] in a box of [size] leaves out, or null. It starts
+  // at A1 and has no scrollbars.
+  static String? _pictureNotice(SheetData data, int sheet, Size size) {
+    final shown = data.sheets[sheet];
+    final tabs = data.sheets.length > 1 ? sheetTabsHeight : 0;
+    final cut =
+        SheetGeometry.headingWidth(shown.usedRows) + SheetGeometry(shown).left(shown.usedColumns) > size.width ||
+        (shown.usedRows + 1) * sheetRowHeight + tabs > size.height;
+    final others = [
+      for (final (i, other) in data.sheets.indexed)
+        if (i != sheet) other.name,
+    ];
+    final notices = [
+      if (others.isNotEmpty) 'Only "${shown.name}" is in the picture. Left out: ${others.join(', ')}.',
+      if (cut) 'Only the cells that fit in the box are in the picture.',
+    ];
+    return notices.isEmpty ? null : notices.join(' ');
   }
 
   // All results, or null over the limit; other work runs between the slices.

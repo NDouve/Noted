@@ -82,6 +82,24 @@ void main() {
     expect(readXlsx(book.bytes).map((sheet) => sheet.name), ['Main', 'Other']);
   });
 
+  test('a picture says which sheets and cells are not in it', () async {
+    Future<String?> noticeOf(SheetData data) async => (await module.export(
+      data,
+      ExportFormat.png,
+      ExportContext(size: context.size, viewRenderer: () async => Uint8List(1)),
+    ))!.notice;
+    Object? rows(int count, [String name = 'Main']) => sheetJson([
+      for (var row = 0; row < count; row++) [row],
+    ], name: name);
+
+    expect(await noticeOf(boxOf([rows(2)])), isNull);
+    expect(await noticeOf(boxOf([rows(500)])), 'Only the cells that fit in the box are in the picture.');
+    expect(
+      await noticeOf(boxOf([rows(2), rows(1, 'Other')])),
+      matches(r'^Only "(Main|Other)" is in the picture\. Left out: (Main|Other)\.$'),
+    );
+  });
+
   test('the digest is that of the data read again, and any cell changes it', () {
     SheetData with_(Object? last) => boxOf([
       sheetJson([
