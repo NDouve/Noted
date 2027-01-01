@@ -27611,10 +27611,10 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     }
   }
 
-  // [c]'s page stays: editable again, and what a sync merge changed while it was frozen is saved. [page]: what the leave saved, if known.
+  // [c]'s page stays: editable again, and what a sync merge changed while it was frozen is saved. [page]: what the leave saved; if unknown, a page still read-only is left alone.
   void _unfreeze(CanvasController c, [NotedPage? page]) {
     _syncReadOnly();
-    if (!_disposed && identical(_current, c) && _preview == null && !identical(c.page, page)) _pageChanged(c.page);
+    if (!_disposed && identical(_current, c) && _preview == null && (page == null ? !c.readOnly : !identical(c.page, page))) _pageChanged(c.page);
   }
 
   Future<bool> _leaveOpenPageFrozen({required bool stayIfUnsafe, required _Freeze freeze}) async {
