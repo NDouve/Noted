@@ -751,6 +751,18 @@ void suite() {
       expect(plainFolder(p('a')), isFalse);
       expect(Link(p('a')).existsSync(), isTrue);
     });
+
+    test('a check that no longer holds makes no folder (busy) and removes none', () async {
+      final ended = captureCoordinationCheck([dir.path]).also(() => false);
+      expect((await createFolderExclusiveMade(p('a'), expect: ended)).outcome, CreateOutcome.busy);
+      expect(Directory(p('a')).existsSync(), isFalse);
+
+      final made = (await createFolderExclusiveMade(p('a'), expect: captureCoordinationCheck([dir.path]))).folder!;
+      await expectLater(removeMadeFolderIfIntact(made, expect: ended), throwsA(isA<StorageBusy>()));
+      await expectLater(removeEmptyFolder(p('a'), expect: ended), throwsA(isA<StorageBusy>()));
+      expect(Directory(p('a')).existsSync(), isTrue);
+      expect(await removeMadeFolderIfIntact(made, expect: captureCoordinationCheck([dir.path])), isTrue);
+    });
   });
 }
 

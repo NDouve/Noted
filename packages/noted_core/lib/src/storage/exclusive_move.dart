@@ -831,9 +831,13 @@ String _leaf(String p) => p.split(RegExp(r'[\\/]')).last;
 ///
 /// [stillAllowed], when given, is asked inside the grant, synchronously right
 /// before the OS call: false makes nothing and is [CreateOutcome.busy].
+///
+/// [expect] is the caller's coordination check: when it no longer holds nothing
+/// is made, and it is [CreateOutcome.busy].
 Future<({CreateOutcome outcome, MadeFolder? folder})> createFolderExclusiveMade(
   String path, {
   bool Function()? stillAllowed,
+  CoordinationCheck? expect,
 }) async {
   try {
     return await coordinated(
@@ -843,6 +847,7 @@ Future<({CreateOutcome outcome, MadeFolder? folder})> createFolderExclusiveMade(
         final outcome = createFolderExclusiveUncoordinated(path);
         return (outcome: outcome, folder: outcome == CreateOutcome.created ? madeFolder(path) : null);
       },
+      expect: expect,
     );
   } on StorageBusy {
     return (outcome: CreateOutcome.busy, folder: null);
@@ -869,8 +874,9 @@ bool madeFolderSame(MadeFolder made) {
 /// identity, [madeFolderIntact] holds (the same plain, empty folder) and
 /// [stillAllowed] (the caller's live check, such as writability) says yes.
 /// True when removed; false when anything refused, and the folder is left.
-/// Throws [StorageBusy] or a [FileSystemException] from the call.
-Future<bool> removeMadeFolderIfIntact(MadeFolder made, {bool Function()? stillAllowed}) => coordinated(
+/// Throws [StorageBusy] (also when [expect], the caller's coordination check, no
+/// longer holds) or a [FileSystemException] from the call.
+Future<bool> removeMadeFolderIfIntact(MadeFolder made, {bool Function()? stillAllowed, CoordinationCheck? expect}) => coordinated(
   CoordinatedWrite([
     CoordinationIntent(folderOf(made.path), CoordinationKind.write),
     CoordinationIntent(made.path, CoordinationKind.delete),
@@ -882,6 +888,7 @@ Future<bool> removeMadeFolderIfIntact(MadeFolder made, {bool Function()? stillAl
     Directory(made.path).deleteSync();
     return true;
   },
+  expect: expect,
 );
 
 /// Whether a plain folder is at [path]: not a link, junction or other reparse
@@ -899,9 +906,9 @@ bool plainFolder(String path) {
 /// empty (asked inside the grant, right before the OS call, after
 /// [stillAllowed]). Never recursive, so content that arrives in between makes
 /// the call fail instead. True when removed; false when anything refused, and
-/// the folder is left. Throws [StorageBusy] or a [FileSystemException] from the
-/// call.
-Future<bool> removeEmptyFolder(String path, {bool Function()? stillAllowed}) => coordinated(
+/// the folder is left. Throws [StorageBusy] (also when [expect], the caller's
+/// coordination check, no longer holds) or a [FileSystemException] from the call.
+Future<bool> removeEmptyFolder(String path, {bool Function()? stillAllowed, CoordinationCheck? expect}) => coordinated(
   CoordinatedWrite([
     CoordinationIntent(folderOf(path), CoordinationKind.write),
     CoordinationIntent(path, CoordinationKind.delete),
@@ -912,6 +919,7 @@ Future<bool> removeEmptyFolder(String path, {bool Function()? stillAllowed}) => 
     Directory(path).deleteSync();
     return true;
   },
+  expect: expect,
 );
 
 // --- Placeholders and sync roots (H) ----------------------------------------

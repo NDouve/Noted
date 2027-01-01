@@ -1064,7 +1064,7 @@ void main() {
       // (and the test seam that lets a test call it)
       expect(calls, [
         'static Future<void> removeDirForTest(Directory d) => _removeDir(d);',
-        'if (stash.isEmpty && keepTrash.isEmpty) await _removeDir(trash);',
+        'if (stash.isEmpty && keepTrash.isEmpty) await _removeDir(trash, expect: check);',
       ]);
       expect(text.contains('_removeSetAside'), isFalse);
       expect(text.contains('removeVerifiedSources'), isFalse, reason: 'no copy-then-delete');
