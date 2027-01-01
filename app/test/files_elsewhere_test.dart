@@ -438,6 +438,49 @@ void main() {
     expect(half.parent.listSync(), hasLength(2));
   });
 
+  for (final late in [true, false]) {
+    final how = late ? 'ends after its time' : 'fails once the damaged file is kept aside';
+    test('a repair that $how still says what was kept, once', () async {
+      final id = await apart();
+      final half = fileIn(w.pages, id, picture)
+        ..parent.createSync()
+        ..writeAsBytesSync(picture.sublist(0, 5));
+      final gate = Completer<void>();
+      var begun = false;
+      attachmentBeforePublishHook = (_) {
+        begun = true;
+        return late ? gate.future : Future.value();
+      };
+      if (!late) attachmentAfterSetAsideHook = (_) => attachmentBeforeCreateHook = (p) => throw FileSystemException('disk full', p);
+      addTearDown(() => attachmentAfterSetAsideHook = null);
+      final a = Notebook(
+        PageStore(w.pages),
+        buildModules(),
+        saveDelay: const Duration(hours: 1),
+        bindersFile: File('${w.root.path}/a/binders.json'),
+        recoveryDirectory: Directory('${w.root.path}/a/recovery'),
+        folderCheckInterval: Duration.zero,
+        leaveSaveLimit: const Duration(seconds: 1),
+      );
+      made.add(a);
+      final said = <String>[];
+      a.attachmentNotices.listen((n) {
+        if (n.contains(damagedMarker)) said.add(n);
+      });
+      await a.load();
+      await a.checkFolders();
+      expect(begun, isTrue, reason: 'set-up');
+      gate.complete();
+      await until(() => half.parent.listSync().any((f) => isDamagedCopyName(f.uri.pathSegments.last)), what: 'the set-aside');
+      attachmentAfterSetAsideHook = attachmentBeforeCreateHook = null;
+      await until(() => said.isNotEmpty, what: 'the notice');
+      await a.checkFolders();
+      await until(() => leftovers().isEmpty, what: 'the temporary file to go');
+      expect(half.readAsBytesSync(), picture);
+      expect(said, hasLength(1));
+    });
+  }
+
   test('a box that reads a file that is not whole gets the good one', () async {
     final id = await apart();
     pageIn(binder, id).deleteSync();

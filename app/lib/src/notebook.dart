@@ -10454,16 +10454,16 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
           began = true;
           _publishing.add(key);
           try {
-            return await publishAttachmentTemp(tmp, target, wrong: at.wrong, expect: check);
+            // Told from here: this may end, or fail, after nobody waits for it.
+            void tell(DamagedKept k) =>
+                _postCopyNotices(AttachmentCopy()..damagedKept.add(k), "the page's folder", 'another folder of the page');
+            return await publishAttachmentTemp(tmp, target, wrong: at.wrong, onKept: tell, expect: check);
           } finally {
             _publishing.remove(key);
           }
         });
         if (!began) unawaited(dropAttachmentTemp(tmp));
-        if (r?.kept case final k?) {
-          _postCopyNotices(AttachmentCopy()..damagedKept.add(k), "the page's folder", 'another folder of the page');
-        }
-        if (r == null || !r.landed) return false;
+        if (r != true) return false;
         if (held != null && (await _lookAtFile(target, again: true).timeout(_fillLimit)).right) _letGoStored(id, n);
         return true;
       }

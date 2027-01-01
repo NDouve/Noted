@@ -1013,23 +1013,24 @@ Future<void> dropAttachmentTemp(File tmp) async {
 /// Publishes [tmp], a file of [writeAttachmentTemp], as [target], never over
 /// anything, and removes it. [wrong] is what a stable file at [target] was found
 /// to hold instead of what its name says: that is kept aside first (see
-/// [setAsideDamaged]). To be run as one turn at the folder. Whether it landed,
-/// and what was kept aside.
-Future<({bool landed, DamagedKept? kept})> publishAttachmentTemp(
+/// [setAsideDamaged]), and [onKept] hears it at the end, also of a publish that
+/// failed. To be run as one turn at the folder. Whether it landed.
+Future<bool> publishAttachmentTemp(
   File tmp,
   String target, {
   ContentIdentity? wrong,
+  required void Function(DamagedKept kept) onKept,
   required CoordinationCheck? expect,
 }) async {
+  DamagedKept? kept;
   try {
     if (attachmentBeforePublishHook != null) await attachmentBeforePublishHook!(target);
-    DamagedKept? kept;
     if (wrong != null) {
-      if (expect != null && !expect.holds()) return (landed: false, kept: null);
+      if (expect != null && !expect.holds()) return false;
       final base = _baseName(target);
       final res = await setAsideDamaged(File(target), wrong, expect: expect);
       final aside = res.name ?? (res.leftAt != base ? res.leftAt : null);
-      if (aside == null) return (landed: false, kept: null);
+      if (aside == null) return false;
       kept = DamagedKept(
         folder: tmp.parent.path,
         name: base,
@@ -1040,8 +1041,9 @@ Future<({bool landed, DamagedKept? kept})> publishAttachmentTemp(
     }
     final landed = await publishAttachment(tmp, target, expect: expect);
     kept?.replaced = landed;
-    return (landed: landed, kept: kept);
+    return landed;
   } finally {
+    if (kept != null) onKept(kept);
     await dropAttachmentTemp(tmp);
   }
 }
