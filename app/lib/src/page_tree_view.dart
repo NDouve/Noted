@@ -1006,7 +1006,7 @@ class PageTreeViewState extends State<PageTreeView> implements PageTreeActions {
           disabled: true,
           leading: Icon(Icons.block_rounded, size: m.icon, color: NotedColors.of(context).textDisabled),
         ),
-        Tooltip(
+        NotedTooltip(
           message: h.path,
           child: Padding(
             padding: pad,
@@ -1050,7 +1050,7 @@ class PageTreeViewState extends State<PageTreeView> implements PageTreeActions {
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         // Above the text, or over it where there is no room: the buttons are under it.
-        Tooltip(
+        NotedTooltip(
           message: u.tooltip,
           positionDelegate: (at) => positionDependentBox(
             size: Size(at.overlaySize.width, at.target.dy + at.targetSize.height / 2),

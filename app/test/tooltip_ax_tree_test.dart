@@ -2,17 +2,22 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
+import 'dart:io';
+
 import 'package:flutter/foundation.dart';
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/semantics.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:noted_canvas/noted_canvas.dart';
+import 'package:noted/main.dart';
+import 'package:noted/src/notebook.dart';
 import 'package:noted/src/sidebar_tree_rows.dart';
 import 'package:noted_box_plan/noted_box_plan.dart';
 import 'package:noted_core/noted_core.dart';
 
 import 'support/ax_tree_model.dart';
+import 'support/notebook_folder.dart';
 import 'support/shell_world.dart';
 
 /// A shown tooltip must not make the Windows engine refuse the semantics
@@ -30,6 +35,17 @@ void main() {
     await mouse.moveTo(at);
     await t.pump(const Duration(seconds: 1));
     return mouse;
+  }
+
+  /// The size of the semantics node that says the tooltip [message], and that of
+  /// its control: the same where the node is the control's own.
+  (Size, Size) sizes(WidgetTester t, String message) {
+    final tip = find.byTooltip(message);
+    SemanticsNode? node = t.getSemantics(tip);
+    while (node != null && node.tooltip != message) {
+      node = node.parent;
+    }
+    return (node!.rect.size, t.getSize(tip));
   }
 
   Widget two(Widget Function(String message, Widget child) tooltip) => MaterialApp(
@@ -263,8 +279,114 @@ void main() {
     await w.close(t);
     handle.dispose();
     debugDefaultTargetPlatformOverride = null;
-    debugPrint('seen ${seen.length}: $seen');
     expect(refused, isNull);
     expect(seen, containsAll(['Heading 1', 'Heading 3', 'Bold (Ctrl+B)', 'New page']));
+  });
+
+  testWidgets('the rows of unfinished saves and a binder not added keep their tooltips on their own nodes', (t) async {
+    debugDefaultTargetPlatformOverride = TargetPlatform.windows;
+    final handle = t.ensureSemantics();
+    t.view.physicalSize = const Size(1200, 900);
+    t.view.devicePixelRatio = 1;
+    addTearDown(t.view.reset);
+    const id = '3228df0a9d05254f', held = 'eeeeeeeeeeeeeeee';
+    String page(String pageId, List<String> notes) {
+      final nodes = [
+        for (final n in notes)
+          '{"id":"00000000000000$n","type":"text","x":40,"y":40,"width":200,"height":60,"text":"$n"}',
+      ];
+      return writePage(
+        readPage(
+          '{"nodes":[${nodes.join(',')}],"edges":[],'
+          '"noted":{"format":1,"pageId":"$pageId","parentId":null,"title":"Plan","order":0}}',
+        ),
+      );
+    }
+
+    late Directory root;
+    late Notebook nb;
+    await t.runAsync(() async {
+      root = await Directory.systemTemp.createTemp('noted_tree_tips');
+      final pages = Directory('${root.path}/pages')..createSync();
+      final file = '${pages.path}/$id.canvas';
+      File(file).writeAsStringSync(page(id, ['a1']));
+      for (final minutes in [0, 1]) {
+        File('$file.${1700000000000000 + minutes * 60000000}-0.tmp').writeAsStringSync(page(id, ['a1', 'b1']));
+      }
+      nb = Notebook(
+        PageStore(pages),
+        buildModules(),
+        saveDelay: Duration.zero,
+        bindersFile: File('${root.path}/app/binders.json'),
+        folderCheckInterval: Duration.zero,
+      );
+      await nb.load();
+      await nb.unfinishedIdleForTest;
+      // Edits kept for a folder in which a binder of another device then arrives.
+      final folder = Directory('${root.path}/app/binders/Work');
+      await nb.recoveryStoreForTest!.write(
+        folder: folder.path,
+        page: readPage(page(held, [])),
+        baseText: null,
+        time: DateTime.now(),
+      );
+      folder.createSync(recursive: true);
+      File('${folder.path}/$binderFileName').writeAsStringSync(
+        Binder.create(id: 'aaaaaaaaaaaaaaaa', title: 'Theirs', color: 'blue').write(),
+      );
+      File('${folder.path}/$held.canvas').writeAsStringSync(page(held, []));
+      await nb.discoverBinders();
+    });
+    await t.pumpWidget(NotedApp(notebook: nb));
+    await t.pumpAndSettle();
+    final hold = nb.keptEditsHolds.single;
+    final rows = [
+      for (final u in nb.unfinishedSaves) (find.byKey(ValueKey('unfinished-save-${u.path}')), u.tooltip),
+      (find.byKey(ValueKey('kept-hold-reason-${hold.path}')), hold.path),
+    ];
+    final refused = <String>[];
+    final own = <(Size, Size)>[];
+    for (final (row, message) in rows) {
+      await t.ensureVisible(row);
+      await t.pumpAndSettle();
+      final mouse = await hover(t, t.getCenter(row));
+      expect(find.text(message), findsOneWidget);
+      own.add(sizes(t, message));
+      refused.addAll(binding.model.refused);
+      await mouse.removePointer();
+      await t.pumpAndSettle();
+    }
+    await t.pumpWidget(const SizedBox());
+    await settleNotebooks(tester: t, under: root);
+    await t.runAsync(() async {
+      nb.dispose();
+      await deleteTestFolder(root);
+    });
+    handle.dispose();
+    debugDefaultTargetPlatformOverride = null;
+    expect(rows, hasLength(3));
+    expect(refused, isEmpty);
+    for (final (node, control) in own) {
+      expect(node, control);
+    }
+  });
+
+  testWidgets('the toolbar button of the picked tool keeps its tooltip on its own node', (t) async {
+    debugDefaultTargetPlatformOverride = TargetPlatform.windows;
+    final handle = t.ensureSemantics();
+    final w = await ShellWorld.open(t);
+    w.canvas(t).commands.invoke('noted.drawing.pen');
+    await t.pumpAndSettle();
+    final button = find.byKey(CommandToolbar.activeToolKey);
+    final mouse = await hover(t, t.getCenter(button));
+    expect(find.textContaining('is on. Click to go back'), findsOneWidget);
+    final (node, control) = sizes(t, 'Pen is on. Click to go back to Select and type (Esc)');
+    final refused = [...binding.model.refused];
+    await mouse.removePointer();
+    await w.close(t);
+    handle.dispose();
+    debugDefaultTargetPlatformOverride = null;
+    expect(refused, isEmpty);
+    expect(node, control);
   });
 }

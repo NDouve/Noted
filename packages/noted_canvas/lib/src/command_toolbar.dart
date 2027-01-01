@@ -187,7 +187,7 @@ class _CommandToolbarState extends State<CommandToolbar> {
     final m = NotedMetrics.of(context);
     final scheme = Theme.of(context).colorScheme;
     return [
-      Tooltip(
+      NotedTooltip(
         message: '${tool.label} is on. Click to go back to Select and type (Esc)',
         child: TextButton.icon(
           key: CommandToolbar.activeToolKey,

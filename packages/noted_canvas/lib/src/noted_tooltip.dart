@@ -13,6 +13,7 @@ class NotedTooltip extends StatelessWidget {
     this.excludeFromSemantics,
     this.waitDuration,
     this.preferBelow,
+    this.positionDelegate,
     this.ownNode = true,
     required this.child,
   });
@@ -21,6 +22,7 @@ class NotedTooltip extends StatelessWidget {
   final bool? excludeFromSemantics;
   final Duration? waitDuration;
   final bool? preferBelow;
+  final TooltipPositionDelegate? positionDelegate;
 
   /// False for the one tooltip of a node that is already its control's own: under
   /// a [MergeSemantics] (one more node there would be merged away), inside a
@@ -36,6 +38,7 @@ class NotedTooltip extends StatelessWidget {
       excludeFromSemantics: excludeFromSemantics,
       waitDuration: waitDuration,
       preferBelow: preferBelow,
+      positionDelegate: positionDelegate,
       child: child,
     );
     return ownNode ? TooltipAnchor(child: tooltip) : tooltip;
