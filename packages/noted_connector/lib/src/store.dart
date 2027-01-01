@@ -7,6 +7,7 @@ import 'package:noted_mcp/noted_mcp.dart';
 
 import 'data_folder.dart';
 import 'journal.dart';
+import 'request_writer.dart' show RequestReceipt, RequestReceipts;
 import 'state.dart';
 import 'storage.dart';
 import 'tokens.dart';
@@ -148,5 +149,23 @@ final class StoredReceipts implements InboxReceipts {
     // Revoked: a receipt is for this connection's next call, which there won't be.
     if (receipt.progress != InboxProgress.pending && !_store.state.connections.containsKey(connectionId)) return;
     _store.change('filing', ConnectorState.receiptJson(connectionId, entryId, receipt));
+  }
+}
+
+/// The store as a change request sees it: the receipts, and nothing else.
+final class StoredRequests implements RequestReceipts {
+  const StoredRequests(this._store, {required this._now});
+
+  final ConnectorStore _store;
+  final DateTime Function() _now;
+
+  @override
+  RequestReceipt? of(String connectionId, String requestId) => _store.state.asked[connectionId]?[requestId];
+
+  @override
+  void keep(String connectionId, String requestId, RequestReceipt receipt) {
+    // Revoked: there is no next call, and its grant no longer stands.
+    if (!_store.state.connections.containsKey(connectionId)) return;
+    _store.change('asked', {...ConnectorState.requestJson(connectionId, requestId, receipt), 'now': _now().millisecondsSinceEpoch});
   }
 }
