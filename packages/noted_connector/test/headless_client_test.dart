@@ -12,7 +12,7 @@ import 'package:noted_connector/src/store.dart';
 import 'headless_client.dart';
 import 'support/drive_bench.dart';
 
-/// A headless client that isn't Claude, from its first connection on, and what it
+/// A headless client, from its first connection on, and what it
 /// can and can't do. The owner is there once.
 void main() {
   late File state;
@@ -110,7 +110,7 @@ void main() {
       await client.answer('file_to_inbox', entry),
       '{"status":"not_filed","data":"This server can\'t file to an inbox in a folder of its computer."}',
     );
-    for (final other in ['write_box', 'add_inbox_entry', 'create_page', 'edit_box', 'describe_code']) {
+    for (final other in ['write_box', 'add_inbox_entry', 'create_page', 'edit_box', 'describe_code', 'merge_requests', 'propose_merge']) {
       expect(await client.answer(other), '-32602 Unknown tool or invalid arguments', reason: other);
     }
     expect(files(), before);

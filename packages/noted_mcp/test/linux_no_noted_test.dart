@@ -36,6 +36,7 @@ void main() {
   late Directory built;
   late String program;
   late Directory home;
+  late Process process;
 
   setUpAll(() async {
     built = Directory.systemTemp.createTempSync('noted_mcp_compiled');
@@ -49,7 +50,7 @@ void main() {
   tearDown(() => home.deleteSync(recursive: true));
 
   Future<ServerConnection> start([List<String> arguments = const []]) async {
-    final process = await Process.start(program, arguments, environment: {'HOME': home.path, 'XDG_DATA_HOME': '${home.path}/.local/share'});
+    process = await Process.start(program, arguments, environment: {'HOME': home.path, 'XDG_DATA_HOME': '${home.path}/.local/share'});
     addTearDown(process.kill);
     final client = MCPClient(Implementation(name: 'home-server-client', version: '1'));
     final server = client.connectServer(stdioChannel(input: process.stdout, output: process.stdin));
@@ -122,11 +123,13 @@ void main() {
     // What it says is the fault below; here only that nothing is filed.
     expect((await call(server, 'file_to_inbox', {'entry_id': 'e1', 'text': 'x'})).error, isTrue);
     await server.shutdown();
+    // A file made on the way out counts too.
+    expect(await process.exitCode.timeout(const Duration(seconds: 30)), 0);
     expect(inHome(), isEmpty);
   });
 
   test('a binder folder set up by hand: Open pages are listed, searched and read; nothing can be filed', () async {
-    const open = 'a000000000000001', hidden = 'a000000000000002', loose = 'a000000000000003';
+    const open = 'a000000000000001', hidden = 'a000000000000002', guarded = 'a000000000000004', loose = 'a000000000000003';
     final data = Directory('${home.path}/.noted')..createSync();
     final trips = Directory('${home.path}/Trips')..createSync();
     Directory('${data.path}/pages').createSync();
@@ -140,6 +143,7 @@ void main() {
     File('${trips.path}/$binderFileName').writeAsStringSync(binder.write());
     File('${trips.path}/$open.canvas').writeAsStringSync(writePage(page(open, 'Lisbon zebra')));
     File('${trips.path}/$hidden.canvas').writeAsStringSync(writePage(page(hidden, 'Keys zebra', ai: 'privileged')));
+    File('${trips.path}/$guarded.canvas').writeAsStringSync(writePage(page(guarded, 'Form zebra', ai: 'guarded')));
     File('${data.path}/pages/$loose.canvas').writeAsStringSync(writePage(page(loose, 'Loose zebra', ai: 'open')));
 
     final server = await start();
@@ -148,9 +152,11 @@ void main() {
       {for (final p in (listed['pages']! as List<Object?>).cast<Map<String, Object?>>()) (p['title'], p['location'])},
       {('Lisbon zebra', 'Trips'), ('Loose zebra', 'Pages')},
     );
-    expect((await call(server, 'search', {'query': 'zebra'})).text, isNot(contains('Keys')));
+    expect((await call(server, 'search', {'query': 'zebra'})).text, allOf(contains('Lisbon'), isNot(contains('Keys')), isNot(contains('Form'))));
     expect((await call(server, 'read_page', {'page_id': open})).text, startsWith('# Lisbon zebra'));
-    expect(await call(server, 'read_page', {'page_id': hidden}), (error: true, text: 'No page with id "$hidden".'));
+    for (final id in [hidden, guarded]) {
+      expect(await call(server, 'read_page', {'page_id': id}), (error: true, text: 'No page with id "$id".'));
+    }
     expect(await call(server, 'file_to_inbox', {'entry_id': 'e1', 'text': 'x'}), (error: true, text: '{"status":"no_filing_access"}'));
     expect(await call(server, 'file_to_inbox', {'entry_id': 'e2', 'text': 'x', 'binder': 'Trips'}), (
       error: true,
