@@ -426,6 +426,21 @@ void main() {
         });
       }
 
+      for (final inBinder in [true, false]) {
+        test('its file is surely in no folder, ${inBinder ? 'in the binder' : 'in no binder'}: the chain ends there, and AI access stays Guarded', () async {
+          final at = inBinder ? binderPath : null;
+          final open = await nb.createPage(binderPath: at);
+          await nb.setAiAccess(open, AiAccess.open);
+          target = await nb.createPage(binderPath: at, parentId: open);
+          await nb.flush();
+          final m = readPage(File(nb.pageFileForTest(target)!).readAsStringSync()).meta;
+          expect(nb.accessAsReadForTest(m), AiAccess.open);
+          expect(trackers(), isTrue);
+          expect(nb.accessAsReadForTest(m.withParent(to)), AiAccess.guarded);
+          expect(nb.accessAsReadForTest(m.withParent(to).withAiAccess(AiAccess.open)), AiAccess.guarded);
+        });
+      }
+
       test('another folder of pages in no binder can\'t be looked in', () async {
         final other = await Directory('${root.path}/Other').create();
         await nb.addStandaloneFolder(other.path);
