@@ -120,6 +120,8 @@ String? _verify(NotedPage merged, NotedPage original, NotedPage copy) =>
 String? _held(NotedPage disk, NotedPage copy) =>
     consumedCopyHeld(disk, copy, topOfChain: true, codecs: _codecs());
 
+String? _recordedData(BoxConflict c) => BoxRecord.tryRead(RawObject.parse(c.node!.text), c.node!)?.data?.text;
+
 void main() {
   // The source and the filter have no base to go by in a folder copy: each is the
   // newer one by its `baseRev`.
@@ -248,6 +250,94 @@ void main() {
           .snapshotText,
       'rows of A',
     );
+  });
+
+  group('the data of the chart changed on one side, a box that it reads on the other', () {
+    const edited = '{"of":"s","k":1}';
+    final a = _base.replaceNode(_wrote(_chart, 'va', data: edited, text: 'rows of A', at: 3));
+    final inputs = {
+      'the source': _base.replaceNode(_wrote(_source, 'sb', data: '{"n":2}')),
+      'a filter': _base.replaceNode(_wrote(_filter, 'fb', data: '{"n":2}')),
+    };
+
+    void isSettled(PageMerge merge, String reason) {
+      final box = _chartOf(merge.page);
+      expect(merge.conflictedIds, isEmpty, reason: reason);
+      expect(box.hasRecordedConflicts, isFalse, reason: reason);
+      expect((box.data?.text, box.snapshotText), (edited, 'Chart'), reason: reason);
+    }
+
+    for (final MapEntry(key: name, value: b) in inputs.entries) {
+      test('$name: no conflict, and the checks hold', () {
+        for (final (x, y) in [(a, b), (b, a)]) {
+          final copy = _copy(x, y);
+          isSettled(copy, 'copy');
+          isSettled(_three(x, y), 'three-way');
+          final disk = readPage(writePage(copy.page));
+          expect(_verify(disk, x, y), isNull);
+          expect(_held(disk, y), isNull);
+        }
+      });
+
+      test('$name: a page still at either version adds no conflict later', () {
+        for (final settled in _merges(a, b)) {
+          for (final (old, page) in [('r0', _base), ('r0 and the input', b), ('va', a)]) {
+            for (final (x, y) in [(settled, page), (page, settled)]) {
+              final copy = _copy(x, y);
+              isSettled(copy, 'copy, $old');
+              isSettled(_three(x, y), 'three-way, $old');
+              expect(_verify(copy.page, x, y), isNull, reason: old);
+              expect(_held(copy.page, y), isNull, reason: old);
+            }
+          }
+        }
+      });
+
+      // Nothing says that such an edit came after the merge.
+      test('$name: a later edit of the chart from either version keeps both versions', () {
+        const later = '{"of":"s","k":2}';
+        for (final settled in _merges(a, b)) {
+          for (final from in [_base, a]) {
+            final page = from.replaceNode(_wrote(_chartOf(from), 'vc', data: later, text: 'rows of C', at: 5));
+            for (final (x, y) in [(settled, page), (page, settled)]) {
+              final copy = _copy(x, y);
+              for (final merge in [copy, _three(x, y)]) {
+                final box = _chartOf(merge.page);
+                expect(merge.conflictedIds, {'v'});
+                expect(
+                  {box.data?.text, for (final c in box.conflicts) _recordedData(c)},
+                  {edited, later},
+                );
+              }
+              expect(_verify(copy.page, x, y), isNull);
+              expect(_held(copy.page, y), isNull);
+            }
+          }
+        }
+      });
+    }
+
+    test('a chart edited twice, against the version between: that one is the base', () {
+      final twice = a.replaceNode(_wrote(_chartOf(a), 'vb', data: '{"of":"s","k":2}', text: 'rows of B', at: 4));
+      final between = a.replaceNode(_wrote(_source, 'sb', data: '{"n":2}'));
+      for (final (x, y) in [(twice, between), (between, twice)]) {
+        final merge = _copy(x, y);
+        expect(merge.conflictedIds, isEmpty);
+        expect(_chartOf(merge.page).baseRev, 'va');
+        expect(_verify(merge.page, x, y), isNull);
+        expect(_held(merge.page, y), isNull);
+      }
+      // Against the first version neither descends from the other, as without a
+      // settled text: recorded.
+      for (final b in inputs.values) {
+        for (final (x, y) in [(twice, b), (b, twice)]) {
+          final merge = _copy(x, y);
+          expect(merge.conflictedIds, {'v'});
+          expect(_verify(merge.page, x, y), isNull);
+          expect(_held(merge.page, y), isNull);
+        }
+      }
+    });
   });
 
   group('the checks of a merged page', () {

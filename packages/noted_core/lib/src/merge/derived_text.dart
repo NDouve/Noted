@@ -98,6 +98,9 @@ bool _isSameInput(CanvasNode? a, CanvasNode? b) {
 }
 
 /// [box] with [text] and the stamps of [writer]; null when it has that text.
+/// It is based on [box], or on what [box] was edited from when a side still has
+/// that with other data: a check, or a later merge with that version, would
+/// else see two edits. [box] itself then differs from it only in the text.
 BoxRecord? _withText(
   BoxRecord box,
   List<NotedPage> sides,
@@ -121,7 +124,13 @@ BoxRecord? _withText(
       _ => false,
     },
   );
-  return isSaved
+  final isEdited = sides.any(
+    (side) => switch (side.node(box.id)) {
+      final BoxRecord x => directlyDescends(box, x) && (x.data != box.data || x.dataVersion != box.dataVersion),
+      _ => false,
+    },
+  );
+  return isSaved && !isEdited
       ? next
       : next.withLayoutRestored(box.rawLayout, rev: rev, baseRev: box.baseRev);
 }
