@@ -164,6 +164,40 @@ void main() {
     }
   });
 
+  // Its text stays: under another revision a second merge of the copy would add
+  // the chart again.
+  testWidgets('a chart that took a new id keeps a stale text until an input changes', (tester) async {
+    final (_, a, b) = await _twoDevices(tester, editA, editB);
+    final foreign = ForeignNode.read(
+      const RawJson.trusted('{"id":"v","type":"group","x":0,"y":0,"width":1,"height":1}'),
+      fallbackId: 'v',
+    );
+    final original = a.replaceNode(foreign);
+    final merged = mergeConflictCopy(original, b, _codecs(), copyTime: 9, topOfChain: true).page;
+    final chart = merged.nodes.whereType<BoxRecord>().singleWhere((n) => n.typeId == VisualCodec.id);
+    final copied = b.node('v')! as BoxRecord;
+    expect(chart.id, isNot('v'));
+    expect((chart.snapshotText, chart.rev), (copied.snapshotText, copied.rev));
+    expect(chart.snapshotText, contains('East\t7'), reason: 'the merged Sheet has 100');
+    final again = mergeConflictCopy(merged, b, _codecs(), copyTime: 10, topOfChain: true).page;
+    expect(again.nodes.map((n) => n.toRaw()), merged.nodes.map((n) => n.toRaw()));
+
+    for (final (change, text) in <(void Function(ReportRig), String)>[
+      ((rig) => rig.editSheet([...regions, ['East', 50]]), 'East\t50\nNorth\t4'),
+      ((rig) => rig.edit<SlicerData>('f', (d) => SlicerCommands.pickValues(d, ['East'])), 'East\t100'),
+    ]) {
+      final rig = ReportRig(tester, const [])..takeIn(again);
+      rig.watch(chart.id);
+      await rig.wait(1000);
+      expect(rig.commits, isEmpty, reason: 'opening the page writes nothing');
+      change(rig);
+      await rig.wait(1000);
+      expect(rig.snapshot(chart.id), 'Column chart\nSource: Main\n\nRegion\tSum of Amount\n$text');
+      expect(rig.commits, [chart.id]);
+      rig.dispose();
+    }
+  });
+
   test('only a chart\'s text is derived: the Sheet and the filter keep the conflict', () {
     for (final box in [sheet(regions), slicer('f', regionSlicer({'mode': 'all'}))]) {
       BoxRecord wrote(String text, String rev) =>
