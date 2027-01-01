@@ -54,7 +54,7 @@ void main() {
       '60,,TRUE\r\n'
       '#DIV/0!,0.30000000000000004,\r\n',
     );
-    expect(export.notice, isNull);
+    expect(export.notice, 'Formulas are written as their results. Formatting is left out.');
   });
 
   test('the guard: every text a spreadsheet would run, formula results too, and no number', () {
@@ -112,6 +112,21 @@ void main() {
     expect(textOf(export), '2,\r\n');
     expect(export.notice, 'Only "B" is in the file. Left out: A, C. 1 cell from a newer version of Noted left blank.');
     expect(textOf(sheetToCsv(data, 2, null)), '');
+  });
+
+  test('the notice says only what the sheet has to lose', () {
+    String? noticeOf(Object? cell) {
+      final data = box([
+        [cell],
+      ], styles: [
+        {'b': true},
+      ]);
+      return sheetToCsv(data, 0, calculated(data)).notice;
+    }
+
+    expect(noticeOf(1), isNull);
+    expect(noticeOf({'f': '=1'}), 'Formulas are written as their results.');
+    expect(noticeOf({'v': 1, 's': 0}), 'Formatting is left out.');
   });
 
   test('without results a sheet with formulas makes no file', () {

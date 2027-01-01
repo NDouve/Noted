@@ -36,7 +36,7 @@ SheetExport sheetToCsv(SheetData data, int sheet, CalculationResult? results) {
   }
   final shown = ShownValues(data, results);
   final text = StringBuffer('\ufeff');
-  var opaque = 0, row = 0, pending = false;
+  var opaque = 0, row = 0, pending = false, formulas = false, formatted = false;
   void blankRows(int end) {
     for (; row < end; row++) {
       text
@@ -56,6 +56,8 @@ SheetExport sheetToCsv(SheetData data, int sheet, CalculationResult? results) {
         opaque++;
         continue;
       }
+      formulas |= cell.content is FormulaContent;
+      formatted |= cell.style != null;
       final value = shown.valueAt(sheet, at, column);
       if (value == null) {
         if (cell.content != null) pending = true;
@@ -78,6 +80,8 @@ SheetExport sheetToCsv(SheetData data, int sheet, CalculationResult? results) {
   ];
   final notices = [
     if (others.isNotEmpty) 'Only "${source.name}" is in the file. Left out: ${others.join(', ')}.',
+    if (formulas) 'Formulas are written as their results.',
+    if (formatted) 'Formatting is left out.',
     if (opaque > 0) '$opaque ${opaque == 1 ? 'cell' : 'cells'} from a newer version of Noted left blank.',
   ];
   return SheetExport(utf8.encode(text.toString()), notices.isEmpty ? null : notices.join(' '));
