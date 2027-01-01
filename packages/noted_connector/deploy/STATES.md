@@ -89,7 +89,7 @@ What the looks at the port, the tunnel and the public address say is in `tool/lo
 
 | State | Outcome | What is left | Message | Test |
 |---|---|---|---|---|
-| `probe`, not signed in | Refused | No pass | `Sign in to Microsoft first: …` | probe_fails |
+| `probe`, not signed in | Refused | No pass; filing off | `Sign in to Microsoft first: …` | probe_fails |
 | `probe` passes | The pass is saved, for this account | The scratch folder without an inbox | `The probe passed. To let AIs you allow it file to inboxes: deploy/noted filing-on` | filing_needs_the_pass, real_filing |
 | `probe`, filing on | First the pass goes and the server is made anew without filing; `filing-on` after a pass brings it back | Filing off | `Filing is off now. To have it again once the probe has passed: deploy/noted filing-on` | probe_ends_filing, files_for_one_account, real_filing |
 | The same, and the server can't be made anew | Nothing is probed | What `check` says of the server that runs | `Filing is switched off, but the connector that runs may still file. Run: deploy/noted install` | probe_ends_filing |

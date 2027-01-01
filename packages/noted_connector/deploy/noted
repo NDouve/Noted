@@ -900,10 +900,8 @@ probe() {
   { [ $# = 1 ] && [ -n "$1" ]; } || misused
   begin probe
   has_data
-  read_account || fail 'The connector'\''s data can'\''t be read.'
-  [ -n "$ACCOUNT" ] || fail "Sign in to Microsoft first: $ORIGIN/setup"
-  _first=$ACCOUNT
-  # A pass counts until the next try, and so does what the server may do with it.
+  # A pass counts until the next try, and so does what the server may do with it: also
+  # a try that is refused below.
   PASSED=
   if [ "$FILING" = on ]; then
     FILING=off PENDING=filing-off
@@ -912,6 +910,9 @@ probe() {
     say 'Filing is off now. To have it again once the probe has passed: deploy/noted filing-on'
   fi
   save
+  read_account || fail 'The connector'\''s data can'\''t be read.'
+  [ -n "$ACCOUNT" ] || fail "Sign in to Microsoft first: $ORIGIN/setup"
+  _first=$ACCOUNT
   put_network
   # It goes on only when the person signs in to that very account, whatever setup has then.
   if run_tool "--network $NETWORK -e NOTED_MS_CLIENT_ID=$CLIENT_ID" /tools/graph_probe --account "$_first" "$1" \

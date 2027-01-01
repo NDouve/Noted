@@ -553,7 +553,16 @@ probe_fails() {
   installed probe-fails
   noted probe x
   refuses "Sign in to Microsoft first: $ORIGIN/setup"
+  # A try refused for want of a sign-in ends the pass and the filing too.
+  filing_on
+  rm "$(data)/account"
+  noted probe x
+  refuses "Sign in to Microsoft first: $ORIGIN/setup"
+  is_set passed ''
+  is_set filing off
+  must 'the server does not file' may_not_file
   sign_in
+  rm "$FAKE/probe"
   noted probe x
   refuses "The probe didn't pass. Filing stays off."
   is_set passed ''
