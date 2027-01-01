@@ -204,6 +204,48 @@ void main() {
     });
   });
 
+  group("the toolbar's More menu", () {
+    Future<void> openMore(WidgetTester t, CollectionTool tool) async {
+      w = CollectionWorld(t, views, size: const Size(380, 420));
+      await w.pump(window: const Size(440, 900));
+      await w.click('r2', 'number');
+      await press(find.byTooltip('More'));
+      await t.ensureVisible(find.text(tool.label));
+      await t.pumpAndSettle();
+    }
+
+    for (final tool in [
+      CollectionTool.deleteRecords,
+      CollectionTool.duplicateRecords,
+      CollectionTool.moveRecordUp,
+      CollectionTool.openRecord,
+    ]) {
+      testWidgets('has ${tool.name} act on the record it was opened for, or on none', (t) async {
+        await openMore(t, tool);
+        await refused((c) => c.deleteRecords({'r2'}), find.text(tool.label), _recordGone);
+        expect((w.order.join(' '), w.editor.isRecordOpen), ('r1 r3', false));
+      });
+    }
+
+    testWidgets('says that the field or the view was deleted', (t) async {
+      await openMore(t, CollectionTool.fieldSettings);
+      await refused((c) => c.deleteField('number'), find.text(CollectionTool.fieldSettings.label), _fieldGone);
+      await t.pumpWidget(const SizedBox());
+      await openMore(t, CollectionTool.filter);
+      await refused((c) => c.deleteView('v'), find.text(CollectionTool.filter.label), _viewGone);
+    });
+
+    testWidgets('runs its command when that is still there, and leaves the later ones alone', (t) async {
+      await openMore(t, CollectionTool.deleteRecords);
+      w.outsideEdit((c) => c.deleteRecords({'r1'}));
+      await w.settle();
+      await press(find.text(CollectionTool.deleteRecords.label));
+      expect((w.order.join(' '), w.notice), ('r3', null));
+      await w.run(CollectionTool.deleteRecords);
+      expect((w.order.length, w.notice), (0, null));
+    });
+  });
+
   testWidgets('a record deleted just as its form is asked to delete it takes no other one with it', (t) async {
     final form = changed(on(small).addView('Form', CollectionViewKind.form));
     w = CollectionWorld(t, form.data, size: const Size(900, 420));

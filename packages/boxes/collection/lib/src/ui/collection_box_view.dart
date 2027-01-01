@@ -78,6 +78,9 @@ class CollectionBoxViewState extends State<CollectionBoxView>
   // What the canvas's context menu was last opened on.
   _Target? _contextTarget;
 
+  // What a menu of the toolbar was last opened on.
+  _Target? _toolbarTarget;
+
   final FocusNode _root = FocusNode(debugLabel: 'Collection', canRequestFocus: false, skipTraversal: true);
   final FocusNode _grid = FocusNode(debugLabel: 'Collection records');
   final FocusNode _cellField = FocusNode(debugLabel: 'Collection cell');
@@ -132,7 +135,9 @@ class CollectionBoxViewState extends State<CollectionBoxView>
     final host = context.findAncestorStateOfType<PageCanvasState>(), canvas = host?.controller;
     if (identical(canvas, _canvas) && identical(host, _host)) return;
     _leaveCanvas();
-    _host = host?..contextMenuOpen.addListener(_contextMenuChanged);
+    _host = host
+      ?..contextMenuOpen.addListener(_contextMenuChanged)
+      ..toolbarMenuOpen.addListener(_toolbarMenuChanged);
     _canvas = _editor.canvas = canvas;
     _editor.knows(_raw);
     canvas?.addListener(_canvasChanged);
@@ -145,10 +150,15 @@ class CollectionBoxViewState extends State<CollectionBoxView>
     _canvas?.removeListener(_canvasChanged);
     _canvas?.editorFocusHeld.removeListener(_focusHeld);
     _host?.contextMenuOpen.removeListener(_contextMenuChanged);
+    _host?.toolbarMenuOpen.removeListener(_toolbarMenuChanged);
   }
 
   void _contextMenuChanged() {
     if (_host!.contextMenuOpen.value) _contextTarget = _target;
+  }
+
+  void _toolbarMenuChanged() {
+    if (_host!.toolbarMenuOpen.value) _toolbarTarget = _target;
   }
 
   @override
@@ -685,7 +695,15 @@ class CollectionBoxViewState extends State<CollectionBoxView>
   }
 
   @override
-  void run(CollectionTool tool) => _run(tool, _host?.invocation == null ? null : _contextTarget);
+  void run(CollectionTool tool) {
+    final host = _host;
+    final asked = host?.invocation != null
+        ? _contextTarget
+        : (host?.toolbarMenuOpen.value ?? false)
+        ? _toolbarTarget
+        : null;
+    _run(tool, asked);
+  }
 
   // [target] is what [tool] was offered for, when that was before now.
   void _run(CollectionTool tool, [_Target? target]) {

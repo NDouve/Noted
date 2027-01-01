@@ -41,6 +41,7 @@ class ToolbarOverflowRow extends StatefulWidget {
     this.target,
     this.onOpened,
     this.onClosed,
+    this.menuOpen,
   });
 
   final List<ToolbarUnit> units;
@@ -57,11 +58,49 @@ class ToolbarOverflowRow extends StatefulWidget {
   /// nothing if that is no longer what it was opened for.
   final Object? Function()? target;
 
+  /// Set to true while the menu is open, until its command was run.
+  final ValueNotifier<bool>? menuOpen;
+
   @override
   State<ToolbarOverflowRow> createState() => _ToolbarOverflowRowState();
 }
 
-class _ToolbarOverflowRowState extends State<ToolbarOverflowRow> {
+/// The state of a toolbar button with a menu: it tells [menuOpen] whether its
+/// menu is open.
+mixin ToolbarMenuState<T extends StatefulWidget> on State<T> {
+  ValueNotifier<bool>? get menuOpen;
+
+  bool _isOpen = false;
+
+  void sayOpen(bool isOpen) {
+    _isOpen = isOpen;
+    menuOpen?.value = isOpen;
+  }
+
+  /// Runs the command chosen in the menu with [run], null when it isn't to run.
+  /// The menu counts as open until then, not until what the command waits for.
+  Future<void> runChosen(Future<Object?> Function()? run) async {
+    Future<Object?>? ran;
+    try {
+      ran = run?.call();
+    } finally {
+      sayOpen(false);
+    }
+    await ran;
+  }
+
+  // Nothing says that the menu closed when its button goes first.
+  @override
+  void dispose() {
+    if (_isOpen) menuOpen?.value = false;
+    super.dispose();
+  }
+}
+
+class _ToolbarOverflowRowState extends State<ToolbarOverflowRow> with ToolbarMenuState {
+  @override
+  ValueNotifier<bool>? get menuOpen => widget.menuOpen;
+
   /// How many units the last layout showed (the rest are in the menu).
   int _shown = 1 << 30;
 
@@ -162,11 +201,15 @@ class _ToolbarOverflowRowState extends State<ToolbarOverflowRow> {
           requestFocus: false,
           onOpened: () {
             _openedFor = widget.target?.call();
+            sayOpen(true);
             widget.onOpened?.call();
           },
-          onCanceled: widget.onClosed,
+          onCanceled: () {
+            sayOpen(false);
+            widget.onClosed?.call();
+          },
           onSelected: (id) async {
-            if (widget.target?.call() == _openedFor) await widget.registry.invoke(id);
+            await runChosen(widget.target?.call() == _openedFor ? () => widget.registry.invoke(id) : null);
             widget.onClosed?.call();
           },
           itemBuilder: (_) => switch (_items()) {

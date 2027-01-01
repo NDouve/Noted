@@ -257,12 +257,18 @@ class PageCanvasState extends State<PageCanvas>
   /// doesn't set this one).
   final ValueNotifier<bool> _contextClose = ValueNotifier(false);
   final ValueNotifier<bool> _contextOpen = ValueNotifier(false);
+  final ValueNotifier<bool> _toolbarOpen = ValueNotifier(false);
   _ContextSession? _contextSession;
   bool _contextDisposed = false;
 
   /// Host only. True while a context menu (list or ring) is open: the app
   /// leaves its own keys alone then.
   ValueListenable<bool> get contextMenuOpen => _contextOpen;
+
+  /// Host only. True from the opening of a toolbar menu (More, or a button's
+  /// dropdown) until its command was run or it was closed: what the command was
+  /// offered for is what was there when this turned true.
+  ValueListenable<bool> get toolbarMenuOpen => _toolbarOpen;
 
   /// Test hook: awaited when a chosen entry's deferred frame arrives, before
   /// its target is checked, so a test can change the world in that window.
@@ -1249,6 +1255,7 @@ class PageCanvasState extends State<PageCanvas>
     _pickClose.dispose();
     _contextClose.dispose();
     _contextOpen.dispose();
+    _toolbarOpen.dispose();
     _stats.dispose();
     super.dispose();
   }
@@ -2717,6 +2724,7 @@ class PageCanvasState extends State<PageCanvas>
               readOnly: _readOnly,
               activeTool: _readOnly ? null : _tools.active?.id,
               target: _toolbarTarget,
+              menuOpen: _toolbarOpen,
             ),
           ),
           Expanded(

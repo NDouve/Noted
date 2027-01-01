@@ -21,6 +21,9 @@ void main() {
   final modules = ModuleRegistry()..register(const TModule('test.text'), alwaysOn: true, isDefault: true);
   late List<String?> acted;
   late CanvasController c;
+  // Whether the canvas said that a toolbar menu is open, as each entry ran.
+  late List<bool> saidOpen;
+  PageCanvasState canvas(WidgetTester t) => t.state(find.byType(PageCanvas));
 
   Future<void> pump(WidgetTester t, List<String> row, double width) async {
     t.view.physicalSize = Size(width, 600);
@@ -39,7 +42,10 @@ void main() {
             ),
             extraCommands: () => [
               for (var i = 0; i < 12; i++)
-                Command(id: 't.$i', label: 'Act $i', icon: Icons.star, invoke: () => acted.add(c.selectedId)),
+                Command(id: 't.$i', label: 'Act $i', icon: Icons.star, invoke: () {
+                  acted.add(c.selectedId);
+                  saidOpen.add(canvas(t).toolbarMenuOpen.value);
+                }),
               Command(id: 't.drop', label: 'Drop', icon: Icons.list, menu: const ['t.0'], invoke: () {}),
             ],
           ),
@@ -77,6 +83,7 @@ void main() {
     for (final MapEntry(key: change, value: (run, acts)) in changes.entries) {
       testWidgets('$menu: $change, the entry ${acts ? 'acts' : 'does nothing'}', (t) async {
         acted = [];
+        saidOpen = [];
         c = CanvasController(page([a(), b()]), modules)..select('a');
         await pump(t, row, width);
         await t.tap(button);
@@ -86,7 +93,31 @@ void main() {
         await t.tap(find.text(entry));
         await t.pumpAndSettle();
         expect(acted, acts ? ['a'] : <String?>[]);
+        expect(saidOpen, acts ? [true] : <bool>[]);
+        expect(canvas(t).toolbarMenuOpen.value, isFalse);
         expect(find.text(entry), findsNothing, reason: 'the menu closed');
+      });
+    }
+
+    for (final (how, close) in <(String, Future<void> Function(WidgetTester t))>[
+      ('is closed', (t) => t.tapAt(const Offset(150, 590))),
+      ('goes with its button', (t) => pump(t, const [], width)),
+      ('goes with the canvas', (t) => t.pumpWidget(const SizedBox())),
+    ]) {
+      testWidgets('$menu: the canvas says that it is open until it $how', (t) async {
+        acted = [];
+        saidOpen = [];
+        c = CanvasController(page([a(), b()]), modules)..select('a');
+        await pump(t, row, width);
+        final open = canvas(t).toolbarMenuOpen;
+        expect(open.value, isFalse);
+        await t.tap(button);
+        await t.pumpAndSettle();
+        expect(open.value, isTrue);
+        await close(t);
+        await t.pumpAndSettle();
+        expect(open.value, isFalse);
+        expect(acted, isEmpty);
       });
     }
   }

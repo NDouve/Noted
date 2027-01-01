@@ -64,6 +64,7 @@ class CommandToolbar extends StatefulWidget {
     this.readOnly = false,
     this.activeTool,
     this.target,
+    this.menuOpen,
   });
 
   final CommandRegistry registry;
@@ -78,6 +79,9 @@ class CommandToolbar extends StatefulWidget {
   /// What the commands act on now, for a menu that stays open
   /// ([ToolbarOverflowRow.target]).
   final Object? Function()? target;
+
+  /// Says whether a menu of the toolbar is open ([ToolbarOverflowRow.menuOpen]).
+  final ValueNotifier<bool>? menuOpen;
 
   /// The height of one bar: the whole [ContextualToolbarLayout] toolbar, or
   /// the command bar under a [TabbedToolbarLayout]'s tabs.
@@ -169,6 +173,7 @@ class _CommandToolbarState extends State<CommandToolbar> {
             command: c,
             registry: widget.registry,
             target: widget.target,
+            menuOpen: widget.menuOpen,
           ),
         ],
       ],
@@ -239,6 +244,7 @@ class _CommandToolbarState extends State<CommandToolbar> {
                 command: c,
                 registry: widget.registry,
                 target: widget.target,
+                menuOpen: widget.menuOpen,
               );
               final core = i > 0
                   ? Padding(
@@ -311,6 +317,7 @@ class _CommandToolbarState extends State<CommandToolbar> {
                       units: middle,
                       registry: widget.registry,
                       target: widget.target,
+                      menuOpen: widget.menuOpen,
                       onOpened: () => _pinned = _shownSection,
                       onClosed: () {
                         _pinned = null;
@@ -609,7 +616,7 @@ class ToolbarSwatch extends StatelessWidget {
 /// One command as a toolbar button: an icon button, a ghost text button, an
 /// ink swatch, the zoom readout or a dropdown, according to the command.
 class ToolbarEntry extends StatelessWidget {
-  const ToolbarEntry({super.key, required this.command, this.registry, this.target});
+  const ToolbarEntry({super.key, required this.command, this.registry, this.target, this.menuOpen});
 
   final Command command;
 
@@ -618,6 +625,7 @@ class ToolbarEntry extends StatelessWidget {
 
   /// What an entry of the dropdown acts on ([ToolbarOverflowRow.target]).
   final Object? Function()? target;
+  final ValueNotifier<bool>? menuOpen;
 
   @override
   Widget build(BuildContext context) {
@@ -627,7 +635,9 @@ class ToolbarEntry extends StatelessWidget {
     final type = NotedTypography.of(context);
     final checked = c.checked ?? false;
     final onPressed = c.enabled ? c.run : null;
-    if (c.menu.isNotEmpty) return _MenuButton(command: c, registry: registry, target: target);
+    if (c.menu.isNotEmpty) {
+      return _MenuButton(command: c, registry: registry, target: target, menuOpen: menuOpen);
+    }
     final text = c.text?.call();
 
     if (c.readout) {
@@ -713,17 +723,21 @@ class ToolbarEntry extends StatelessWidget {
 /// opens a menu of the listed commands, the checked one marked. Commands the
 /// registry doesn't have are left out.
 class _MenuButton extends StatefulWidget {
-  const _MenuButton({required this.command, required this.registry, required this.target});
+  const _MenuButton({required this.command, required this.registry, required this.target, required this.menuOpen});
 
   final Command command;
   final CommandRegistry? registry;
   final Object? Function()? target;
+  final ValueNotifier<bool>? menuOpen;
 
   @override
   State<_MenuButton> createState() => _MenuButtonState();
 }
 
-class _MenuButtonState extends State<_MenuButton> {
+class _MenuButtonState extends State<_MenuButton> with ToolbarMenuState {
+  @override
+  ValueNotifier<bool>? get menuOpen => widget.menuOpen;
+
   /// The [ToolbarEntry.target] the menu was opened for.
   Object? _openedFor;
 
@@ -743,9 +757,15 @@ class _MenuButtonState extends State<_MenuButton> {
       requestFocus: c.whileEditing ? false : null,
       iconSize: NotedMetrics.of(context).icon,
       icon: c.iconBuilder?.call(context, false) ?? Icon(c.icon),
-      onOpened: () => _openedFor = widget.target?.call(),
-      onSelected: (id) {
-        if (widget.target?.call() == _openedFor) widget.registry?.invoke(id);
+      onOpened: () {
+        _openedFor = widget.target?.call();
+        sayOpen(true);
+      },
+      onCanceled: () => sayOpen(false),
+      onSelected: (id) async {
+        final registry = widget.registry;
+        final isSame = widget.target?.call() == _openedFor;
+        await runChosen(isSame && registry != null ? () => registry.invoke(id) : null);
       },
       itemBuilder: (_) => [
         for (final item in items)
