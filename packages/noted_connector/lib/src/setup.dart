@@ -2,6 +2,7 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
+import 'package:noted_core/src/storage/exclusive_publish.dart' show folderIdentity; // ignore: implementation_imports
 import 'package:noted_mcp/noted_mcp.dart' show Binding, Fallback, Permission, StorageUnavailable;
 
 import 'clients.dart';
@@ -21,7 +22,14 @@ import 'web.dart';
 /// Every form carries the page's one-time value and the revision the page shows.
 /// A change is made only at that revision, in one step with that check.
 final class SetupPages {
-  SetupPages(this._store, this._sessions, this._storage, this._derivations);
+  SetupPages(this._store, this._sessions, this._storage, this._derivations, {this._changes});
+
+  // Null: the server was started without the switch, and the page says nothing of
+  // requests.
+  final ChangeSwitch? _changes;
+
+  // Only for binder folders on this computer.
+  ChangeSwitch? get _offered => _storage.kind == 'local' && _store.state.storage == _storage.kind ? _changes : null;
 
   final ConnectorStore _store;
   final OwnerSessions _sessions;
@@ -201,6 +209,31 @@ final class SetupPages {
           place: 'connection:${c.id}',
           now: 'In ${binderName(state, binder, at.name)} it may ${_canDo(allowed)}',
         );
+      case 'requests' when _offered != null:
+        final c = connection(), place = 'connection:${c.id}';
+        final read = c.grants[binder] ?? (throw const _Problem('The connection doesn\'t have that binder.'));
+        if (form['level'] == 'none') {
+          return (
+            event: c.requests.containsKey(binder) ? 'requests' : null,
+            data: {'connection': c.id, 'binder': binder, 'level': null},
+            place: place,
+            now: 'It may ask for no changes there.',
+          );
+        }
+        final level = RequestLevel.values.where((l) => l.name == form['level']).firstOrNull ?? (throw const _Problem('Choose what is allowed.'));
+        final at = await foundAsShown(known: read.folderId);
+        if (at.folderId != read.folderId) {
+          throw const _Problem('The binder isn\'t in the folder it is allowed to read, so changes can\'t be asked for.');
+        }
+        final identity =
+            folderIdentity(_offered!.pathOf(at.folderId)) ??
+            (throw const _Problem('This drive can\'t tell one folder from another, so changes can\'t be asked for here.'));
+        return (
+          event: 'requests',
+          data: {'connection': c.id, 'binder': binder, 'level': level.name, 'ask': form['ask'] != 'no', 'folder': at.folderId, 'identity': identity},
+          place: place,
+          now: 'In ${binderName(state, binder, at.name)} it ${_requestText[level]!.toLowerCase()}.',
+        );
       case 'revoke':
         final c = connection();
         return (event: 'revoke', data: {'connection': c.id}, place: 'connections', now: '${cleanName(c.label)} was revoked.');
@@ -267,10 +300,12 @@ final class SetupPages {
       _ => false,
     };
     if (isAtFolders) noFolder = problem;
-    final page = _Page(_store.state, session.newForm(), found, _storage, problem == null ? saved : null, refused, open, noFolder);
+    final page = _Page(_store.state, session.newForm(), found, _storage, problem == null ? saved : null, refused, open, noFolder, offersRequests: _offered != null);
     return ownerPage('Set up AI access', '${problem == null || refused != null || isAtFolders ? '' : notice(problem)}${page.body}', status: status);
   }
 }
+
+const Map<RequestLevel, String> _requestText = {RequestLevel.append: 'May ask to add', RequestLevel.change: 'May ask to change'};
 
 /// A change a form asks for, where the page then says that it was saved, and what
 /// holds from now on. With no event nothing is to be changed.
@@ -303,7 +338,7 @@ final class _Problem implements Exception {
 
 /// The settings as one page shows them.
 final class _Page {
-  _Page(this.state, this.csrf, this.all, this.storage, Saved? saved, this.refused, this.open, this.noFolder)
+  _Page(this.state, this.csrf, this.all, this.storage, Saved? saved, this.refused, this.open, this.noFolder, {required this.offersRequests})
     : unsettled = all.settled ? null : all.unsettledText {
     for (final id in {for (final b in all.all) b.binderId}) {
       final place = all.placeOf(id, _folderShown(state, id));
@@ -346,6 +381,9 @@ final class _Page {
   // The binders something is set for that no folder holds now.
   late final Set<String> gone;
   final ConnectorStorage storage;
+
+  // Whether the server takes change requests for these binders.
+  final bool offersRequests;
   Saved? saved;
 
   // A callback address that was typed and refused.
@@ -603,6 +641,17 @@ final class _Page {
         '${_form('grant', {'connection': c.id, 'binder': id, 'folder': place.at?.folderId ?? grant.folderId}, '${_choice(what, 'permission', _permissions, chosen: grant.permission.name)}${_button('Change', about: '${escaped(what)}, $name')}')}';
   }
 
+  // Whether the connection may ask for changes in a binder it may read. As for
+  // reading, the folder is the one it was allowed in.
+  String _requests(ConnectionRecord c, String id, BinderGrant read, String name) {
+    if (!offersRequests) return '';
+    final asked = c.requests[id], binder = _plain(id, status: false);
+    return '${_form('requests', {'connection': c.id, 'binder': id, 'folder': all.placeOf(id, read.folderId).at?.folderId ?? read.folderId}, '${_choice('Changes it may ask for in the AI boxes of $binder', 'level', {'none': 'nothing', for (final l in RequestLevel.values) l.name: _requestText[l]!}, chosen: asked?.level.name ?? 'none')}'
+        '${_choice('Ask me each time', 'ask', const {'yes': 'yes', 'no': 'no'}, chosen: asked?.ask ?? true ? 'yes' : 'no')}'
+        '${_button('Save', about: '${escaped(binder)}, $name')}')}'
+        '${asked == null ? '' : '<p class="muted">A request waits in the binder&#39;s folder until Noted applies it. No Noted applies requests yet.${state.bindings.containsKey(id) ? ' Only chats with your project phrase may ask.' : ''}</p>'}';
+  }
+
   String _connection(ConnectionRecord c) {
     final name = _nameFor(c);
     final created = shownTime(_allowed(c));
@@ -620,6 +669,7 @@ final class _Page {
         '${[
           for (final g in c.grants.entries) ...[
             _granted(c, g.key, g.value, name),
+            _requests(c, g.key, g.value, name),
             _taking('Take ${_plain(g.key, status: false)} away', 'grant', {'connection': c.id, 'binder': g.key, 'permission': 'none'}, about: name, stops: 'This connection stops reading and filing in ${escaped(_plain(g.key, status: false))} at once.', yes: 'Take it away'),
           ],
         ].join()}'

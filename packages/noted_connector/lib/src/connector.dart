@@ -36,6 +36,7 @@ final class Connector {
     String address = '127.0.0.1',
     int port = 0,
     Duration bodyTime = maxBodyTime,
+    ChangeSwitch? changes,
   }) async {
     final authority = Authority(store, metadata ?? ClientMetadata(), clock, origin: origin);
     final sessions = OwnerSessions(store, clock);
@@ -64,11 +65,11 @@ final class Connector {
       final kind? when kind != storage.kind => const FoundBinders([], settled: false, note: 'The settings are for another storage. Choose this one on the setup page first.'),
       _ => storage.discover(),
     };
-    final setup = SetupPages(store, sessions, storage, derivations);
+    final setup = SetupPages(store, sessions, storage, derivations, changes: changes);
     final server = await ConnectorServer.start(
       store: store,
       authority: authority,
-      consent: ConsentPages(store, authority, sessions, discover, canFile: () => storage.canFile),
+      consent: ConsentPages(store, authority, sessions, discover, canFile: () => storage.canFile, changes: changes),
       mcp: endpoint.handle,
       setup: (show: setup.show, answer: setup.answer),
       problem: problem,

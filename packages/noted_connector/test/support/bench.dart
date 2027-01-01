@@ -110,6 +110,9 @@ final class Bench extends Site {
   /// How long the server waits for a request's body.
   Duration bodyTime = maxBodyTime;
 
+  /// What `--change-requests` switched on; null as without the option.
+  ChangeSwitch? changes;
+
   /// Works out project keys: quickly, where production takes a second.
   Future<Uint8List> Function(String phrase, String salt) derive = quickKey;
 
@@ -157,6 +160,7 @@ final class Bench extends Site {
       derive: (phrase, salt) => derive(phrase, salt),
       clock: () => now,
       bodyTime: bodyTime,
+      changes: changes,
     );
     authority = server.authority;
     sessions = server.sessions;

@@ -34,7 +34,10 @@ Map<String, String> setCookie(String name, String value) => {'set-cookie': '$nam
 /// `GET` and `POST /authorize`: the owner signs in and allows a client, or not.
 /// A `GET` never gives anything.
 final class ConsentPages {
-  ConsentPages(this._store, this._authority, this._sessions, this._discover, {required this._canFile});
+  ConsentPages(this._store, this._authority, this._sessions, this._discover, {required this._canFile, this._changes});
+
+  // As SetupPages has it. A new connection may ask for nothing either way.
+  final ChangeSwitch? _changes;
 
   final ConnectorStore _store;
   final Authority _authority;
@@ -134,6 +137,7 @@ final class ConsentPages {
           '<h2>What it gets</h2>'
           '${list.isEmpty ? '<p>No binder yet. Choose binders on the <a href="/setup">setup page</a>.</p>' : '<ul>$list</ul>'}'
           '${state.defaults.keys.any(state.bindings.containsKey) ? '<p class="muted">$phraseText</p>' : ''}'
+          '${_changes != null && state.storage == 'local' && list.isNotEmpty ? '<p class="muted">It can&#39;t ask for changes to your AI boxes. You can allow that for each binder on the setup page.</p>' : ''}'
           '${found.settled ? '' : notice('Nothing can be allowed now. ${found.unsettledText}')}'
           '${one ? '' : notice('Nothing can be allowed until then. Or remove the binder on the setup page.')}'
           '<p class="muted">You can change this or revoke the connection on the <a href="/setup">setup page</a> at any time.</p>'

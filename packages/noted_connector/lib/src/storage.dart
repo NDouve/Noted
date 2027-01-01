@@ -2,6 +2,8 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
+import 'dart:io';
+
 import 'package:noted_mcp/noted_mcp.dart' show FolderSource, InboxRequest, InboxStore;
 
 /// A binder the storage holds. [folderId] is what a grant keeps of it, [folder] the
@@ -174,4 +176,20 @@ abstract interface class ConnectorStorage implements FolderSource {
   /// Ends what the storage does by itself. When it completes nothing of it runs any
   /// more, and it has let go of the data folder.
   Future<void> close();
+}
+
+/// What `--change-requests` switched on: requests for binder folders in
+/// [binderRoot], on this computer's own disk.
+final class ChangeSwitch {
+  const ChangeSwitch({required this.binderRoot, this.notedData});
+
+  /// The folder the binder folders are in.
+  final String binderRoot;
+
+  /// The data folder of the Noted on this computer, whose lock tells whether it
+  /// runs. Null: the owner said that no Noted runs on this computer.
+  final Directory? notedData;
+
+  /// The path of the binder folder [folderId].
+  String pathOf(String folderId) => '$binderRoot${Platform.pathSeparator}${folderNameOf(folderId)}';
 }

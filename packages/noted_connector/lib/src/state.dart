@@ -13,6 +13,14 @@ import 'storage.dart' show OneDriveAccount, OneDriveChoice, folderNameOf;
 /// `<binder id>/<the folder's key>`.
 typedef BinderGrant = ({Permission permission, String folderId});
 
+/// Which changes a connection may ask for in a binder's AI boxes: to add, or every
+/// mode.
+enum RequestLevel { append, change }
+
+/// A connection may ask for changes in one binder, in the folder it was allowed in,
+/// which had [identity] then. With [ask], each change is to be asked about.
+typedef RequestGrant = ({RequestLevel level, bool ask, String folderId, String identity});
+
 /// An authorization code that was given out: its hash and all it is bound to.
 final class IssuedCode {
   const IssuedCode({required this.hash, required this.challenge, required this.redirectUri, required this.expires});
@@ -47,6 +55,7 @@ final class ConnectionRecord {
     this.previousRefresh,
     this.spentRefresh = const [],
     this.access = const {},
+    this.requests = const {},
   });
 
   final String id;
@@ -83,6 +92,10 @@ final class ConnectionRecord {
   final String? previousRefresh;
   final List<String> spentRefresh;
 
+  /// In which binders it may ask for changes, by binder id. Nothing by default, and
+  /// only where it may read.
+  final Map<String, RequestGrant> requests;
+
   /// The access tokens given out, with the time each ends.
   final Map<String, int> access;
 
@@ -92,6 +105,7 @@ final class ConnectionRecord {
     String? label,
     int? revision,
     Map<String, BinderGrant>? grants,
+    Map<String, RequestGrant>? requests,
     bool? codeUsed,
     ({String? refresh, String? previous, List<String> spent, Map<String, int> access})? tokens,
   }) => ConnectionRecord(
@@ -112,6 +126,11 @@ final class ConnectionRecord {
     previousRefresh: tokens == null ? previousRefresh : tokens.previous,
     spentRefresh: tokens == null ? spentRefresh : tokens.spent,
     access: tokens == null ? access : tokens.access,
+    // Only beside a permission to read, in the same folder.
+    requests: {
+      for (final r in (requests ?? this.requests).entries)
+        if ((grants ?? this.grants)[r.key]?.folderId == r.value.folderId) r.key: r.value,
+    },
   );
 
   Map<String, Object?> toJson() => {
@@ -132,6 +151,12 @@ final class ConnectionRecord {
     'previousRefresh': previousRefresh,
     'spentRefresh': spentRefresh,
     'access': access,
+    // Left out when there are none, so that a store without them is as before.
+    if (requests.isNotEmpty)
+      'requests': {
+        for (final r in requests.entries)
+          r.key: {'level': r.value.level.name, 'ask': r.value.ask, 'folder': r.value.folderId, 'identity': r.value.identity},
+      },
   };
 
   static ConnectionRecord fromJson(Map<String, Object?> j, {int? revision, Map<String, BinderGrant>? grants}) {
@@ -161,6 +186,10 @@ final class ConnectionRecord {
       previousRefresh: j['previousRefresh'] as String?,
       spentRefresh: [for (final s in j['spentRefresh'] as List<Object?>? ?? const []) s! as String],
       access: {for (final e in (j['access'] as Map<String, Object?>? ?? const {}).entries) e.key: e.value! as int},
+      requests: {
+        for (final e in (j['requests'] as Map<String, Object?>? ?? const {}).entries)
+          e.key: _requestGrant(e.key, e.value! as Map<String, Object?>),
+      },
     );
   }
 }
@@ -324,7 +353,8 @@ final class ConnectorState {
         return s._with(bindings: {...s.bindings}..remove(binder), revision: seq, touched: (seq, binder));
       case 'connect':
         // A copy of the defaults as they are at this row.
-        final c = ConnectionRecord.fromJson(d, revision: seq, grants: {...s.defaults});
+        // It may ask for no changes, whatever the row says.
+        final c = ConnectionRecord.fromJson(d, revision: seq, grants: {...s.defaults})._with(requests: const {});
         if (c.id.isEmpty || s.connections.containsKey(c.id) || c.code == null) throw const FormatException('Not a new connection.');
         return put(c, settings: true);
       case 'label':
@@ -337,6 +367,17 @@ final class ConnectorState {
           grants: d['permission'] == null ? ({...c.grants}..remove(binder)) : {...c.grants, binder: _grant(binder, d)},
         );
         return s._with(names: named(binder), connections: {...s.connections, c.id: next}, revision: seq);
+      case 'requests':
+        final c = connection();
+        final binder = d['binder']! as String;
+        final RequestGrant? asked = d['level'] == null ? null : _requestGrant(binder, d);
+        // It stands beside a permission to read, in that folder.
+        if (asked != null && c.grants[binder]?.folderId != asked.folderId) throw const FormatException('Not a folder it may read.');
+        final next = c._with(
+          revision: seq,
+          requests: asked == null ? ({...c.requests}..remove(binder)) : {...c.requests, binder: asked},
+        );
+        return s._with(connections: {...s.connections, c.id: next}, revision: seq);
       case 'revoke':
         final id = connection().id;
         return s._with(connections: {...s.connections}..remove(id), filings: {...s.filings}..remove(id), revision: seq);
@@ -549,6 +590,14 @@ BinderGrant _grant(String binder, Map<String, Object?> d) {
 Map<String, BinderGrant> _grants(Object? json) => {
   for (final e in (json! as Map<String, Object?>).entries) e.key: _grant(e.key, e.value! as Map<String, Object?>),
 };
+
+RequestGrant _requestGrant(String binder, Map<String, Object?> d) {
+  final folder = d['folder']! as String, end = folder.lastIndexOf('/');
+  if (end <= 0 || folder.substring(0, end) != binder || end == folder.length - 1) throw const FormatException('Not a folder of the binder.');
+  final level = RequestLevel.values.where((l) => l.name == d['level']).firstOrNull ?? (throw const FormatException('Not a level.'));
+  // A missing `ask` asks.
+  return (level: level, ask: d['ask'] != false, folderId: folder, identity: d['identity']! as String);
+}
 
 Map<String, Object?> _grantsJson(Map<String, BinderGrant> grants) => {
   for (final g in grants.entries) g.key: {'permission': g.value.permission.name, 'folder': g.value.folderId},
