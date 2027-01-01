@@ -53,6 +53,14 @@ BoxRecord steward({bool closedWrites = true}) => BoxRecord.create(
   rev: 'r-stw',
 );
 
+// Makes [at] another name of the file [to]. `mklink` takes a `/` for a switch.
+void hardLink(String at, String to) {
+  final made = Platform.isWindows
+      ? Process.runSync('cmd', ['/c', 'mklink', '/H', at.replaceAll('/', r'\'), to.replaceAll('/', r'\')])
+      : Process.runSync('ln', [to, at]);
+  expect(made.exitCode, 0, reason: '${made.stdout}${made.stderr}');
+}
+
 void main() {
   late Bench bench;
   late Directory noted;
@@ -647,11 +655,7 @@ void main() {
       // Only the check is shown it: the library of the tools is not.
       final linked = '${bench.temp.path}${Platform.pathSeparator}$upId.canvas';
       bench.server.requests!.debugList = (d) => [...listOf(d), if (d.path.endsWith('${Platform.pathSeparator}Trips')) File(linked)];
-      final made = Process.runSync(
-        Platform.isWindows ? 'cmd' : 'ln',
-        Platform.isWindows ? ['/c', 'mklink', '/H', linked, '${noted.path}\\noted-running.lock'] : ['${noted.path}/noted-running.lock', linked],
-      );
-      expect(made.exitCode, 0);
+      hardLink(linked, '${noted.path}/noted-running.lock');
       bool? canStart;
       bench.server.requests!.writer.onStep = (s) async {
         if (s != RequestStep.receipt) return;
@@ -671,11 +675,7 @@ void main() {
       bench.shipped = true;
       await bench.restart();
       final linked = '${trips().path}${Platform.pathSeparator}$upId.canvas';
-      final made = Process.runSync(
-        Platform.isWindows ? 'cmd' : 'ln',
-        Platform.isWindows ? ['/c', 'mklink', '/H', linked, '${noted.path}\\noted-running.lock'] : ['${noted.path}/noted-running.lock', linked],
-      );
-      expect(made.exitCode, 0);
+      hardLink(linked, '${noted.path}/noted-running.lock');
       Future<bool> canStart() async {
         final p = await Process.start('dart', ['../noted_mcp/test/lock_holder.dart', '${noted.path}/noted-running.lock', 'keep'], runInShell: Platform.isWindows);
         final errors = p.stderr.drain<void>();
