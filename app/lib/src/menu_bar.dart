@@ -202,6 +202,7 @@ class AppMenuBar extends StatefulWidget {
     required this.focusCanvas,
     required this.openBox,
     this.contextMenuOpen,
+    this.drawerShown,
     this.settings,
     this.microsoft,
     this.showBrand = true,
@@ -245,6 +246,10 @@ class AppMenuBar extends StatefulWidget {
   /// lone Alt, Alt+letter) then does nothing, so the bar never takes a second
   /// editor focus hold.
   final ValueListenable<bool>? contextMenuOpen;
+
+  /// Whether the page drawer of a narrow window is on screen, also while it
+  /// closes: it hides the bar from screen readers until it has gone.
+  final bool Function()? drawerShown;
 
   @override
   State<AppMenuBar> createState() => AppMenuBarState();
@@ -529,6 +534,13 @@ class AppMenuBarState extends State<AppMenuBar> {
     if (e is PointerDownEvent) _altArmed = false;
   }
 
+  // The drawer says it is open a frame before it is there, and closed while it is
+  // still closing. One that left with the narrow layout still says open: hasDrawer.
+  bool get _drawerCovers {
+    final scaffold = Scaffold.maybeOf(context);
+    return (scaffold != null && scaffold.hasDrawer && scaffold.isDrawerOpen) || (widget.drawerShown?.call() ?? false);
+  }
+
   // The keyboard, before the focus tree sees it (so what is used is consumed): F10
   // and a lone Alt, Alt+letter, the arrows at the bar, and, for a menu opened by
   // pointer (focus unchanged), Escape, Up and Down and the keys that close it.
@@ -540,10 +552,7 @@ class AppMenuBarState extends State<AppMenuBar> {
     }
     // A dialog (or any modal route), or the narrow window's page drawer, covers
     // the window: its keys are its own.
-    final scaffold = Scaffold.maybeOf(context);
-    // A drawer that left with the narrow layout still counts as open: hasDrawer.
-    final drawerOpen = scaffold != null && scaffold.hasDrawer && scaffold.isDrawerOpen;
-    if (!(ModalRoute.of(context)?.isCurrent ?? true) || drawerOpen) {
+    if (!(ModalRoute.of(context)?.isCurrent ?? true) || _drawerCovers) {
       _altArmed = false;
       return KeyEventResult.ignored;
     }
@@ -1278,7 +1287,8 @@ class AppMenuBarState extends State<AppMenuBar> {
                 controller.open();
               }
             },
-            onPressed: () => controller.isOpen ? controller.close() : controller.open(),
+            // A press in the frame in which the drawer opens still arrives here.
+            onPressed: () => controller.isOpen ? controller.close() : (_drawerCovers ? null : controller.open()),
             child: Text(_titles[i]),
           ),
         ),

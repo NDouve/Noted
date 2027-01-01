@@ -58,6 +58,13 @@ void main() {
     });
   });
 
+  testWidgets('Pages and Edit clicked in one frame: the drawer opens, no menu does', (t) async {
+    await narrow(t, (mouse) async {
+      await press(t, mouse, pages);
+      await press(t, mouse, edit);
+    });
+  });
+
   testWidgets('the drawer opened by a command while a menu is open closes the menu', (t) async {
     await narrow(t, (mouse) async {
       await press(t, mouse, edit);
@@ -119,6 +126,77 @@ void main() {
     debugDefaultTargetPlatformOverride = null;
     expect((held, drawer, after), (true, 1, false));
   });
+
+  Future<void> altE(WidgetTester t) async {
+    await t.sendKeyDownEvent(LogicalKeyboardKey.altLeft);
+    await t.sendKeyEvent(LogicalKeyboardKey.keyE);
+    await t.sendKeyUpEvent(LogicalKeyboardKey.altLeft);
+  }
+
+  ScaffoldState scaffold(WidgetTester t) =>
+      t.state<ScaffoldState>(find.byWidgetPredicate((x) => x is Scaffold && x.drawer != null));
+
+  // The drawer says it is closed when its closing starts, and hides what is
+  // behind it until it has gone.
+  for (final (how, close) in <(String, Future<void> Function(WidgetTester))>[
+    ('by a click beside it', (t) => t.tapAt(const Offset(560, 400), kind: PointerDeviceKind.mouse)),
+    ('by a command', (t) async => scaffold(t).closeDrawer()),
+  ]) {
+    for (final (keys, send) in <(String, Future<void> Function(WidgetTester))>[
+      ('Alt+E', altE),
+      (
+        'F10 and Down',
+        (t) async {
+          await t.sendKeyEvent(LogicalKeyboardKey.f10);
+          await t.pump();
+          await t.sendKeyEvent(LogicalKeyboardKey.arrowDown);
+        },
+      ),
+      (
+        'a lone Alt and Down',
+        (t) async {
+          await t.sendKeyEvent(LogicalKeyboardKey.altLeft);
+          await t.pump();
+          await t.sendKeyEvent(LogicalKeyboardKey.arrowDown);
+        },
+      ),
+    ]) {
+      testWidgets('$keys while the drawer closes $how open no menu, and do once it has gone', (t) async {
+        debugDefaultTargetPlatformOverride = TargetPlatform.windows;
+        binding.model = AxTreeModel();
+        final handle = t.ensureSemantics();
+        final w = await ShellWorld.open(t);
+        t.view.physicalSize = const Size(600, 700) * t.view.devicePixelRatio;
+        await t.pumpAndSettle();
+        await t.tap(pages);
+        await t.pumpAndSettle();
+        await close(t);
+        await t.pump();
+        await t.pump(const Duration(milliseconds: 50));
+        final closing = (find.byType(Drawer).evaluate().length, scaffold(t).isDrawerOpen);
+        await send(t);
+        await t.pump();
+        await t.pump();
+        final during = w.bar(t).holding;
+        await t.pumpAndSettle();
+        final refused = [...binding.model.refused];
+        final gone = find.byType(Drawer).evaluate().length;
+        // The first key once it has gone.
+        await send(t);
+        await t.pumpAndSettle();
+        final menus = find.byType(MenuItemButton).evaluate().length;
+        refused.addAll(binding.model.refused);
+        await w.close(t);
+        handle.dispose();
+        debugDefaultTargetPlatformOverride = null;
+        expect(closing, (1, false));
+        expect(refused, isEmpty);
+        expect(during, isFalse);
+        expect(gone, 0);
+        expect(menus, greaterThan(0));
+      });
+    }
+  }
 
   testWidgets('a tooltip that shows when the drawer opens goes', (t) async {
     await narrow(t, (mouse) async {

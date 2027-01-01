@@ -87,6 +87,7 @@ class _HomeState extends State<Home> {
   final _tree = GlobalKey<PageTreeViewState>();
   final _scaffold = GlobalKey<ScaffoldState>();
   final _menu = GlobalKey<AppMenuBarState>();
+  final _drawer = GlobalKey();
   bool _narrow = false;
   String? _lastChoice;
 
@@ -580,6 +581,7 @@ class _HomeState extends State<Home> {
         // On a narrow window the sidebar is a drawer (0129).
         drawer: isNarrowLayout(context)
             ? Drawer(
+                key: _drawer,
                 width: NotedMetrics.of(context).sidebarWidth,
                 shape: const RoundedRectangleBorder(),
                 backgroundColor: NotedColors.of(context).bgSidebar,
@@ -647,6 +649,7 @@ class _HomeState extends State<Home> {
     },
     canvas: _registry,
     contextMenuOpen: _contextOpen,
+    drawerShown: () => _drawer.currentContext != null,
     panelShown: _panelShown,
     overlayShown: _overlayShown,
     onTogglePanel: _togglePanel,
