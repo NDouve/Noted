@@ -906,9 +906,6 @@ class DeletedPages {
   final Map<String, String> _paths = {};
   final Map<String, Set<String>> _published = {};
 
-  // Its folder went away, or left Noted, while it was pending: it was dropped (0216).
-  bool _placeGone = false;
-
   // The id of the binder in each folder pages were deleted from, by folder: a page
   // never goes back into another binder that took the folder since.
   final Map<String, String> _binderAt = {};
@@ -8341,11 +8338,6 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     if (!_held.contains(deleted) && !identical(_lastDeleted, deleted)) {
       // Let go, or back already. Its bar is still there only when a quit that was
       // cancelled later kept the pages.
-      if (deleted._placeGone) {
-        throw const NotebookException(
-          'The folder of the deleted pages went away or was removed from Noted, so this delete can\'t be undone any more.',
-        );
-      }
       if (deleted._copied.isEmpty) return;
       throw const NotebookException('The deleted pages were already kept when Noted was about to close, and come back by themselves.');
     }
@@ -12301,7 +12293,6 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     _folders.remove(path);
     _away.remove(path);
     _heldTitles.dropIn(titleKeys);
-    _dropLastDeletedIn(path);
     _rebuildTree();
     _syncWatchers();
     await _saveSettings();
@@ -13405,7 +13396,6 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     if (recordRemoved) _heldTitles.dropIn(titleKeys);
     if (goneId != null && recordRemoved && !_binderIds.containsValue(goneId)) _markRemoved(goneId);
     if (_coverPath == path) _coverPath = null;
-    _dropLastDeletedIn(path);
     _rebuildTree();
     _syncWatchers();
     if (goneId != null) {
@@ -14345,7 +14335,6 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     if (_coverPath == path) _coverPath = null;
     final key = _key(path);
     _pendingCopies.removeWhere((p) => _key(File(p).parent.path) == key);
-    _dropLastDeletedIn(path);
     _syncReadOnly();
     notifyListeners();
   }
@@ -23515,16 +23504,6 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     if (st != null && b != null) _adoptForHold(p, st, b);
   }
 
-  // A location went: the delete pending for it can no longer be undone. Its ids
-  // go to the drain (B10).
-  void _dropLastDeletedIn(String path) {
-    final last = _lastDeleted;
-    if (last == null || last._location != path) return;
-    _lastDeleted = null;
-    last._placeGone = true;
-    _drainLater([for (final p in last.pages) p.id]);
-  }
-
   // A let-go delete: the page ids it held are looked at first (a file that waited
   // may become the page, so the expiry sees it listed), then its set-aside expires.
   Future<void> _expireAfterDrain(DeletedPages d, {bool quit = false}) async {
@@ -27438,7 +27417,6 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       ..other = null
       ..fileMissing = false;
     if (_coverPath == path) _coverPath = null;
-    _dropLastDeletedIn(path);
     _syncReadOnly();
     notifyListeners();
   }
@@ -27479,7 +27457,6 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
         _known.remove(e.key);
       }
     }
-    _dropLastDeletedIn(path);
     if (_coverTypingPath == path) _takeCoverTyping();
     section
       ..status = status
@@ -30511,7 +30488,6 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     _movedTo = {..._movedTo}..remove(_key(from));
     _recordBinderId(to, fresh.binder);
     if (_coverPath == from) _coverPath = to;
-    _dropLastDeletedIn(from);
     _dropLandedIn(from);
     final fromKey = _key(from);
     _pendingCopies.removeWhere((p) => _key(File(p).parent.path) == fromKey);
@@ -31221,7 +31197,6 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
           ..unreadable = const [];
       }
     }
-    _dropLastDeletedIn(loc);
     _syncReadOnly();
     _rebuildTree();
     _syncWatchers();
@@ -31248,7 +31223,6 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       ..status = BinderStatus.unavailable
       ..reason = fileOnly ? 'No $binderFileName in this folder.' : 'Folder not found. It may be on another device.';
     if (_coverPath == path) _coverPath = null;
-    _dropLastDeletedIn(path);
     _syncReadOnly();
     _rebuildTree();
     _syncWatchers();

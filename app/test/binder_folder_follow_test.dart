@@ -2268,6 +2268,22 @@ void main() {
       await t.nb.undoDelete(d);
       expect(File('${at('Old')}$sep${t.page}.canvas').existsSync(), isTrue);
     });
+
+    test('a delete that can still be undone keeps the old folder, and the binder is found again once it is let go', () async {
+      final t = await started();
+      final d = await t.nb.delete(t.page);
+      renameOnDisk('Old', 'New');
+      await t.nb.checkFolders();
+      stillAway(t.nb, t.id, 'Undo is offered');
+      await expectLater(t.nb.undoDelete(d), throwsA(isA<PagesNotRestoredException>()));
+      expect(t.nb.isHeldDelete(d), isTrue);
+      t.nb.discardDeleted(d);
+      for (var i = 0; i < 4 && last(byId(t.nb, t.id).path) != 'New'; i++) {
+        await t.nb.checkFolders();
+      }
+      expect(last(byId(t.nb, t.id).path), 'New');
+      expect(byId(t.nb, t.id).available, isTrue);
+    });
   });
 
   group('what the session knows goes along', () {

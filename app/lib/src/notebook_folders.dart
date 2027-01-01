@@ -704,7 +704,6 @@ extension NotebookFolders on Notebook {
     if (_coverPending.remove(fromKey) case final waiting?) (_coverPending[toKey] ??= []).addAll(waiting);
     _carryOwed(from, to);
 
-    _dropLastDeletedIn(from);
     _dropLandedIn(from);
     _asidePending.removeWhere((r) => r.loc == from); // they only wait to be deleted: the folder stays
     _pendingCopies.removeWhere(isIn);
