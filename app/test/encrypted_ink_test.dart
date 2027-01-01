@@ -734,7 +734,7 @@ void main() {
     expect((drawings().length, notice().evaluate().length), (0, 0));
   });
 
-  testWidgets('a refused finger: no other pointer draws until it lifts or is cancelled, and a second finger still pinches', (t) async {
+  testWidgets('a refused finger draws nothing, a pen elsewhere does, a pen in the box doesn\'t, and a second finger still pinches', (t) async {
     for (final cancel in [false, true]) {
       await open(t, held: true);
       canvas(t).tools.select(drawing.pen);
@@ -743,14 +743,19 @@ void main() {
       final pen = await t.startGesture(at(t, _outside), pointer: 31, kind: PointerDeviceKind.stylus);
       await pen.moveBy(const Offset(30, 0));
       await pen.up();
+      await t.pump();
+      expect(drawings(), hasLength(1));
+      final inked = writePage(c.page);
+      await stroke(t);
       // Out of the box: a refusal isn't thought over again.
       await finger.moveBy(const Offset(450, 0));
       await t.pump();
-      expect(drawings(), isEmpty);
+      expect(writePage(c.page), inked);
+      expect(notice(), findsOneWidget);
       await (cancel ? finger.cancel() : finger.up());
       await t.pump();
       await stroke(t, from: _outside, kind: PointerDeviceKind.touch);
-      expect(drawings(), hasLength(1), reason: 'the refusal ended with its finger');
+      expect(writePage(c.page), isNot(inked), reason: 'the refusal ended with its finger');
       await t.pumpAndSettle();
     }
 

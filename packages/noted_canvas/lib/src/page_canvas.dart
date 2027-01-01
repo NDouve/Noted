@@ -1441,7 +1441,8 @@ class PageCanvasState extends State<PageCanvas>
 
   void _toolDown(PointerDownEvent e) {
     final tool = _stylusTool(e.kind);
-    if (_readOnly || tool == null || _session != null || _refused != null || _view == null || _geometry == null) return;
+    if (_readOnly || tool == null || _session != null || _view == null || _geometry == null) return;
+    if (_refused case final r? when _rank(e.kind) <= _rank(r.kind)) return;
     final usable = e.kind == PointerDeviceKind.mouse
         ? e.buttons & kPrimaryButton != 0
         : e.buttons & kMiddleMouseButton == 0;
@@ -1473,14 +1474,13 @@ class PageCanvasState extends State<PageCanvas>
     _overlay.repaint();
   }
 
-  // The pointer whose ink was refused, until it lifts: no other draws meanwhile. For
-  // a pen or mouse, a finger that lands is a resting hand, as during a stroke.
+  // The pointer whose ink was refused, until it lifts. Meanwhile only one of a higher rank
+  // draws: a palm resting in the box holds off no pen. For a pen or mouse, a finger that
+  // lands is a resting hand, as during a stroke.
   PointerDownEvent? _refused;
+  static int _rank(PointerDeviceKind k) => k == PointerDeviceKind.touch ? 0 : (k == PointerDeviceKind.mouse ? 1 : 2);
 
-  bool get _penHolds {
-    final e = _refused ?? (_session == null ? null : _lastToolEvent);
-    return e != null && e.kind != PointerDeviceKind.touch;
-  }
+  bool get _penHolds => [_refused, if (_session != null) _lastToolEvent].any((e) => e != null && _rank(e.kind) > 0);
 
   // The box with private text that [tool] would write over at [world], and its editor
   // ([BoxModule.privateEditor]). The tool's own boxes (drawings) are looked through: it

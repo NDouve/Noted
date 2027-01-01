@@ -462,6 +462,66 @@ void main() {
       }
     });
 
+    for (final (resting, drawing) in [
+      (PointerDeviceKind.touch, PointerDeviceKind.stylus),
+      (PointerDeviceKind.touch, PointerDeviceKind.invertedStylus),
+      (PointerDeviceKind.touch, PointerDeviceKind.mouse),
+      (PointerDeviceKind.mouse, PointerDeviceKind.stylus),
+    ]) {
+      testWidgets('a refused ${resting.name} holds off no ${drawing.name} elsewhere, nor draws later itself', (t) async {
+        await private(t);
+        selection.select(pen);
+        await t.pump();
+        final tool = drawing == PointerDeviceKind.invertedStylus ? eraser : pen;
+        final refused = await t.startGesture(onBox(t), kind: resting);
+        final before = view(t).toScreen(Offset.zero);
+        final g = await t.startGesture(empty, kind: drawing);
+        await g.moveBy(const Offset(20, 0));
+        // A finger that lands now is a resting hand: no pinch, and the stroke goes on.
+        final hand = await t.startGesture(empty + const Offset(60, 60));
+        await hand.moveBy(const Offset(40, 40));
+        await refused.moveTo(empty + const Offset(0, 80));
+        await g.moveBy(const Offset(20, 0));
+        await g.up();
+        await hand.up();
+        await refused.moveBy(const Offset(20, 0));
+        await t.pump();
+        expect((tool.started, tool.ended, tool.cancelled, tool.samples.length), (1, 1, 0, 3));
+        expect(pen.started + eraser.started, 1);
+        expect(view(t).toScreen(Offset.zero), before);
+        // Again, with the refused one still down.
+        await drag(t, drawing, empty);
+        expect(tool.ended, 2);
+        await refused.up();
+        await t.pumpAndSettle();
+        expect((pen.started + eraser.started, c.selectedId, c.editingId), (2, null, null));
+      });
+    }
+
+    testWidgets('a stylus that starts in it while a finger rests there is refused, with the notice', (t) async {
+      await private(t);
+      selection.select(pen);
+      await t.pump();
+      final finger = await t.startGesture(onBox(t), kind: PointerDeviceKind.touch);
+      await t.pumpAndSettle();
+      await t.tap(find.byIcon(Icons.close));
+      await t.pumpAndSettle();
+      expect(find.text(inkInPrivateBoxNotice), findsNothing);
+      final stylus = await t.startGesture(onBox(t), kind: PointerDeviceKind.stylus);
+      await stylus.moveTo(empty);
+      await t.pumpAndSettle();
+      expect(find.text(inkInPrivateBoxNotice), findsOneWidget);
+      await finger.moveTo(empty);
+      await finger.up();
+      await drag(t, PointerDeviceKind.touch, empty);
+      await drag(t, PointerDeviceKind.mouse, empty);
+      expect(pen.started, 0);
+      await stylus.up();
+      await drag(t, PointerDeviceKind.stylus, empty);
+      expect((pen.started, pen.ended), (1, 1));
+      await t.pumpAndSettle();
+    });
+
     testWidgets('a stroke from outside goes on across it, and the eraser end works in it', (t) async {
       await private(t);
       final g = await t.startGesture(empty, kind: PointerDeviceKind.stylus);
