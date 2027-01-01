@@ -111,8 +111,8 @@ abstract class BoxModule<D> {
   /// How the canvas frames this module's boxes (Box API 0.5).
   BoxFrameStyle get frameStyle => BoxFrameStyle.framed;
 
-  /// Renders an image snapshot (0035) as PNG bytes, or returns null for a
-  /// text-only snapshot. Not stored yet: Prototype 1 boxes are text only.
+  /// An image snapshot (0035) as PNG bytes, or null. Nothing calls it: the
+  /// picture stored with a box comes from `BoxCodec.snapshotPicture`.
   Future<Uint8List?> snapshotImage(D data, Size size) async => null;
 
   /// How well this module can hold [file] (Box API 0.7): 0 for not at all;

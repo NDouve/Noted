@@ -24,7 +24,8 @@ import 'sticky_label_codec.dart';
 ///   created in code or by a future command, not from the toolbar.
 /// - `frameStyle`: `BoxFrameStyle.framelessUntilSelected` for content that
 ///   sits straight on the page (the drawing box does this).
-/// - `snapshotImage`: an image snapshot (0035); null means text only.
+/// - `BoxCodec.snapshotPicture`, on the codec: the picture stored with the box
+///   (0035); null means text only.
 /// - `BoxContext.find`: while Find on page is open, a module may mark the
 ///   matches inside its own content by matching the query against its own
 ///   text snapshot (`SearchQuery.rangesIn`). Without it the canvas still
