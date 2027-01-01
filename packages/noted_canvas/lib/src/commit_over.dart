@@ -61,21 +61,9 @@ BoxRecord? commitOver(
   final before = c.page;
   var page = before;
   final theirs = page.node(base.id)! as BoxRecord;
-  // A sealed box records the module's last commit, which this one holds too: without
-  // the versions it recorded itself, or whole; those stay (0320).
-  if (theirs.isSealed) {
-    final whole = base.toRaw(), plain = base.withoutConflicts().toRaw();
-    bool isLast(BoxConflict k) => k.node == whole || k.node == plain;
-    final rest = [
-      for (final k in theirs.conflicts)
-        if (!isLast(k))
-          k
-        else
-          for (final open in k.inner)
-            if (!theirs.conflicts.any((x) => x.node == open.node)) open,
-    ];
-    if (theirs.conflicts.any(isLast)) page = page.replaceNode(theirs.withConflicts(rest));
-  }
+  // A sealed box records the module's last commit, which this one holds too.
+  final last = theirs.isSealed ? _lastCommitIn(theirs, base) : null;
+  if (last != null) page = page.replaceNode(_without(theirs, last));
   if (_sameData(theirs, mine)) {
     if (!identical(page, before)) c.commitMerged(page);
     return null;
@@ -90,11 +78,39 @@ BoxRecord? commitOver(
     theirsTime: theirs.editedAt ?? now,
     markLanded: false,
   ).page;
-  if (mergeLosesRecord(base: from, mine: edited, theirs: page, merged: merged) != null) {
+  // Against the box as it came: only [last] may be gone, as settled there.
+  final known = last == null ? from : before.replaceNode(base.withRawConflicts([...?base.rawConflicts, last]));
+  if (mergeLosesRecord(base: known, mine: edited, theirs: before, merged: merged) != null) {
     return _placeBeside(c, theirs, mine, codec, now, placed);
   }
   c.commitMerged(merged);
   return null;
+}
+
+// The entry of [theirs] that records [base] and nothing this build can't read:
+// without the versions [base] recorded itself, or whole. Null when there is none.
+RawJson? _lastCommitIn(BoxRecord theirs, BoxRecord base) {
+  final whole = base.toRaw(), plain = base.withoutConflicts().toRaw();
+  const known = {'node', 'at', 'device'};
+  for (final raw in theirs.rawConflicts ?? const <RawJson>[]) {
+    final k = BoxConflict.tryRead(raw);
+    if (k == null || k.node != whole && k.node != plain) continue;
+    if (RawObject.parse(raw.text).entries.any((e) => !known.contains(e.$1))) continue;
+    if (k.node == plain || conflictsAllReadable(base)) return raw;
+  }
+  return null;
+}
+
+// [box] without its entry [last]: the versions recorded inside that one take its
+// place (0320), and every other entry stays as written.
+BoxRecord _without(BoxRecord box, RawJson last) {
+  final entries = box.rawConflicts!, at = entries.indexOf(last);
+  return box.withRawConflicts([
+    ...entries.take(at),
+    for (final open in BoxConflict.tryRead(last)!.inner)
+      if (!box.conflicts.any((x) => x.node == open.node)) open.raw,
+    ...entries.skip(at + 1),
+  ]);
 }
 
 bool _sameData(BoxRecord a, BoxRecord b) =>

@@ -241,6 +241,25 @@ final class BoxRecord extends CanvasNode {
     return _withNoted(noted.set('conflicts', RawJson.trusted(text)));
   }
 
+  /// The entries of the `conflicts` field as stored, those this build can't
+  /// read too. Null when the field isn't a list.
+  List<RawJson>? get rawConflicts {
+    final raw = noted['conflicts'];
+    if (raw == null) return const [];
+    if (!raw.isArray) return null;
+    try {
+      return JsonSpanReader.readArray(raw.text);
+    } on FormatException {
+      return null;
+    }
+  }
+
+  /// Returns a copy whose `conflicts` are [entries], each as written; empty
+  /// removes the field.
+  BoxRecord withRawConflicts(List<RawJson> entries) => entries.isEmpty
+      ? withoutConflicts()
+      : _withNoted(noted.set('conflicts', RawJson.trusted('[${entries.map((e) => e.text).join(',')}]')));
+
   /// Returns a copy without [conflicts].
   BoxRecord withoutConflicts() =>
       noted.containsKey('conflicts') ? _withNoted(noted.remove('conflicts')) : this;

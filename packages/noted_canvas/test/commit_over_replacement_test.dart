@@ -295,6 +295,31 @@ void main() {
     expect(t.takeException(), isNull);
   });
 
+  for (final whole in [true, false]) {
+    for (final typed in ['one typed', 'certified']) {
+      testWidgets('a sealed replacement with the last commit (whole: $whole) beside an unreadable version keeps that one: $typed', (t) async {
+        final other = _box('other', 'r0');
+        final mine = _box('one', 'r1').withConflict(BoxConflict.other(node: other.toRaw(), at: 1));
+        await open(t, boxes: [mine]);
+        final box = _box('certified', 'r2');
+        final last = BoxConflict.other(node: (whole ? mine : mine.withoutConflicts()).toRaw(), at: 1).raw.text;
+        const unread = '{"newer":"entry", "a":1.0}';
+        final fields = box.noted.set('conflicts', RawJson.trusted('[$unread,$last]'));
+        final theirs = readNode(box.fields.set('noted', fields.toRaw()).toRaw(), fallbackId: _id) as BoxRecord;
+        replace(theirs.withSeal(BoxSeal(rev: box.rev, at: 5, by: 'steward')));
+        _commit(typed);
+        await t.pumpAndSettle();
+        final back = readPage(writePage(c.page));
+        expect((back.node(_id)! as BoxRecord).noted['conflicts']?.text, startsWith('[$unread'), reason: 'as written');
+        expect((back.node(_id)! as BoxRecord).isCertifiedSeal, isTrue);
+        final all = writePage(back);
+        expect(all, contains('"$typed"'));
+        if (whole) expect(all, contains('"other"'));
+        expect(t.takeException(), isNull);
+      });
+    }
+  }
+
   testWidgets('a replacement that holds just what is typed is left as it is, with nothing recorded', (t) async {
     await open(t);
     final theirs = _box('one typed', 'r2');
