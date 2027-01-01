@@ -61,8 +61,9 @@ void main() {
 
     Future<NotedTemplate> savePage(World w) =>
         w.nb.savePageAsTemplate(_parent, name: 'Saved');
+    // Named as the binder: its folder follows the title, with a move of its own.
     Future<NotedTemplate> saveBinder(World w) =>
-        w.nb.saveBinderAsTemplate(source(w).path, name: 'Saved');
+        w.nb.saveBinderAsTemplate(source(w).path, name: 'src');
 
     test(
       'delete a template',
