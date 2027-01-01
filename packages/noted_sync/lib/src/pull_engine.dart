@@ -13,6 +13,7 @@ import 'clock.dart';
 import 'journal.dart';
 import 'remote_driver.dart';
 import 'remote_tree.dart';
+import 'round_folders.dart';
 import 'types.dart';
 
 /// A round can't go on for a reason that isn't an error (a missing folder).
@@ -43,47 +44,6 @@ enum _Top {
 
   /// Someone else has it, or may: nothing under it is touched this round.
   held,
-}
-
-/// A binder folder a round made, with what the round put in it. Its folder
-/// records reach the journal only with its first verified file.
-class _Made {
-  _Made(this.claim, String name, MadeFolder folder) {
-    folders[name] = folder;
-    pending[foldKey(name)] = name;
-  }
-
-  final BinderFolderClaim claim;
-
-  /// The folders the round made, the binder's own first, by relative path.
-  final Map<String, MadeFolder> folders = {};
-
-  /// Folder records (as in [Journal.folders]) with no verified file yet.
-  final Map<String, String> pending = {};
-
-  /// The files published here and saved in the journal, by relative path.
-  final Set<String> files = {};
-
-  /// The journal has the binder folder: its first verified file was saved.
-  bool get recorded => files.isNotEmpty;
-}
-
-/// A folder found to be a binder's by its binder file: the folder, and that
-/// file's path and bytes. As with [_Made], its folder records reach the journal
-/// only with its first verified file.
-class _Recognised {
-  _Recognised(String name, this.folder, this.file, this.identity) : pending = {foldKey(name): name};
-  final MadeFolder folder;
-  final String file;
-  final ContentIdentity identity;
-
-  /// Folder records (as in [Journal.folders]) with no verified file yet, the
-  /// binder's own first.
-  final Map<String, String> pending;
-
-  /// The files a re-path brought in, by key: the old key, the record as it was
-  /// there, and the bytes that moved.
-  final Map<String, (String, FileRecord, ContentIdentity)> movedIn = {};
 }
 
 enum _Local { absent, aside, same, differs, notFile }
@@ -257,8 +217,8 @@ class PullEngine {
   /// With a host's claims: this round's answers by folded folder name, and the
   /// folders it made or recognised.
   final Map<String, _Top> _tops = {};
-  final Map<String, _Made> _made = {};
-  final Map<String, _Recognised> _recognised = {};
+  final Map<String, RoundMade> _made = {};
+  final Map<String, RoundRecognised> _recognised = {};
 
   /// Folders the last round recognised, or made and then held, by folded name:
   /// what a replace left set aside there is put back when the next one begins.
@@ -813,7 +773,7 @@ class PullEngine {
       final identity = await ContentIdentity.ofFile(abs);
       final same = await _equalsRemote(abs, identity, own, rel);
       if (same ?? false) {
-        _recognised[foldKey(name)] = _Recognised(name, folder, abs, identity);
+        _recognised[foldKey(name)] = RoundRecognised(name, folder, abs, identity);
       }
       return same;
     } on FileSystemException {
@@ -865,7 +825,7 @@ class PullEngine {
   /// Makes the binder folder [name] under the host's claim, in place of an
   /// empty one if there is one. Null with an issue, and the claim let go, when
   /// it isn't made.
-  Future<_Made?> _makeBinderFolder(
+  Future<RoundMade?> _makeBinderFolder(
     Future<BinderFolderClaim?> Function(String path) claimer,
     String name,
   ) async {
@@ -890,7 +850,7 @@ class PullEngine {
       );
       return null;
     }
-    _Made? out;
+    RoundMade? out;
     try {
       final made = await locks.run(Directory(_lockDirFor(name, folder: true)), () async {
         bool held() => _claimHolds(claim!);
@@ -900,7 +860,7 @@ class PullEngine {
         return createFolderExclusiveMade(path, stillAllowed: held);
       });
       if (made.folder != null) {
-        out = _Made(claim, name, made.folder!);
+        out = RoundMade(claim, name, made.folder!);
       } else if (!_claimHolds(claim)) {
         _issue(name, changed);
       } else if (made.outcome == CreateOutcome.exists) {
@@ -933,7 +893,7 @@ class PullEngine {
   }
 
   /// The made binder folder [rel] is or lies in, or null.
-  _Made? _madeOver(String rel) => _made[foldKey(rel.split(_sep).first)];
+  RoundMade? _madeOver(String rel) => _made[foldKey(rel.split(_sep).first)];
 
   /// Holds the folder [rel] lies in for the rest of the round.
   void _hold(String rel) => _tops[foldKey(rel.split(_sep).first)] = _Top.held;
@@ -947,7 +907,7 @@ class PullEngine {
   bool _sameFolder(MadeFolder f) => f.hasIdentity ? madeFolderSame(f) : plainFolder(f.path);
 
   /// Whether the folders down to [rel] are the ones [m] made.
-  bool _sameFolders(_Made m, String rel) => m.folders.entries.every(
+  bool _sameFolders(RoundMade m, String rel) => m.folders.entries.every(
     (f) => (rel != f.key && !rel.startsWith('${f.key}$_sep')) || _sameFolder(f.value),
   );
 
@@ -985,7 +945,7 @@ class PullEngine {
   }
 
   /// Whether nothing but the folders the round made is in [m].
-  bool _onlyItsFolders(_Made m) {
+  bool _onlyItsFolders(RoundMade m) {
     try {
       return m.folders.values.every((f) {
         final dir = Directory(f.path);
@@ -1058,24 +1018,31 @@ class PullEngine {
     return true;
   }
 
+  /// Whether the folder this round made as [m] is another one now, or has none of
+  /// the files recorded in it (a new one can have its identity). Not one whose
+  /// claim lapsed: what was published there is still the pull's.
+  bool _lost(RoundMade m) =>
+      m.recorded && (!_sameFolder(m.folder) || !m.files.any((f) => _exists(_abs(f)) || _asidePresent(_abs(f))));
+
   /// Takes the records of the folders this round recognised and then held (one
-  /// changed or was exchanged meanwhile, or a save failed) out of the journal
-  /// again, so the next one looks at the folder afresh. All of them are this
-  /// round's, but for a file a re-path brought in: its record goes back to what
-  /// it was while its old file is still there, and else stays while the folder is
-  /// the same one (the page's only copy is in it).
+  /// changed or was exchanged meanwhile, or a save failed), or made and then lost
+  /// ([_lost]), out of the journal again, so the next one looks at the folder
+  /// afresh. All of them are this round's, but for a file a re-path brought in:
+  /// its record goes back to what it was while its old file is still there, and
+  /// else stays while a recognised folder is the same one (the page's only copy
+  /// is in it).
   Future<void> _disown() async {
     final j = _journal!;
     var changed = false;
-    for (final MapEntry(key: k, value: r) in _recognised.entries) {
-      if (_tops[k] != _Top.held) continue;
+    for (final MapEntry(key: k, value: r) in <String, RoundFolder>{..._recognised, ..._made}.entries) {
+      if (r is RoundMade ? !_lost(r) : _tops[k] != _Top.held) continue;
       final stay = <String>{};
       for (final MapEntry(key: key, value: (oldKey, before, identity)) in r.movedIn.entries) {
         if (!j.files.containsKey(key)) continue;
         final now = j.files[oldKey];
         if ((now == null || now.itemId == before.itemId) && _holdsSync(_abs(before.path), identity)) {
           j.files[oldKey] = before;
-        } else if (_sameFolder(r.folder)) {
+        } else if (r is RoundRecognised && _sameFolder(r.folder)) {
           stay.add(key);
         }
       }
@@ -2259,7 +2226,7 @@ class PullEngine {
   /// Makes the folder [local] (key [key]) in the binder folder [made], which is
   /// this round's: one already there is someone else's. It is recorded with its
   /// first verified file. False with an issue when it isn't made.
-  Future<bool> _makeBelow(_Made made, String key, String local, String issuePath) async {
+  Future<bool> _makeBelow(RoundMade made, String key, String local, String issuePath) async {
     try {
       final r = await locks.run(
         Directory(_lockDirForRel(local)),
@@ -2745,7 +2712,7 @@ class PullEngine {
   }
 
   void _movedIn(String key, String oldKey, FileRecord before, ContentIdentity identity) =>
-      _recognised[key.split(_sep).first]?.movedIn[key] = (oldKey, before, identity);
+      (_made[key.split(_sep).first] ?? _recognised[key.split(_sep).first])?.movedIn[key] = (oldKey, before, identity);
 
   // --- Folders and strays --------------------------------------------------
 

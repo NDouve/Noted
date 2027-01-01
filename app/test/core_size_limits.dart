@@ -21,7 +21,7 @@ const Map<String, int> fileLineLimits = {
   'packages/noted_canvas/lib/src/page_canvas.dart': 3861,
   'packages/noted_core/lib/src/ai/box_settings.dart': 1623,
   'packages/noted_mcp/lib/src/closed_access.dart': 3369,
-  'packages/noted_sync/lib/src/pull_engine.dart': 2817,
+  'packages/noted_sync/lib/src/pull_engine.dart': 2784,
 };
 
 /// How many private fields of `Notebook` more than one method writes.
