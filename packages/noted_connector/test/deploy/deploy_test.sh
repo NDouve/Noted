@@ -1583,7 +1583,7 @@ part_that_stays() {
   # It is never written over: that is known before the server is stopped.
   : > "$FAKE/calls"
   noted backup
-  refuses "This folder can't be written: $STATE/backups"
+  refuses "No backup is made while this file is there. Move or delete it, then run this again: $(cd "$STATE/backups" && pwd -P)/noted.part"
   must 'the server was not stopped' is_equal "$(count 'stop ')" 0
   OVER=
   noted check
