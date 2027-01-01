@@ -392,4 +392,21 @@ void main() {
     await w.tap(find.text('Save link'));
     _keptBoth(w);
   });
+
+  for (final isFlushed in [false, true]) {
+    testWidgets('Show all behind a part to hide shows that one too, ${isFlushed ? 'flushed' : 'with its picture'}', (t) async {
+      final w = await _open(t, more: {
+        'hidden': ['0'],
+      });
+      await _hide(w);
+      w.control.showAll();
+      await _end(w, isFlushed: isFlushed);
+      expect(w.saved.hidden, isEmpty);
+      expect(w.saved.picture, isFlushed ? isNull : isNotNull);
+      if (!isFlushed) expect(w.fake.last.pictured.last.hidden, isEmpty, reason: 'the saved picture shows all');
+      w.c.undo();
+      await w.settle();
+      expect(w.saved.hidden, {'0', '1'});
+    });
+  }
 }

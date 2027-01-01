@@ -390,7 +390,8 @@ final class ModelControl extends ChangeNotifier {
     _editLook((c, picture) => c.setHidden(parts, hidden: hidden, picture: picture));
   }
 
-  void showAll() => setHidden(data.hidden, hidden: false);
+  /// Shows every part that is hidden when the edit is written.
+  void showAll() => _editLook((c, picture) => c.setHidden(c.data.hidden, hidden: false, picture: picture));
 
   /// Shows the part [key] and hides every other, as one undo step.
   void onlyThis(String key) {
