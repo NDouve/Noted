@@ -1381,6 +1381,140 @@ void main() {
       expect(log, contains('steward_rollover_box'));
     });
   });
+
+  // The steward's permission, in a file that is not the one being replaced,
+  // goes after the last check read it and before the write (R-8).
+  group('the steward\'s permission changes after the last check (R-8):', () {
+    File binderFile() => File('$trips/$binderFileName');
+    StewardBoxData boxData() => StewardBoxData(((read(livePage).node('stw')! as BoxRecord).data!.decode()! as Map).cast<String, Object?>());
+
+    // The steward in the binder settings, as the app migrates its box.
+    void writeSteward(StewardBoxData d, {String? to, bool retired = false}) {
+      final b = Binder.parse(binderFile().readAsStringSync());
+      var s = StewardSettings.tryRead(stewardMigration(existing: null, boxId: 'stw', versions: [d]))!;
+      if (retired) s = s.withMigratedFrom(s.migratedFrom!.withRetired(true));
+      File(to ?? binderFile().path).writeAsStringSync(b.withSteward(s.json).write());
+    }
+
+    void withdraw() => writeSteward(boxData().withClosedWrites(false));
+    void withdrawOnPage() {
+      final b = read(livePage).node('stw')! as BoxRecord;
+      final d = boxData().withClosedWrites(false);
+      File(pagePath(livePage)).writeAsStringSync(
+        writePage(read(livePage).replaceNode(b.withContent(data: RawJson.encode(d.json), dataVersion: 1, snapshotText: '', newRev: 'r-stw2'))),
+      );
+    }
+
+    final changes = <String, void Function()>{
+      'closed writes are withdrawn': withdraw,
+      'the steward is removed': () => binderFile().writeAsStringSync(
+        jsonEncode((jsonDecode(binderFile().readAsStringSync()) as Map)..remove('steward')),
+      ),
+      'the steward\'s level in the box is lowered': () => editLive((k) => k, onSettings: (s) => {...s, 'steward': {'access': {_id: 'write'}}}),
+      'the binder file is unreadable': () => binderFile().writeAsStringSync('{'),
+      'the binder file is missing': () => binderFile().deleteSync(),
+      'the binder file is another binder\'s': () => binderFile().writeAsStringSync(
+        jsonEncode((jsonDecode(binderFile().readAsStringSync()) as Map)..['binderId'] = 'ffffffffffffffff'),
+      ),
+      'a copy of the binder file withdraws closed writes': () =>
+          writeSteward(boxData().withClosedWrites(false), to: '$trips/noted-binder (1).json'),
+      'the migrated box on its page withdraws closed writes': withdrawOnPage,
+    };
+
+    for (final MapEntry(key: name, value: change) in changes.entries) {
+      for (final step in ['archive-writer', 'live-writer']) {
+        test('$name, at $step: nothing is written there', () async {
+          final removed = name == 'the steward is removed';
+          writeSteward(boxData(), retired: removed);
+          // Its box, still on a page, would be the steward again.
+          if (removed) File(pagePath(livePage)).writeAsStringSync(writePage(read(livePage).removeNode('stw')));
+          final archive = File(pagePath(archivePage)).readAsBytesSync();
+          List<int>? live;
+          final out = await roll(
+            seam: (s, _) async {
+              if (s != step || live != null) return;
+              change();
+              live = File(pagePath(livePage)).readAsBytesSync();
+            },
+          );
+          expect(live, isNotNull, reason: 'the step was reached');
+          expect(out.isError, isTrue, reason: out.text);
+          expect(File(pagePath(livePage)).readAsBytesSync(), live);
+          expect(strays(livePage), isEmpty);
+          if (step == 'archive-writer') {
+            expect(File(pagePath(archivePage)).readAsBytesSync(), archive, reason: 'no archive entry');
+          } else {
+            expect(texts(copies().single), ['one', 'two', 'three']);
+          }
+        });
+      }
+    }
+
+    test('a volume with no file stamps: a copy of the binder file already there withdraws closed writes: no archive entry', () async {
+      debugFileIdError = 1;
+      addTearDown(() => debugFileIdError = null);
+      final copy = '$trips/noted-binder (1).json';
+      writeSteward(boxData());
+      writeSteward(boxData(), to: copy);
+      final archive = File(pagePath(archivePage)).readAsBytesSync();
+      final out = await roll(
+        seam: (s, _) async {
+          if (s == 'archive-writer') writeSteward(boxData().withClosedWrites(false), to: copy);
+        },
+      );
+      expect(out.text, stewardClosedOffText);
+      expect(File(pagePath(archivePage)).readAsBytesSync(), archive);
+    });
+
+    test('a steward in its box on a page, closed writes withdrawn there, at archive-writer: no archive entry', () async {
+      final archive = File(pagePath(archivePage)).readAsBytesSync();
+      var done = false;
+      final out = await roll(
+        seam: (s, _) async {
+          if (s != 'archive-writer' || done) return;
+          done = true;
+          withdrawOnPage();
+        },
+      );
+      expect(out.text, stewardClosedOffText);
+      expect(File(pagePath(archivePage)).readAsBytesSync(), archive);
+      expect(texts(liveBox()), ['one', 'two', 'three']);
+    });
+
+    for (final step in ['archive-writer', 'live-writer']) {
+      test('the binder is renamed once at $step: one rollover, done', () async {
+        writeSteward(boxData());
+        var times = 0;
+        final out = await roll(
+          seam: (s, _) async {
+            if (s != step || times++ > 0) return;
+            final b = (jsonDecode(binderFile().readAsStringSync()) as Map)..['title'] = 'Renamed';
+            binderFile().writeAsStringSync(jsonEncode(b));
+          },
+        );
+        expect(out.isError, isFalse, reason: out.text);
+        expect(times, 2, reason: 'checked again once');
+        expect(texts(copies().single), ['one', 'two', 'three']);
+        expect(texts(liveBox()), ['']);
+      });
+
+      test('the binder file changes at every $step: it ends, and says it is not done', () async {
+        writeSteward(boxData());
+        var times = 0;
+        final out = await roll(
+          seam: (s, _) async {
+            if (s != step) return;
+            final b = (jsonDecode(binderFile().readAsStringSync()) as Map)..['title'] = 'Renamed ${times++}';
+            binderFile().writeAsStringSync(jsonEncode(b));
+          },
+        );
+        expect(out.isError, isTrue);
+        expect(times, step == 'live-writer' ? 3 : 2);
+        expect(texts(liveBox()), ['one', 'two', 'three']);
+        expect(copies(), hasLength(step == 'live-writer' ? 1 : 0));
+      });
+    }
+  });
 }
 
 // The archive copy [c] with other data, re-sealed as published (a replacement
