@@ -141,6 +141,10 @@ final class TakenWords {
       versionsHad: view.boxes.map(_version).toSet().intersection(d.versions),
       from: d.showed.length - 1,
     ));
+    // It had this from now on, also when it is merged before anybody looks.
+    d.files.add(text);
+    d.versions.addAll(_versionsIn(view));
+    d.ever.addAll(view.all);
   }
 
   /// [words] is all [device] has now: on screen, in its files and in its lists.

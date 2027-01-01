@@ -520,7 +520,7 @@ final class VersionsWorld {
       // still has them in the old one. It took two steps.
       j.copied(was!.all, from: box, to: next, by: j.act(devices[d].name), leaves: true);
       _did(d, added: {next: was.all}, made: next);
-      _did(d, took: {box: was.all});
+      _did(d, took: {box: was.all}, deleted: box);
       _touch(next, 'encrypt');
     });
   }
@@ -568,7 +568,7 @@ final class VersionsWorld {
           _did(d, added: {box: {word}});
         case Choice.deleteIt:
           j.act(name, removed: here, inDialog: true, box: box);
-          _did(d, took: {box: here});
+          _did(d, took: {box: here}, deleted: box);
         case Choice.keepBox:
           j.act(name, chosen: here, box: box);
           _did(d);
@@ -602,7 +602,14 @@ final class VersionsWorld {
         // Where a whole box went, the one that made it, or for Redo deleted it.
         String? boxOf(_Step s) => what == 'undo' ? s.made : s.deleted;
         final whole = from.lastIndexWhere((s) => before.containsKey(boxOf(s)) && !after.containsKey(boxOf(s)));
-        final at = whole >= 0 ? whole : from.lastIndexWhere(explains);
+        // Where one came back, maybe with none of the words the step knows.
+        String? backOf(_Step s) => what == 'undo' ? s.deleted : s.made;
+        final cameBack = from.lastIndexWhere((s) => !before.containsKey(backOf(s)) && after.containsKey(backOf(s)));
+        final at = whole >= 0
+            ? whole
+            : cameBack >= 0
+            ? cameBack
+            : from.lastIndexWhere(explains);
         final step = at < 0 ? null : from[at];
         if (step != null) {
           from.removeRange(at, from.length);
@@ -863,7 +870,7 @@ final class VersionsWorld {
 
   void _put(int d, String path, String? text, DateTime? time, Turn turn) {
     final page = pageOfPath(path);
-    final wasHere = _had[d].contains(text);
+    final wasHere = text != null && !_had[d].add(text);
     final showed = _viewsOf(d, page);
     devices[d].put(path, text, time: time);
     _unread[d].remove(path);

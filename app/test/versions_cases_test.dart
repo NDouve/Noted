@@ -556,6 +556,19 @@ void main() {
       expect([for (final f in r.findings) (f.finding.kind, f.finding.word)], [(Kind.goneWithBox, word)], reason: r.describe());
     });
 
+    keeps('a box deleted, typed in elsewhere and deleted again in the dialog; Undo and Redo of that', (w) async {
+      await w.block(0, isBlocked: true);
+      await w.delete(0, _note);
+      await w.typeOver(1, _note);
+      await w.deliver(1);
+      await w.deliver(0);
+      expect(w.devices[0].questionOf(_note)?.choices, contains(Choice.deleteIt));
+      expect(await w.settle(0, _note, Choice.deleteIt), isTrue);
+      await w.undo(0);
+      await w.redo(0);
+      await w.block(0, isBlocked: false);
+    });
+
     test('a Redo that deletes an encrypted box again takes what was typed in it since, which is counted apart', () async {
       for (final isOver in [false, true]) {
         final w = await VersionsWorld.start(const Plan(steps: []), devices.make, open: keys.open);

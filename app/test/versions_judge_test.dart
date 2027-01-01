@@ -670,6 +670,28 @@ void main() {
         expect(t.wayOf('new'), isNull);
       });
 
+      test('the device had that file, or its version of a box, only until it was merged at once', () {
+        for (final again in ['b1', 'b2', 'b3']) {
+          fresh();
+          savesPage('A', 'a1', PageView([box('x', 'old', at: 10), box('y', 'second', at: 11)]));
+          savesPage('B', 'b1', PageView([box('x', 'old', at: 10), box('y', 'b', at: 12)]));
+          came('A', 'b1', Turn.ordinary);
+          savesPage('A', 'a2', PageView([box('x', 'old new', at: 20), box('y', 'second b', at: 21)]));
+          savesPage('B', 'b2', PageView([box('x', 'old more', at: 50), box('y', 'b', at: 12)]));
+          savesPage('B', 'b3', PageView([box('x', 'old most', at: 50), box('y', 'c', at: 51)]));
+          comesPage('A', again);
+          expect(t.wayOf('new'), again == 'b3' ? Way.unseen : isNull, reason: again);
+        }
+      });
+
+      test('the whole box goes with a file that it had only so', () {
+        savesPage('B', 'b1', PageView([box('x', 'b', at: 5)]));
+        came('A', 'b1', Turn.ordinary);
+        savesPage('A', 'a1', PageView([box('x', 'b', at: 5), box('z', 'new', at: 10)]));
+        comesPage('A', 'b1', at: 50);
+        expect(t.wayOf('new'), isNull);
+      });
+
       test('it holds another box in a version the device had and replaced', () {
         story(y: 'first');
         expect(t.wayOf('new'), isNull);
@@ -1002,6 +1024,24 @@ void main() {
         final r = await w.verdict(cameToRest: await w.finish());
         // What it held when it was deleted is the person's to delete again.
         expect([for (final f in r.findings) (f.finding.kind, f.finding.word)], [(kind, word)], reason: r.describe());
+      }
+    });
+
+    test('the same when all its text was typed over, back and forth', () async {
+      for (final isDeleted in [false, true]) {
+        final w = await VersionsWorld.start(const Plan(steps: []), fakes(FakeFault.undoTakesBox));
+        final box = await w.insert(0, BoxKind.encrypted);
+        if (isDeleted) {
+          await w.delete(0, box);
+          await w.undo(0);
+        }
+        final word = await w.typeOver(0, box);
+        final (take, back) = isDeleted ? (w.redo, w.undo) : (w.undo, w.redo);
+        await take(0);
+        await back(0);
+        await take(0);
+        final r = await w.verdict(cameToRest: await w.finish());
+        expect([for (final f in r.findings) (f.finding.kind, f.finding.word)], [(Kind.goneWithBox, word)], reason: r.describe());
       }
     });
 
