@@ -3976,10 +3976,11 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   // now (told by its id): they are saved there once it is opened. What can't
   // follow stays kept for [from]. The folder above [from] must be there: on a
   // drive that is taken out, [from] may still hold the binder, and [to] is then a
-  // copy.
+  // copy. Nothing goes into a known copy ([KnownCopies]).
   Future<void> _keptFollow(String from, String to) async {
     final rec = _recovery, id = _binderIds[_key(to)] ?? _removedIds[_key(from)];
     if (rec == null || id == null || _lockProblem() != null || _key(from) == _key(to)) return;
+    if (_knownCopies.mayBeCopy(id, to) || _knownCopies.listedCopy(id, to)) return;
     final key = _key(from), above = File(from).parent.path;
     if (!rec.indexEntries.any((e) => _key(e.folder) == key && _keptForId(e) == id) || !_following.add(key)) return;
     try {
