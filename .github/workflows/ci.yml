@@ -367,6 +367,37 @@ jobs:
       - name: Build the image and run the client
         run: bash .github/scripts/connector_container.sh
 
+  mcp-linux:
+    name: Linux package of the MCP server
+    # Script tests, the package of noted_mcp, and a smoke test of the installed
+    # server while files are held. The package isn't published.
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+          channel: stable
+          cache: true
+
+      - name: Get dependencies (workspace root)
+        run: flutter pub get
+
+      - name: Shell check
+        run: shellcheck --severity=warning app/scripts/package-mcp-linux.sh app/scripts/install-mcp-linux.sh app/scripts/test/mcp-linux.tests.sh app/scripts/test/held-file.smoke.sh
+
+      - name: Build and package
+        run: bash app/scripts/package-mcp-linux.sh
+
+      - name: Test the Linux scripts
+        run: bash app/scripts/test/mcp-linux.tests.sh app/build/noted_mcp-linux-x64
+
+      # Installs the package into a temporary folder; POSIX locks.
+      - name: Held-file smoke test
+        run: bash app/scripts/test/held-file.smoke.sh app/build/noted_mcp-linux-x64
+
   connector-deploy:
     name: deploy/noted of the remote connector
     # Every command of packages/noted_connector/deploy/noted: each state and a stop at

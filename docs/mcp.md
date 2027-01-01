@@ -254,6 +254,15 @@ Pass `-NoCopy` to register the exe where it is, with a warning; it is registered
 dart compile exe packages\noted_mcp\bin\noted_mcp.dart -o noted_mcp.exe
 ```
 
+On Linux x64, from the repository's root after `flutter pub get`:
+
+```bash
+bash app/scripts/package-mcp-linux.sh
+bash app/build/noted_mcp-linux-x64/install-mcp-linux.sh
+```
+
+The first compiles the server into `app/build/noted_mcp-linux-x64/`, with `noted_mcp.version` and the install script, and into `noted_mcp-linux-x64.tar.gz` beside it (`--out DIR` puts both elsewhere). It fails, before compiling, when `app/pubspec.yaml` or `packages/noted_mcp/pubspec.yaml` has no `version:` line. The second installs into `${XDG_DATA_HOME:-~/.local/share}/noted/mcp` (`--target DIR` overrides it), for its owner only (folder 0700); give your AI client `noted_mcp` there as its command. The new server must answer as the package's version and is then renamed over the old one, so a running server keeps going; when anything fails, the old version stays. A target that is a symbolic link or another user's, a relative `XDG_DATA_HOME` and an incomplete package are refused.
+
 ## Guarantees and tests
 
 `packages/noted_mcp/test`:
