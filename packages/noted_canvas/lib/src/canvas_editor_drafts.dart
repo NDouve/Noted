@@ -54,7 +54,8 @@ extension _EditorDrafts on CanvasController {
   // What to run before [page] is taken in, in the order of registration: the
   // drafts in the boxes it deletes or disallows, and those that collide with
   // the version it brings of their box.
-  // Those in the boxes [shutting] ([_shutBy]) too, whatever their editors say.
+  // Those in the boxes [shutting] ([_shutBy]) too, unless the editor is asked:
+  // its answer holds.
   List<VoidCallback> _draftsBefore(NotedPage page, {Set<String> shutting = const {}}) {
     if (_readOnly || !hasOpenEditorCommits) return const [];
     final gone = _goneBy(page);
@@ -63,7 +64,7 @@ extension _EditorDrafts on CanvasController {
         if (gone.contains(id ?? _focusViewId))
           _whenGone(commit)
         else
-          ?_whenReplaced(commit, page) ?? (shutting.contains(id ?? _focusViewId) ? commit : null),
+          ?_whenReplaced(commit, page) ?? (shutting.contains(id ?? _focusViewId) && !_beforeExternal.containsKey(commit) ? commit : null),
     ];
   }
 
