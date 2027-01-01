@@ -418,7 +418,7 @@ It is refused with `--storage onedrive`: any device may have such a binder open,
 
 What fails at 1 to 4 answers `no_such_box` (`unknown` for a retry and for `request_status`). 5 to 7 answer `not_allowed`, `not_permitted` and `stale`.
 
-The same `entry_id` is never queued twice. The server keeps a receipt before it sends, without the content, for 90 days after a result was seen; one without a result is kept. The access log has a line before a request is sent and one with the outcome, with the box, never the content or the `entry_id`.
+The same `entry_id` is never queued twice. The server keeps a receipt before it sends, without the content, for 90 days after a result was seen; one without a result is kept. The access log has a line before a request is sent and one with the outcome, with the box, never the content or the `entry_id`. A retry of a request that was seen landed is answered as such whatever the folder or Noted shows then; one whose line may have landed answers `unknown`, never `not_queued`. A queue file that can't be judged (`docs/file-format.md`, section 12) makes new requests of that binder `not_queued`.
 
 ### Binders on OneDrive
 

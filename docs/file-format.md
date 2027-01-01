@@ -744,6 +744,8 @@ The first line is the header: `{"noted":"requests","format":1,"binderId":"<id>"}
 - A line that isn't JSON, misses a field or is over 64 KiB is skipped and left. A last line without LF is still arriving: it isn't read, and nothing is added after it. Unknown fields are ignored and kept.
 - Two lines with one `id` count as one when they differ only in `at` and `label`; otherwise neither is applied (`conflict`). Of two results, `applied` wins.
 - A conflict copy is any `.jsonl` file whose name holds the name of a month's or a device's file without its ending. Copies are read too, joined by `id`, and not merged or deleted.
+- A writer that was interrupted can leave the month's file set aside (`<name>.<unique>.cas-old` or `.cas-verified`). Its lines count as read. Where the month's file is missing it is put back; beside one it is removed when every line of it is in that file, and otherwise published as a conflict copy.
+- A queue file that is over the limit, newer or not one of these can't be judged, so no new request is queued in that binder; the same past 32 MiB read from one folder's queue files.
 - Limits: `content` 32 KiB, a line 64 KiB, a file 4 MiB, 200 requests without a result in a binder. At a limit nothing is queued; nothing is cut off.
 
 Cleaning up is left to the app: a month's file may go when its month is over and every request in it has been finished for 90 days.

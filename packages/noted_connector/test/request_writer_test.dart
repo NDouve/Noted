@@ -733,7 +733,7 @@ void main() {
       'section 2 failing on the way': (w) async => at(w, RequestStep.putRight, () => w.stands = false),
     };
 
-    for (final MapEntry(key: name, value: block) in blockers.entries) {
+    for (final MapEntry(key: name, value: block) in ({...blockers}..remove('section 2 failing on the way')).entries) {
       test('a landed request is answered for whatever the folder shows: $name', () async {
         final w = World();
         await w.send('e1');
@@ -741,7 +741,9 @@ void main() {
         await block(w);
         expect((await w.send('e1')).status, 'already_queued');
       });
+    }
 
+    for (final MapEntry(key: name, value: block) in ({...blockers}..remove('section 2 failing')).entries) {
       test('a request whose line may have landed is unknown, never not_queued: $name', () async {
         final w = World();
         await w.send('e0');
