@@ -1,4 +1,4 @@
-A test build of Noted {VERSION}, made from commit {COMMIT}. Noted has had little testing by others: keep a backup of your notes. To report a problem, choose **Help > Report a problem** in Noted (on a phone or tablet, the Settings menu), or open an [issue](https://github.com/NDouve/Noted/issues).
+A test build of Noted {VERSION}, made from commit {COMMIT}. Noted has had little testing by others: keep a backup of your notes. To report a problem, choose **Help > Report a problem** in Noted, or open an [issue](https://github.com/NDouve/Noted/issues). On a phone or tablet, tap the gear (Settings), then **Report a problem**. There you can only copy the report, not save it.
 
 **Windows 10 or 11 (64-bit):** download `Noted-setup-{VERSION}.exe` and follow [Try Noted](https://github.com/NDouve/Noted/blob/{COMMIT}/docs/testing/try-noted.md). It explains the warning Windows shows, what to try, how to report a problem and how to remove Noted.
 
