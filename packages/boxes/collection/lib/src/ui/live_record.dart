@@ -15,8 +15,8 @@ enum LiveState {
   /// The page has other data: [LiveRecord.outside].
   changed,
 
-  /// The box can't be written: gone, sealed, switched off, disallowed, of a
-  /// newer version or unreadable.
+  /// The box can't be written: gone, sealed, marked encrypted, switched off,
+  /// disallowed, of a newer version or unreadable.
   blocked,
 }
 
@@ -40,6 +40,7 @@ final class LiveRecord {
     if (canvas.readOnly ||
         node is! BoxRecord ||
         node.isSealed ||
+        hasEncryptionMark(node) ||
         node.typeId != codec.typeId ||
         !canvas.modules.codecs.isEnabled(node.typeId) ||
         canvas.disallowedTypes.contains(node.typeId) ||

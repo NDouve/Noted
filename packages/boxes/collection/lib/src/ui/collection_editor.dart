@@ -9,7 +9,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/scheduler.dart';
 import 'package:flutter/services.dart';
 import 'package:noted_canvas/noted_canvas.dart';
-import 'package:noted_core/noted_core.dart' show Bounds, BoxRecord, RawJson, newId;
+import 'package:noted_core/noted_core.dart' show Bounds, BoxRecord, RawJson, hasEncryptionMark, newId;
 
 import '../../collection_model.dart';
 import 'collection_module.dart';
@@ -686,11 +686,11 @@ final class CollectionEditor extends ChangeNotifier {
 
   // Sync brought a box this version can't read, or not write, over the one with
   // the open text: that box stays as it is, and the text goes to a "Recovered
-  // text" record of a new one below it. None beside a sealed box, whose text
-  // must not be written in the clear.
+  // text" record of a new one below it. None beside a sealed or encrypted box,
+  // whose text must not be written in the clear.
   bool _keepBeside(CanvasController canvas, String typed) {
     final codec = module.codec, box = canvas.page.node(boxId);
-    if (box is! BoxRecord || box.isSealed || box.typeId != codec.typeId) return false;
+    if (box is! BoxRecord || box.isSealed || hasEncryptionMark(box) || box.typeId != codec.typeId) return false;
     if (!canvas.modules.codecs.isEnabled(codec.typeId)) return false;
     final text = CollectionField.of(CollectionFieldType.text, id: 'text', name: 'Text');
     final empty = codec.create().withFields([

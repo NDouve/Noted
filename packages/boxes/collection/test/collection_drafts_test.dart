@@ -403,5 +403,29 @@ void main() {
       await t.pump();
       expect(w.clipboard, 'typed');
     });
+
+    for (final isAsked in [false, true]) {
+      testWidgets('a box marked encrypted${isAsked ? ', the host asking first' : ''}: the same', (t) async {
+        final w = await typing(t);
+        final marked = readNode(
+          RawJson.trusted(
+            '{"id":"${w.id}","type":"text","x":20,"y":20,"width":900,"height":420,"text":"locked",'
+            '"noted":{"type":"${CollectionCodec.id}","v":1,"rev":"s1","encrypted":true,"label":"snapshot",'
+            '"data":${w.record.data!.text}}}',
+          ),
+          fallbackId: w.id,
+        ) as BoxRecord;
+        expect((marked.isSealed, hasEncryptionMark(marked)), (false, true));
+        w.c.applyExternal(w.c.page.replaceNode(marked), save: false);
+        if (isAsked) w.c.commitOpenEditors();
+        await w.settle();
+        await t.pump(const Duration(seconds: 1));
+        expect(w.c.page.nodes, hasLength(1));
+        expect((w.record.rev, w.record.data!.text), ('s1', marked.data!.text), reason: 'the box is left as it is');
+        await t.tap(find.text('Copy text'));
+        await t.pump();
+        expect(w.clipboard, 'typed');
+      });
+    }
   });
 }
