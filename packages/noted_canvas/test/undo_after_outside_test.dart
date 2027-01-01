@@ -89,6 +89,31 @@ void main() {
   NotedPage editedOutside(NotedPage p, String id, String text) =>
       p.replaceNode(commitBox(p.node(id)! as BoxRecord, const _Codec(), text));
 
+  testWidgets('lastUndoStep names the step Undo would take, a draft once it is in', (t) async {
+    final c = controllerOf([_box('a', 'x'), _box('b', 'y')]);
+    expect(c.lastUndoStep, isNull);
+    c.editBox('a', 'mine', undo: const _SetText('x'));
+    final step = c.lastUndoStep;
+    expect(step, isNotNull);
+
+    c.applyExternal(editedOutside(c.page, 'b', 'other'));
+    expect(c.lastUndoStep, same(step), reason: 'what comes is no step');
+    c.setBackground(PageBackground.dots);
+    expect(c.lastUndoStep, isNot(same(step)));
+    c.undo();
+    expect(c.lastUndoStep, same(step));
+
+    void draft() => c.editBox('b', 'typed', undo: const _SetText('other'));
+    c.addEditorCommit(draft, boxId: 'b');
+    expect(c.lastUndoStep, same(step));
+    c.commitOpenEditors();
+    expect(c.lastUndoStep, isNot(same(step)));
+    c.removeEditorCommit(draft);
+    c.undo();
+    expect(c.lastUndoStep, same(step));
+    expect(textOf(c, 'b'), 'other');
+  });
+
   group('gesture', () {
     test('an outside move during the drag refuses the undo of the drag', () {
       final c = controllerOf([_box('a', 'x')]);

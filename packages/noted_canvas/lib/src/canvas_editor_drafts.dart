@@ -49,6 +49,17 @@ extension HostEditorDrafts on CanvasController {
   }
 }
 
+/// Which step Undo would take, for a button that takes back one step and no
+/// other (Box API 0.34, additive).
+extension LastUndoStep on CanvasController {
+  /// The step [CanvasController.undo] would take, or null for none: only to be
+  /// kept and compared with `identical`. It is another one after any recorded
+  /// step, and after that step is undone and redone. A draft in an open editor
+  /// is no step yet; [CanvasController.commitOpenEditors] makes it one, as Undo
+  /// does first.
+  Object? get lastUndoStep => _history.lastUndoStep;
+}
+
 /// The drafts of open editors, when a page from elsewhere replaces theirs.
 extension _EditorDrafts on CanvasController {
   // What to run before [page] is taken in, in the order of registration: the

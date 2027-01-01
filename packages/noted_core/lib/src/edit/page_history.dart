@@ -585,6 +585,10 @@ final class PageHistory {
   bool get canUndo => _undo.isNotEmpty;
   bool get canRedo => _redo.isNotEmpty;
 
+  /// The step [undo] would take, to be compared with `identical`; null when
+  /// there is none. A step that was undone and redone is another one.
+  Object? get lastUndoStep => _undo.lastOrNull;
+
   /// The number of outside changes seen so far.
   int get mark => _changes;
 

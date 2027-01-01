@@ -14,6 +14,7 @@ Versions are listed newest first.
 - Behaviour note: `CommandHost.insertFiles` asks the taker of the box in Focus view. `BoxContext.insertFilesBeside` asks none.
 - Behaviour note: a question to the taker that throws counts as a no. When `takeFiles` throws, the user is told once and the declined files still go on.
 - Additive: new members of the host's controller class, none for a module to implement. Under 0.x `canHost` matches the exact version, so every 0.33 module must be rebuilt for 0.34. `BoxCodec` is unchanged. Decided by the PM under delegated authority.
+- `CanvasController.lastUndoStep` in noted_canvas (the extension `LastUndoStep`; lane photos, R-4): the step Undo would take, as an `Object?` to keep and compare with `identical`, or null. An Undo button beside a message about one step uses it, so it never takes back another: it runs `commitOpenEditors`, compares, and then calls `undo`. A step that was undone and redone is another one. It reads `PageHistory.lastUndoStep` in noted_core. Additive and read-only, none for a module to implement. Decided by the PM under delegated authority.
 
 ## 0.33 — 2026-12-30
 - `CanvasController.recordContentStep` in noted_canvas gains the optional `undone`: the step is recorded as one already undone, for what an editor's own undo took away before its session ended, and Redo applies it.

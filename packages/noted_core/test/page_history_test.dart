@@ -52,6 +52,30 @@ void main() {
     expect(page.node('a'), isNotNull);
   });
 
+  test('lastUndoStep is the step undo would take, and no other', () {
+    final h = PageHistory(limit: 2);
+    expect(h.lastUndoStep, isNull);
+    final page = empty.insertNode(box('a')).insertNode(box('b'));
+    h.record(const PageChange.added('a'));
+    final first = h.lastUndoStep;
+    expect(first, isNotNull);
+    expect(h.lastUndoStep, same(first));
+
+    // The same change again is another step.
+    h.record(const PageChange.added('a'));
+    final second = h.lastUndoStep;
+    expect(second, isNot(same(first)));
+    final back = h.undo(page, codecs).page!;
+    expect(h.lastUndoStep, same(first));
+    h.redo(back, codecs);
+    expect(h.lastUndoStep, isNot(anyOf(same(first), same(second))));
+
+    // At the limit the number of steps stays, and the step is another.
+    final third = h.lastUndoStep;
+    h.record(const PageChange.added('b'));
+    expect(h.lastUndoStep, isNot(same(third)));
+  });
+
   test('changes that no longer apply are skipped', () {
     final h = PageHistory();
     var page = empty.insertNode(box('a'));

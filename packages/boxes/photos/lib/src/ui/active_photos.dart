@@ -668,15 +668,22 @@ final class ActivePhotos extends ChangeNotifier {
     ].join(' ');
     return _act(
       (commands) => commands.deletePhoto(id),
-      tells: (left) => PhotosNotice(
-        what,
-        actionLabel: 'Undo',
-        action: () {
-          // Undo takes the last change back, and a text that is open would be one.
-          if (!commitOrRecall()) return;
-          identical(_record, left) ? undo() : say(const PhotosNotice(changedSinceText));
-        },
-      ),
+      tells: (left) {
+        final step = _canvas.lastUndoStep;
+        return PhotosNotice(
+          what,
+          actionLabel: 'Undo',
+          action: () {
+            // Undo takes the page's last step back, and what is typed here or in
+            // another box would be one.
+            if (!commitOrRecall()) return;
+            _canvas.commitOpenEditors();
+            identical(_record, left) && identical(_canvas.lastUndoStep, step)
+                ? undo()
+                : say(const PhotosNotice(changedSinceText));
+          },
+        );
+      },
     );
   }
 

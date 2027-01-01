@@ -202,6 +202,73 @@ void main() {
       });
     }
 
+    // What changed on the page since the photo was deleted, and the box that is
+    // the same all along.
+    BoxRecord other(PhotosWorld w) =>
+        commitBox(createBox(w.module.codec, const Bounds(900, 40, 300, 200)), w.module.codec, boxOf());
+    final since = <String, void Function(PhotosWorld w)>{
+      'the page\'s background changed': (w) => w.c.setBackground(PageBackground.graph),
+      'another box changed': (w) => w.c.replaceBoxData({w.c.page.nodes.last.id: _house()}),
+      'another box was added': (w) => w.c.insertBox(other(w)),
+      'this box was moved': (w) => w.c
+        ..beginGesture(w.id)
+        ..updateGesture(w.id, const Bounds(60, 60, 500, 400))
+        ..endGesture(w.id),
+    };
+    for (final MapEntry(key: name, value: change) in since.entries) {
+      testWidgets('Undo beside a deleted photo takes nothing else back when $name', (t) async {
+        final w = await _open(t);
+        w.c.insertBox(other(w));
+        await w.settle();
+        await _press(w, 'Delete photo');
+        final notice = w.active.notice!;
+        change(w);
+        final page = w.c.page;
+        await w.settle();
+        notice.action!();
+        await w.settle();
+        expect(w.c.page, same(page));
+        expect(w.active.notice!.text, ActivePhotos.changedSinceText);
+      });
+    }
+
+    testWidgets('Undo beside a deleted photo keeps a draft that is open in another box', (t) async {
+      final w = await _open(t);
+      w.c.insertBox(other(w));
+      await w.settle();
+      await _press(w, 'Delete photo');
+      final id = w.c.page.nodes.last.id;
+      void draft() => w.c
+        ..removeEditorCommit(draft)
+        ..replaceBoxData({id: _house()});
+      w.c.addEditorCommit(draft, boxId: id);
+      await t.tap(find.text('Undo'));
+      await w.settle();
+      final drafted = w.c.page.node(id)! as BoxRecord;
+      expect(w.module.codec.decode(drafted.data!.decode(), 1), _house());
+      expect(w.saved.photo('one'), isNull);
+      expect(w.active.notice!.text, ActivePhotos.changedSinceText);
+    });
+
+    testWidgets('Undo beside a deleted photo works again only for its own step', (t) async {
+      final w = await _open(t);
+      await _press(w, 'Delete photo');
+      final notice = w.active.notice!;
+      since['this box was moved']!(w);
+      w.c.undo();
+      // Its step is the one that Undo would take, and nothing else changed.
+      notice.action!();
+      await w.settle();
+      expect(w.saved, _house());
+      w.c.redo();
+      w.c.undo();
+      final page = w.c.page;
+      notice.action!();
+      await w.settle();
+      expect(w.c.page, same(page));
+      expect(w.active.notice!.text, ActivePhotos.changedSinceText);
+    });
+
     testWidgets('Undo beside a deleted photo waits for a date that is refused', (t) async {
       final w = await _open(t);
       await _press(w, 'Delete photo');
