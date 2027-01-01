@@ -743,14 +743,27 @@ void main() {
       expect([for (final f in beside()) readPage(f.readAsStringSync()).meta.title], contains('Plan B'));
     });
 
-    // The page made of a box drops the revision it was edited from.
-    for (final edited in [false, true]) {
-      test('a page made beside the original is not made twice, over a restart${edited ? ', of an edited box' : ''}', () async {
-        var text = _page([_note('00000000000000a1', 'first', rev: '0000000000000002')]);
-        if (edited) {
-          text = text.replaceFirst(RegExp(r'"rev":\s*"0000000000000002",'), '"rev":"0000000000000002","baseRev":"0000000000000001",');
-          expect(text, contains('baseRev'), reason: 'control');
-        }
+    // The page made of a box drops what it was edited from, a Flow box's tracker
+    // history and the steward's boxes.
+    const note = '00000000000000a1', rev = '0000000000000002';
+    final from = _note(note, 'first', rev: rev);
+    String adding(String member) => from.replaceFirst('"rev":"$rev",', '"rev":"$rev",$member,');
+    const flow =
+        '{"id":"00000000000000f1","type":"text","x":300,"y":40,"width":200,"height":60,"text":"Tracker",'
+        '"noted":{"type":"noted.flow","v":1,"rev":"00000000000000f2","data":{"view":"roadmap","layout":"auto","tracker":{"v":1,"applied":["proposal-1"]},"statuses":[],"lanes":[],"items":[],"links":[]}}}';
+    const steward =
+        '{"id":"00000000000000f3","type":"text","x":300,"y":140,"width":200,"height":60,"text":"Steward",'
+        '"noted":{"type":"noted.steward","v":1,"rev":"00000000000000f4","data":{}}}';
+    final copied = <String, List<String>>{
+      '': [from],
+      ', of an edited box': [adding('"baseRev":"0000000000000001"')],
+      ', of a box with another version kept': [adding('"conflicts":[{"node":${_note(note, 'other')},"at":1}]')],
+      ', of a Flow box with a tracker history': [from, flow],
+      ', of a page with a steward box': [from, steward],
+    };
+    for (final MapEntry(key: what, value: nodes) in copied.entries) {
+      test('a page made beside the original is not made twice, over a restart$what', () async {
+        final text = _page(nodes);
         page().writeAsStringSync(text);
         temp().writeAsStringSync(text.replaceFirst('"Plan"', '"Plan B"'));
         var nb = await start();
@@ -768,6 +781,26 @@ void main() {
         expect(readPage(beside().single.readAsStringSync()).meta.title, 'Plan B');
       });
     }
+
+    test('a page made beside and changed since is not the one of the save', () async {
+      final text = _page([from, flow]);
+      page().writeAsStringSync(text);
+      temp().writeAsStringSync(text.replaceFirst('"Plan"', '"Plan B"'));
+      var nb = await start();
+      final reached = Completer<void>(), never = Completer<void>();
+      nb.syncHook = (p, _) async {
+        if (p != 'unfinished-removed') return;
+        reached.complete();
+        await never.future;
+      };
+      unawaited(nb.keepUnfinishedSave(temp().path).catchError((Object _) {}));
+      await reached.future;
+      final made = beside().single;
+      made.writeAsStringSync(made.readAsStringSync().replaceAll('roadmap', 'board'));
+      nb = await restart(nb);
+      never.complete();
+      expect(beside(), hasLength(2));
+    });
 
     // A page of the same title was already there. It is the one made of the save
     // only if it differs in ids alone: text that reads like an id is text.

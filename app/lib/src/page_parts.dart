@@ -44,6 +44,11 @@ Map<String, String> _pagePartsOf(NotedPage page) => {
     if (key != 'parentId' && key != 'order') 'page $key': textHash('page $key ${value.text}'),
 };
 
+/// [saved] as a page made beside its page has its boxes: those of the types in
+/// [off] are not decoded.
+NotedPage asCopied(NotedPage saved, CodecRegistry codecs, Set<String> off) =>
+    withoutCopiedSettings(saved, codecs, skipTypes: off, dropTypes: const {stewardBoxTypeId, stewardInboxTypeId});
+
 /// Whether [saved] holds a title, a line or another page field that [page] has
 /// not. The merge keeps the page's own, and only the AI access of both.
 bool hasMoreThanBoxes(NotedPage saved, NotedPage page) {

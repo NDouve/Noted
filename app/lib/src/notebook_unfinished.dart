@@ -888,7 +888,7 @@ extension NotebookUnfinishedSaves on Notebook {
     if (beside == null || !beside()) {
       try {
         beside =
-            await _besidePageOf(e.page, loc) ??
+            await _besidePageOf(e.page, now, loc) ??
             await _makeBesidePage(e.page, now, loc, loc);
       } on NotebookException catch (ex) {
         if (!_disposed) _backoff.schedule();
@@ -906,14 +906,15 @@ extension NotebookUnfinishedSaves on Notebook {
 
   // The page made of [saved] in [loc] before a restart, if it is still as it was
   // made: whether it still is.
-  Future<bool Function()?> _besidePageOf(NotedPage saved, String loc) async {
+  Future<bool Function()?> _besidePageOf(NotedPage saved, NotedPage now, String loc) async {
+    final copied = asCopied(saved, modules.codecs, _typesOffUnder(saved.id, [saved.meta]));
     final st = _storeOf(loc);
     for (final MapEntry(key: id, value: meta) in _metas.entries.toList()) {
       if (id == saved.id || _loc[id] != loc || meta.title != saved.meta.title) continue;
       final path = st.pathFor(id);
       if (await _read(path) case StoredBytes(:final pageText)) {
         final page = Notebook._tryRead(pageText);
-        if (page != null && isPageMadeOf(page, saved)) return _pageHolds(path, pageText);
+        if (page != null && isPageMadeOf(page, copied)) return _pageHolds(path, pageText);
       }
     }
     return null;
@@ -932,7 +933,7 @@ extension NotebookUnfinishedSaves on Notebook {
     final copy =
         NotedTemplate.forPage(
           name: saved.meta.title,
-          page: withoutCopiedSettings(
+          page: asCopied(
             saved.withMeta(
               stricterAiAccess(
                 saved.meta,
@@ -941,8 +942,7 @@ extension NotebookUnfinishedSaves on Notebook {
               ),
             ),
             modules.codecs,
-            skipTypes: _typesOffUnder(id, [saved.meta]),
-            dropTypes: const {stewardBoxTypeId, stewardInboxTypeId},
+            _typesOffUnder(id, [saved.meta]),
           ),
         ).instantiatePage(
           parentId: now.meta.parentId,
