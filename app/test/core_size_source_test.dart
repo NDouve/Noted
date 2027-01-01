@@ -82,7 +82,7 @@ bool _isCounted(String path, Set<String> roots) {
 /// name alone isn't enough. One that isn't there is not generated yet.
 bool _isGenerated(String path, String? text) =>
     path.endsWith('.g.dart') &&
-    (text == null || text.toUpperCase().contains('GENERATED'));
+    (text == null || text.contains('\n// GENERATED CODE') || text.startsWith('// GENERATED CODE'));
 
 /// Whether nothing in the folder [name] under [prefix] is counted.
 bool _isSkipped(String prefix, String name, Set<String> roots) {
@@ -634,7 +634,7 @@ void main() {
         expect(_checkOwnership(files, const [], 0), isEmpty);
       }
       // One written by hand under such a name isn't.
-      final byHand = {_library: library, part: '$more\n${_lines(1501)}'};
+      final byHand = {_library: library, part: '// Not generated.\n$more\n${_lines(1501)}'};
       expect(check(byHand), hasLength(1));
       expect(_checkOwnership(byHand, const [], 0), isNotEmpty);
       expect(check({'packages/noted_canvas/lib/src/a.g.dart': _lines(1501)}), hasLength(1));
