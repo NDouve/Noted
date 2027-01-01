@@ -645,11 +645,12 @@ void main() {
     giveAssets('${pages.path}/$a.assets', 1);
     await nb.delete(a);
     final held = Directory('$real/app/deleted-attachments').listSync().single as Directory; // of this delete
+    final folder = held.parent.path.replaceAll('\\', '/');
     expect(filesIn(held), hasLength(1), reason: 'control: set aside there');
     var refused = 0;
     coordinateWith(
       _Before((paths) {
-        if (refused == 0 && held.listSync().isEmpty && paths.length == 1 && paths.single == '$real/app/deleted-attachments') {
+        if (refused == 0 && held.listSync().isEmpty && paths.length == 1 && paths.single == folder) {
           refused++;
           throw StorageBusy(StorageBusyReason.coordination, paths);
         }
