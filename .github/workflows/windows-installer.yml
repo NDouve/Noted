@@ -179,6 +179,17 @@ jobs:
           $env:NOTED_UPDATE_TEST = "$public|http://127.0.0.1:47113"
           ./app/scripts/package-windows.ps1 -UpdateTest
 
+      # The test build is where the shipped one was: packaging it is refused.
+      - name: Check the test build can't be packaged to ship
+        shell: pwsh
+        run: |
+          $why = ''
+          try { ./app/scripts/package-windows.ps1 -SkipBuild } catch { $why = $_.Exception.Message }
+          if ($why -notmatch 'holds the update test hook') {
+            Write-Host "::error::package-windows.ps1 -SkipBuild didn't refuse the test build: '$why'"
+            exit 1
+          }
+
       # An older and a newer version from changed copies of the staged folder,
       # with test hooks and without compression; one that doesn't start; and the
       # test build as three versions, the last two signed as a release is.

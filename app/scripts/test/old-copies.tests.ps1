@@ -13,12 +13,13 @@
 
   On Windows the tests run the real held files, shortcuts and registry. On
   another system (no Win32, COM or registry) the script's functions for those
-  are replaced, so only the rules are tested; the server refresh and the run
-  of the script itself are Windows only.
+  are replaced, so only the rules are tested; a server that runs while it is
+  replaced and the run of the script itself are Windows only.
 
   Run: Invoke-Pester app\scripts\test\old-copies.tests.ps1
 #>
 $scripts = Split-Path -Parent $PSScriptRoot
+$repo = Split-Path -Parent (Split-Path -Parent $scripts)
 . (Join-Path $PSScriptRoot 'ScratchGuard.ps1')
 $script:onWindows = [IO.Path]::DirectorySeparatorChar -eq '\'
 if ($script:onWindows) {
@@ -31,6 +32,7 @@ function Set-PortableCalls {
   function global:Initialize-OldNative { }
   function global:New-PortableHold($Stream, [string]$Path) {
     $Stream | Add-Member -NotePropertyName Path -NotePropertyValue $Path
+    $Stream | Add-Member -NotePropertyName Stream -NotePropertyValue $Stream
     $Stream | Add-Member -NotePropertyName Name -NotePropertyValue ([IO.Path]::GetFileName($Path)) -Force -PassThru
   }
   function global:Open-OldRootFolder([string]$Path) {
@@ -43,11 +45,6 @@ function Set-PortableCalls {
     try { $s = New-Object IO.FileStream($path, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::None) }
     catch { throw (New-Object ComponentModel.Win32Exception 32) }
     New-PortableHold $s $path
-  }
-  function global:Get-OldHoldBytes($Hold) {
-    $m = New-Object IO.MemoryStream
-    $Hold.CopyTo($m)
-    , $m.ToArray()
   }
   function global:Remove-OldHold($Hold) { $Hold.Dispose(); [IO.File]::Delete($Hold.Path); 0 }
   function global:Remove-OldFolderHold($Hold) {
@@ -65,6 +62,69 @@ function Set-PortableCalls {
   function global:Get-OldClassValue($Roots, [string]$SubKey, [string]$Name) { $global:OldTestRegistry["$SubKey|$Name"] }
   function global:Set-OldClassValue($Roots, [string]$SubKey, [string]$Name, [string]$Value) { $global:OldTestRegistry["$SubKey|$Name"] = $Value }
   function global:Send-OldAssociationsChanged { }
+  function global:Initialize-NotedHeldFile { if (-not ('NotedHeldFile' -as [type])) { Add-Type -TypeDefinition $global:OldTestHeldFile } }
+  # A server here is a file that says what it would answer (New-Server).
+  function global:Get-McpServerVersion([string]$Exe) {
+    if ([IO.File]::ReadAllText($Exe) -cnotmatch "`nserver (\S+) (\S+) ") { return @{ Ok = $false; Error = 'no answer' } }
+    @{ Ok = $true; Name = $Matches[1]; Version = $Matches[2]; Error = $null }
+  }
+}
+
+# mcp-install.ps1's held files without Win32, for the installer's own steps: a
+# hold is a path, and a rename never replaces.
+$global:OldTestHeldFile = @'
+using System;
+using System.ComponentModel;
+using System.IO;
+using System.Security.Cryptography;
+public sealed class NotedHold : IDisposable {
+  public string Path, Folder, Name, Identity, LastHash;
+  public bool IsDisposed;
+  public NotedHold(string folder, string name) {
+    Folder = folder; Name = name; Path = name == null ? folder : System.IO.Path.Combine(folder, name);
+    Identity = Path;
+  }
+  public byte[] ReadAll() { return File.ReadAllBytes(Path); }
+  public string Hash() {
+    using (SHA256 sha = SHA256.Create()) LastHash = BitConverter.ToString(sha.ComputeHash(ReadAll())).Replace("-", "");
+    return LastHash;
+  }
+  public void Dispose() { IsDisposed = true; }
+}
+public static class NotedHeldFile {
+  public static NotedHold HoldFolder(string path) { return new NotedHold(path, null); }
+  public static NotedHold HoldToAct(NotedHold folder, string name, bool exe) { return HoldToRead(System.IO.Path.Combine(folder.Path, name)); }
+  public static NotedHold HoldToRead(string path) {
+    if (!File.Exists(path)) throw new Win32Exception(2);
+    return new NotedHold(System.IO.Path.GetDirectoryName(path), System.IO.Path.GetFileName(path));
+  }
+  public static NotedHold OpenLock(NotedHold folder) {
+    NotedHold h = new NotedHold(folder.Path, "noted_mcp.install.lock");
+    File.WriteAllBytes(h.Path, new byte[0]);
+    return h;
+  }
+  public static string CreateFromHold(NotedHold folder, string name, NotedHold source) {
+    string to = System.IO.Path.Combine(folder.Path, name);
+    File.Copy(source.Path, to);
+    return to;
+  }
+  public static void Rename(NotedHold h, string name, string pattern) {
+    string to = System.IO.Path.Combine(h.Folder, name);
+    if (File.Exists(to)) throw new Win32Exception(183);
+    File.Move(h.Path, to);
+    h.Name = name; h.Path = to;
+  }
+  public static void Delete(NotedHold h) { File.Delete(h.Path); h.Dispose(); }
+  public static void ReleaseDelete(NotedHold h) { }
+}
+'@
+
+# A server that answers with $Version: on Windows a fake server exe, elsewhere
+# a file nothing starts.
+function New-Server([string]$Path, [string]$Version, [string]$Payload = '', [string]$Mode = 'answer') {
+  if ($script:onWindows) { New-FakeMcpServer $Path $Version $Payload $Mode; return }
+  $says = switch ($Mode) { 'answer' { "server noted $Version " } 'wrongName' { "server other $Version " } default { 'nothing ' } }
+  New-File $Path ([byte[]]((Get-ImageBytes) + [Text.Encoding]::ASCII.GetBytes("`n$says$Payload")))
 }
 
 function Import-OldCopies {
@@ -81,7 +141,11 @@ function Remove-OldCopiesFunctions {
 # A file a program check accepts and nothing ever starts: on Windows a fake
 # server exe, elsewhere the headers of an x64 image.
 function New-Image([string]$Path) {
-  if ($script:onWindows) { New-FakeMcpServer $Path '0.1.0' 'copy'; return }
+  if ($script:onWindows) { New-FakeMcpServer $Path '0.1.0' 'copy' } else { New-File $Path (Get-ImageBytes) }
+}
+
+# The headers of an x64 image, with nothing in it to run.
+function Get-ImageBytes {
   $b = New-Object byte[] 1024
   $b[0] = 0x4D; $b[1] = 0x5A
   $b[0x3C] = 64
@@ -91,7 +155,7 @@ function New-Image([string]$Path) {
   $b[84] = 240                    # optional header size
   $b[86] = 0x22                   # executable
   $b[88] = 0x0B; $b[89] = 0x02    # PE32+
-  New-File $Path $b
+  , $b
 }
 
 function New-File([string]$Path, $Content = 'x') {
@@ -103,6 +167,32 @@ function New-DirectoryLink([string]$Path, [string]$Target) {
   [void][IO.Directory]::CreateDirectory((Split-Path -Parent $Path))
   $kind = if ($script:onWindows) { 'Junction' } else { 'SymbolicLink' }
   [void](New-Item -ItemType $kind -Path $Path -Value $Target)
+}
+
+function Get-Bytes([string]$Ascii) { , [Text.Encoding]::ASCII.GetBytes($Ascii) }
+
+# The start of each build output an old copy can hold, as the tools write it.
+function Get-BuildOutputs {
+  $zeros = New-Object byte[] 64
+  $assets = 'data\flutter_assets'
+  @{
+    'flutter_windows.dll'                         = Get-ImageBytes
+    'desktop_drop_plugin.dll'                     = Get-ImageBytes
+    'data\app.so'                                 = [byte[]](@(0x7F, 0x45, 0x4C, 0x46, 2, 1, 1) + $zeros)
+    'data\icudtl.dat'                             = [byte[]](@(0x20, 0, 0xDA, 0x27, 0x14, 0, 0, 0, 0, 0, 2, 0) + (Get-Bytes 'CmnD') + $zeros)
+    'installed-files.txt'                         = "# Noted 0.1.0.7`r`nnoted.exe`r`ndata\app.so`r`n"
+    '.setup-complete'                             = '0.1.0.7'
+    'noted_mcp.version'                           = '0.7.0'
+    "$assets\NOTICES.Z"                           = [byte[]](@(0x1F, 0x8B, 8, 0) + $zeros)
+    "$assets\fonts\MaterialIcons-Regular.otf"     = [byte[]]((Get-Bytes 'OTTO') + $zeros)
+    "$assets\AssetManifest.bin"                   = [byte[]](@(0x0D, 1, 7, 1) + (Get-Bytes 'a') + @(0x0C, 1, 0x0D, 1, 7, 5) + (Get-Bytes 'asset') + @(7, 1) + (Get-Bytes 'a'))
+    "$assets\AssetManifest.json"                  = '{"assets/a.svg":["assets/a.svg","assets/2.0x/a.svg"]}'
+    "$assets\FontManifest.json"                   = '[{"family":"MaterialIcons","fonts":[{"asset":"fonts/MaterialIcons-Regular.otf"}]}]'
+    "$assets\NativeAssetsManifest.json"           = '{"format-version":[1,0,0],"native-assets":{}}'
+    "$assets\version.json"                        = '{"app_name":"noted","version":"0.1.0","build_number":"7","package_name":"noted"}'
+    "$assets\shaders\ink_sparkle.frag"            = [byte[]](@(0x20, 0, 0, 0) + (Get-Bytes 'IPLR') + $zeros)
+    "$assets\shaders\stretch_effect.frag"         = [byte[]](@(0x20, 0, 0, 0) + (Get-Bytes 'IPLR') + $zeros)
+  }
 }
 
 # The README.txt package-windows.ps1 writes, for a version and commit.
@@ -144,9 +234,11 @@ function New-Copy($World, [string]$Name = 'Noted') {
   $d = Join-Path $World.P $Name
   New-Image (Join-Path $d 'noted.exe')
   New-Image (Join-Path $d 'noted_mcp.exe')
+  $outputs = Get-BuildOutputs
   foreach ($f in 'flutter_windows.dll', 'desktop_drop_plugin.dll', 'noted_mcp.version', 'data\app.so', 'data\icudtl.dat',
-    'data\flutter_assets\AssetManifest.bin', 'data\flutter_assets\fonts\MaterialIcons-Regular.otf',
-    'data\flutter_assets\packages\appflowy_editor\assets\images\check.svg') { New-File (Join-Path $d (Get-Native $f)) }
+    'data\flutter_assets\AssetManifest.bin', 'data\flutter_assets\fonts\MaterialIcons-Regular.otf') { New-File (Join-Path $d (Get-Native $f)) $outputs[$f] }
+  $svg = 'assets\images\check.svg'
+  New-File (Join-Path $d (Get-Native "data\flutter_assets\packages\appflowy_editor\$svg")) ([IO.File]::ReadAllBytes((Join-Path $repo (Get-Native "packages\third_party\appflowy_editor\$svg"))))
   New-File (Join-Path $d 'README.txt') (Get-ShippedReadme)
   # As installed: the same script in A and in the copy.
   foreach ($to in $d, $World.A) { Copy-Item -LiteralPath (Join-Path $scripts 'register-mcp.ps1') (Join-Path $to 'register-mcp.ps1') }
@@ -308,9 +400,117 @@ Describe 'what is removed from an old copy' {
     Test-Path -LiteralPath (Join-Path $script:w.A 'noted.exe') | Should Be $true
   }
 
-  It 'removes what A''s installed-files.txt names, without regard to case' {
-    New-File (In-Copy 'data\ONLY-in-this-list.bin')
+  It 'removes what A''s installed-files.txt names, without regard to case, when it is the same as A''s' {
+    New-File (Join-Path $script:w.A (Get-Native 'data\only-in-this-list.bin')) 'the same'
+    New-File (In-Copy 'data\ONLY-in-this-list.bin') 'the same'
+    # Off Windows the names A's file is looked up by are case-sensitive.
+    if (-not $script:onWindows) { New-File (Join-Path $script:w.A (Get-Native 'data\ONLY-in-this-list.bin')) 'the same' }
     @((Invoke-ListAndMove $script:w).removed).Count | Should Be 1
+  }
+
+  It 'leaves a file A''s installed-files.txt names that is not the same as A''s' {
+    New-File (Join-Path $script:w.A (Get-Native 'data\only-in-this-list.bin')) 'theirs'
+    New-File (In-Copy 'data\only-in-this-list.bin') 'mine!!'
+    Get-Why (Invoke-ListAndMove $script:w) $script:d | Should Be 'files'
+    [IO.File]::ReadAllText((In-Copy 'data\only-in-this-list.bin')) | Should Be 'mine!!'
+  }
+
+  foreach ($name in @((Get-BuildOutputs).Keys | Sort-Object)) {
+    It "removes $name as a build makes it, and leaves a user's file of that name" {
+      New-File (In-Copy $name) (Get-BuildOutputs)[$name]
+      @((Invoke-ListAndMove $script:w).removed).Count | Should Be 1
+
+      # An empty line first: 13 is also how Flutter's asset map begins.
+      foreach ($mine in "`r`nmine, and longer than any header that is looked at, to be sure of it", 'mine', '', '{"mine":["a"]}', '["mine"]', '{}') {
+        $d = New-Copy $script:w
+        New-File (In-Copy $name) $mine
+        $a = Invoke-ListAndMove $script:w
+        Get-Why $a $d | Should Be 'files'
+        [IO.File]::ReadAllText((In-Copy $name)) | Should Be $mine
+        Test-Path -LiteralPath (In-Copy 'noted.exe') | Should Be $false
+        Remove-Item -LiteralPath $d -Recurse -Force
+      }
+    }
+  }
+
+  # Close to the real thing, and still someone else's.
+  foreach ($case in @(
+      @{ name = 'installed-files.txt'; mine = "Inventory of the shed`r`n# Noted 0.1.0.7`r`n" },
+      @{ name = 'installed-files.txt'; mine = "# Noted things to buy`r`nmilk`r`n" },
+      @{ name = '.setup-complete'; mine = "0.1.0.7`r`nand my note" },
+      @{ name = 'noted_mcp.version'; mine = '0.7.0 was the good one' },
+      @{ name = 'desktop_drop_plugin.dll'; mine = 'MZ mine, which is a text and as long as the header of a program is, and then some' },
+      @{ name = 'data\flutter_assets\version.json'; mine = '{"app_name":"mine","version":"1.0.0"}' },
+      @{ name = 'data\flutter_assets\FontManifest.json'; mine = '[{"family":"Smith","members":["a"]}]' },
+      @{ name = 'data\flutter_assets\AssetManifest.json'; mine = '{"groceries":["milk"]}' })) {
+    It "leaves a user's $($case.name) with $(($case.mine.Trim() -split "`r`n")[0].Trim())" {
+      New-File (In-Copy $case.name) $case.mine
+      Get-Why (Invoke-ListAndMove $script:w) $script:d | Should Be 'files'
+      [IO.File]::ReadAllText((In-Copy $case.name)) | Should Be $case.mine
+    }
+  }
+
+  # Shipped as they are in the repository, with either line ending.
+  $fixed = @{
+    'data\flutter_assets\pubspec.yaml'                                         = 'app\pubspec.yaml'
+    'data\flutter_assets\assets\fonts\Inter\OFL.txt'                           = 'app\assets\fonts\Inter\OFL.txt'
+    'data\flutter_assets\assets\fonts\Inter\Inter-Bold.ttf'                    = 'app\assets\fonts\Inter\Inter-Bold.ttf'
+    'data\flutter_assets\assets\samples\getting-started.zip'                   = 'app\assets\samples\getting-started.zip'
+    'data\flutter_assets\packages\appflowy_editor\assets\images\checkmark.svg' = 'packages\third_party\appflowy_editor\assets\images\checkmark.svg'
+  }
+  foreach ($name in @($fixed.Keys | Sort-Object)) {
+    It "knows the shipped $(($name -split '\\')[-1]) by its hash, and leaves another" {
+      $bytes = [IO.File]::ReadAllBytes((Join-Path $repo (Get-Native $fixed[$name])))
+      $forms = @(, $bytes)
+      if ($name -notmatch '\.(ttf|zip)$') {
+        $text = [Text.Encoding]::UTF8.GetString($bytes).Replace("`r`n", "`n")
+        $forms = @([Text.Encoding]::UTF8.GetBytes($text), [Text.Encoding]::UTF8.GetBytes($text.Replace("`n", "`r`n")))
+      }
+      foreach ($form in $forms) {
+        $d = New-Copy $script:w
+        New-File (In-Copy $name) ([byte[]]$form)
+        @((Invoke-ListAndMove $script:w).removed).Count | Should Be 1
+      }
+      $d = New-Copy $script:w
+      New-File (In-Copy $name) ([byte[]]($bytes + [byte[]]@(32)))
+      Get-Why (Invoke-ListAndMove $script:w) $d | Should Be 'files'
+      Test-Path -LiteralPath (In-Copy $name) | Should Be $true
+    }
+  }
+
+  It 'leaves a KaTeX font it does not know' {
+    $font = 'data\flutter_assets\packages\flutter_math_fork\lib\katex_fonts\fonts\KaTeX_Main-Bold.ttf'
+    New-File (In-Copy $font) 'my own font'
+    Get-Why (Invoke-ListAndMove $script:w) $script:d | Should Be 'files'
+    [IO.File]::ReadAllText((In-Copy $font)) | Should Be 'my own font'
+  }
+
+  It 'leaves a file that cannot be read to its end' {
+    function global:Get-OldStreamHash($Stream) { throw (New-Object IO.IOException 'a bad sector') }
+    Get-Why (Invoke-ListAndMove $script:w) $script:d | Should Be 'files'
+    Test-Path -LiteralPath (In-Copy 'README.txt') | Should Be $true
+  }
+
+  It 'removes a whole earlier package: every path it can hold' {
+    $outputs = Get-BuildOutputs
+    foreach ($name in Get-OldFixedFiles) {
+      $at = In-Copy $name
+      $leaf = ($name -split '\\')[-1]
+      if (Test-Path -LiteralPath $at) { continue }
+      if ($outputs.ContainsKey($name)) { New-File $at $outputs[$name]; continue }
+      if ($name -like '*.dll') { New-File $at (Get-ImageBytes); continue }
+      $from = if ($name -like '*.ps1') { "app\scripts\$name" } elseif ($name -eq 'LICENSE') { 'LICENSE' }
+      elseif ($name -like '*\appflowy_editor\*') { $name.Replace('data\flutter_assets\packages', 'packages\third_party') }
+      elseif ($leaf -eq 'pubspec.yaml') { 'app\pubspec.yaml' }
+      elseif ($name -like 'data\flutter_assets\assets\*') { $name.Replace('data\flutter_assets', 'app') }
+      if ($from) { $bytes = [IO.File]::ReadAllBytes((Join-Path $repo (Get-Native $from))) }
+      else { $leaf | Should Match '^KaTeX_'; $bytes = Get-Bytes $leaf }   # not in the repository: as A's
+      New-File $at $bytes
+      if ($leaf -like 'KaTeX_*' -or $name -like '*.ps1') { New-File (Join-Path $script:w.A (Get-Native $name)) $bytes }
+    }
+    $a = Invoke-ListAndMove $script:w
+    Get-Why $a $script:d | Should Be ''
+    Test-Path -LiteralPath $script:d | Should Be $false
   }
 
   foreach ($case in @('notes.txt', 'data\my drawing.png', 'data\flutter_assets\mine.json', 'my.dll', 'mine.ps1')) {
@@ -664,7 +864,14 @@ Describe 'server versions' {
   AfterEach { Remove-OldCopiesFunctions }
 
   foreach ($case in @(@('0.1.0', '0.2.0', -1), @('0.10.0', '0.9.0', 1), @('1.0.0', '1.0.0+5', 0), @('1.0.0-beta', '1.0.0', -1),
-      @('1.0.0', '1.0.0-beta', 1), @('1.0.0-b', '1.0.0-a', 1), @('2.0.0', '2.0.0', 0))) {
+      @('1.0.0', '1.0.0-beta', 1), @('1.0.0-b', '1.0.0-a', 1), @('2.0.0', '2.0.0', 0),
+      # Semver's own order of pre-releases, and its edges.
+      @('1.0.0-beta.10', '1.0.0-beta.2', 1), @('1.0.0-beta.2', '1.0.0-beta.10', -1), @('1.0.0-beta.2', '1.0.0-beta.2', 0),
+      @('1.0.0-alpha', '1.0.0-alpha.1', -1), @('1.0.0-alpha.1', '1.0.0-alpha.beta', -1), @('1.0.0-alpha.beta', '1.0.0-beta', -1),
+      @('1.0.0-beta.11', '1.0.0-rc.1', -1), @('1.0.0-10', '1.0.0-9', 1), @('1.0.0-99', '1.0.0--', -1),
+      @('1.0.0-a-b.1', '1.0.0-a.1', 1), @('1.0.0-Beta', '1.0.0-alpha', -1), @('1.0.0-rc.1+9', '1.0.0-rc.1+10', 0),
+      @('1.0.0-b.100000000000000000000000000000000', '1.0.0-b.99999999999999999999999999999999', 1),
+      @('100000000000000000000000000000000.0.0', '99999999999999999999999999999999.0.0', 1))) {
     It "compares $($case[0]) with $($case[1])" {
       Compare-McpVersion $case[0] $case[1] | Should Be $case[2]
     }
@@ -680,19 +887,15 @@ Describe 'server versions' {
 
 Describe '-RefreshServer with an installed server' {
   BeforeEach {
-    if ($script:onWindows) {
-      Import-OldCopies; $script:w = New-World; $script:procs = @()
-      $script:dir = Join-Path $script:w.Local 'Noted\mcp'
-      $script:stable = Join-Path $script:dir 'noted_mcp.exe'
-      New-FakeMcpServer (Join-Path $script:w.A 'noted_mcp.exe') '0.2.0' 'new'
-      New-File (Join-Path $script:w.A 'noted_mcp.version') '0.2.0'
-    }
+    Import-OldCopies; $script:w = New-World; $script:procs = @()
+    $script:dir = Join-Path (Join-Path $script:w.Local 'Noted') 'mcp'
+    $script:stable = Join-Path $script:dir 'noted_mcp.exe'
+    New-Server (Join-Path $script:w.A 'noted_mcp.exe') '0.2.0' 'new'
+    New-File (Join-Path $script:w.A 'noted_mcp.version') '0.2.0'
   }
   AfterEach {
-    if ($script:onWindows) {
-      foreach ($p in @($script:procs)) { Stop-ScratchExe $p }
-      Remove-World $script:w; Remove-OldCopiesFunctions
-    }
+    foreach ($p in @($script:procs)) { Stop-ScratchExe $p }
+    Remove-World $script:w; Remove-OldCopiesFunctions
   }
 
   function Get-Result { (Invoke-OldRefresh $script:w.Roots).result }
@@ -711,8 +914,8 @@ Describe '-RefreshServer with an installed server' {
       @{ n = 'a newer version'; version = '0.3.0'; mode = 'answer'; result = 'current' },
       @{ n = 'a server that does not answer'; version = '0.1.0'; mode = 'silent'; result = 'left' },
       @{ n = 'another program in its place'; version = '0.1.0'; mode = 'wrongName'; result = 'left' })) {
-    It "leaves $($case.n)" -Skip:(-not $script:onWindows) {
-      New-FakeMcpServer $script:stable $case.version 'installed' $case.mode
+    It "leaves $($case.n)" {
+      New-Server $script:stable $case.version 'installed' $case.mode
       $before = (Get-FileHash -LiteralPath $script:stable).Hash
       Get-Result | Should Be $case.result
       (Get-FileHash -LiteralPath $script:stable).Hash | Should Be $before
@@ -720,16 +923,62 @@ Describe '-RefreshServer with an installed server' {
     }
   }
 
-  It 'says none for a folder with only a previous copy aside, which stays aside' -Skip:(-not $script:onWindows) {
-    $aside = Join-Path $script:dir ('noted_mcp.old-' + ('0' * 32) + '.exe')
-    New-FakeMcpServer $aside '0.1.0' 'old'
-    Get-Result | Should Be 'none'
-    Test-Path -LiteralPath $script:stable | Should Be $false
-    Test-Path -LiteralPath $aside | Should Be $true
+  # What a stopped install leaves: the copy under its aside name, and no other.
+  function New-Aside([string]$Version, [string]$Mode = 'answer') {
+    $script:aside = Join-Path $script:dir ('noted_mcp.old-' + ('0' * 32) + '.exe')
+    New-Server $script:aside $Version 'old' $Mode
   }
 
-  It 'says failed when A''s server is not the version beside it, and keeps the old one' -Skip:(-not $script:onWindows) {
-    New-FakeMcpServer $script:stable '0.1.0' 'old'
+  It 'puts a copy back that only its aside is left of, and replaces it when it is older' {
+    New-Aside '0.1.0'
+    Get-Result | Should Be 'updated'
+    Test-Same $script:stable (Join-Path $script:w.A 'noted_mcp.exe') | Should Be $true
+    (@(Get-ChildItem -LiteralPath $script:dir -Force | ForEach-Object { $_.Name }) -join ',') | Should Be 'noted_mcp.exe'
+  }
+
+  foreach ($version in '0.2.0', '0.3.0') {
+    It "puts a copy of version $version back from its aside, and leaves it" {
+      New-Aside $version
+      $before = (Get-FileHash -LiteralPath $script:aside).Hash
+      Get-Result | Should Be 'current'
+      (Get-FileHash -LiteralPath $script:stable).Hash | Should Be $before
+      Test-Path -LiteralPath $script:aside | Should Be $false
+    }
+  }
+
+  foreach ($mode in 'silent', 'wrongName') {
+    It "says none for an aside that is no server ($mode), which stays, and installs nothing" {
+      New-Aside '0.1.0' $mode
+      $before = Get-Snapshot $script:dir
+      Get-Result | Should Be 'none'
+      Get-Snapshot $script:dir | Should Be $before
+    }
+  }
+
+  It 'puts the copy back also when A has no version beside its server, and says failed' {
+    [IO.File]::Delete((Join-Path $script:w.A 'noted_mcp.version'))
+    New-Aside '0.1.0'
+    $before = (Get-FileHash -LiteralPath $script:aside).Hash
+    Get-Result | Should Be 'failed'
+    (Get-FileHash -LiteralPath $script:stable).Hash | Should Be $before
+  }
+
+  It 'says none, and changes nothing, for a folder with other files only' {
+    New-File (Join-Path $script:dir 'noted_mcp.old-mine.exe') 'mine'
+    $before = Get-Snapshot $script:dir
+    Get-Result | Should Be 'none'
+    Get-Snapshot $script:dir | Should Be $before
+  }
+
+  It 'makes no folder when asked to upgrade a server that was never installed' {
+    $status = @{}
+    Install-McpServer (Join-Path $script:w.A 'noted_mcp.exe') $script:w.Local -ExpectVersion '0.2.0' -Status $status -UpgradeOnly 6>$null | Should BeNullOrEmpty
+    $status.Result | Should Be 'none'
+    Test-Path -LiteralPath (Join-Path $script:w.Local 'Noted') | Should Be $false
+  }
+
+  It 'says failed when A''s server is not the version beside it, and keeps the old one' {
+    New-Server $script:stable '0.1.0' 'old'
     [IO.File]::WriteAllText((Join-Path $script:w.A 'noted_mcp.version'), '0.4.0')
     $before = (Get-FileHash -LiteralPath $script:stable).Hash
     Get-Result | Should Be 'failed'
