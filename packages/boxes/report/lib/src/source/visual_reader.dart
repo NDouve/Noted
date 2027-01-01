@@ -119,7 +119,13 @@ final class VisualReader extends SourceReader<VisualData, VisualState> {
       return const CannotDraw('A value is below zero, so it has no slice. Pick another chart.');
     }
     if (result.notes.contains(NoteCode.zeroPieTotal)) return const CannotDraw('The values add up to zero.');
-    return VisualReady(data: data, result: result, sourceName: source.name, filters: filters, sourceNote: source.note);
+    return VisualReady(
+      data: data,
+      result: result,
+      sourceName: sourceNameIn(data, source.name),
+      filters: filters,
+      sourceNote: source.note,
+    );
   }
 
   static VisualFilters _filters(_Slicers slicers, Set<String> skipped) => VisualFilters(
@@ -144,7 +150,7 @@ final class VisualReader extends SourceReader<VisualData, VisualState> {
         return VisualReady(
           data: data,
           result: result,
-          sourceName: sourceName,
+          sourceName: sourceNameIn(data, sourceName),
           filters: filters,
           sourceNote: sourceNote,
         );

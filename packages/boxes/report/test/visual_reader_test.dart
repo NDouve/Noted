@@ -626,6 +626,57 @@ void main() {
       },
     );
 
+    group('with the same content as another', () {
+      String nameOf(VisualState? state) => (state! as VisualReady).sourceName;
+      BoxRecord month(String id, String name) => visual(id, _fileChart({...file, 'name': name}));
+      final months = [month('v', 'January.csv'), month('w', 'February.csv')];
+
+      reportTest('keeps its own name, in the saved text and an export too', months, (rig) async {
+        rig.files.folder[name] = bytes;
+        final readers = [rig.watch('v'), rig.watch('w')];
+        await rig.wait();
+        expect([for (final reader in readers) nameOf(reader.settled)], ['January.csv', 'February.csv']);
+        for (final (id, name) in [('v', 'January.csv'), ('w', 'February.csv')]) {
+          rig.edit<VisualData>(id, (data) => VisualCommands.setAggregation(data, 'm', Aggregation.max));
+          await rig.wait();
+          expect(rig.snapshot(id), contains('Source: $name\n'));
+          final asked = resultFor(rig.visualData(id), rig.controller.boxes, rig.files);
+          await rig.wait();
+          expect(nameOf(await asked), name);
+        }
+        expect(rig.report.loads, 1);
+      });
+
+      reportTest('takes a new name without being read again', months, (rig) async {
+        rig.files.folder[name] = bytes;
+        final reader = rig.watch('v'), other = rig.watch('w');
+        await rig.wait();
+        rig.replace(month('w', 'March.csv'));
+        await rig.wait();
+        expect((nameOf(reader.settled), nameOf(other.settled)), ('January.csv', 'March.csv'));
+        expect(rig.report.loads, 1);
+      });
+
+      reportTest(
+        'gives a slicer the name that the first chart with it has',
+        [
+          ...months,
+          slicer('f', regionSlicer(values(['North']), source: {'kind': 'file', 'hash': file['hash']})),
+        ],
+        (rig) async {
+          rig.files.folder[name] = bytes;
+          rig.read('w');
+          final reader = rig.readSlicer('f');
+          await rig.wait();
+          expect((reader.settled! as SlicerReady).sourceName, 'January.csv');
+          rig.replace(month('v', 'March.csv'));
+          reader.look();
+          expect((reader.settled! as SlicerReady).sourceName, 'March.csv');
+          expect(rig.report.loads, 1);
+        },
+      );
+    });
+
     reportTest(
       'read another way is another source',
       [visual('v', _fileChart(file)), visual('w', _fileChart(file, header: false))],

@@ -47,8 +47,9 @@ final class PageSource {
   SourceProblem? get problem => _problem;
   SourceProblem? _problem;
 
-  /// The name of the file, or of the sheet with its range, never the title of a
-  /// box: that holds text of its cells. Known with [table].
+  /// The name of the sheet with its range, never the title of its box: that holds
+  /// text of its cells. Known with [table]. Empty for a file, which each box can
+  /// have under a name of its own.
   String get name => _name;
   String _name = '';
 
@@ -270,7 +271,6 @@ final class PageSource {
   }
 
   Future<SourceTable?> _readFile(FileRef ref, RunToken run) async {
-    _name = ref.name;
     // Before a byte is decoded or read.
     if (ref.file case {'data': final String data}) report.limits.checkFile(data.length ~/ 4 * 3 - 2);
     if (ref.file case {'size': final int size}) report.limits.checkFile(size);

@@ -135,6 +135,14 @@ abstract class SourceReader<D extends ReportData, S extends Object> extends Chan
   @protected
   VisualState get missing;
 
+  /// What the source is called in [data]: a file as the box has it, or else
+  /// [name], that of the sheet.
+  @protected
+  String sourceNameIn(D data, String name) => switch (targetOf(data)) {
+    final FileRef file => file.name,
+    _ => name,
+  };
+
   /// What the answer depends on, the source aside. Equal questions have one
   /// answer.
   @protected

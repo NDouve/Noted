@@ -118,12 +118,18 @@ final class SlicerReader extends SourceReader<SlicerData, SlicerState> {
       if (refusal.code != NoteCode.tooLarge) return SlicerBlocked(stateOfRefusal(refusal));
       final range = await rangeOf(table, column, field, run);
       if (range == null) return null;
-      return SlicerReady(data: data, sourceName: source.name, choices: null, min: range.min, max: range.max);
+      return SlicerReady(
+        data: data,
+        sourceName: sourceNameIn(data, source.name),
+        choices: null,
+        min: range.min,
+        max: range.max,
+      );
     }
     final values = [for (final [value, ...] in result.rows) ?value];
     return SlicerReady(
       data: data,
-      sourceName: source.name,
+      sourceName: sourceNameIn(data, source.name),
       choices: [for (final [value, rows] in result.rows) (value: value, rows: (rows! as double).toInt())],
       min: values.firstOrNull,
       max: values.lastOrNull,
@@ -131,10 +137,10 @@ final class SlicerReader extends SourceReader<SlicerData, SlicerState> {
   }
 
   @override
-  SlicerState? renamed(SlicerState state, SlicerData data) => switch (state) {
-    SlicerReady(data: final old, :final sourceName, :final choices, :final min, :final max)
-        when !identical(old, data) =>
-      SlicerReady(data: data, sourceName: sourceName, choices: choices, min: min, max: max),
-    _ => null,
-  };
+  SlicerState? renamed(SlicerState state, SlicerData data) {
+    if (state is! SlicerReady) return null;
+    final name = sourceNameIn(data, state.sourceName);
+    if (identical(state.data, data) && name == state.sourceName) return null;
+    return SlicerReady(data: data, sourceName: name, choices: state.choices, min: state.min, max: state.max);
+  }
 }
