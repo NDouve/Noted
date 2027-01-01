@@ -1909,7 +1909,7 @@ void main() {
 
     test('a refused keep says why in the log', () async {
       final nb = w.make();
-      final id = await w.editedPage(nb);
+      await w.editedPage(nb);
       nb.recoveryStoreForTest!.hook = (point) async {
         if (point == 'write') throw const FileSystemException('injected keep fault');
       };
