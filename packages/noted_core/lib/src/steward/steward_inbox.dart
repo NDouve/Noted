@@ -33,21 +33,6 @@ const int stewardEntryMaxChars = 20000;
 /// What the steward is told when the inbox is over [stewardInboxMaxBytes].
 const String stewardInboxFullText = 'The inbox is full: file or dismiss entries in Noted.';
 
-/// The entry types this build names. Other values are kept as written.
-const List<String> stewardEntryTypes = [
-  'decision',
-  'roadmap',
-  'theorycraft',
-  'question',
-  'run_log',
-  'finding',
-  'reference',
-  'delete_request',
-];
-
-/// The commitment levels this build names.
-const List<String> stewardCommitments = ['decided', 'planned', 'considering', 'none'];
-
 Map<String, Object?> _map(Object? v) => v is Map ? {for (final e in v.entries) '${e.key}': e.value} : <String, Object?>{};
 
 /// One inbox entry.
