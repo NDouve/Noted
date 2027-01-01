@@ -13,16 +13,45 @@ import 'fake_graph.dart';
 import 'helpers.dart';
 
 void main() {
+  test('an item is found by its name in a folder with one request, and is null '
+      'when it is not there', () async {
+    final fake = await FakeGraph.start();
+    addTearDown(fake.close);
+    fake.addFile('Noted/Trips/noted-binder.json', [1, 2]);
+    final graph = GraphClient(
+      origin: fake.origin,
+      token: ({bool forceRefresh = false}) async => fake.expectedToken,
+    );
+    addTearDown(graph.close);
+    final trips = fake.idOf('Noted/Trips');
+    final found = await graph.childNamed(
+      FakeGraph.driveId,
+      trips,
+      'noted-binder.json',
+    );
+    expect(found!.id, fake.idOf('Noted/Trips/noted-binder.json'));
+    expect(fake.requests, hasLength(1));
+    expect(
+      await graph.childNamed(FakeGraph.driveId, trips, 'other 100%.json'),
+      isNull,
+    );
+  });
+
   late FakeGraph fake;
   late FakeClock clock;
   late Directory tmp;
   var refreshes = 0;
   var tokenCalls = 0;
 
-  GraphClient client({int maxThrottleRetries = 8, TokenCallback? token}) =>
+  GraphClient client({
+    int maxThrottleRetries = 8,
+    TokenCallback? token,
+    Duration timeout = const Duration(seconds: 60),
+  }) =>
       GraphClient(
         origin: fake.origin,
         clock: clock,
+        timeout: timeout,
         maxThrottleRetries: maxThrottleRetries,
         token:
             token ??
@@ -46,6 +75,13 @@ void main() {
   tearDown(() async {
     await fake.close();
     await tmp.delete(recursive: true);
+  });
+
+  test('the account\'s own drive says its id and its type', () async {
+    fake.driveType = 'business';
+    expect(await client().myDrive(), (id: FakeGraph.driveId, type: 'business'));
+    expect(fake.requests.single.path, '/v1.0/me/drive');
+    expect(fake.requests.single.method, 'GET');
   });
 
   test(
@@ -233,6 +269,111 @@ void main() {
       throwsA(isA<Exception>()),
     );
   });
+
+  for (final body in [FaultBody.breaksOff, FaultBody.neverEnds]) {
+    group('an answer whose body ${body.name}', () {
+      late String folder, file;
+      late GraphClient c;
+      setUp(() {
+        file = fake.addFile('Noted/a.canvas', [1, 2, 3]);
+        folder = fake.idOf('Noted');
+        c = client(
+          maxThrottleRetries: 1,
+          timeout: const Duration(milliseconds: 300),
+        );
+      });
+
+      Matcher status(int status) =>
+          isA<GraphException>().having((e) => e.statusCode, 'status', status);
+
+      // Every way to ask, by the part of the address it asks at.
+      final asked = <String, Future<Object?> Function()>{
+        '/me/drive': () => c.myDrive(),
+        '/items/': () => c.getItem(FakeGraph.driveId, file),
+        ':/a.canvas': () =>
+            c.childNamed(FakeGraph.driveId, folder, 'a.canvas'),
+        '/delta': () => c.deltaStart(FakeGraph.driveId, folder),
+        '/children': () => c.children(FakeGraph.driveId, folder),
+        '/content': () async {
+          await c.download(
+            FakeGraph.driveId,
+            file,
+            File('${tmp.path}/a.canvas'),
+          );
+          return null;
+        },
+        // The same on the storage host, after the redirect.
+        '/storage/': () =>
+            c.downloadBytes(FakeGraph.driveId, file, limit: 100),
+      };
+
+      for (final MapEntry(key: part, value: ask) in asked.entries) {
+        test('$part: a status that is no success is still what was said', () async {
+          for (final s in [400, 403, 409, 500]) {
+            fake.fail(part, status: s, body: body);
+            await expectLater(ask(), throwsA(status(s)), reason: '$s');
+          }
+          fake.fail(part, status: 404, body: body);
+          part.startsWith(':')
+              ? expect(await ask(), isNull)
+              : await expectLater(ask(), throwsA(isA<GraphNotFound>()));
+        });
+      }
+
+      test('401: the token is renewed once, then it is unauthorized', () async {
+        fake.fail('/delta', status: 401, body: body);
+        await c.deltaStart(FakeGraph.driveId, folder);
+        expect(refreshes, 1);
+        fake.fail('/delta', status: 401, body: body, times: 2);
+        await expectLater(
+          c.deltaStart(FakeGraph.driveId, folder),
+          throwsA(isA<GraphUnauthorized>()),
+        );
+        expect(refreshes, 2);
+      });
+
+      test('429 and 503: throttled, with the wait that was asked for', () async {
+        for (final s in [429, 503]) {
+          fake.fail('/delta', status: s, retryAfter: '7', body: body);
+          final before = clock.now();
+          await c.deltaStart(FakeGraph.driveId, folder);
+          expect(clock.now().difference(before), const Duration(seconds: 7));
+          fake.fail('/delta', status: s, retryAfter: '7', body: body, times: 2);
+          await expectLater(
+            c.deltaStart(FakeGraph.driveId, folder),
+            throwsA(isA<GraphThrottled>()),
+          );
+        }
+      });
+
+      test('a redirect without a Location is one', () async {
+        fake.fail('/content', status: 302, body: body);
+        await expectLater(
+          c.downloadBytes(FakeGraph.driveId, file, limit: 100),
+          throwsA(
+            isA<GraphException>().having((e) => e.message, 'message', 'Redirect without a Location'),
+          ),
+        );
+      });
+
+      test('200: an outage, and so is a 410, whose body says what to keep', () async {
+        for (final (s, parts) in [
+          // A download into a file reports it as a problem with that file.
+          (200, asked.keys.where((p) => p != '/content')),
+          (410, ['/delta']),
+        ]) {
+          for (final part in parts) {
+            fake.fail(part, status: s, body: body);
+            await expectLater(
+              asked[part]!(),
+              throwsA(isA<GraphTransportException>()),
+              reason: '$s $part',
+            );
+          }
+        }
+      });
+    });
+  }
 
   group('throttling', () {
     test('429 with Retry-After pauses every request for that long', () async {

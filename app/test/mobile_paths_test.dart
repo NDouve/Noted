@@ -13,7 +13,7 @@ import 'package:noted/src/app_settings.dart';
 import 'package:noted/src/device_storage.dart';
 import 'package:noted/src/notebook.dart';
 import 'package:noted/src/recovery_store.dart';
-import 'package:noted/src/save_trouble.dart' show KeepKind, TroubleKind;
+import 'package:noted/src/save_trouble.dart' show KeepKind, TroubleKind, UserQuestion;
 import 'package:noted_core/noted_core.dart';
 
 import 'support/trouble_world.dart';
@@ -559,6 +559,212 @@ void _notebookTests() {
     expect(twin.readAsBytesSync(), twinBytes, reason: 'the twin is still done');
   });
 
+  // R-9, deferred: the re-keyed twin of a landed entry lost its mark and it can't
+  // be written again, so the twin is merged again. What that costs: a box deleted
+  // since the landing is back, and deleting it once more is final. Every later
+  // change of the page stays, and nothing else is lost.
+  final modules = buildModules();
+  final note = modules.codecs.codecFor('noted.note')!;
+  BoxRecord written(BoxRecord b, String text) => commitBox(b, note, note.decode({
+    'document': {
+      'type': 'page',
+      'children': [
+        {'type': 'paragraph', 'data': {'delta': [{'insert': text}]}},
+      ],
+    },
+  }, 1));
+  BoxRecord noteBox(String text, double y) => written(createBox(note, Bounds(10, y, 200, 40)), text);
+
+  // A page file [later] and, in the form of the build before relative paths, a
+  // [landed] entry of [entry] over [base]; then the app is in a new container.
+  // Returns the page's id.
+  Future<String> landedInOldForm({
+    required NotedPage Function(NotedPage page) base,
+    required NotedPage Function(NotedPage base) entry,
+    required NotedPage Function(NotedPage entry) later,
+    required RecoveryLanded Function(String entryText, String laterText) landed,
+  }) async {
+    await container('c1');
+    final nb = build('c1');
+    await nb.load();
+    final id = nb.currentId!;
+    await nb.flush();
+    await nb.createPage(); // the page is closed
+    await nb.flush();
+    close(nb);
+    final pagesDir = Directory('${docs('c1').path}/Noted/pages').absolute.path;
+    final file = File('$pagesDir/$id.canvas');
+    final b = base(readPage(file.readAsStringSync()));
+    final e = entry(b);
+    final l = later(e);
+    file.writeAsStringSync(writePage(l));
+    debugDefaultTargetPlatformOverride = TargetPlatform.windows;
+    await RecoveryStore(Directory('${support('c1')}/Noted/recovery')).write(
+      folder: pagesDir,
+      page: e,
+      baseText: writePage(b),
+      time: DateTime.now(),
+      landed: landed(writePage(e), writePage(l)),
+    );
+    debugDefaultTargetPlatformOverride = TargetPlatform.iOS;
+    docs('c1').parent.renameSync(docs('c2').parent.path);
+    await container('c2');
+    return id;
+  }
+
+  List<File> entriesOfC2() => [
+    for (final f in Directory('${support('c2')}/Noted/recovery').listSync())
+      if (f is File && f.path.endsWith('.entry')) f,
+  ];
+
+  // The twin loses its mark as it is published, and no mark can be written while [failing].
+  Future<void> Function(String) losesMark(bool Function() failing, void Function() onLost) {
+    var lost = false;
+    return (p) async {
+      if (p == 'rekey-published' && !lost) {
+        lost = true;
+        final twin = entriesOfC2().singleWhere((f) => f.readAsStringSync().contains('@documents'));
+        twin.writeAsStringSync(jsonEncode(readJson(twin)..remove('landed')));
+        onLost();
+      }
+      if (p == 'mark-landed' && failing()) throw const FileSystemException('the mark fails');
+    };
+  }
+
+  for (final superseded in [false, true]) {
+    for (final stillFailing in [false, true]) {
+      test('R-9 deferred: a twin without the ${superseded ? 'superseded' : 'done'} mark brings a deleted box back and loses nothing; deleted again it stays away (marks ${stillFailing ? 'still fail' : 'work'} after the restart)', () async {
+        final a = noteBox('a', 10), b = noteBox('b', 60), c = noteBox('c', 110), d = noteBox('d', 160);
+        final x = noteBox('x', 210), n = noteBox('n', 260);
+        final a1 = written(a, 'a of the entry'), a2 = written(a1, 'a later'), b2 = written(b, 'b later');
+        final id = await landedInOldForm(
+          base: (p) => p.insertNode(a).insertNode(b).insertNode(c).insertNode(d),
+          entry: (p) => p.replaceNode(a1).removeNode(c.id).insertNode(x),
+          // After the landing: two boxes changed, one new, two deleted, a new title.
+          later: (p) {
+            final q = p.replaceNode(a2).replaceNode(b2).insertNode(n).removeNode(x.id).removeNode(d.id);
+            return q.withMeta(q.meta.withTitle('later title'));
+          },
+          landed: (_, later) => superseded ? RecoveryLanded.settle(out: later, superseded: true) : const RecoveryLanded.done(),
+        );
+        final file = File('${docs('c2').path}/Noted/pages/$id.canvas');
+        NotedPage onDisk() => readPage(file.readAsStringSync());
+        final before = {for (final node in onDisk().nodes) node.id};
+        String raw(String boxId) => (onDisk().node(boxId)! as BoxRecord).fields.toRaw().text;
+        void expectLaterEdits() {
+          expect(onDisk().meta.title, 'later title');
+          for (final box in [b2, n]) {
+            expect(raw(box.id), box.fields.toRaw().text, reason: 'a later edit is unchanged');
+          }
+          // Changed by both: the later version stands, or both are there.
+          final both = onDisk().node(a.id)! as BoxRecord;
+          final versions = [both.snapshotText, for (final v in both.conflicts) v.node?.text ?? ''];
+          expect(versions.where((t) => t.contains('a later')), isNotEmpty, reason: '$versions');
+        }
+
+        var lost = false, failing = true;
+        var nb = build('c2');
+        nb.recoveryStoreForTest!.hook = losesMark(() => failing, () => lost = true);
+        await nb.load();
+        await nb.recoverNowForTest();
+        expect(lost, isTrue);
+        expect({for (final node in onDisk().nodes) node.id}, {...before, x.id}, reason: 'only the deleted box is back');
+        expect((onDisk().node(x.id)! as BoxRecord).snapshotText, x.snapshotText);
+        expectLaterEdits();
+
+        // The user deletes it again.
+        await nb.open(id);
+        await nb.recoverNowForTest();
+        expect(nb.current!.readOnly, isFalse);
+        nb.current!.delete(x.id);
+        await nb.flush();
+        expect({for (final node in onDisk().nodes) node.id}, before);
+        expect(await nb.prepareToExit(), isTrue);
+        close(nb);
+
+        failing = stillFailing;
+        for (var start = 0; start < 2; start++) {
+          nb = build('c2');
+          nb.recoveryStoreForTest!.hook = (p) async {
+            if (p == 'mark-landed' && failing) throw const FileSystemException('the mark fails');
+          };
+          await nb.load();
+          await nb.recoverNowForTest();
+          expect({for (final node in onDisk().nodes) node.id}, before, reason: 'it stays away');
+          expectLaterEdits();
+          close(nb);
+        }
+        expect(entriesOfC2(), isEmpty);
+      });
+    }
+  }
+
+  // R-10: the page lacks the landed box X (overwritten before the upload), so the
+  // entry is all that has it. Its twin lost the settle mark. Deleting the page asks,
+  // or X is in the page that is deleted (and comes back with Undo).
+  for (final replayFails in [false, true]) {
+    test('R-10: a page deleted while the settle mark of its re-keyed entry is lost never takes the kept change unasked (${replayFails ? 'the page could not be written' : 'the page could be written'})', () async {
+      final x = noteBox('x', 210);
+      final id = await landedInOldForm(
+        base: (p) => p,
+        entry: (p) => p.insertNode(x),
+        later: (p) => p.removeNode(x.id),
+        landed: (entry, _) => RecoveryLanded.settle(out: entry),
+      );
+      final file = File('${docs('c2').path}/Noted/pages/$id.canvas');
+      bool inPage() => readPage(file.readAsStringSync()).node(x.id) != null;
+      bool inEntry() => entriesOfC2().any((f) => f.readAsStringSync().contains(x.id));
+      expect(inPage(), isFalse);
+
+      var lost = false, failing = true;
+      final store = FailStore(Directory('${docs('c2').path}/Noted/pages'));
+      if (replayFails) store.failWith = const FileSystemException('access denied');
+      settings = AppSettings(File('${support('c2')}/Noted/settings.json'));
+      final nb = Notebook(
+        store,
+        buildModules(),
+        saveDelay: const Duration(hours: 1),
+        bindersFile: File('${docs('c2').path}/Noted/binders.json'),
+        recoveryDirectory: Directory('${support('c2')}/Noted/recovery'),
+        settings: settings,
+        folderCheckInterval: Duration.zero,
+        backoffFirst: const Duration(hours: 1),
+        backoffMax: const Duration(hours: 1),
+      );
+      opened.add(nb);
+      nb.recoveryStoreForTest!.hook = losesMark(() => failing, () => lost = true);
+      await nb.load();
+      expect(lost, isTrue);
+      expect(inPage(), !replayFails);
+      failing = false;
+      store.failWith = null;
+
+      final asked = <UserQuestion>[];
+      var answer = false;
+      nb.questioner = (q, t) async {
+        asked.add(q);
+        return answer;
+      };
+      if (replayFails) {
+        expect(entriesOfC2(), hasLength(2), reason: 'the pair is there');
+        await expectLater(nb.delete(id), throwsA(isA<LeaveCancelled>()));
+        expect(asked, [UserQuestion.deleteKept]);
+        expect(file.existsSync(), isTrue);
+        expect(inEntry(), isTrue, reason: 'refused: the kept change is still there');
+        await nb.recoverNowForTest();
+        await nb.recoverNowForTest();
+        expect(readPage(file.readAsStringSync()).node(x.id), isNotNull, reason: 'and lands');
+        asked.clear();
+      }
+      // X is in the page now: it goes with it, and comes back with it.
+      answer = true;
+      final deleted = await nb.delete(id);
+      expect(file.existsSync(), isFalse);
+      await nb.undoDelete(deleted);
+      expect(inPage(), isTrue);
+    });
+  }
+
   test('Discard kept changes of a re-keyed entry fails when its done mark cannot be written, and the entry stays listed', () async {
     await container('c1');
     var nb = build('c1');
@@ -1078,6 +1284,67 @@ void _recoveryTests() {
     expect(entryFiles(), isEmpty);
   });
 
+  // Beside 2026-12-23 run-diff R-3: the authority is part of what an alias holds.
+  test('an alias that holds another AI authority when its twin is deleted: it stays, and is listed as an entry of its own', () async {
+    await writeOld(oldFolder('pages'), _page('p1', 'one'), t1);
+    final alias = entryFiles().single;
+    final s = store();
+    s.deleteForTest = (path, expected) async => throw FileSystemException('held', path);
+    final twin = (await s.list()).entries.single;
+    s.deleteForTest = null;
+    final ai = {'code': 'c', 'hash': 'h', 'box': 'b', 'mode': 'replace'};
+    alias.writeAsStringSync(jsonEncode({...jsonDecode(alias.readAsStringSync()) as Map<String, dynamic>, 'ai': ai}));
+    final bytes = alias.readAsBytesSync();
+    await s.delete(twin);
+    expect(entryFiles().map((f) => f.path), [alias.path], reason: 'only the twin went');
+    expect(alias.readAsBytesSync(), bytes);
+    final e = (await s.list()).entries.single;
+    expect(e.ai, isNotNull);
+    expect(s.landedEntries, isEmpty, reason: 'it was never saved');
+  });
+
+  test('an alias that could not be deleted with its twin, and holds another AI authority since: it is no landed entry', () async {
+    await writeOld(oldFolder('pages'), _page('p1', 'one'), t1);
+    final alias = entryFiles().single;
+    final s = store();
+    s.deleteForTest = (path, expected) async => throw FileSystemException('held', path);
+    await s.delete((await s.list()).entries.single);
+    expect(entryFiles(), hasLength(2), reason: 'the twin stays marked done for the alias');
+    final ai = {'code': 'c', 'hash': 'h', 'box': 'b', 'mode': 'replace'};
+    alias.writeAsStringSync(jsonEncode({...jsonDecode(alias.readAsStringSync()) as Map<String, dynamic>, 'ai': ai}));
+    s.deleteForTest = null;
+    final entries = (await s.list()).entries;
+    expect(entries.where((e) => e.ai != null), hasLength(1));
+    expect([for (final e in s.landedEntries) e.ai], everyElement(isNull), reason: 'the write was never saved');
+    for (final e in s.landedEntries) {
+      await s.delete(e);
+    }
+    expect((await s.list()).entries.single.ai, isNotNull);
+  });
+
+  // 2026-12-30 verification R-8: twins of one generation under two authorities.
+  test('two twins of one generation, one an AI write: each is deleted with its own alias', () async {
+    await writeOld(oldFolder('pages'), _page('p1', 'one'), t1);
+    final ordinary = entryFiles().single;
+    final write = ordinary.copySync(ordinary.path.replaceFirst('.entry', '_dup2.entry'));
+    final ai = {'code': 'c', 'hash': 'h', 'box': 'b', 'mode': 'replace'};
+    write.writeAsStringSync(jsonEncode({...jsonDecode(write.readAsStringSync()) as Map<String, dynamic>, 'ai': ai}));
+    final s = store();
+    s.deleteForTest = (path, expected) async => throw FileSystemException('held', path);
+    final twins = (await s.list()).entries;
+    expect({for (final e in twins) e.gen}, hasLength(1));
+    expect(twins, hasLength(2));
+    s.deleteForTest = null;
+
+    await s.delete(twins.singleWhere((e) => e.ai == null));
+    expect(ordinary.existsSync(), isFalse);
+    expect(write.existsSync(), isTrue);
+    expect(s.isLanded(twins.first.gen, twins.singleWhere((e) => e.ai != null).ai), isFalse);
+
+    await s.delete(twins.singleWhere((e) => e.ai != null));
+    expect(entryFiles(), isEmpty, reason: 'no alias is left to land again');
+  });
+
   test('an old-form entry that landed before the re-key and could not be deleted is not re-keyed into a generation that replays again', () async {
     await writeOld(oldFolder('pages'), _page('p1', 'one'), t1);
     final s = store();
@@ -1329,6 +1596,152 @@ void _recoveryTests() {
     expect(twin.readAsStringSync(), contains('"landed":{"done":true}'));
     expect(alias.existsSync(), isFalse, reason: 'dropped once its mark was carried');
     expect(l2.entries.single.isDone, isTrue);
+  });
+
+  // R-4 and R-5: an old-form file goes only while its copy in the current form
+  // still holds it, and only by the bytes that made it a duplicate.
+  group('the last check before an old-form file is deleted', () {
+    File oldFile() => entryFiles().singleWhere((f) => !f.readAsStringSync().contains('@documents'));
+    File newFile() => entryFiles().singleWhere((f) => f.readAsStringSync().contains('@documents'));
+    void rewrite(File f, Map<String, Object?> change) =>
+        f.writeAsStringSync(jsonEncode({...jsonDecode(f.readAsStringSync()) as Map<String, dynamic>, ...change}));
+    final other = writePage(_page('p1', 'other'));
+    final changes = <String, void Function(File)>{
+      'removed': (f) => f.deleteSync(),
+      'replaced by another page text': (f) => rewrite(f, {'page': other}),
+      'given another base': (f) => rewrite(f, {'base': other}),
+      'made a done entry of an earlier edit': (f) => rewrite(f, {'time': t1.subtract(const Duration(minutes: 5)).toIso8601String(), 'landed': {'done': true}}),
+      'given a merged-copy mark': (f) => rewrite(f, {'consumed': RecoveryConsumed(copyTime: 1, deleted: {'n1'}).toJson()}),
+      'made unreadable': (f) => f.writeAsStringSync('{'),
+    };
+    for (final held in [false, true]) {
+      for (final c in changes.entries) {
+        test('the ${held ? 'copy found in its slot' : 'published copy'} is ${c.key} at rekey-before-delete: the old file stays', () async {
+          await writeOld(oldFolder('pages'), _page('p1', 'one'), t1);
+          if (held) await store().write(folder: newFolder('pages'), page: _page('p1', 'one'), baseText: null, time: t1);
+          final old = oldFile();
+          final before = old.readAsBytesSync();
+          var ran = 0;
+          var stayed = false;
+          final deletes = <String>[];
+          final s = store(hook: (p) async {
+            if (p == 'rekey-before-delete' && ran++ == 0) c.value(newFile());
+          });
+          s.deleteForTest = (path, expected) async {
+            deletes.add(path);
+            return deleteFileIfUnchanged(path, expected);
+          };
+          try {
+            await s.list();
+          } finally {
+            stayed = old.existsSync() && listEquals(old.readAsBytesSync(), before);
+          }
+          expect(ran, 1);
+          expect(stayed, isTrue, reason: 'the old file may be the only copy: deleted $deletes');
+        });
+
+        // The delete the app does, with the old file compared already.
+        test('the ${held ? 'copy found in its slot' : 'published copy'} is ${c.key} once the old file was compared: the old file stays', () async {
+          await writeOld(oldFolder('pages'), _page('p1', 'one'), t1);
+          if (held) await store().write(folder: newFolder('pages'), page: _page('p1', 'one'), baseText: null, time: t1);
+          final before = oldFile().readAsStringSync();
+          var ran = 0;
+          await store(hook: (p) async {
+            if (p == 'copy-compared' && ran++ == 0) c.value(newFile());
+          }).list();
+          expect(ran, 1);
+          expect(entryFiles().map((f) => f.readAsStringSync()), contains(before), reason: 'the old file may be the only copy');
+        });
+      }
+    }
+
+    for (final mark in [const RecoveryLanded.done(), RecoveryLanded.settle(out: other)]) {
+      test('the published copy loses its ${mark.done ? 'done' : 'settle'} mark before it is read back: the mark is still there after', () async {
+        await writeOld(oldFolder('pages'), _page('p1', 'one'), t1);
+        rewrite(oldFile(), {'landed': mark.toJson()});
+        var ran = 0;
+        await store(hook: (p) async {
+          if (p == 'rekey-published' && ran++ == 0) rewrite(newFile(), {'landed': null});
+        }).list();
+        expect(ran, 1);
+        final l = await store().list();
+        expect(l.entries.map((e) => e.landed), [mark], reason: 'without it the landed edit is replayed again');
+      });
+    }
+
+    // Two done entries of one text, and an old file of the later one that can't be
+    // deleted and has no mark: it is found to be the later one's copy.
+    test('an old file is matched with every entry of its text in the current form, not only the first', () async {
+      await writeOld(oldFolder('pages'), _page('p1', 'one'), t2);
+      for (final t in [t1, t2]) {
+        await store().write(folder: newFolder('pages'), page: _page('p1', 'one'), baseText: null, time: t, freshSlot: true, landed: const RecoveryLanded.done());
+      }
+      expect(entryFiles(), hasLength(3));
+      final s = store()..deleteForTest = (path, _) async => throw FileSystemException('held', path);
+      final l = await s.list();
+      expect(l.entries.where((e) => !s.isLanded(e.gen)), isEmpty, reason: 'the edit landed: it is never replayed');
+    });
+    // An old-form file the re-key pass leaves alone (its generation landed), with
+    // a settle mark its copy lacks: the listing carries the mark, then drops it.
+    Future<(RecoveryStore, File)> listedTwice(String point, void Function(File old, File twin) change) async {
+      await writeOld(oldFolder('pages'), _page('p1', 'one'), t1);
+      final probe = store();
+      await probe.indexReadOnly();
+      final gen = probe.indexEntries.single.gen;
+      await store().write(folder: newFolder('pages'), page: _page('p1', 'one'), baseText: null, time: t1);
+      final old = oldFile();
+      final twin = newFile();
+      rewrite(old, {'landed': {'done': true}});
+      var ran = false;
+      final s = store(hook: (p) async {
+        if (p != point || ran) return;
+        ran = true;
+        change(old, twin);
+      });
+      s.markLanded(gen);
+      return (s, old);
+    }
+
+    test('the old file is replaced at mark-read: the new edit is still there after a restart', () async {
+      final (s, _) = await listedTwice('mark-read', (old, _) => rewrite(old, {'page': other, 'time': t2.toIso8601String(), 'landed': null}));
+      await s.list();
+      final l = await store().list();
+      expect(titles(l), contains('other'), reason: 'the edit written since');
+    });
+
+    for (final point in ['mark-final-check', 'copy-compared']) {
+      test('the kept copy is replaced at $point, before the old file is dropped: the old file stays', () async {
+        final (s, old) = await listedTwice(point, (_, twin) => rewrite(twin, {'page': other}));
+        await s.list();
+        expect(old.existsSync(), isTrue);
+      });
+    }
+
+    test('an old entry kept later than a done one of the same text in the current form is moved beside it, still waiting', () async {
+      await writeOld(oldFolder('pages'), _page('p1', 'one'), t2);
+      await store().write(folder: newFolder('pages'), page: _page('p1', 'one'), baseText: null, time: t1, landed: const RecoveryLanded.done());
+      final l = await store().list();
+      expect(l.entries.where((e) => !e.isDone).map((e) => e.time), [t2], reason: 'the done mark says nothing of the later edit');
+    });
+
+    test('a done old entry never marks a later one of the same text done', () async {
+      await writeOld(oldFolder('pages'), _page('p1', 'one'), t1);
+      rewrite(oldFile(), {'landed': {'done': true}});
+      await store().write(folder: newFolder('pages'), page: _page('p1', 'one'), baseText: null, time: t2);
+      final l = await store().list();
+      expect(l.entries.where((e) => !e.isDone).map((e) => e.time), [t2]);
+    });
+
+    test('an old file that could not be moved, kept later than a done one of the same text, stays listed', () async {
+      await writeOld(oldFolder('pages'), _page('p1', 'one'), t2);
+      await store().write(folder: newFolder('pages'), page: _page('p1', 'one'), baseText: null, time: t1, landed: const RecoveryLanded.done());
+      final s = store(hook: (p) async {
+        if (p == 'tmp-written') throw held('the folder is full');
+      });
+      final l = await s.list();
+      expect(l.entries.where((e) => !e.isDone).map((e) => e.time), [t2]);
+      expect(entryFiles(), hasLength(2));
+    });
   });
 
   test('a crash after the done mark and after one of three alias deletes: nothing replays after the restart', () async {

@@ -1,3 +1,6 @@
+import 'dart:async';
+import 'dart:math';
+
 import 'package:appflowy_editor/appflowy_editor.dart';
 import 'package:appflowy_editor/src/editor/editor_component/service/ime/delta_input_on_floating_cursor_update.dart';
 import 'package:appflowy_editor/src/editor/util/platform_extension.dart';
@@ -7,6 +10,8 @@ import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
 
 import 'ime/delta_input_impl.dart';
+import 'ime/engine_edit.dart';
+import 'ime/typed_text.dart';
 
 // handle software keyboard and hardware keyboard
 class KeyboardServiceWidget extends StatefulWidget {
@@ -48,6 +53,13 @@ class KeyboardServiceWidgetState extends State<KeyboardServiceWidget>
   // previous selection
   Selection? previousSelection;
 
+  // Noted patch: what a tap took out of the input service, and the selection it
+  // was typed at, until the tap is through.
+  ({
+    Selection at,
+    ({String line, int start, int end, String inserted}) edit,
+  })? _pending;
+
   // use for IME only
   bool enableIMEShortcuts = true;
 
@@ -64,6 +76,11 @@ class KeyboardServiceWidgetState extends State<KeyboardServiceWidget>
       key: 'keyboard',
       canTap: (details) {
         enableIMEShortcuts = true;
+        _takePendingEdit();
+        if (_pending != null) {
+          // If the tap leaves the selection as it is.
+          scheduleMicrotask(() => _applyPendingEdit(taken: true));
+        }
         focusNode.requestFocus();
         textInputService.close();
 
@@ -74,6 +91,8 @@ class KeyboardServiceWidgetState extends State<KeyboardServiceWidget>
         .registerGestureInterceptor(interceptor);
 
     textInputService = buildTextInputService();
+    // Noted patch: input still waiting doesn't outlive the editor state.
+    editorState.onDispose.addListener(textInputService.dropWaitingInput);
 
     focusNode = widget.focusNode ?? FocusNode(debugLabel: 'keyboard service');
     focusNode.addListener(_onFocusChanged);
@@ -83,7 +102,11 @@ class KeyboardServiceWidgetState extends State<KeyboardServiceWidget>
 
   @override
   void dispose() {
-    textInputService.close();
+    // Noted patch: nor this widget. The editor state may be shown again by
+    // another one, where the timer would type the input at the new caret, and
+    // nothing may be applied while the tree is taken down.
+    editorState.onDispose.removeListener(textInputService.dropWaitingInput);
+    dropInput();
     editorState.selectionNotifier.removeListener(_onSelectionChanged);
     editorState.service.selectionService.unregisterGestureInterceptor(
       'keyboard',
@@ -122,6 +145,7 @@ class KeyboardServiceWidgetState extends State<KeyboardServiceWidget>
   // Used in mobile only
   @override
   void closeKeyboard() {
+    _applyPendingEdit();
     textInputService.close();
   }
 
@@ -129,6 +153,79 @@ class KeyboardServiceWidgetState extends State<KeyboardServiceWidget>
   @override
   void enableKeyBoard(Selection selection) {
     _attachTextInputService(selection);
+  }
+
+  // Noted patch: see [AppFlowyKeyboardService.updateCaretPosition].
+  @override
+  void updateCaretPosition() => _updateCaretPosition(editorState.selection);
+
+  // Noted patch: closing forgets what waits too, and unlike dropWaitingInput it
+  // sends the platform nothing more of the line.
+  @override
+  void dropInput() {
+    _pending = null;
+    textInputService.close();
+  }
+
+  // Noted patch: as onInsert, onReplace and onDelete, without the waits.
+  @override
+  void applyWaitingInput() {
+    _applyPendingEdit(taken: true);
+    var typed = <TextEditingDelta>[];
+    for (final delta in textInputService.takeWaitingInput()) {
+      // A Backspace at the start of the line: it takes nothing of its text.
+      if (delta is TextEditingDeltaDeletion && delta.deletedRange.isCollapsed) {
+        _applyDeltas(typed);
+        typed = [];
+        if (editorState.selection != null) {
+          // The document is changed before it returns its future.
+          unawaited(onDelete(delta, editorState));
+        }
+      } else if (delta is! TextEditingDeltaNonTextUpdate) {
+        typed.add(delta);
+      }
+    }
+    _applyDeltas(typed);
+  }
+
+  void _applyDeltas(List<TextEditingDelta> deltas) {
+    final at = editorState.selection?.normalized;
+    if (at == null || deltas.isEmpty) {
+      return;
+    }
+    final line = deltas.first.oldText;
+    final last = deltas.last;
+    final now = switch (last) {
+      TextEditingDeltaInsertion() => last.oldText.replaceRange(
+          last.insertionOffset,
+          last.insertionOffset,
+          last.textInserted,
+        ),
+      TextEditingDeltaReplacement() => last.oldText.replaceRange(
+          last.replacedRange.start,
+          last.replacedRange.end,
+          last.replacementText,
+        ),
+      TextEditingDeltaDeletion() => last.oldText
+          .replaceRange(last.deletedRange.start, last.deletedRange.end, ''),
+      _ => last.oldText,
+    };
+    final edit = engineEditBetween(
+      TextEditingValue(
+        text: line,
+        selection: _getCurrentTextEditingValue(at)?.selection ??
+            const TextSelection.collapsed(offset: -1),
+      ),
+      TextEditingValue(text: now, selection: last.selection),
+    );
+    final typed = editorState.putTyped(
+      at,
+      edit.inserted,
+      range: TextRange(start: edit.start, end: edit.end),
+    );
+    if (typed != null) {
+      editorState.selection = Selection.collapsed(typed.caret);
+    }
   }
 
   @override
@@ -208,7 +305,69 @@ class KeyboardServiceWidgetState extends State<KeyboardServiceWidget>
     return KeyEventResult.ignored;
   }
 
+  /// Noted patch: puts what was typed just before the caret is taken elsewhere
+  /// (a tap, an arrow key, the focus lost) where the caret was. As plain text: a
+  /// shortcut in it is not run, but Enter makes a new line. With [taken], only
+  /// what a tap took out ([_takePendingEdit]).
+  void _applyPendingEdit({bool taken = false}) {
+    if (!taken) {
+      _takePendingEdit();
+    }
+    final pending = _pending;
+    _pending = null;
+    if (pending == null) {
+      return;
+    }
+    final (:at, :edit) = pending;
+    final same = at.isSingle &&
+        editorState.getNodeAtPath(at.start.path)?.delta?.toPlainText() ==
+            edit.line;
+    final to = editorState.selection;
+    final typed = editorState.putTyped(
+      at,
+      edit.inserted,
+      // In a line that is another by now, what was typed goes in at the caret.
+      range: same
+          ? TextRange(start: edit.start, end: edit.end)
+          : TextRange.collapsed(at.startIndex),
+      other: to,
+    );
+    if (typed == null || to == null) {
+      return;
+    }
+
+    previousSelection = to;
+    if (to.normalized == at) {
+      // Not as a tap's caret, which takes the focus.
+      unawaited(
+        editorState
+            .updateSelectionWithReason(Selection.collapsed(typed.caret)),
+      );
+    } else {
+      // The caret's new place moves along with the text before it.
+      editorState.selection = typed.other;
+    }
+  }
+
+  // The place of a tap is one in the text as it was, so what is taken as it
+  // comes is applied once that place is known.
+  void _takePendingEdit() {
+    final at = previousSelection?.normalized;
+    if (_pending != null || at == null) {
+      return;
+    }
+    final edit = textInputService.takePendingEdit();
+    if (edit != null) {
+      _pending = (at: at, edit: edit);
+    }
+  }
+
   void _onSelectionChanged() {
+    if (editorState.selection == null ||
+        editorState.selectionUpdateReason == SelectionUpdateReason.uiEvent) {
+      _applyPendingEdit();
+    }
+
     final doNotAttach = editorState
         .selectionExtraInfo?[selectionExtraInfoDoNotAttachTextService];
     if (doNotAttach == true) {
@@ -270,6 +429,9 @@ class KeyboardServiceWidgetState extends State<KeyboardServiceWidget>
   // This function is used to get the current text editing value of the editor
   // based on the given selection.
   TextEditingValue? _getCurrentTextEditingValue(Selection selection) {
+    // Noted patch: of a selection made backwards the lines came in reverse.
+    selection = selection.normalized;
+
     // Get all the editable nodes in the selection.
     final editableNodes = editorState
         .getNodesInSelection(selection)
@@ -298,13 +460,33 @@ class KeyboardServiceWidgetState extends State<KeyboardServiceWidget>
       // Remove the last '\n'.
       text = text.substring(0, text.length - 1);
 
+      // Noted patch: the end is one in the last line.
+      final lastLine = text.length - editableNodes.last.delta!.length;
+
       return TextEditingValue(
         text: text,
         selection: TextSelection(
-          baseOffset: selection.startIndex,
-          extentOffset: selection.endIndex,
+          // Noted patch: a block without text at the start or the end (a
+          // divider) is not in the text, nor is its offset.
+          baseOffset:
+              editorState.getNodeAtPath(selection.start.path)?.delta == null
+                  ? 0
+                  : min(selection.startIndex, text.length),
+          extentOffset: selection.isSingle
+              ? selection.endIndex
+              : editorState.getNodeAtPath(selection.end.path)?.delta == null
+                  ? text.length
+                  : min(lastLine + selection.endIndex, text.length),
         ),
         composing: composingTextRange,
+      );
+    }
+
+    // Noted patch: on a block without text the input stays open with an empty
+    // line, so what is typed arrives (see onInsert).
+    if (editorState.getNodeAtPath(selection.start.path) != null) {
+      return const TextEditingValue(
+        selection: TextSelection.collapsed(offset: 0),
       );
     }
 
@@ -332,6 +514,7 @@ class KeyboardServiceWidgetState extends State<KeyboardServiceWidget>
       if (children != null && !children.contains(focusNode)) {
         editorState.selection = null;
       }
+      _applyPendingEdit();
       textInputService.close();
     }
   }

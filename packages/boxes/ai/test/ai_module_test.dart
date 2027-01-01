@@ -1176,6 +1176,48 @@ void main() {
       expect(aiBlockText(storedBlocks(c, 'a').single), 'ai one12');
     });
 
+    // The write is in the page at once and in the editor a frame later.
+    testWidgets('typing before the frame that shows an AI write keeps both', (t) async {
+      const codec = AiCodec();
+      final (c, _) = await pump(t, pageOf([aiRecord('a', [para('one')], owner: ownerId)]));
+      BoxRecord live() => c.page.node('a')! as BoxRecord;
+      Future<EditorState> open(String text) async {
+        if (find.byType(AppFlowyEditor).evaluate().isEmpty) {
+          await t.tap(find.text(text, findRichText: true).last);
+        }
+        await t.pumpAndSettle();
+        return editorOf(t);
+      }
+
+      void write(String content, AiWriteMode mode) {
+        final data = codec.aiWrite(
+          codec.decode(live().data!.decode(), 1),
+          AiWrite(connectionId: ownerId, content: content, mode: mode),
+        )!;
+        c.applyExternal(c.page.replaceNode(commitBox(live(), codec, data)));
+      }
+
+      Future<void> type(EditorState editor, String text) =>
+          editor.apply(editor.transaction..insertText(editor.getNodeAtPath([0])!, 0, text));
+
+      var editor = await open('one');
+      write('theirs', AiWriteMode.append);
+      await type(editor, 'x');
+      expect(storedBlocks(c, 'a').map(aiBlockText), ['xone', 'theirs']);
+      expect(live().isConflicted, isFalse);
+
+      editor = await open('xone');
+      expect(storedBlocks(c, 'a').map(aiBlockText), ['xone', 'theirs']);
+      write('replaced', AiWriteMode.replace);
+      await type(editor, 'y');
+      expect(storedBlocks(c, 'a').map(aiBlockText), ['yxone', 'theirs']);
+      expect(live().conflicts, hasLength(1), reason: 'the replacement is kept');
+      expect(live().conflicts.single.node!.text, contains('replaced'));
+      await t.pumpAndSettle();
+      expect(live().conflicts, hasLength(1));
+      expect(t.takeException(), isNull);
+    });
+
     testWidgets('an AI write of content the editor had restarts it', (t) async {
       const codec = AiCodec();
       AiBoxData write(CanvasController c) => codec.aiWrite(
@@ -1254,6 +1296,40 @@ void main() {
       expect(c.editingId, isNull);
     });
 
+    testWidgets('an AI write above the caret leaves the caret in the user\'s text', (t) async {
+      const codec = AiCodec();
+      final (c, _) = await pump(t, pageOf([aiRecord('a', [para('one'), para('two')], owner: ownerId)]));
+      Future<void> frames() async {
+        for (var i = 0; i < 5; i++) {
+          await t.pump(const Duration(milliseconds: 50));
+        }
+      }
+
+      await t.tap(find.text('two', findRichText: true).last);
+      await frames();
+      final caret = Selection.collapsed(Position(path: [1], offset: 2));
+      editorOf(t).updateSelectionWithReason(caret, reason: SelectionUpdateReason.uiEvent);
+      await frames();
+      AiBoxData blocks(List<String> lines) => AiBoxData({
+        ...codec.decode((c.page.node('a')! as BoxRecord).data!.decode(), 1).json,
+        'document': {'type': 'page', 'children': [for (final l in lines) para(l)]},
+      });
+      c.replaceBoxData({'a': blocks(['from the AI', 'one', 'two'])});
+      await frames();
+      expect(c.editingId, 'a');
+      expect(editorOf(t).selection, Selection.collapsed(Position(path: [2], offset: 2)));
+
+      // The page is read-only for a moment.
+      c.readOnly = true;
+      await frames();
+      c.readOnly = false;
+      await frames();
+      expect(c.editingId, 'a');
+      expect(editorOf(t).selection, Selection.collapsed(Position(path: [2], offset: 2)));
+      await editorOf(t).insertTextAtCurrentSelection('X');
+      await frames();
+      expect(storedBlocks(c, 'a').map(aiBlockText), ['from the AI', 'one', 'twXo']);
+    });
     testWidgets('an AI write into a box not being edited takes no focus', (t) async {
       const codec = AiCodec();
       final (c, _) = await pump(t, pageOf([aiRecord('a', [para('B')], owner: ownerId)]));

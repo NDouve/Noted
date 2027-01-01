@@ -144,6 +144,7 @@ void main() {
         CanvasCommands.sendBackward,
         CanvasCommands.sendToBack,
         'canvas.pickOverlappingBox',
+        CanvasCommands.focusView,
         for (final l in boxLabelChoices) CanvasCommands.labelOf(l),
         CanvasCommands.delete,
       ]);
@@ -379,9 +380,9 @@ void main() {
       await w.rebuild(readOnly: true);
       await w.rightClick(w.at(const Offset(720, 120)));
       expect(w.menu, findsOneWidget);
-      // The selection stays on a; only Find on page and Fit all are listed.
+      // The selection stays on a; nothing that changes the page is listed.
       expect(w.c.selectedId, 'a');
-      expect(w.entries(), [CanvasCommands.find, CanvasCommands.fitAll]);
+      expect(w.entries(), [CanvasCommands.find, CanvasCommands.fitAll, CanvasCommands.focusView]);
       await w.rebuild(readOnly: false);
       await t.pump();
       await t.pump();
@@ -476,12 +477,12 @@ void main() {
       w.c.select('a');
       await t.pump();
       await w.shiftF10();
-      // One box: Pick overlapping box and Bring... are off; the label entries
-      // and Delete are enabled.
-      expect(w.focused(), 'Label: None');
+      // One box: Pick overlapping box and Bring... are off; Focus view, the
+      // label entries and Delete are enabled.
+      expect(w.focused(), 'Focus view');
       await t.sendKeyEvent(LogicalKeyboardKey.tab);
       await t.pump();
-      expect(w.focused(), 'Label: DIGEST');
+      expect(w.focused(), 'Label: None');
       await t.sendKeyDownEvent(LogicalKeyboardKey.shiftLeft);
       await t.sendKeyEvent(LogicalKeyboardKey.tab);
       await t.sendKeyEvent(LogicalKeyboardKey.tab);
@@ -999,13 +1000,74 @@ void main() {
     });
   });
 
+  group("the app's commands of a box", () {
+    final ran = <String>[];
+    var disposed = 0;
+    List<Command> made(String boxId) => [
+      _CountedCommand('app.change.$boxId', () => disposed++, () => ran.add('change $boxId')),
+      _CountedCommand('app.show.$boxId', () => disposed++, () => ran.add('show $boxId'), whileReadOnly: true),
+    ];
+    setUp(() {
+      ran.clear();
+      disposed = 0;
+    });
+
+    testWidgets('are in the list for the box under the pointer, act on it, and are disposed', (t) async {
+      await setUpWorld(t);
+      w.boxCommands = made;
+      await w.rebuild();
+      w.c.select('a');
+      await w.rightClick(w.at(overlapPoint));
+      expect(w.entries(), containsAllInOrder(['app.change.c', 'app.show.c', CanvasCommands.delete]));
+      await w.choose('app.change.c');
+      expect(ran, ['change c']);
+      expect(disposed, 2);
+      await w.rightClick(w.at(const Offset(900, 600)));
+      expect(w.entries().where((id) => id.startsWith('app.')), isEmpty);
+    });
+
+    testWidgets("the ring's More shows them too", (t) async {
+      await setUpWorld(t, style: ContextMenuStyle.radial);
+      w.boxCommands = made;
+      await w.rebuild();
+      await w.rightClick(w.at(overlapPoint));
+      expect(w.ring, findsOneWidget);
+      await w.choose('canvas.context.more');
+      expect(w.entries(), containsAllInOrder(['app.change.c', 'app.show.c']));
+    });
+
+    testWidgets('on a read-only page only those that work there', (t) async {
+      await setUpWorld(t, readOnly: true);
+      w.boxCommands = made;
+      await w.rebuild();
+      await w.rightClick(w.at(overlapPoint));
+      expect(w.entries(), [CanvasCommands.find, CanvasCommands.fitAll, CanvasCommands.focusView, 'app.show.c']);
+      expect(disposed, 1);
+      await w.choose('app.show.c');
+      expect(ran, ['show c']);
+    });
+
+    testWidgets('a disallowed box has none', (t) async {
+      await setUpWorld(t, nodes: [tbox('a', 'test.off', ba, 'alpha')], disallowed: {'test.off'});
+      final asked = <String>[];
+      w.boxCommands = (id) {
+        asked.add(id);
+        return made(id);
+      };
+      await w.rebuild();
+      await w.rightClick(w.at(const Offset(200, 200)));
+      expect(w.entries(), [CanvasCommands.delete]);
+      expect(asked, isEmpty);
+    });
+  });
+
   group('read-only', () {
-    testWidgets('both targets list Find on page and Fit all only; nothing selects on open or choose', (t) async {
+    testWidgets('both targets list Find on page and Fit all, a box also Focus view; nothing selects on open or choose', (t) async {
       await setUpWorld(t, readOnly: true, withStore: true, pen: true);
       await w.rightClick(w.at(overlapPoint));
       expect(w.menu, findsOneWidget);
       expect(w.c.selectedId, isNull);
-      expect(w.entries(), [CanvasCommands.find, CanvasCommands.fitAll]);
+      expect(w.entries(), [CanvasCommands.find, CanvasCommands.fitAll, CanvasCommands.focusView]);
       await w.choose(CanvasCommands.find);
       expect(w.c.selectedId, isNull);
       expect(w.state.isFindOpen, isTrue);
@@ -1159,4 +1221,17 @@ void main() {
       }
     });
   });
+}
+
+class _CountedCommand extends Command {
+  _CountedCommand(String id, this.onDispose, void Function() invoke, {super.whileReadOnly})
+    : super(id: id, label: id, icon: Icons.abc, invoke: invoke);
+
+  final void Function() onDispose;
+
+  @override
+  void dispose() {
+    onDispose();
+    super.dispose();
+  }
 }

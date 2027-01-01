@@ -208,6 +208,15 @@ class _ContextPanelState extends State<ContextPanel> {
     );
   }
 
+  // A button is 32 px high, and grows with larger text.
+  static ButtonStyle _sized(EdgeInsets padding) => OutlinedButton.styleFrom(
+    alignment: Alignment.centerLeft,
+    minimumSize: const Size(0, 32),
+    padding: padding,
+    tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+    visualDensity: VisualDensity.standard,
+  );
+
   // An action: 32 px visible in a 36 px row (2 px vertical hit insets),
   // outlined with `outline-control`; a focused one paints the 2 px accent ring.
   Widget _button(
@@ -222,18 +231,15 @@ class _ContextPanelState extends State<ContextPanel> {
     final colors = NotedColors.of(context);
     final m = NotedMetrics.of(context);
     final on = enabled && command.enabled;
-    final button = SizedBox(
-      height: 32,
-      child: OutlinedButton(
-        key: ValueKey('panel-${command.id}'),
-        style: OutlinedButton.styleFrom(
-          alignment: Alignment.centerLeft,
-          minimumSize: const Size(0, 32),
-          padding: EdgeInsets.symmetric(horizontal: wide ? m.space2 : m.space3),
-        ).copyWith(side: _side(scheme, colors, on)),
-        onPressed: on ? () => command.run() : null,
-        child: Text(label ?? command.label, overflow: TextOverflow.ellipsis),
-      ),
+    final larger = MediaQuery.textScalerOf(context).scale(1) > 1;
+    final button = OutlinedButton(
+      key: ValueKey('panel-${command.id}'),
+      style: _sized(
+        EdgeInsets.symmetric(horizontal: wide ? m.space2 : m.space3),
+      ).copyWith(side: _side(scheme, colors, on)),
+      onPressed: on ? () => command.run() : null,
+      // Larger text wraps instead of ending in dots.
+      child: Text(label ?? command.label, overflow: larger ? null : TextOverflow.ellipsis),
     );
     return Padding(
       padding: const EdgeInsets.symmetric(vertical: 2),
@@ -304,18 +310,15 @@ class _ContextPanelState extends State<ContextPanel> {
       padding: const EdgeInsets.symmetric(vertical: 2),
       child: Align(
         alignment: Alignment.centerLeft,
-        child: SizedBox(
+        child: KeyedSubtree(
         key: const ValueKey('panel-background-dropdown'),
-        height: 32,
         child: OutlinedButton(
           key: _backgroundKey,
-          style: OutlinedButton.styleFrom(
-            alignment: Alignment.centerLeft,
-            minimumSize: const Size(0, 32),
-            padding: EdgeInsets.symmetric(horizontal: m.space3),
-            foregroundColor: scheme.primary,
-            backgroundColor: scheme.primaryContainer,
-          ).copyWith(side: _side(scheme, colors, enabled)),
+          style: _sized(EdgeInsets.symmetric(horizontal: m.space3)).copyWith(
+            foregroundColor: WidgetStatePropertyAll(scheme.primary),
+            backgroundColor: WidgetStatePropertyAll(scheme.primaryContainer),
+            side: _side(scheme, colors, enabled),
+          ),
           onPressed: enabled ? () => _openBackground(context) : null,
           child: Row(
             mainAxisSize: MainAxisSize.min,
@@ -473,18 +476,24 @@ class _ContextPanelState extends State<ContextPanel> {
     final m = NotedMetrics.of(context);
     // While the editor owns focus, Arrange and Delete show disabled.
     final free = widget.controller.editingId == null;
-    Widget cell(String id) => Expanded(child: _button(context, r[id], enabled: free, wide: true));
-    Widget row(String a, String b) => Row(
-      children: [
-        cell(a),
-        SizedBox(width: m.space2),
-        cell(b),
-      ],
-    );
+    Widget action(String id) => _button(context, r[id], enabled: free, wide: true);
+    // Two columns fit the labels at the usual text size only.
+    final larger = MediaQuery.textScalerOf(context).scale(1) > 1;
+    List<Widget> pair(String a, String b) => larger
+        ? [action(a), action(b)]
+        : [
+            Row(
+              children: [
+                Expanded(child: action(a)),
+                SizedBox(width: m.space2),
+                Expanded(child: action(b)),
+              ],
+            ),
+          ];
     return [
       _heading(context, 'Arrange', first: true),
-      row(CanvasCommands.bringToFront, CanvasCommands.bringForward),
-      row(CanvasCommands.sendToBack, CanvasCommands.sendBackward),
+      ...pair(CanvasCommands.bringToFront, CanvasCommands.bringForward),
+      ...pair(CanvasCommands.sendToBack, CanvasCommands.sendBackward),
       Padding(
         padding: EdgeInsets.symmetric(vertical: m.space2),
         child: const Divider(key: ValueKey('panel-separator')),

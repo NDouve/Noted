@@ -27,8 +27,35 @@ class TokenResponse {
   final Duration expiresIn;
 }
 
-/// Calls the token endpoint: the authorization-code exchange and the refresh.
-/// A public client, so there is no secret. Tokens are never logged.
+/// A sign-in started with [TokenClient.startDeviceCode]: the user opens
+/// [verificationUri] in any browser and types [userCode] there.
+class DeviceCode {
+  const DeviceCode({
+    required this.deviceCode,
+    required this.userCode,
+    required this.verificationUri,
+    required this.expiresIn,
+    required this.interval,
+  });
+
+  /// What [TokenClient.pollDeviceCode] is called with. Whoever holds it gets
+  /// the tokens, so it is never shown or logged.
+  final String deviceCode;
+  final String userCode;
+  final Uri verificationUri;
+  final Duration expiresIn;
+
+  /// The least time between two polls.
+  final Duration interval;
+}
+
+/// What one poll found: [tokens] once the user has signed in, null before.
+/// [slowDown] says to wait five seconds longer between polls from now on.
+typedef DevicePoll = ({TokenResponse? tokens, bool slowDown});
+
+/// Calls the token endpoint: the authorization-code exchange, the device code
+/// and the refresh. A public client, so there is no secret. Tokens are never
+/// logged.
 class TokenClient {
   TokenClient(
     this.config, {
@@ -54,20 +81,95 @@ class TokenClient {
   Future<TokenResponse> refresh(String refreshToken) =>
       _post({'grant_type': 'refresh_token', 'refresh_token': refreshToken});
 
+  /// Starts a sign-in the user finishes in any browser.
+  Future<DeviceCode> startDeviceCode() async {
+    final (status, json) = await _send(config.deviceCodeEndpoint, {
+      'scope': config.scope,
+    });
+    if (status != 200) throw _refused(status, json);
+    final device = json?['device_code'];
+    final user = json?['user_code'];
+    final uri = Uri.tryParse('${json?['verification_uri']}');
+    final expires = _seconds(json?['expires_in']);
+    if (device is! String ||
+        device.isEmpty ||
+        user is! String ||
+        user.isEmpty ||
+        uri == null ||
+        uri.scheme != 'https' ||
+        uri.host.isEmpty ||
+        expires == null) {
+      throw _unreadable;
+    }
+    return DeviceCode(
+      deviceCode: device,
+      userCode: user,
+      verificationUri: uri,
+      expiresIn: Duration(seconds: expires),
+      interval: Duration(seconds: _seconds(json?['interval']) ?? 5),
+    );
+  }
+
+  /// Asks once whether the user has finished. Throws an [AuthException]:
+  /// `cancelled` if they said no, `timedOut` if the code is no longer good.
+  Future<DevicePoll> pollDeviceCode(String deviceCode) async {
+    final (status, json) = await _send(config.tokenEndpoint, {
+      'grant_type': 'urn:ietf:params:oauth:grant-type:device_code',
+      'device_code': deviceCode,
+    });
+    if (status == 200) return (tokens: _tokensOf(json), slowDown: false);
+    switch (json?['error']) {
+      case 'authorization_pending':
+        return (tokens: null, slowDown: false);
+      case 'slow_down':
+        return (tokens: null, slowDown: true);
+      case 'authorization_declined' || 'access_denied':
+        throw const AuthException(
+          AuthErrorKind.cancelled,
+          'The sign-in was refused on the page Microsoft showed.',
+        );
+      case 'expired_token' || 'bad_verification_code' || 'invalid_grant':
+        throw const AuthException(
+          AuthErrorKind.timedOut,
+          'The sign-in code ran out before it was used.',
+        );
+    }
+    throw _refused(status, json);
+  }
+
   void close() => _client.close();
 
+  static int? _seconds(Object? v) {
+    final n = v is int ? v : int.tryParse('$v');
+    return n == null || n <= 0 ? null : n;
+  }
+
   Future<TokenResponse> _post(Map<String, String> form) async {
+    final (status, json) = await _send(config.tokenEndpoint, {
+      'scope': config.scope,
+      ...form,
+    });
+    if (status == 200) return _tokensOf(json);
+    if (json?['error'] == 'invalid_grant') {
+      throw const AuthException(
+        AuthErrorKind.invalidGrant,
+        'Microsoft no longer accepts this sign-in.',
+      );
+    }
+    throw _refused(status, json);
+  }
+
+  Future<(int, Map<String, dynamic>?)> _send(
+    Uri uri,
+    Map<String, String> form,
+  ) async {
     final http.Response res;
     try {
       res = await _client
           .post(
-            config.tokenEndpoint,
+            uri,
             headers: {'Accept': 'application/json'},
-            body: {
-              'client_id': config.clientId,
-              'scope': config.scope,
-              ...form,
-            },
+            body: {'client_id': config.clientId, ...form},
           )
           .timeout(timeout);
     } on Object {
@@ -83,32 +185,31 @@ class TokenClient {
     } on FormatException {
       // Not JSON: handled below.
     }
-    if (res.statusCode != 200) {
-      final error = json?['error'];
-      if (error == 'invalid_grant') {
-        throw const AuthException(
-          AuthErrorKind.invalidGrant,
-          'Microsoft no longer accepts this sign-in.',
-        );
-      }
-      final desc = json?['error_description'];
-      // The first line only: later ones are trace and correlation ids.
-      final first = desc is String
-          ? desc.split(RegExp(r'\r?\n')).first.trim()
-          : '';
-      throw AuthException(
-        AuthErrorKind.rejected,
-        'Microsoft refused the sign-in${error is String ? ' ($error)' : ' (HTTP ${res.statusCode})'}'
-        '${first.isEmpty ? '' : ': $first'}',
-      );
-    }
+    return (res.statusCode, json);
+  }
+
+  static AuthException _refused(int status, Map<String, dynamic>? json) {
+    final error = json?['error'];
+    final desc = json?['error_description'];
+    // The first line only: later ones are trace and correlation ids.
+    final first = desc is String
+        ? desc.split(RegExp(r'\r?\n')).first.trim()
+        : '';
+    return AuthException(
+      AuthErrorKind.rejected,
+      'Microsoft refused the sign-in${error is String ? ' ($error)' : ' (HTTP $status)'}'
+      '${first.isEmpty ? '' : ': $first'}',
+    );
+  }
+
+  static const _unreadable = AuthException(
+    AuthErrorKind.rejected,
+    'Microsoft sent an answer Noted could not read.',
+  );
+
+  static TokenResponse _tokensOf(Map<String, dynamic>? json) {
     final access = json?['access_token'];
-    if (access is! String || access.isEmpty) {
-      throw const AuthException(
-        AuthErrorKind.rejected,
-        'Microsoft sent an answer Noted could not read.',
-      );
-    }
+    if (access is! String || access.isEmpty) throw _unreadable;
     final refresh = json?['refresh_token'];
     final id = json?['id_token'];
     final expires = json?['expires_in'];

@@ -8,10 +8,58 @@ version.
 
 Versions are listed newest first.
 
+## 0.33 — 2026-12-30
+- `CanvasController.recordContentStep` in noted_canvas gains the optional `undone`: the step is recorded as one already undone, for what an editor's own undo took away before its session ended, and Redo applies it.
+- `CanvasController.editorHistory`, an `EditorHistorySlot`: the undo history of the editor the user is in (`EditorHistory`: `canUndo`, `canRedo`, `undo`, `redo`). While it has a step, the Undo and Redo commands (toolbar, Edit menu) use it instead of the page's, as Ctrl+Z and Ctrl+Y do there. An editor with a history of its own calls `attach(this)` when it takes the focus, `changed()` when its history changes, and `detach(this)` when it is left, locked or disposed: the slot holds the history until then. A module that attaches nothing works as before.
+- `CanvasController.showArea(Rect area)`: asks the canvas to pan just enough to show `area` (screen coordinates), and tells whether the view moved. For what the user does in a box, such as the caret they type with, never for a change from outside. It does nothing while the user pans, draws or drags, and in Focus view. The note uses it: the page follows the caret.
+- `CanvasCommands.insertNote` (`canvas.insertNote`): the command that adds an empty note in the middle of the view, or the nearest free place, and opens it for typing.
+- Behaviour note: `CanvasTool.shortcut` does nothing while a box is selected or being edited, or until the page has been used. While another tool is active it always switches to this one.
+- Behaviour note: `CanvasController.delete` (unless it ends a tool session) and the discard of an empty box whose editor loses the focus now first run the box's open editor commits (`addEditorCommit` with its id, or without one while the box is in Focus view), so a draft or session is a step below the removal. A commit that fills the box keeps it. An editor that gave `beforeExternal` is asked first, with no incoming version, when the box is deleted.
+- Additive: new members of the host's controller class and an optional parameter, none for a module to implement. Under 0.x `canHost` matches the exact version, so every 0.32 module must be rebuilt for 0.33. `BoxCodec` is unchanged. Decided by the PM under delegated authority.
+
+Host-only (not the Box API), same change: `CanvasController.endEditing(String id)` ends the editing sessions of one box before the host replaces or removes it, and in noted_core `PageHistory.recordUndone` and `PageHistory.discardEmpty` (an empty box taken off the page, undoable when a step still in the history emptied it; never for an encrypted box).
+
+Host-only (not the Box API), same change: `CanvasController.placeInserted`, where `insertBox` puts a box (the canvas moves one that a command centred in the view to a free place), and `CanvasController.areaShower`, what `showArea` asks of the canvas. The canvas showing the page sets both; a module leaves them alone.
+
+## 0.32 — 2026-12-30
+- `BoxCodec.mergeFrame({base, baseBounds, mine, mineBounds, theirs, theirsBounds, merged, mergedBounds, positionFromLayout})` (lane bugs-files, task 3, data-integrity R-7), default null: the page merge's own choice stands. `mergePage` chooses a box's content and its bounds apart; a type whose data depends on its bounds answers both, fitted to each other. It is called after both are chosen, only for a codec whose `BoxCodec.fitsFrame` (default false, so other types aren't decoded for it) is true and an unsealed box with a base that isn't in conflict, when both sides changed the box (at least one of them its content) and this device decodes every version. Changed data is committed through the codec under a new revision, or makes a conflict when the box's snapshot isn't its codec's; an exception counts as null. While the managed layout still places the box, the host keeps the position it chose and takes the size and the data. The drawing box answers it. With `fitsFrame`, each version of a box in conflict keeps its own frame.
+- Additive: both members have a default, so no module has to change. Under 0.x `canHost` matches the exact version, so every 0.31 module must be rebuilt for 0.32. Decided by the PM under delegated authority.
+
+## 0.31 — 2026-12-30
+- `CanvasController.addEditorCommit({beforeExternal})` in noted_canvas (run 2026-12-30-01, task 3 a): an open editor is asked before the page takes in another version of its box (`BeforeExternal`, given the box as it is and the incoming one). It answers null to stay open, or an action that puts what it holds in the page, in the form the box is saved in; that page is then merged with the incoming one, so both versions are kept (0020). It needs `boxId`.
+- Behaviour note: the incoming box is null when the editor has to close: the box goes away, or the page is left or turns read-only, or the box's type gets disallowed (by sync or on this device). The action runs then, and also keeps what the ordinary commit would refuse (0322); the ordinary commit runs when the answer is null or the callback throws. Leaving the editor and Undo don't ask. Asking must change nothing: the page may be asked about twice, or not be taken in.
+- Additive: an optional parameter; without it a commit is called when it was before. Under 0.x `canHost` matches the exact version, so every 0.30 module must be rebuilt for 0.31. `BoxCodec` is unchanged. Decided by the PM under delegated authority.
+
+## 0.30 — 2026-12-30
+- `BoxBinding.hidden` in noted_canvas (run 2026-12-30-01, task 1, invariants R-1), false by default: Focus view shows another box, so this one stays in the tree but isn't drawn. A module reads it as `box.hidden`, an extension (`BoxVisibility`) on `BoxContext`, so classes that implement `BoxContext` need no change.
+- Behaviour note: a hidden box doesn't become the box being edited, and a click on it that was still waiting for its frames doesn't select it. A module that must end something the moment its box is hidden also listens to `CanvasController.focusViewId`: `hidden` comes with the next build.
+- Additive: a constructor parameter with a default, none for a module to implement. Under 0.x `canHost` matches the exact version, so every 0.29 module must be rebuilt for 0.30. `BoxCodec` is unchanged. Decided by the PM under delegated authority.
+
+## 0.29 — 2026-12-24
+- `NotedLinkResult.cancelled` in noted_canvas (lane plan, task 3c): the user was asked about unsaved changes on leaving and stayed on the page. Nothing is shown for it. A `switch` over the enum needs the new case.
+- Additive: a new enum value, none for a module to implement. Under 0.x `canHost` matches the exact version, so every 0.28 module must be rebuilt for 0.29. `BoxCodec` is unchanged. Decided by the PM under delegated authority.
+
+Host-only (not the Box API), lane ai-reads, task T2a: a second library of noted_core, `package:noted_core/sheet.dart`, holds the Sheet box's formula engine and version 1 data, moved from the sheet package (which exports the names it did); `noted_core.dart` and `noted_core_read.dart` don't export it. New in it: `sheetAiText` and `sheetSearchPlaces`, the text and the search places of a sheet for the MCP server (0275), and `CellEvaluator` and `WorkBudget`, which work out single formulas within a shared budget. `RawJson.length` is the length of a value's text, to check its size before decoding. The box's data and `SheetCodec` are unchanged. No module-facing change, no version bump.
+
+## 0.28 — 2026-12-22
+- `ExportFormat.xlsx` in noted_canvas (lane sheet, task 3): the id a module lists for an Excel workbook.
+- `ExportedFile.notice`, an optional sentence about the file, such as what it leaves out. The host shows it after the file is saved, for a JPEG or PDF made from the PNG too, and never when nothing was saved.
+- `CanvasController.addEditorCommit` gains the optional `boxId`: the box the open editor belongs to. A deletion of that box by `applyExternal` commits the editor first, so the edit wins over the deletion as for any edited box. Without it nothing changes.
+- Additive: a new constant and optional parameters, none for a module to implement. Under 0.x `canHost` matches the exact version, so every 0.27 module must be rebuilt for 0.28. `BoxCodec` is unchanged. Decided by the PM under delegated authority.
+
+## 0.27 — 2026-12-22
+- Focus view in noted_canvas (lane sheet, task 1): one box shown over the whole canvas area for editing. `CanvasController.focusViewId`, `canFocusView(String id)`, `enterFocusView(String id)` and `leaveFocusView([String? id])`. It is transient: the page, the box, its `rev` and the undo history don't change by entering or leaving, and `onChanged` isn't called. The module's widget stays where it is in the tree, so its state (editor, caret, draft) is kept.
+- `BoxModule.focusLayout` (`FocusLayout.fill` by default: the box is laid out at the area's size, at 100%; `FocusLayout.scale`: the box keeps its size and the view is fitted to it, for content in page coordinates) and `BoxModule.buildFocusEditor(context, box)` (default `buildEditor`). To keep its live state a module returns the same widget type from both; one that returns another type keeps its draft through `addEditorCommit`.
+- Behaviour note: in `fill`, `BoxContext.bounds` has the box's own top-left and the laid-out size, `autoHeight` is false and `requestBounds` does nothing. A module whose tools find a box by position uses only the box `focusViewId` while it isn't null. A module that drops its content (an encrypted box that locks) calls `leaveFocusView(boxId)`, never during a build.
+- Behaviour note: while Focus view shows a box, `applyExternal` with a page that no longer has that box commits open editors first and merges the result with that page, and `disallowedTypes` commits them before it disallows that box's type.
+- Additive: the `BoxModule` members have defaults, and the others are members of the host's controller class. Under 0.x `canHost` matches the exact version, so every 0.26 module must be rebuilt for 0.27. `BoxCodec` is unchanged. Decided by the PM under delegated authority.
+
 ## 0.26 — 2026-12-21
 - `WorkingCopyStore` in noted_canvas (run 2026-12-21-01, task 2, attachments R-1, R-2, R-8), an optional `AttachmentStore` for opening a file in another app without handing over the stored one: `openCopy(CopySource)`, `copies(CopySource)` and `snapshot(CopySource, CopyEdit)`, with the types `CopySource`, `CopyEdit` and `CopyState` (`unchanged`, `edited`, `busy`, `missing`). `copies` lists every copy of the box and its bytes, whatever the file was called when it was opened; `CopyEdit.name` is that name. A store without it keeps `open` and its boxes show no edited copies.
 - Behaviour note: `AttachmentStore.open` opens a working copy too, never the stored file; a copy edited in the other app is never written to again.
 - Additive: an optional interface; no member is added to one a module or store implements. Under 0.x `canHost` matches the exact version, so every 0.25 module must be rebuilt for 0.26. `BoxCodec` is unchanged. Decided by the PM under delegated authority.
+
+Host-only (not the Box API), lane boxes (codex area 2026-12-19 R-4): `CanvasController.commitMerged(NotedPage page)` in noted_canvas (additive): the box host's commit where a box was replaced since its module was built. It takes the merged page at once, marks history as `applyExternal` does, calls `onChanged` at once (also during a build and on a disposed controller, as `commit` does) and tells listeners now, or after the frame during a build. A no-op on a read-only controller. No version bump.
 
 ## 0.25 — 2026-12-19
 - `CanvasController.resolveDelete(String id, {BoxConflict? conflict})` in noted_canvas (run 2026-12-19-03, task 1, storage R-2): the new `conflict` is optional and names the deletion record to settle; if it isn't the box's record, isn't the only one left, or an entry doesn't read, nothing changes and no undo step is recorded. Without it the deletion settled is the one `nextBoxConflict` picks.
@@ -23,6 +71,26 @@ Host-only (not the Box API), same task: in noted_core `nextBoxConflict` (the rec
 Host-only (not the Box API), run 2026-12-20-01, task 1 (attachments R-1, R-6): `convertPageAttachments(stillCurrent:, failedDestinations:)` in noted_canvas. `stillCurrent` is asked after every wait; a no commits nothing. `failedDestinations` checks the folder files again just before the commit; a move to the folder without it moves no box. No module-facing member changed; no version bump.
 
 Host-only (not the Box API), run 2026-12-19-03, task 2 (mobile recovery reservations): `BinderStore.create` gains an optional `beforeOsCall`, run inside the publish's coordination grant just before the file system call; a `FileSystemException` it throws is rethrown unchanged and the temporary file is removed. No module-facing change, no version bump.
+
+Host-only (not the Box API), lane mcp-code-read, task 1: in noted_core `codeBlockAiText` and `textFileAiText` (`src/format/code_box_text.dart`, exported by both libraries) give the MCP server the text of a code block and a text file box (0282, 0098); `formatByteSize` moved to `src/format/byte_size.dart` and is still exported by `attachments.dart`. In noted_mcp a read-only table (`boxReadOnlyVersions`) lets `boxType` show `noted.code` and `noted.textfile`; they stay out of `boxDataVersions`, so neither is written, decoded for revisions or merged. No module-facing change, no version bump.
+
+Host-only (not the Box API), lane ai-reads, task 1: in noted_core `snapshotAiText` (`src/format/snapshot_box_text.dart`, exported by both libraries) gives the MCP server a Plan or a Map box's stored snapshot as text, and `codeBlockAiText` and `textFileAiText` gain an optional link `filter` (`textFileAiText` also a `cutFilter`, for a preview that may be cut). No module-facing change, no version bump.
+
+Host-only (not the Box API), lane binder-files, task 1 split (ii), all additive, in noted_core:
+- `createFolderExclusiveMade(path, {stillAllowed})` and `CreateOutcome` (`created`, `exists`, `busy`): makes a folder only when nothing is at the path (`CreateDirectoryW` on Windows, `mkdir(2)` elsewhere), one coordinated write on the parent; gives the folder's identity, read inside the coordinated body, and asks `stillAllowed` right before the call. Outside the import graph of `noted_core_read` and the MCP server.
+- `MadeFolder`, `madeFolder(path)`, `madeFolderIntact(made, {allow})` (the same plain folder, empty except for `allow`), `madeFolderSame(made)` (the same plain folder, whatever is in it) and `removeMadeFolderIfIntact(made, {stillAllowed})` (never recursive). `plainFolder(path)` and `removeEmptyFolder(path, {stillAllowed})` ask the same of a folder whoever made it.
+- `CoordinationCheck.also(guard)`: the check, also asking the caller's guard on every `holds`.
+- `BinderStore.create(createFolder:, stillAllowed:)`: false throws for a missing folder instead of making it; `stillAllowed` is asked with the temporary file right before the publish, after `beforeOsCall`.
+- `RawFileInfo.reparse` and the 32-bit Android stat layouts (ARM, x86), not exported.
+No module-facing change, no version bump.
+
+Host-only (not the Box API), lane binder-files, inbox tidy, all additive, in noted_core (`inbox_tidy.dart`; pure, reads and writes nothing):
+- `InboxCopyKind` (`explicit`, `likely`, `other`) and `inboxCopyKindOf(name)`: how surely a file name says that the file is a conflict copy of `Inbox.md`; null for a name that isn't one.
+- `InboxCopyVerdict` and `judgeInboxCopy(kind:, copy:, main:, state:, mixedFolder:)`: what a copy is to this inbox.
+- `inboxHandledAge` (30 days), `inboxHandledTime(stored)` and `inboxDue(destroyed:, state:, now:, filedBoxAt:)`: the entries handled long enough ago to leave `Inbox.md`.
+- `inboxHolds(now:, destroyed:, due:)`: whether every entry of a text that is let go is accounted for. `inboxMissingCount(main:, copy:, withheld:)`: how many entries a copy would add.
+- `InboxTidyPlan` and `planInboxTidy(main:, copies:, due:, withheld:, adopted:)`: the one new text, or null when it can't be made.
+No module-facing change, no version bump.
 
 ## 0.24 — 2026-12-16
 - `CanvasController.recordContentStep(String id, BoxEdit undo)` in noted_canvas (lane text-file-fixes, task 4): records a content undo step for box `id` whose change is already in the page. The page isn't changed and `onChanged` isn't called; it works on a read-only controller. Returns false (nothing recorded) for a box that is gone or not a record. The code editor uses it for a session that was open when the page turned read-only.

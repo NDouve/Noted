@@ -96,6 +96,9 @@ class Harness {
     void Function(String step)? onStep,
     String? root,
     RemoteDriver? driver,
+    Future<BinderFolderClaim?> Function(String path)? claimBinderFolder,
+    bool binderRoot = false,
+    int recheckBytes = PullEngine.recheckBytesPerRound,
   }) =>
       PullEngine(
         workingCopy: work,
@@ -108,10 +111,14 @@ class Harness {
                     graph: newGraph(),
                     driveId: FakeGraph.driveId,
                     rootItemId: root ?? rootId,
+                    binderRoot: binderRoot,
                   )
                 : newDavDriver()),
         clock: clock,
         onStep: onStep,
+        claimBinderFolder: claimBinderFolder,
+        binderRoot: binderRoot,
+        recheckBytes: recheckBytes,
       );
 
   /// An engine that throws [Killed] at [step] (the [nth] time it is reached).

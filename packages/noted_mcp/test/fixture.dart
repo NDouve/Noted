@@ -6,6 +6,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:noted_core/noted_core_read.dart';
+import 'package:noted_mcp/noted_mcp.dart';
 
 /// Page ids of the fixture, by name.
 abstract final class Ids {
@@ -372,3 +373,18 @@ const Set<String> guardedTitles = {
   'Vault page',
   'Vault AI',
 };
+
+/// Searches refused for their query, each with its answer.
+final List<(String query, String text)> refusedSearches = [
+  ([for (var i = 0; i < 33; i++) 'okapi$i'].join(' '), 'A search takes at most 32 words and phrases, and 1,000 characters.'),
+  ('okapi'.padRight(1001), 'A search takes at most 32 words and phrases, and 1,000 characters.'),
+  (' "" ', 'Give one or more words to search for.'),
+];
+
+extension SearchEntries on NotedTools {
+  /// The results of a search for [query], or null when it is refused.
+  List<Map<String, Object?>>? searchEntries(String query) => switch (NotedTools.parseSearch(query)) {
+    (final parsed?, _) => searchResults(parsed),
+    _ => null,
+  };
+}

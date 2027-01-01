@@ -64,14 +64,15 @@ jobs:
     # per-process file locks, stop it too.
     #
     # Shards, on both OSes: the app's test files in six slices (app-1 .. app-6
-    # of APP_SHARDS, .github/scripts/shard_tests.dart) and every other package in one
-    # job (packages). The app took about 40 of the 54 test minutes. The packages
-    # job also runs analyze and the script tests, which need running once.
+    # of APP_SHARDS, .github/scripts/shard_tests.dart), the box packages
+    # (boxes: packages/boxes/*) and the other packages (packages: packages/*).
+    # Together those two had reached the 45 minutes on Windows. The packages job
+    # also runs analyze and the script tests, which need running once.
     strategy:
       fail-fast: false
       matrix:
         os: [windows-latest, ubuntu-latest]
-        shard: [app-1, app-2, app-3, app-4, app-5, app-6, packages]
+        shard: [app-1, app-2, app-3, app-4, app-5, app-6, boxes, packages]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
     steps:
@@ -220,11 +221,13 @@ jobs:
           first="$RUNNER_TEMP/annotations-first.txt"
           per_test="$RUNNER_TEMP/annotations-tests.txt"
           : > "$first"; : > "$per_test"
-          # An app shard runs its slice of app/test; the packages shard runs
-          # every package but the app, whole.
+          # An app shard runs its slice of app/test; boxes and packages run
+          # their packages whole.
           case "${{ matrix.shard }}" in
             app-*) dirs=app; shard_no="${{ matrix.shard }}"; shard_no="${shard_no#app-}" ;;
-            *) dirs=$(ls -d packages/* packages/boxes/*) ;;
+            boxes) dirs=$(ls -d packages/boxes/*) ;;
+            packages) dirs=$(ls -d packages/*) ;;
+            *) echo "::error title=Unknown shard::${{ matrix.shard }}"; exit 1 ;;
           esac
           for dir in $dirs; do
             if [ -d "$dir/test" ]; then
@@ -250,9 +253,9 @@ jobs:
               jsonarg="$json"
               if command -v cygpath > /dev/null; then jsonarg=$(cygpath -m "$json"); fi
               code=0
-              # An app shard has a slice of the files: 20 minutes (the whole
-              # app took 40 on Windows).
-              budget=900; [ "$dir" = app ] && budget=1200
+              # An app shard has a slice of the files: 30 minutes. The slowest
+              # one on Windows takes 16 to 21 (December 2026).
+              budget=900; [ "$dir" = app ] && budget=1800
               # $files is unquoted on purpose: one argument per file (none
               # have spaces).
               (cd "$dir" && timeout "$budget" flutter test --reporter expanded --file-reporter "json:$jsonarg" $files > "$log" 2>&1) || code=$?
@@ -351,6 +354,60 @@ jobs:
           path: app/build/Noted-windows-x64.zip
           if-no-files-found: error
           retention-days: 14
+
+  connector-container:
+    name: Container of the remote connector
+    # Builds the image of packages/noted_connector and runs a client against it with
+    # no network and a fake Microsoft. The image isn't published.
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+          channel: stable
+          cache: true
+
+      - name: Get dependencies (workspace root)
+        shell: bash
+        run: bash .github/scripts/retry.sh flutter pub get
+
+      - name: Build the image and run the client
+        run: bash .github/scripts/connector_container.sh
+
+  connector-deploy:
+    name: deploy/noted of the remote connector
+    # Every command of packages/noted_connector/deploy/noted: each state and a stop at
+    # every step with a fake docker, then one installation's life with the real one.
+    # Microsoft and Cloudflare are stand-ins. Nothing is published or deployed.
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+          channel: stable
+          cache: true
+
+      - name: Get dependencies (workspace root)
+        shell: bash
+        run: bash .github/scripts/retry.sh flutter pub get
+
+      - name: Shell check
+        working-directory: packages/noted_connector
+        run: shellcheck --severity=warning -x -P SCRIPTDIR deploy/noted deploy/options.sh test/deploy/docker test/deploy/deploy_test.sh test/deploy/deploy_container.sh
+
+      - name: States and stops, with a fake docker
+        if: ${{ !cancelled() }}
+        run: SHELL_USED=dash dash packages/noted_connector/test/deploy/deploy_test.sh
+
+      - name: One installation's life, with Docker
+        if: ${{ !cancelled() }}
+        run: bash packages/noted_connector/test/deploy/deploy_container.sh
 
   android-build:
     name: Android release build

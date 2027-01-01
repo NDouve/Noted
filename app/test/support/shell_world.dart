@@ -12,6 +12,7 @@ import 'package:noted/src/app_settings.dart';
 import 'package:noted/src/menu_bar.dart';
 import 'package:noted/src/microsoft_account.dart';
 import 'package:noted/src/notebook.dart';
+import 'package:noted/src/page_attachments.dart' show FilePicker;
 import 'package:noted/src/window_channel.dart';
 import 'package:noted_canvas/noted_canvas.dart';
 import 'package:noted_box_note/noted_box_note.dart';
@@ -33,7 +34,9 @@ class ShellWorld {
   final String second;
 
   /// Opens the window at [size]. With [checked] the notebook is loaded through
-  /// `loadChecked`, which sets `firstLoadSucceeded` (File items need it).
+  /// `loadChecked`, which sets `firstLoadSucceeded` (File items need it). With a
+  /// [picker], templates and cached images are in the temp folder too. [modules]
+  /// makes the box modules instead of the app's plain set.
   static Future<ShellWorld> open(
     WidgetTester t, {
     Size size = const Size(1280, 800),
@@ -42,6 +45,9 @@ class ShellWorld {
     ToolbarStyle toolbar = ToolbarStyle.tabs,
     WindowChannel? window,
     MicrosoftAccount? microsoft,
+    FilePicker? picker,
+    Duration saveDelay = Duration.zero,
+    ModuleRegistry Function()? modules,
   }) async {
     t.view.physicalSize = size * dpr;
     t.view.devicePixelRatio = dpr;
@@ -54,8 +60,13 @@ class ShellWorld {
       dir = await Directory.systemTemp.createTemp('noted_shell');
       nb = Notebook(
         PageStore(Directory('${dir.path}/pages')..createSync()),
-        buildModules(),
-        saveDelay: Duration.zero,
+        (modules ?? buildModules)(),
+        saveDelay: saveDelay,
+        // The frames' clock runs faster than the disk: with the app's 5 s, a slow save
+        // on leaving a page brings up the question about unsaved changes.
+        leaveSaveLimit: const Duration(minutes: 10),
+        bindersFile: picker == null ? null : File('${dir.path}/app/binders.json'),
+        attachmentPicker: picker,
       );
       if (checked) {
         await nb.loadChecked();
@@ -190,12 +201,13 @@ extension ShellWorldOpen on ShellWorld {
         },
       ),
     );
-    // Bounded by real time, not by a number of rounds: a slow disk needs more
-    // of them. The test clock is not run ahead of it, or the notebook's own
-    // limits (a leave waits 5 s for its save) would pass while the disk works.
-    final clock = Stopwatch()..start();
-    while (!done && clock.elapsed < const Duration(seconds: 20) * realIoScale) {
-      await t.pump(const Duration(milliseconds: 20));
+    // File work takes real time, so real time bounds the wait, and each step of
+    // it takes a round (the longest change here needs 70). The test clock stops
+    // after 80 rounds (4 s), so a slow disk doesn't spend a limit of the app's on
+    // it (Notebook.leaveSaveLimit, 5 s).
+    final waited = Stopwatch()..start();
+    for (var i = 0; !done && waited.elapsed < const Duration(seconds: 30) * realIoScale; i++) {
+      await t.pump(Duration(milliseconds: i < 80 ? 50 : 0));
       await t.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 20)));
     }
     if (error != null) throw error!;

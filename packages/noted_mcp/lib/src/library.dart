@@ -197,6 +197,21 @@ final class NotedLibrary {
     return null;
   }
 
+  /// This library without the folders at [paths] ([LibraryLocation.path]), as if
+  /// they weren't listed; an id with a copy in one stays [ambiguous].
+  NotedLibrary without(Set<String> paths) => paths.isEmpty
+      ? this
+      : NotedLibrary._(
+          [for (final p in pages) if (!paths.contains(p.location.path)) p],
+          [for (final f in folders) if (!paths.contains(f)) f],
+          [for (final f in standalone) if (!paths.contains(f)) f],
+          sources,
+          ambiguous,
+          allAmbiguous,
+          [for (final b in binders) if (!paths.contains(b.path)) b],
+          [for (final b in unusableBinders) if (!paths.contains(b.path)) b],
+        );
+
   /// Reads the folders listed by the app in [dataDir]: its `pages` folder,
   /// the default page folder in `settings.json`, and the standalone folders
   /// and binders in `binders.json`.
@@ -775,13 +790,20 @@ final class NotedLibrary {
       // counts as unreadable, never as a page without the box (rule 4).
       var listed = <FileSystemEntity>[];
       var replacing = <String>{};
+      // Every page name a listing showed: one that the last listing no longer
+      // shows is unreadable too, never no page.
+      final shown = <String>{};
       for (var tries = 0; ; tries++) {
         listed = await Directory(folder).list(followLinks: false).toList();
         replacing = pagesBeingReplaced(listed);
+        shown
+          ..addAll(_pageNames(listed))
+          ..addAll(replacing);
+        await listedHookForTest?.call(folder, tries);
         if (replacing.isEmpty || tries == 4) break;
         await Future<void>.delayed(const Duration(milliseconds: 20));
       }
-      for (final name in replacing) {
+      for (final name in {...replacing, ...shown.difference(_pageNames(listed))}) {
         final path = '$folder${Platform.pathSeparator}$name';
         out.add(StewardPageFile.unreadable(path, mayBe: nameIds(path)));
       }
@@ -812,6 +834,20 @@ final class NotedLibrary {
     }
     return out;
   }
+
+  // The page names [listed] shows: each `*.canvas` file, a cloud stub as the
+  // page it stands for.
+  static Set<String> _pageNames(List<FileSystemEntity> listed) => {
+    for (final e in listed)
+      if (e is File)
+        if (e.path.split(RegExp(r'[\\/]')).last case final name)
+          if (stubTargetName(name) ?? name case final real)
+            if (real.endsWith('.canvas')) real,
+  };
+
+  /// Test seam: awaited after each of [stewardPageFiles]'s listings of a folder
+  /// ([tries] counts them from 0).
+  static Future<void> Function(String folder, int tries)? listedHookForTest;
 
   /// Test seam: awaited after [stewardPageFiles] lists a folder, before it
   /// reads the files.

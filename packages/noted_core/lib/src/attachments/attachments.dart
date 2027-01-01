@@ -10,6 +10,9 @@ import '../binder/binder.dart';
 import '../json/raw_json.dart';
 import '../model/page.dart';
 
+// Moved to the pure format library; re-exported so existing callers keep it.
+export '../format/byte_size.dart';
+
 /// Where the images and files a page holds are kept: the page and binder
 /// setting "Store images and files".
 ///
@@ -94,14 +97,6 @@ String _cleanExtension(String raw) {
 
 /// Whether [bytes] may be embedded in the page file ([embedLimitBytes]).
 bool canEmbed(Uint8List bytes) => bytes.length <= embedLimitBytes;
-
-/// A size as shown to the user: `512 B`, `14 KB`, `3.2 MB`.
-String formatByteSize(int bytes) {
-  if (bytes < 1024) return '$bytes B';
-  if (bytes < 1024 * 1024) return '${(bytes / 1024).round()} KB';
-  final mb = bytes / (1024 * 1024);
-  return mb < 10 ? '${mb.toStringAsFixed(1)} MB' : '${mb.round()} MB';
-}
 
 /// The setting on a page header.
 extension PageAttachmentSetting on PageMeta {

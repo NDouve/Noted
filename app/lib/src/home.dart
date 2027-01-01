@@ -9,6 +9,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/foundation.dart' show ValueListenable, listEquals;
 import 'package:flutter/services.dart';
 import 'package:noted_box_encrypted/noted_box_encrypted.dart' show EncryptedModule;
+import 'package:noted_box_steward/noted_box_steward.dart' show StewardBoxModule;
 import 'package:noted_canvas/noted_canvas.dart';
 import 'package:noted_core/noted_core.dart' show BoxRecord;
 import 'package:noted_sync/noted_sync.dart' show GuardQuestion;
@@ -180,6 +181,7 @@ class _HomeState extends State<Home> {
     super.initState();
     _seenFocusTick = _search.focusTick;
     notedLinkHost = _linkHost;
+    FocusManager.instance.addListener(_keepFocus);
     _revealPage = notebook.currentId;
     notebook.addListener(_dropStaleReveal);
     widget.window?.onNcPointerDown = _ncPointerDown;
@@ -296,6 +298,8 @@ class _HomeState extends State<Home> {
     if (!_search.hasQuery) _titleHighlight.value = null;
     if (_search.focusTick == _seenFocusTick) return;
     _seenFocusTick = _search.focusTick;
+    // The sidebar is offstage in Focus view: the field is shown first.
+    notebook.current?.leaveFocusView();
     // The search field lives in the drawer on a narrow window: open it, and
     // ask for the focus again once the field exists.
     _openDrawer(then: () {
@@ -437,6 +441,8 @@ class _HomeState extends State<Home> {
       _unwatch(s);
     }
     if (widget.window?.onNcPointerDown == _ncPointerDown) widget.window?.onNcPointerDown = null;
+    FocusManager.instance.removeListener(_keepFocus);
+    _keys.dispose();
     _search.removeListener(_searchChanged);
     _titleHighlight.dispose();
     unawaited(_notices?.cancel());
@@ -488,6 +494,24 @@ class _HomeState extends State<Home> {
     );
   }
 
+  // Hears the window's keys. It takes the focus itself only where there is no
+  // canvas to take it (a binder cover).
+  final FocusNode _keys = FocusNode(debugLabel: 'home', skipTraversal: true);
+  bool _hadFocus = false;
+
+  // A field that is done (Enter in a title, a click beside it) leaves the
+  // focus to the route, above [_keys]: no shortcut works from there. It goes to
+  // the canvas instead. A menu or a dialog has a scope of its own.
+  void _keepFocus() {
+    if (!mounted) return;
+    final now = FocusManager.instance.primaryFocus;
+    final lost = _hadFocus && now != null && now == _keys.enclosingScope;
+    _hadFocus = _keys.hasFocus;
+    if (!lost) return;
+    final canvas = _canvasKey?.currentState;
+    canvas != null ? canvas.focusCanvas() : _keys.requestFocus();
+  }
+
   /// App-level shortcuts (Ctrl+N: new page, Ctrl+Shift+F: search). Keys bubble
   /// up from the canvas, a note editor or the title field to here; only the
   /// commands that work while editing answer, and the rest is left alone.
@@ -537,8 +561,8 @@ class _HomeState extends State<Home> {
   @override
   Widget build(BuildContext context) {
     return Focus(
-      canRequestFocus: false,
-      skipTraversal: true,
+      focusNode: _keys,
+      includeSemantics: false,
       onKeyEvent: _onKey,
       child: Scaffold(
         key: _scaffold,
@@ -606,6 +630,7 @@ class _HomeState extends State<Home> {
     overlayShown: _overlayShown,
     onTogglePanel: _togglePanel,
     focusCanvas: () => _canvasKey?.currentState?.focusCanvas(),
+    openBox: (id) => _canvasKey?.currentState?.openBox(id),
   );
 
   bool _wideWindow(BuildContext context) => MediaQuery.sizeOf(context).width >= _panelInlineWidth;
@@ -739,7 +764,7 @@ class _HomeState extends State<Home> {
 
   // Closes the drawer once a page (or the cover) has been chosen in it.
   void _closeDrawerOnChoice() {
-    final choice = notebook.cover != null ? 'cover-${notebook.coverPath}' : notebook.currentId;
+    final choice = notebook.cover != null ? 'cover-${notebook.binderKeyOf(notebook.coverPath!)}' : notebook.currentId;
     if (choice == _lastChoice) return;
     _lastChoice = choice;
     WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -793,7 +818,8 @@ class _HomeState extends State<Home> {
   }
 
   // The desktop shell's band over the canvas: the breadcrumb and the title on
-  // the canvas colour, then the notices as full-width bands (ui-spec §1).
+  // the canvas colour (ui-spec §1). The notices follow it as full-width bands
+  // ([_pageBands]), which stay in Focus view.
   Widget _canvasHeader(CanvasController current, NotedMetrics m) {
     final scheme = Theme.of(context).colorScheme;
     return Column(
@@ -820,7 +846,6 @@ class _HomeState extends State<Home> {
             ),
           ),
         ),
-        ..._pageBands(),
       ],
     );
   }
@@ -863,6 +888,10 @@ class _HomeState extends State<Home> {
       aiMerge: notebook.aiMerge,
       unlockToKeep: _unlockToKeep(current.page.id),
       extraCommands: () => [searchCommand(_search), importCommand(notebook, _runImportCommand)],
+      boxCommands: (boxId) => [
+        for (final m in notebook.modules.enabled)
+          if (m is StewardBoxModule && !notebook.disallowedBoxTypesFor(current.page.id).contains(m.codec.typeId)) ...m.boxCommands(boxId),
+      ],
       toolbar: (widget.settings?.toolbar ?? ToolbarStyle.tabs).layout,
       contextMenuStyle: widget.settings?.contextMenu ?? ContextMenuStyle.list,
       onCommandsChanged: isMobilePlatform ? null : _canvasCommandsChanged,
@@ -875,6 +904,7 @@ class _HomeState extends State<Home> {
               roots: () => exportRefusedRoots(notebook, settings: widget.settings),
             ),
       header: desktopShell ? _canvasHeader(current, NotedMetrics.of(context)) : null,
+      notices: desktopShell ? _pageBands() : const [],
       footer: desktopShell ? StatusStrip(notebook: notebook) : null,
       overlayPanel: overlay
           ? (context, registry) => ContextPanelOverlay(
@@ -908,6 +938,8 @@ class _HomeState extends State<Home> {
         final m = NotedMetrics.of(context);
         final narrow = isNarrowLayout(context);
         final desktopShell = !isMobilePlatform && !narrow;
+        // The page on screen: a cover has no Focus view.
+        final page = notebook.cover == null ? current : null;
         final wide = _wideWindow(context) && !isMobilePlatform;
         final inline = wide && (_panelChoice ?? true);
         // A page switch, a binder cover or the inline width closes the overlay
@@ -923,8 +955,8 @@ class _HomeState extends State<Home> {
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
             if (!narrow) ...[
-              _sidebar(m, width: clampSidebarWidth(_sidebarWidth)),
-              const VerticalDivider(width: 1),
+              _OffInFocusView(page: page, child: _sidebar(m, width: clampSidebarWidth(_sidebarWidth))),
+              _OffInFocusView(page: page, child: const VerticalDivider(width: 1)),
             ],
             Expanded(
               child: notebook.cover != null
@@ -932,7 +964,7 @@ class _HomeState extends State<Home> {
                       narrow,
                       m,
                       BinderCover(
-                        key: ValueKey('cover-${notebook.coverPath}'),
+                        key: ValueKey('cover-${notebook.binderKeyOf(notebook.coverPath!)}'),
                         notebook: notebook,
                         path: notebook.coverPath!,
                       ))
@@ -953,26 +985,30 @@ class _HomeState extends State<Home> {
                   : Column(
                       crossAxisAlignment: CrossAxisAlignment.stretch,
                       children: [
-                        Padding(
-                          padding: EdgeInsets.fromLTRB(m.space6, m.space4, m.space6, m.space2),
-                          child: Row(
-                            children: [
-                              if (narrow) _menuButton(m),
-                              Expanded(child: _titleField(current)),
-                              IconButton(
-                                key: const ValueKey('page-settings'),
-                                tooltip: 'Page settings',
-                                icon: const Icon(Icons.tune_rounded),
-                                iconSize: m.icon,
-                                color: Theme.of(context).colorScheme.onSurfaceVariant,
-                                onPressed: () => showPageSettings(context, notebook, current.page.id),
-                              ),
-                            ],
+                        _OffInFocusView(
+                          page: page,
+                          child: Padding(
+                            padding: EdgeInsets.fromLTRB(m.space6, m.space4, m.space6, m.space2),
+                            child: Row(
+                              children: [
+                                if (narrow) _menuButton(m),
+                                Expanded(child: _titleField(current)),
+                                IconButton(
+                                  key: const ValueKey('page-settings'),
+                                  tooltip: 'Page settings',
+                                  icon: const Icon(Icons.tune_rounded),
+                                  iconSize: m.icon,
+                                  color: Theme.of(context).colorScheme.onSurfaceVariant,
+                                  onPressed: () => showPageSettings(context, notebook, current.page.id),
+                                ),
+                              ],
+                            ),
                           ),
                         ),
-                        const Divider(height: 1),
+                        _OffInFocusView(page: page, child: const Divider(height: 1)),
                         ..._pageBands(),
-                        Expanded(child: _pageCanvas(current, inline: inline, overlay: overlay)),
+                        // Keyed: a band that comes or goes never moves the canvas.
+                        Expanded(key: const ValueKey('page-canvas-slot'), child: _pageCanvas(current, inline: inline, overlay: overlay)),
                       ],
                     ),
             ),
@@ -981,6 +1017,55 @@ class _HomeState extends State<Home> {
       },
     );
   }
+}
+
+// [child], offstage with its state kept while [page] shows a box in Focus view.
+class _OffInFocusView extends StatefulWidget {
+  const _OffInFocusView({required this.page, required this.child});
+
+  final CanvasController? page;
+  final Widget child;
+
+  @override
+  State<_OffInFocusView> createState() => _OffInFocusViewState();
+}
+
+class _OffInFocusViewState extends State<_OffInFocusView> {
+  late bool _off = _now;
+
+  bool get _now => widget.page?.focusViewId != null;
+
+  @override
+  void initState() {
+    super.initState();
+    widget.page?.addListener(_changed);
+  }
+
+  @override
+  void didUpdateWidget(_OffInFocusView old) {
+    super.didUpdateWidget(old);
+    if (!identical(old.page, widget.page)) {
+      old.page?.removeListener(_changed);
+      widget.page?.addListener(_changed);
+    }
+    _off = _now;
+  }
+
+  @override
+  void dispose() {
+    widget.page?.removeListener(_changed);
+    super.dispose();
+  }
+
+  // The page's controller notifies for every change on the canvas: only Focus
+  // view starting or ending rebuilds.
+  void _changed() {
+    if (_now != _off) setState(() => _off = _now);
+  }
+
+  @override
+  Widget build(BuildContext context) =>
+      Offstage(offstage: _off, child: ExcludeFocus(excluding: _off, child: widget.child));
 }
 
 // What the guard dialog of one pull has shown and been answered.

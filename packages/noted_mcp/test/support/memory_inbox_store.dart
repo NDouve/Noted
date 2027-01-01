@@ -28,8 +28,8 @@ final class MemoryInboxStore implements InboxStore {
   final DateTime Function() clock;
   final List<InboxRequest> requests = [];
 
-  /// Runs after the receipt is kept and before each write.
-  void Function()? beforeWrite;
+  /// Runs after the receipt is kept and before each write, with its request.
+  void Function(InboxRequest request)? beforeWrite;
 
   /// Throws instead of the next write, as a stop before it does.
   bool stopBeforeWrite = false;
@@ -69,7 +69,7 @@ final class MemoryInboxStore implements InboxStore {
           return outcome;
         case InboxWrite(:final receipt, :final bytes, :final ifLanded, :final ifRefused):
           receipts[id] = receipt;
-          beforeWrite?.call();
+          beforeWrite?.call(r);
           if (stopBeforeWrite) {
             stopBeforeWrite = false;
             throw StateError('stopped');

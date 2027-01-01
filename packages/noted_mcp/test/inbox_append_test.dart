@@ -276,7 +276,7 @@ void main() {
       store.stopBeforeWrite = true;
       await expectLater(store.append(_request()), throwsStateError);
       // The first write was still on its way: it lands, and the user edits the entry.
-      store.beforeWrite = () {
+      store.beforeWrite = (_) {
         store.beforeWrite = null;
         store.put(_folder, _utf('${file()}## 2026-12-24T10:00:00.000Z · Claude\n\nBought a tent.\n'));
       };
@@ -287,7 +287,7 @@ void main() {
     });
 
     test('of a filing whose every write was refused files it on the newer file', () async {
-      store.beforeWrite = () => store.put(_folder, _utf('${file()}x\n'));
+      store.beforeWrite = (_) => store.put(_folder, _utf('${file()}x\n'));
       expect(await store.append(_request()), InboxOutcome.notFiled);
       store = store.restarted()..unreadable = true;
       expect(await store.append(_request()), InboxOutcome.notFiled, reason: 'it is certain that it isn\'t there');
@@ -362,14 +362,14 @@ void main() {
 
   test('a file that changes between the read and the write is read again, and nobody\'s entry is lost', () async {
     var n = 0;
-    store.beforeWrite = () {
+    store.beforeWrite = (_) {
       if (n++ < 2) store.put(_folder, _utf('${file()}## 2026-12-24T10:0$n:00Z · Other\n\nTheirs $n.\n'));
     };
     expect(await store.append(_request()), InboxOutcome.filed);
     expect(entries(), hasLength(3));
     expect([copies('Theirs 1.'), copies('Theirs 2.'), copies('Buy a tent.')], [1, 1, 1]);
     // One that never holds still is not filed, and nothing of ours is in it.
-    store.beforeWrite = () => store.put(_folder, _utf('${file()}x\n'));
+    store.beforeWrite = (_) => store.put(_folder, _utf('${file()}x\n'));
     expect(await store.append(_request(text: 'Never.', entryId: 'e2')), InboxOutcome.notFiled);
     expect(copies('Never.'), 0);
   });

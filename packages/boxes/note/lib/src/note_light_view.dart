@@ -3,6 +3,7 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 import 'dart:math' as math;
+import 'dart:ui' show BoxHeightStyle;
 
 import 'package:appflowy_editor/appflowy_editor.dart';
 import 'package:flutter/material.dart';
@@ -104,15 +105,14 @@ bool _lightTable(Node table) {
     }
     if (!seen.add(r * cols + c)) return false;
     if (cell.attributes[TableCellBlockKeys.height] is! num) return false;
-    // A cell shows its first block only.
-    if (!_lightBlock(cell.children.first, inCell: true)) return false;
+    if (!cell.children.every((b) => _lightBlock(b, inCell: true))) return false;
   }
   return true;
 }
 
 /// What a click on the light view landed on.
 final class LightHit {
-  const LightHit(this.node, this.offset, {this.onMath = false, this.href});
+  const LightHit(this.node, this.offset, {this.onMath = false, this.href, this.linkStart});
 
   /// The block.
   final Node node;
@@ -123,8 +123,12 @@ final class LightHit {
   /// The click was on an equation block.
   final bool onMath;
 
-  /// The link under the click, if any.
+  /// The link under the click, if any: that of the glyph drawn there, which
+  /// near a letter's edge is not the one [offset] would give.
   final String? href;
+
+  /// Where the run of text with [href] starts in the block's text.
+  final int? linkStart;
 }
 
 /// What the light view asks of the note that shows it.
@@ -867,10 +871,11 @@ class _LightTableState extends State<_LightTable> {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
-                Padding(
-                  padding: const EdgeInsets.symmetric(horizontal: 4),
-                  child: env.block(context, cellNode.children.first),
-                ),
+                for (final block in cellNode.children)
+                  Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 4),
+                    child: env.block(context, block),
+                  ),
               ],
             ),
           ),
@@ -1041,22 +1046,25 @@ LightHit? lightHitTest(RenderObject root, Offset global) {
       isFormulaText(delta.toPlainText())) {
     offset = length;
   }
-  String? href;
-  if (local.dx >= 0 &&
-      local.dy >= 0 &&
-      local.dx <= p.size.width &&
-      local.dy <= p.size.height) {
-    var at = 0;
-    for (final op in delta) {
-      if (op is TextInsert) {
-        if (offset >= at && offset < at + op.length) {
-          final h = op.attributes?[AppFlowyRichTextKeys.href];
-          if (h is String) href = h;
-          break;
-        }
-        at += op.length;
-      }
-    }
+  // A formula cell's paragraph holds its value, not the delta's text.
+  if (node.parent?.type == NoteFormat.tableCellType &&
+      node.attributes[NoteFormat.formulaValueKey] is String &&
+      isFormulaText(delta.toPlainText())) {
+    return LightHit(node, offset);
   }
-  return LightHit(node, offset, href: href);
+  var at = 0;
+  for (final op in delta.whereType<TextInsert>()) {
+    final h = op.attributes?[AppFlowyRichTextKeys.href];
+    if (h is String &&
+        p
+            .getBoxesForSelection(
+              TextSelection(baseOffset: at, extentOffset: at + op.length),
+              boxHeightStyle: BoxHeightStyle.max,
+            )
+            .any((b) => b.toRect().contains(local))) {
+      return LightHit(node, offset, href: h, linkStart: at);
+    }
+    at += op.length;
+  }
+  return LightHit(node, offset);
 }

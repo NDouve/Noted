@@ -20,6 +20,10 @@ dependencies:
     path: ../packages/boxes/drawing
   noted_box_flow:
     path: ../packages/boxes/flow
+  noted_box_sheet:
+    path: ../packages/boxes/sheet
+  noted_box_plan:
+    path: ../packages/boxes/plan
   noted_box_template:
     path: ../packages/boxes/template
   noted_box_note:
@@ -66,6 +70,9 @@ dev_dependencies:
     sdk: flutter
   flutter_lints: ^6.0.0
   test_api: 0.7.12
+  # Parses the sources for core_size_source_test.dart (BSD-3-Clause, Dart
+  # team), pinned.
+  analyzer: 14.8.0
   noted_mcp:
     path: ../packages/noted_mcp
 

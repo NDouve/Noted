@@ -32,6 +32,23 @@ const Set<String> imageExtensions = {
   'bmp',
 };
 
+/// Why the picked, pasted, dropped or imported file named [name] makes no image
+/// box when its [bytes] can't be decoded: it is damaged if it starts as a
+/// picture does, and else no picture Noted can read.
+String unreadablePictureNotice(String name, Uint8List bytes) => _startsAsPicture(bytes)
+    ? '"$name" could not be added: the picture is damaged.'
+    : '"$name" could not be added: it is not a picture Noted can read.';
+
+// The first bytes of the types in [imageExtensions].
+bool _startsAsPicture(Uint8List bytes) {
+  final start = latin1.decode(Uint8List.sublistView(bytes, 0, math.min(bytes.length, 12)));
+  return start.startsWith('\x89PNG') ||
+      start.startsWith('\xFF\xD8\xFF') ||
+      start.startsWith('GIF8') ||
+      start.startsWith(RegExp('RIFF.{4}WEBP', dotAll: true)) ||
+      start.startsWith('BM');
+}
+
 /// The longest side, in pixels, of an image's display copy.
 const int displayCopyMaxSide = 1600;
 
@@ -50,6 +67,10 @@ final class ImageModule extends BoxModule<ImageData?> {
   @override
   BoxFrameStyle get frameStyle => BoxFrameStyle.framelessUntilSelected;
 
+  /// The picture and its box keep their proportions.
+  @override
+  FocusLayout get focusLayout => FocusLayout.scale;
+
   @override
   int fileAffinity(IncomingFile file) =>
       imageExtensions.contains(file.extension) ? 10 : 0;
@@ -60,7 +81,10 @@ final class ImageModule extends BoxModule<ImageData?> {
     AttachmentStore store,
   ) async {
     final size = await imageSize(file.bytes);
-    if (size == null) return null;
+    if (size == null) {
+      store.notify(unreadablePictureNotice(file.name, file.bytes));
+      return null;
+    }
     final ref = await storeIncomingOrNotify(file, store);
     if (ref == null) return null;
     final (w, h) = size;
@@ -234,6 +258,24 @@ Future<(int, int)?> imageSize(Uint8List bytes) async {
   }
 }
 
+/// The pixel size the header of the image in [bytes] gives, without decoding a
+/// pixel; null if it can't be read. Bytes of any origin can be asked for it.
+Future<(int, int)?> imageHeaderSize(Uint8List bytes) async {
+  try {
+    final buffer = await ui.ImmutableBuffer.fromUint8List(bytes);
+    try {
+      final descriptor = await ui.ImageDescriptor.encoded(buffer);
+      final size = (descriptor.width, descriptor.height);
+      descriptor.dispose();
+      return size;
+    } finally {
+      buffer.dispose();
+    }
+  } on Object {
+    return null;
+  }
+}
+
 /// The display copy of an image: [bytes]' first frame, scaled down so its
 /// longer side is at most [displayCopyMaxSide], as PNG. Null if it can't be
 /// decoded.
@@ -267,11 +309,18 @@ File displayCopyFile(Directory cache, String hash) => File(
 /// cached. The bytes are null while the original isn't there, isn't verified
 /// or doesn't decode; the state says what the check of the original found. The
 /// cache is keyed by the hash, so the original is checked against that hash
-/// before anything is cached (see [readAttachment]).
+/// before anything is cached (see [readAttachment]). An original whose header
+/// says more than [maxPixels] isn't decoded: the bytes are null.
+///
+/// With [verify], a cached copy is used only after the original was checked.
+/// Damaged embedded data, or a file named by another hash, is never answered
+/// from the cache.
 Future<AttachmentRead> loadDisplayCopyChecked(
   AttachmentRef ref,
-  AttachmentStore? store,
-) async {
+  AttachmentStore? store, {
+  int? maxPixels,
+  bool verify = false,
+}) async {
   // A file that can't be found is not shown from the cache either.
   if (attachmentNameInvalid(ref)) return (state: AttachmentState.syncing, bytes: null);
   // The hash becomes part of a cache path: only a real SHA-256 may.
@@ -282,9 +331,13 @@ Future<AttachmentRead> loadDisplayCopyChecked(
   final cache = store == null
       ? null
       : displayCopyFile(store.cacheDirectory, ref.hash);
-  if (cache != null) {
+  if (cache != null && !ref.isDamaged && !namedByOtherHash(ref)) {
     try {
       if (await cache.exists()) {
+        if (verify) {
+          final state = await verifyAttachment(ref, store);
+          if (state != AttachmentState.ok) return (state: state, bytes: null);
+        }
         return (state: AttachmentState.ok, bytes: await cache.readAsBytes());
       }
     } on FileSystemException {
@@ -294,6 +347,10 @@ Future<AttachmentRead> loadDisplayCopyChecked(
   final read = await readAttachment(ref, store);
   final original = read.bytes;
   if (original == null) return read;
+  if (maxPixels != null) {
+    final size = await imageHeaderSize(original);
+    if (size == null || size.$1 * size.$2 > maxPixels) return (state: read.state, bytes: null);
+  }
   final copy = await makeDisplayCopy(original);
   if (copy == null || cache == null) return (state: read.state, bytes: copy);
   try {
@@ -305,6 +362,20 @@ Future<AttachmentRead> loadDisplayCopyChecked(
     debugPrint('Caching the display copy of ${ref.name} failed: $e');
   }
   return (state: read.state, bytes: copy);
+}
+
+/// The undo step of an alt text session: puts back only the alt text.
+final class _AltTextEdit implements BoxEdit {
+  const _AltTextEdit(this.alt);
+
+  /// The [ImageData.storedAlt] to put back.
+  final Object? alt;
+
+  @override
+  (Object?, BoxEdit) apply(Object? data) {
+    final image = data! as ImageData;
+    return (image.withStoredAlt(alt), _AltTextEdit(image.storedAlt));
+  }
 }
 
 class _ImageBox extends StatefulWidget {
@@ -319,7 +390,21 @@ class _ImageBox extends StatefulWidget {
 
 class _ImageBoxState extends State<_ImageBox> {
   Uint8List? _pixels;
+
+  // The content hash [_pixels] and [_state] are for.
+  String? _shownHash;
+
+  // The load key of what the box holds, also while an earlier load runs.
+  String? _wanted;
   String? _loadedHash;
+
+  // Counts the changes of what the box holds. A load is only for the one it
+  // began under: the box may have gone to another file and back meanwhile.
+  int _generation = 0;
+
+  // Whether what the box holds changed under [_shownHash]: the cached copy is
+  // of the hash, so it no longer answers for the file.
+  bool _refChanged = false;
   bool _loading = false;
   bool _retry = false;
   AttachmentState? _state;
@@ -337,6 +422,11 @@ class _ImageBoxState extends State<_ImageBox> {
   BoxRecord? _shownRecord;
   CanvasController? _canvas;
 
+  // The open editing session (null: none): the alt text it began with, the
+  // text and record it last wrote, and the canvas it is registered on. It
+  // begins at the first typed change and becomes one undo step at its end.
+  ({CanvasController canvas, Object? before, String text, BoxRecord record})? _session;
+
   CanvasController? get _controller =>
       context.findAncestorStateOfType<PageCanvasState>()?.controller;
 
@@ -352,7 +442,10 @@ class _ImageBoxState extends State<_ImageBox> {
     _shown = widget.box.data;
     _shownRecord = _record(_canvas);
     _listen();
-    _altFocus.addListener(() => setState(() {}));
+    _altFocus.addListener(() {
+      setState(() {});
+      if (!_altFocus.hasFocus) _endSession();
+    });
     _load();
   }
 
@@ -362,6 +455,7 @@ class _ImageBoxState extends State<_ImageBox> {
     _listen();
     final c = _controller;
     final moved = !identical(c, _canvas) || widget.box.boxId != old.box.boxId;
+    if (moved || !_sessionHolds) _dropSession();
     // Text the user has typed that isn't written yet keeps its base; text that
     // matches what was shown, or what the box now holds, follows the box,
     // focused or not.
@@ -403,28 +497,67 @@ class _ImageBoxState extends State<_ImageBox> {
 
   // A file arrived (or left) in the assets folder: try again if waiting.
   void _filesChanged() {
-    if (_pixels != null || !mounted) return;
-    _loadedHash = null;
+    if (!mounted) return;
     if (_loading) {
       _retry = true;
-    } else {
+    } else if (_pixels == null) {
+      _loadedHash = null;
       _load();
     }
   }
 
-  // What a load is for: the hash and the folder file the box names, so a
-  // corrected file name with the same hash is loaded again.
-  String _loadKey(AttachmentRef ref) => '${ref.hash}|${ref.file}';
+  // What a load is for: the attachment the box holds and where it is kept, so
+  // a corrected file name, size or embedded copy with the same hash is loaded
+  // again.
+  String _loadKey(AttachmentRef ref) =>
+      '${ref.hash}|${ref.file}|${ref.size}|${ref.isEmbedded}|${ref.damagedData != null}';
 
+  // Shows the box's attachment. The pixels and state shown are only ever those
+  // of the hash the box holds now: another hash clears them at once, before
+  // the next build. When the hash stays but where it is kept changes, the
+  // pixels stay while that is checked, and go if it is damaged or missing.
   Future<void> _load() async {
     final data = widget.box.data;
-    if (data == null || _loading || _loadedHash == _loadKey(data.ref)) return;
+    if (data?.ref.hash != _shownHash) {
+      _shownHash = data?.ref.hash;
+      _pixels = null;
+      _state = null;
+      _stateHash = null;
+      _loadedHash = null;
+      _wanted = null;
+      _refChanged = false;
+      _generation++;
+    }
+    // A load under way is for what the box held when it began: when it ends,
+    // the one for what the box holds then starts.
+    final hash = data == null ? null : _loadKey(data.ref);
+    // What was loaded before the change answers for nothing after it, also when
+    // the box goes back to it: that load reads again, so it also answers a
+    // folder change waiting in [_retry]. The pixels stay until it ends (0132).
+    if (_wanted != null && _wanted != hash) {
+      _refChanged = true;
+      _loadedHash = null;
+      _generation++;
+    }
+    _wanted = hash;
+    if (data == null || _loading || _loadedHash == hash) return;
+    final generation = _generation;
     _loading = true;
-    final hash = _loadKey(data.ref);
-    final read = await loadDisplayCopyChecked(data.ref, widget.box.attachments);
+    _retry = false;
+    final AttachmentRead read;
+    try {
+      read = await loadDisplayCopyChecked(data.ref, widget.box.attachments, verify: _refChanged);
+    } finally {
+      _loading = false;
+      if (mounted && _generation != generation) {
+        // Back at the same file: this load may have cached its display copy,
+        // which doesn't answer for the file now.
+        if (_wanted == hash) _refChanged = true;
+        unawaited(_load());
+      }
+    }
+    if (!mounted || _generation != generation) return;
     final pixels = read.bytes;
-    _loading = false;
-    if (!mounted) return;
     // A damaged file stays "damaged" while it is missing (it was set aside):
     // "Still syncing" would suggest it will mend itself. A good file
     // arriving replaces it.
@@ -492,21 +625,26 @@ class _ImageBoxState extends State<_ImageBox> {
     final codec = c.modules.codecs.codecFor(now.typeId);
     if (codec == null || now.dataVersion > codec.dataVersion) return _showBox(c);
     if (BoxIdentity.of(base).matches(now)) {
-      widget.box.commit(next);
-      final after = _record(c);
-      if (after == null || identical(after, now)) return _showBox(c);
+      if (!_sessionHolds) _dropSession();
+      // Through the controller, not the host: the host's record is that of its
+      // last build, which a merged edit of this field may have passed since,
+      // and it would merge this one against that older record.
+      final after = c.commit(now.id, next);
+      if (after == null) return _showBox(c);
       _shown = next;
       _shownRecord = after;
+      _continueSession(c, shown.storedAlt, value, after);
       return;
     }
+    // The box changed under the session: its step would be refused (0204).
+    _dropSession();
     final theirs = _imageOf(c, now);
     if (theirs == null) return _showBox(c);
     // Only a change with its own revision can be taken as already holding
-    // this edit: one that kept the revision (or, like the shown box, has
-    // none) was edited outside Noted, and parts the codec doesn't compare,
-    // such as the text, may differ, so it is merged as a same-revision
-    // conflict (0203).
-    if (now.rev != base.rev && _sameImage(next, theirs)) {
+    // this edit: one that kept the revision, or has none, was edited outside
+    // Noted, and parts the codec doesn't compare, such as the text, may
+    // differ, so it is merged (0203, 0299).
+    if (now.rev != null && now.rev != base.rev && ImageCodec.sameImage(next, theirs)) {
       // The box already holds this edit: it stays as received, with no new
       // revision and no restamp (0052), its recorded entries untouched.
       _shown = theirs;
@@ -520,17 +658,69 @@ class _ImageBoxState extends State<_ImageBox> {
     // neither when the device has no name (0052).
     final time = c.deviceName == null ? null : DateTime.now().millisecondsSinceEpoch;
     final mine = commitBox(base, codec, next, device: c.deviceName, at: time);
+    final basePage = c.page.replaceNode(base);
+    final minePage = c.page.replaceNode(mine);
     final merged = mergePage(
-      c.page.replaceNode(base),
-      c.page.replaceNode(mine),
+      basePage,
+      minePage,
       c.page,
       c.modules.codecs,
       theirsTime: now.editedAt ?? time ?? DateTime.now().millisecondsSinceEpoch,
       markLanded: false,
-    );
-    c.applyExternal(merged.page, save: true);
+    ).page;
+    // Asked here, before the page is shown and saved: the autosave writes what
+    // the screen holds, also a page that could not be read back.
+    if (mergeLosesRecord(base: basePage, mine: minePage, theirs: c.page, merged: merged) != null) return _showBox(c);
+    c.applyExternal(merged, save: true);
+    // Undo gives back the box as it was received (recorded after the merge is
+    // applied, which would make the step stale).
+    c.recordChange(PageChange.replaced(now));
     // The field shows what the box holds now.
     _showBox(c);
+  }
+
+  // Whether the page still holds the record the open session last wrote (true
+  // with no session open).
+  bool get _sessionHolds {
+    final s = _session;
+    if (s == null) return true;
+    final now = _record(s.canvas);
+    return now != null && !now.isSealed && BoxIdentity.of(s.record).matches(now);
+  }
+
+  // Notes that [text] was typed over [before] and written as [record],
+  // opening a session if none is.
+  void _continueSession(CanvasController c, Object? before, String text, BoxRecord record) {
+    final open = _session;
+    _session = (canvas: c, before: open == null ? before : open.before, text: text, record: record);
+    if (open != null) return;
+    c.addListener(_canvasChanged);
+    c.addEditorCommit(_endSession, boxId: widget.box.boxId);
+  }
+
+  // The canvas turned read-only with a session open: every typed change is in
+  // the page, so its step is recorded history-only, before Undo is off.
+  void _canvasChanged() {
+    if (_session?.canvas.readOnly ?? false) _endSession();
+  }
+
+  // Ends the session: one undo step when it changed the text and the page
+  // still holds what it wrote. Safe to call with none open.
+  void _endSession() {
+    final s = _session;
+    if (s == null) return;
+    final holds = _sessionHolds;
+    _dropSession();
+    if (holds && s.text != s.before) s.canvas.recordContentStep(widget.box.boxId, _AltTextEdit(s.before));
+  }
+
+  // Forgets the session with no undo step.
+  void _dropSession() {
+    final s = _session;
+    if (s == null) return;
+    _session = null;
+    s.canvas.removeListener(_canvasChanged);
+    s.canvas.removeEditorCommit(_endSession);
   }
 
   // The image data of [record], or null when it doesn't decode as one.
@@ -539,14 +729,6 @@ class _ImageBoxState extends State<_ImageBox> {
     final data = resolved is LiveBox ? resolved.data : null;
     return data is ImageData ? data : null;
   }
-
-  // The same image, as [ImageCodec.merge] compares two versions.
-  static bool _sameImage(ImageData a, ImageData b) =>
-      a.ref == b.ref &&
-      a.width == b.width &&
-      a.height == b.height &&
-      a.alt == b.alt &&
-      jsonEncode(a.extra) == jsonEncode(b.extra);
 
   // The field shows what the box holds, after a write that didn't take (or
   // one merged into a changed box). A box whose type the page disallows or
@@ -567,6 +749,9 @@ class _ImageBoxState extends State<_ImageBox> {
 
   @override
   void dispose() {
+    // No step here: the tree is locked, and a page switch, close or exit ran
+    // commitOpenEditors first.
+    _dropSession();
     _changes?.removeListener(_filesChanged);
     _altFocus.dispose();
     _alt.dispose();
@@ -651,8 +836,9 @@ class _ImageBoxState extends State<_ImageBox> {
             vertical: m.space1,
           ),
         ),
-        // Every change is written as it is typed; Enter adds nothing.
+        // Every change is written as it is typed; Enter only ends the session.
         onChanged: _commitAlt,
+        onSubmitted: (_) => _endSession(),
       );
     } else {
       caption = Padding(

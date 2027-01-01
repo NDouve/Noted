@@ -193,6 +193,8 @@ void main() {
       'canvas.bringForward',
       'canvas.sendBackward',
       'canvas.sendToBack',
+      '|',
+      'sub:Insert',
     ]);
     expect(find.text('Paste'), findsOneWidget);
     for (final (id, keys) in [
@@ -219,6 +221,7 @@ void main() {
       'canvas.zoomOut',
       'canvas.zoomReset',
       'canvas.fitAll',
+      'canvas.focusView',
       '|',
       'sub:Toolbar',
       'sub:Appearance',
@@ -234,6 +237,7 @@ void main() {
     expect(_shortcut(t, 'canvas.zoomOut'), 'Ctrl+-');
     expect(_shortcut(t, 'canvas.zoomReset'), 'Ctrl+0');
     expect(_shortcut(t, 'canvas.showIssues'), 'F8');
+    expect(_shortcut(t, 'canvas.focusView'), 'F11');
     await t.tap(find.byKey(const ValueKey('menu-sub-Appearance')));
     await t.pumpAndSettle();
     expect(find.text('Follow system'), findsOneWidget);

@@ -2,13 +2,19 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
+import 'dart:math' as math;
+
 import '../ai/box_settings.dart';
 import '../box_api/box_codec.dart';
 import '../box_api/codec_registry.dart';
 import '../json/raw_json.dart';
 import '../model/bounds.dart';
+import '../model/box_types.dart' show isEncryptedBox;
 import '../model/ids.dart';
 import '../model/page.dart';
+import '../steward/steward_rules.dart' show stewardBoxTypeId;
+import '../steward/steward_settings.dart' show stewardBoxIsEncrypted;
+import 'conflict_copy.dart' show sameBoxVersion, withConflictRecords, withoutConflictRecords;
 
 /// Whether [a] and [b] share a rectangle of positive area. Edges that only
 /// touch don't overlap.
@@ -167,7 +173,8 @@ List<PageIssue> pageIssues(
 // (the same page) if the box or the conflict isn't there. They work on raw
 // nodes, so they never decode a box's data and are safe for unreadable boxes.
 // Only the resolved conflict record is removed: others recorded on the box
-// remain and show as the next issue.
+// remain, a version recorded inside the resolved one takes its place
+// ([_recordsOnceSettled]), and they show as the next issue.
 
 /// The gap placed between the two boxes by [placeBoth].
 const double placeBothGap = 24;
@@ -200,15 +207,295 @@ BoxConflict? _pick(BoxRecord box, BoxConflict? conflict) {
   return box.conflicts.contains(conflict) ? conflict : null;
 }
 
-List<BoxConflict> _without(BoxRecord box, BoxConflict c) => [
-  for (final x in box.conflicts)
-    if (x != c) x,
-];
+// The records of [box] on [page] once [c] is settled: the others as they were
+// and, in [c]'s place, those of the version [c] recorded, as written, so a
+// choice never drops one it didn't show. In [c]'s place, not at the end: the
+// result is then the same in whatever order two devices settle. [live]: the
+// versions the choice shows and keeps, as they were before it. Left out: a
+// plain deletion, which holds nothing, and a version already there, whose own
+// records are carried all the same: one recorded on the box, or one a box of
+// the page holds ([_isThere]) once [settled] has what it revokes. That box may
+// have another id, and its settings then say nothing about this one's.
+//
+// [c]'s version is settled wherever it is recorded, so it goes from the others
+// too ([_withoutVersions]): a merge records it beside a version that records it
+// itself. Not when [settled] can't take in what it revokes: that stays there.
+List<BoxConflict> _recordsOnceSettled(
+  NotedPage page,
+  BoxRecord box,
+  BoxConflict c, {
+  required List<BoxRecord> live,
+  required _Settled settled,
+}) {
+  final there = <CanvasNode>[
+    ...live,
+    for (final n in page.nodes)
+      if (n.id != box.id) n,
+  ];
+  final all = box.conflicts;
+  final recorded = [
+    for (final x in all)
+      if (x != c) x,
+  ];
+  final carried = <BoxConflict>[];
+  void carry(BoxConflict from) {
+    for (final k in from.inner) {
+      final node = k.node;
+      if (node == null) continue;
+      if (_isThere(node, box.id, const [], [...recorded, ...carried]) ||
+          _isThere(node, box.id, there, const []) && settled.restrict(_otherOf(k, box.id))) {
+        carry(k);
+      } else {
+        carried.add(k);
+      }
+    }
+  }
+
+  carry(c);
+  final at = all.indexOf(c);
+  final records = [...recorded.take(at), ...carried, ...recorded.skip(at)];
+  return c.node == null || !settled.restrict(_otherOf(c, box.id)) ? records : _withoutVersions(records, [c], box.id);
+}
+
+// [records] of box [boxId] without the versions [settled] recorded, at any
+// depth. In their place are the versions they record themselves, unless those
+// are there already. Every other byte is as written. The entries all read
+// ([conflictsAllReadable]).
+List<BoxConflict> _withoutVersions(List<BoxConflict> records, List<BoxConflict> settled, String boxId) {
+  bool gone(BoxConflict k) => k.node != null && _isThere(k.node!, boxId, const [], settled);
+  final rest = [
+    for (final k in records)
+      if (!gone(k)) k,
+  ];
+  final out = <BoxConflict>[];
+  void add(BoxConflict k) {
+    final inner = k.inner;
+    final next = _withoutVersions(inner, settled, boxId);
+    final same = next.length == inner.length && inner.indexed.every((e) => next[e.$1] == e.$2);
+    out.add(same ? k : _withInner(k, next));
+  }
+
+  void promote(BoxConflict from) {
+    for (final k in from.inner) {
+      if (k.node == null) continue;
+      if (gone(k) || _isThere(k.node!, boxId, const [], [...rest, ...out])) {
+        promote(k);
+      } else {
+        add(k);
+      }
+    }
+  }
+
+  for (final k in records) {
+    gone(k) ? promote(k) : add(k);
+  }
+  return out;
+}
+
+/// The records of [base] settled by the change to [mine], the same box later:
+/// the versions recorded on [base], at any depth, that are recorded nowhere on
+/// [mine] and are the version of none of [boxes] (the boxes of its page), and
+/// the deletions [mine] no longer records. For the kept version of a merged
+/// conflict copy (0120).
+List<BoxConflict> recordsSettledBetween(BoxRecord base, BoxRecord mine, Iterable<BoxRecord> boxes) {
+  if (base.noted['conflicts']?.text == mine.noted['conflicts']?.text) return const [];
+  final own = base.conflicts;
+  final had = [
+    for (final k in _everyRecord(base))
+      if (k.node != null || own.contains(k)) k,
+  ];
+  final open = recordsStillOpen(had, mine, boxes).toSet();
+  return [
+    for (final k in had)
+      if (!open.contains(k)) k,
+  ];
+}
+
+/// Those of [records] that [box] still records, at any depth, or that are the
+/// version of one of [boxes]. A deletion, also one that names a version, is open
+/// while [box] itself records it.
+List<BoxConflict> recordsStillOpen(Iterable<BoxConflict> records, BoxRecord box, Iterable<BoxRecord> boxes) {
+  final on = _everyRecord(box);
+  return [
+    for (final k in records)
+      if (k.node == null || k.deleted ? box.conflicts.contains(k) : _isThere(k.node!, box.id, boxes, on)) k,
+  ];
+}
+
+// The records of [box] and those inside them, at any depth, each entry once.
+// Only its own while one of them does not read here.
+Set<BoxConflict> _everyRecord(BoxRecord box) {
+  final all = <BoxConflict>{};
+  final deep = conflictsAllReadable(box);
+  void add(BoxConflict k) {
+    if (all.add(k) && deep) k.inner.forEach(add);
+  }
+
+  box.conflicts.forEach(add);
+  return all;
+}
+
+/// What the page [disk] must still hold of [box], a box of a conflict copy
+/// merged into it before, once the user settled the records [settled] since
+/// (0120): the box to require of the page, and to merge into it again when it
+/// is not held; null when nothing is left of it.
+///
+/// The settled versions are taken out of [box] at any depth, as settling does,
+/// so what they recorded themselves is still required. When [box] is itself a
+/// settled version, or [disk] records it as another version, the result is the
+/// box [disk] has, with the records that are still open and that it lacks: a
+/// merge then adds those, and never the settled version. A version another box
+/// of [disk] holds is lacked while this one doesn't hold what it revokes, read
+/// through [codec], the box type's when it may run here: that box's settings
+/// say nothing about this one's (0249). Without one that isn't known for a type
+/// that may hold settings. While an entry on [box] can't be read here, only the
+/// entries settled as written go.
+///
+/// Settling a version changed nothing on a box that held what it revokes, and
+/// [disk] may have another version of that box. So the result also records each
+/// settled version, and [kept], the box they were settled on when it is known,
+/// whose restrictions [disk]'s box lacks or can't be shown to hold (0249).
+BoxRecord? withoutSettledRecords(
+  BoxRecord box,
+  Iterable<BoxConflict> settled,
+  NotedPage disk, {
+  BoxCodec<Object?>? codec,
+  BoxRecord? kept,
+}) {
+  final gone = settled.toList();
+  final open = _withoutSettled(box, gone, disk, codec);
+  final on = disk.node(box.id);
+  if (on is BoxRecord && kept != null && sameBoxVersion(on, kept)) return open;
+  // The box that will hold them; without one, nothing grants what they revoke.
+  final onto = on is BoxRecord ? on : open;
+  if (onto == null) return null;
+  final id = box.id;
+  final there = [..._everyRecord(onto), if (open != null) ..._everyRecord(open)];
+  final owed = <BoxConflict>[];
+  for (final k in [...gone, if (kept != null) BoxConflict.other(node: kept.toRaw(), at: 0)]) {
+    final other = _otherOf(k, id);
+    if (other == null || _isThere(k.node!, id, const [], [...there, ...owed])) continue;
+    final versions = [onto, for (final r in [...there, ...owed]) ?_otherOf(r, id)];
+    if (versions.any((v) => _Settled(v, v, codec).holds(other))) continue;
+    owed.add(k.inner.isEmpty ? k : _withInner(k, const []));
+  }
+  return owed.isEmpty ? open : withConflictRecords(open ?? onto.withoutConflicts(), owed);
+}
+
+// [withoutSettledRecords] by content alone: what is still open of [box].
+BoxRecord? _withoutSettled(BoxRecord box, List<BoxConflict> gone, NotedPage disk, BoxCodec<Object?>? codec) {
+  if (!conflictsAllReadable(box)) return withoutConflictRecords(box, {for (final k in gone) k.raw.text});
+  final id = box.id;
+  final own = box.conflicts;
+  final records = _withoutVersions([
+    for (final k in own)
+      if (k.node != null || !gone.contains(k)) k,
+  ], gone, id);
+  final same = records.length == own.length && own.indexed.every((e) => records[e.$1] == e.$2);
+  // Spliced, as settling does, so the version reads as the page records it.
+  final rest = same
+      ? box
+      : readNode(_withInner(BoxConflict.other(node: box.toRaw(), at: 0), records).node!, fallbackId: id) as BoxRecord;
+  final isSettled = _isThere(box.toRaw(), id, const [], gone);
+  final on = disk.node(id);
+  if (on is! BoxRecord) {
+    if (!isSettled || records.isEmpty) return isSettled ? null : rest;
+    // No box to record them on: the first version is the box, the others on it.
+    final first = records.indexWhere((k) => _otherOf(k, id) != null);
+    if (first < 0) return rest;
+    return _otherAs(records[first], id)!.withConflicts([
+      ...{
+        for (final k in records[first].inner)
+          if (k.node != null) k, // a plain deletion in there holds nothing (0320)
+        ...records.take(first),
+        ...records.skip(first + 1),
+      },
+    ]);
+  }
+  if (!isSettled && (sameBoxVersion(box, on) || !_isThere(box.toRaw(), id, const [], on.conflicts))) return rest;
+  final has = _everyRecord(on), lacks = <BoxConflict>[];
+  void require(BoxConflict k) {
+    if (_isThere(k.node!, id, [on], [...has, ...lacks]) ||
+        _isThere(k.node!, id, disk.nodes, const []) && _Settled(on, on, codec).holds(_otherOf(k, id))) {
+      for (final i in k.inner) {
+        if (i.node != null) require(i);
+      }
+    } else {
+      lacks.add(k);
+    }
+  }
+
+  for (final k in records) {
+    if (k.node != null) {
+      require(k);
+    } else if (!on.conflicts.any((x) => x.deleted && x.node == null)) {
+      lacks.add(k);
+    }
+  }
+  // A landed marker of the version still required is required with it.
+  final landed = isSettled || on.landed != null ? null : box.landed;
+  if (lacks.isEmpty && landed == null) return null;
+  final asked = on.withConflicts(lacks);
+  return landed == null ? asked : asked.withLanded(landed);
+}
+
+// The entry [k] with [inner] as the records of the version it holds.
+BoxConflict _withInner(BoxConflict k, List<BoxConflict> inner) {
+  // [object] with [change] made to the text of its member [name].
+  String within(String object, String name, String Function(String) change) {
+    final (_, start, end) = JsonSpanReader.objectEntrySpans(object).firstWhere((m) => m.$1 == name);
+    return object.replaceRange(start, end, change(object.substring(start, end)));
+  }
+
+  String records(String noted) {
+    if (inner.isNotEmpty) return within(noted, 'conflicts', (_) => '[${inner.map((e) => e.raw.text).join(',')}]');
+    // The member goes, with the comma beside it.
+    final members = JsonSpanReader.objectMemberSpans(noted);
+    final i = members.indexWhere((m) => m.$1 == 'conflicts');
+    final (_, start, end) = members[i];
+    if (i > 0) return noted.replaceRange(members[i - 1].$3, end, '');
+    return noted.replaceRange(start, members.length > 1 ? members[1].$2 : end, '');
+  }
+
+  final text = within(k.raw.text, 'node', (node) => within(node, 'noted', records));
+  return BoxConflict.tryRead(RawJson.trusted(text))!;
+}
+
+// [node] without the versions it records; itself when it records none that
+// read here.
+RawJson _withoutRecords(RawJson node) {
+  final k = BoxConflict.tryRead(BoxConflict.other(node: node, at: 0).raw);
+  return k == null || k.inner.isEmpty ? node : _withInner(k, const []).node!;
+}
+
+// Whether the version [node], recorded for box [boxId], is one of [nodes]
+// (live or placed) or [records] already: the same version for a Noted box
+// ([sameBoxVersion]: `rev` and content, 0199), the same bytes for any other.
+// Neither counts the versions recorded inside it: settling one of those takes
+// it out of there and changes the bytes.
+bool _isThere(RawJson node, String boxId, Iterable<CanvasNode> nodes, Iterable<BoxConflict> records) {
+  final version = readNode(node, fallbackId: boxId);
+  final bytes = version is BoxRecord ? node : _withoutRecords(node);
+  bool same(CanvasNode n) =>
+      n.toRaw() == node ||
+      (version is BoxRecord
+          ? n is BoxRecord && sameBoxVersion(version, n)
+          : n is! BoxRecord && _withoutRecords(n.toRaw()) == bytes);
+  return nodes.any(same) ||
+      records.any((k) => k.node != null && !k.deleted && same(readNode(k.node!, fallbackId: boxId)));
+}
+
+// Whether none of [box]'s data may be decoded: it is marked encrypted, or it is
+// a steward box with a recorded version that is (0313).
+bool _isProtected(BoxRecord box) =>
+    isEncryptedBox(box) || box.typeId == stewardBoxTypeId && stewardBoxIsEncrypted(box);
 
 // The decoded data of [box] through [codec], or null when it isn't decoded
-// here: another type, a newer data version, or data the codec can't read.
+// here: another type, a newer data version, marked encrypted, or data the
+// codec can't read.
 Object? _decoded(BoxRecord? box, BoxCodec<Object?> codec) {
   if (box == null || box.typeId != codec.typeId || box.dataVersion > codec.dataVersion) return null;
+  if (_isProtected(box)) return null;
   try {
     return codec.decode(box.data?.decode(), box.dataVersion);
   } on Object {
@@ -216,33 +503,90 @@ Object? _decoded(BoxRecord? box, BoxCodec<Object?> codec) {
   }
 }
 
-// The settings both versions of a conflicted box merge to when the conflict is
-// settled (0239): a union of codes and tombstones, the restrictive value where
-// they differ. Null: leave the kept version's settings as they are (no codec,
-// a version not decoded here, or a settings object this build can't read).
-({Object? value})? _settledSettings(BoxRecord kept, BoxRecord? other, BoxCodec<Object?>? codec) {
-  if (codec == null || other == null) return null;
-  // A type without settings is never decoded for them.
-  if (!codec.hasBoxSettings) return null;
-  final k = _decoded(kept, codec), o = _decoded(other, codec);
-  if (k == null || o == null) return null;
-  final mine = codec.boxSettings(k);
-  final merged = mergeBoxSettingsTwoWay(mine, codec.boxSettings(o));
-  if (!merged.ok || RawJson.encode(merged.value).text == RawJson.encode(mine).text) return null;
-  return (value: merged.value);
-}
+// The version [_kept] a settling choice keeps on box [on], and the settings it
+// gets (0239): what [merge] and [restrict] take in is written in one edit
+// ([box], or [data] for merged content). Nothing is taken in without a codec
+// (the box isn't decoded here), or by a sealed box: no settings write reaches
+// one. [into]: the merged content that replaces the kept version's.
+final class _Settled {
+  _Settled(BoxRecord on, this._kept, this._codec, {this._into}) {
+    final codec = _codec;
+    // A type without settings is never decoded for them.
+    if (codec == null || !codec.hasBoxSettings || _isProtected(on)) return;
+    _data = _decoded(_kept, codec);
+    if (_data != null) _settings = _before = codec.boxSettings(_data);
+  }
 
-// [kept] with the settled settings of it and [other], committed through
-// [codec] as an edit; [kept] itself when nothing changes. A sealed [kept] is
-// returned unchanged: no settings write reaches a sealed box.
-BoxRecord _withSettled(BoxRecord kept, BoxRecord? other, BoxCodec<Object?>? codec, {String? device, int? at}) {
-  if (kept.isSealed) return kept;
-  final s = _settledSettings(kept, other, codec);
-  if (s == null) return kept;
-  final cc = codec!;
-  final next = cc.withBoxSettings(_decoded(kept, cc), s.value);
-  if (next == null) return kept;
-  return commitBox(kept, cc, next, device: device, at: at);
+  final BoxRecord _kept;
+  final BoxCodec<Object?>? _codec;
+  final Object? _into;
+  Object? _data, _before, _settings;
+  var _merged = false;
+
+  // Takes in the settings of the version [other] the choice shows: a union of
+  // codes and tombstones, the restrictive value where they differ. When that
+  // can't be made here they stay as they are.
+  void merge(BoxRecord? other) {
+    final codec = _codec;
+    if (codec == null || _data == null) return;
+    final o = _decoded(other, codec);
+    if (o != null) {
+      final m = mergeBoxSettingsTwoWay(_settings, codec.boxSettings(o));
+      if (m.ok) {
+        _merged = true;
+        if (!_kept.isSealed) _settings = m.value;
+        return;
+      }
+    }
+    if (_into != null) _settings = _before = codec.boxSettings(_into);
+  }
+
+  // Takes in what the version [other], which the choice doesn't show, revokes
+  // ([withRestrictionsOf]); it never grants. False when the kept version can't
+  // hold it, or it isn't known here: [other] must then stay recorded.
+  bool restrict(BoxRecord? other) => _restrict(other, rights: true);
+
+  // [rights]: with the rights to replace others' text that [other] has off.
+  bool _restrict(BoxRecord? other, {required bool rights}) {
+    final codec = _codec;
+    if (other == null) return true; // not a Noted box: no settings
+    if (_into == null && sameBoxVersion(other, _kept)) return true;
+    final may = codec != null && codec.typeId == other.typeId ? codec.hasBoxSettings : mayHoldBoxSettings(other.typeId);
+    if (!may) return true;
+    if (codec == null || _data == null) return false;
+    final o = _decoded(other, codec);
+    if (o == null) return false;
+    final r = withRestrictionsOf(
+      _settings,
+      codec.boxSettings(o),
+      closedWrites: other.typeId == stewardBoxTypeId,
+      replaceOthers: rights,
+    );
+    if (!r.ok) return false;
+    if (identical(r.value, _settings)) return true;
+    if (_kept.isSealed || codec.withBoxSettings(_data, r.value) == null) return false;
+    _settings = r.value;
+    return true;
+  }
+
+  // Whether the kept version already has what [other] revokes. False when that
+  // isn't known here. Not a right to replace others' text: the user may have
+  // switched it on since.
+  bool holds(BoxRecord? other) => _restrict(other, rights: false) && !_changed;
+
+  bool get _changed => RawJson.encode(_settings).text != RawJson.encode(_before).text;
+
+  // The kept version, its settings committed as an edit; itself when nothing
+  // changes.
+  BoxRecord box({String? device, int? at}) {
+    if (_data == null || !_changed) return _kept;
+    final next = _codec!.withBoxSettings(_data, _settings);
+    return next == null ? _kept : commitBox(_kept, _codec, next, device: device, at: at);
+  }
+
+  // [data], the merged content, with the settings.
+  Object? data(Object? data) =>
+      _data == null || !_merged && !_changed ? data : _codec!.withBoxSettings(data, _settings) ?? data;
 }
 
 BoxRecord? _otherOf(BoxConflict c, String boxId) {
@@ -274,7 +618,8 @@ String? keepOtherRefusal(BoxRecord box, BoxConflict? conflict) {
   return other != null && other.isCertifiedSeal ? null : keepOtherSealedText;
 }
 
-/// Keep this version: the recorded other version is dropped. With [codec]
+/// Keep this version: the recorded other version is dropped, and the versions
+/// recorded inside it wait on the box, to be settled next. With [codec]
 /// (the box's, given only when this device decodes the box: its module is on
 /// and its type allowed, 0166) the kept version's settings become the merge of
 /// both versions' settings, so a revocation on the dropped side still holds.
@@ -292,14 +637,16 @@ NotedPage keepMine(
   if (box == null) return page;
   final c = _pick(box, conflict);
   if (c == null) return page;
-  final kept = _withSettled(box, _otherOf(c, boxId), codec, device: device, at: at);
-  return page.replaceNode(kept.withConflicts(_without(box, c)));
+  final settled = _Settled(box, box, codec)..merge(_otherOf(c, boxId));
+  final records = _recordsOnceSettled(page, box, c, live: [box], settled: settled);
+  return page.replaceNode(settled.box(device: device, at: at).withConflicts(records));
 }
 
 /// Keep the other version: the recorded other node's content replaces this
 /// box's, in the same place in the z-order, keeping this box's bounds and
 /// fixed height (the rest of the node is the other's as recorded). Conflicts recorded on the
-/// replaced box (apart from the resolved one) stay; a `landed` marker on this
+/// replaced box (apart from the resolved one) stay, and those recorded inside
+/// the other version join them; a `landed` marker on this
 /// box stays. Returns [page] if the record is a deletion or the other node is
 /// not a Noted box. With [codec] the kept version's settings become the
 /// merge of both versions' settings (see [keepMine]). Also returns [page]
@@ -319,11 +666,13 @@ NotedPage keepOther(
   if (c == null || raw == null) return page;
   final r0 = _otherAs(c, boxId);
   if (r0 == null || keepOtherRefusal(box, c) != null) return page;
-  var r = _withSettled(r0, box, codec, device: device, at: at);
+  final settled = _Settled(box, r0, codec)..merge(box);
+  final records = _recordsOnceSettled(page, box, c, live: [r0], settled: settled);
+  var r = settled.box(device: device, at: at);
   // Only the content comes from the other node; where the box is and its
   // fixed height stay as this device has them.
   r = r.withBounds(box.bounds).withFixedHeight(box.fixedHeight);
-  r = r.withConflicts(_without(box, c));
+  r = r.withConflicts(records);
   // The landed state is this box's too: a marker the recorded other version
   // carried doesn't come back once this box's was cleared.
   final landed = box.landed;
@@ -331,10 +680,34 @@ NotedPage keepOther(
   return page.replaceNode(r);
 }
 
+// [place], moved down until no box of [page] lies there: below the lowest of those
+// in the way, whatever their order in the page. A foreign node isn't in the way
+// (a group is a frame around boxes), nor is a box around [kept], which already
+// lies on or in it.
+Bounds _clearBelow(NotedPage page, Bounds kept, Bounds place) {
+  // A box not measured yet has no size, but does have a place.
+  Bounds solid(Bounds b) => Bounds(b.x, b.y, math.max(b.width, 1), math.max(b.height, 1));
+  bool around(Bounds b) =>
+      b.x <= kept.x && b.y <= kept.y && b.right >= kept.right && b.bottom >= kept.bottom;
+  final boxes = [for (final n in page.nodes) if (n is BoxRecord && !around(n.bounds)) solid(n.bounds)];
+  var at = place;
+  // Each step passes a box at least, so there are no more steps than boxes.
+  for (var i = 0; i < boxes.length; i++) {
+    final inTheWay = [for (final b in boxes) if (boundsOverlap(solid(at), b)) b.bottom];
+    if (inTheWay.isEmpty) break;
+    at = Bounds(at.x, inTheWay.reduce(math.max) + placeBothGap, at.width, at.height);
+  }
+  return at;
+}
+
 /// Place both: keep this version and add the other as a new box with a fresh
 /// id, just above this one in the z-order. It goes to the right of this box
 /// with a [placeBothGap] gap, or below it if that would pass
-/// [placeBothMaxRight]. Its own conflicts and `landed` marker are cleared.
+/// [placeBothMaxRight], and from there down past the boxes that lie in the way
+/// (not one around this box, such as a drawing over the whole page).
+/// The place follows from the page alone, so two devices with the same page
+/// choose the same. Its `landed` marker is cleared, and the versions recorded
+/// inside it wait on the kept box, to be settled next.
 /// With [codec] the kept box's settings become the merge of both versions'
 /// settings (see [keepMine]), and the copy's lose their codes, owner and
 /// auto-commit and keep their tombstones ([boxSettingsForCopy]); without it (a
@@ -366,6 +739,7 @@ NotedPage placeBoth(
   if (place.right > maxRight) {
     place = Bounds(mine.x, mine.bottom + placeBothGap, size.width, size.height);
   }
+  place = _clearBelow(page, mine, place);
   // Every copy is unsealed, decoded or not, before the codec branch; its
   // label is kept.
   var added = BoxRecord.unsealedCopy(other, newId: newId())
@@ -373,7 +747,7 @@ NotedPage placeBoth(
       .withoutLanded()
       .withRawLayout(null) // the copy starts held: nothing is moved for it
       .withBounds(place);
-  final d = codec != null && codec.hasBoxSettings ? _decoded(added, codec) : null;
+  final d = codec != null && codec.hasBoxSettings && !_isProtected(box) ? _decoded(added, codec) : null;
   if (codec != null && d != null) {
     final settings = codec.boxSettings(d);
     if (settings != null) {
@@ -389,10 +763,11 @@ NotedPage placeBoth(
   }
   // The kept box's settings become the merge of both versions' settings, as
   // in [keepMine], so a revocation on the copied side still holds.
-  final kept = _withSettled(box, other, codec, device: device, at: at);
+  final settled = _Settled(box, box, codec)..merge(other);
+  final records = _recordsOnceSettled(page, box, c, live: [box, other], settled: settled);
   final i = page.indexOf(boxId);
   return page
-      .replaceNode(kept.withConflicts(_without(box, c)))
+      .replaceNode(settled.box(device: device, at: at).withConflicts(records))
       .insertNode(added, i + 1);
 }
 
@@ -421,9 +796,11 @@ NotedPage deleteBox(NotedPage page, String boxId, {BoxConflict? conflict}) {
 }
 
 /// Accept merged content: commits [data] to the box through [codec] (a new
-/// revision, as an edit) and drops the resolved conflict record. Returns
+/// revision, as an edit) and drops the resolved conflict record; the versions
+/// recorded inside it wait on the box, to be settled next. Returns
 /// [page] if the box or record isn't there, the box is sealed, the codec is
-/// for another type or the box's data version is newer than the codec's.
+/// for another type, the box's data version is newer than the codec's, or
+/// either version is marked encrypted (0313).
 NotedPage acceptMerged(
   NotedPage page,
   String boxId,
@@ -440,25 +817,14 @@ NotedPage acceptMerged(
   if (box.dataVersion > codec.dataVersion) return page;
   final c = _pick(box, conflict);
   if (c == null) return page;
+  final other = _otherOf(c, boxId);
+  if (_isProtected(box) || other != null && _isProtected(other)) return page;
   // The settings are those of both versions merged, whatever the merged data
   // carried (0239).
-  var kept = data;
-  final otherBox = _otherOf(c, boxId);
-  final hasSettings = codec.hasBoxSettings;
-  final mine = hasSettings ? _decoded(box, codec) : null;
-  final theirs = hasSettings ? _decoded(otherBox, codec) : null;
-  if (mine != null && theirs != null) {
-    final m = mergeBoxSettingsTwoWay(codec.boxSettings(mine), codec.boxSettings(theirs));
-    if (m.ok) kept = codec.withBoxSettings(data, m.value) ?? data;
-  }
-  final next = commitBox(
-    box,
-    codec,
-    kept,
-    device: device,
-    at: at,
-  ).withConflicts(_without(box, c));
-  return page.replaceNode(next);
+  final settled = _Settled(box, box, codec, into: data)..merge(other);
+  final records = _recordsOnceSettled(page, box, c, live: [box, ?other], settled: settled);
+  final next = commitBox(box, codec, settled.data(data), device: device, at: at);
+  return page.replaceNode(next.withConflicts(records));
 }
 
 /// Clears the `landed` marker of a box ("Leave it here", or after it moved).

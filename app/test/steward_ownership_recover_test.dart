@@ -2,6 +2,7 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -254,6 +255,30 @@ void main() {
     });
   });
 
+  // The review of 2026-12-28, R-2: whose last write the text is.
+  for (final open in [true, false]) {
+    test("another steward's text is not the new steward's own, given Write or reassigned (${open ? 'open' : 'closed'} page)", () async {
+      final a = await connect('A');
+      final boxes = await made(a);
+      await nb.revokeBinderSteward(binderPath, parseAiToken(a)!.id);
+      final b = await connect('B');
+      await nb.open(p2);
+      await nb.setStewardLevel(boxes.note, parseAiToken(b)!.id, StewardLevel.write);
+      await nb.flush();
+      String saved() => ((readPage(pageFile(p2).readAsStringSync()).node(boxes.note)! as BoxRecord).data!.decode()! as Map)['document'].toString();
+      Future<AiLinkResponse> replace(String text) => tool(b, 'edit_box', {'page_id': p2, 'box_id': boxes.note, 'content': text, 'mode': 'replace'});
+      if (!open) await nb.open(p1);
+      final before = saved();
+      expect((await replace('taken') as AiLinkError).message, stewardReplaceChangedText);
+      expect(saved(), before);
+
+      expect((await nb.reassignStewardOrphans(binderPath)).assigned, 5);
+      expect((await replace('taken') as AiLinkError).message, stewardReplaceChangedText);
+      expect(saved(), before);
+      result(await tool(b, 'edit_box', {'page_id': p2, 'box_id': boxes.note, 'content': 'more', 'mode': 'append'}));
+    });
+  }
+
   group('resolution at read time', () {
     test('an old code-owned box whose code is revoked resolves to the steward on first open with no write', () async {
       final a = await connect('A');
@@ -495,22 +520,51 @@ void main() {
       }
     }
 
-    Future<void> waitFor(WidgetTester t, Finder f) async {
-      for (var i = 0; i < 200 && f.evaluate().isEmpty; i++) {
+    Future<void> pumpUntil(WidgetTester t, bool Function() done) async {
+      for (var i = 0; i < 200 && !done(); i++) {
         await t.runAsync(() => realIoPause(50));
         await t.pump(const Duration(milliseconds: 50));
       }
+      expect(done(), isTrue);
+    }
+
+    Future<void> waitFor(WidgetTester t, Finder f) async {
+      await pumpUntil(t, () => f.evaluate().isNotEmpty);
       expect(f, findsOneWidget);
     }
 
     // Closes the panel and lets its scans end (they hold files on real IO).
-    Future<void> drain(WidgetTester t) async {
+    // [each] runs after every round.
+    Future<void> drain(WidgetTester t, {void Function(int round)? each}) async {
       await t.pumpWidget(const SizedBox());
-      for (var i = 0; i < 8; i++) {
+      for (var i = 0; i < 8 || (i < 400 && nb.inFlightForTest != null); i++) {
         await t.runAsync(() => realIoPause(50));
         await t.pump(const Duration(milliseconds: 50));
+        each?.call(i);
       }
+      expect(nb.inFlightForTest, isNull, reason: 'still running after the panel closed');
     }
+
+    testWidgets('closing the panel waits for a scan that is still listing', (t) async {
+      final a = await io(t, () => connect('A'));
+      await io(t, () => made(a));
+      await io(t, () => nb.prepareStewardSettings(binderPath));
+      await pump(t);
+      await pumpUntil(t, () => nb.inFlightForTest == null);
+      final gate = Completer<void>();
+      var listed = false;
+      NotebookSteward.filesListedHookForTest = (_) {
+        listed = true;
+        return gate.future;
+      };
+      addTearDown(() => NotebookSteward.filesListedHookForTest = null);
+      await t.tap(find.byKey(const ValueKey('steward-orphans-check')));
+      await pumpUntil(t, () => listed);
+      await drain(t, each: (round) {
+        if (round == 20) gate.complete();
+      });
+      expect(gate.isCompleted, isTrue, reason: 'settling went on while the scan was listing');
+    });
 
     testWidgets('revoking the last live code warns with the count and defaults to Replace instead; Revoke still revokes; orphans are assigned from the list', (t) async {
       final a = await io(t, () => connect('A'));
@@ -534,12 +588,7 @@ void main() {
       }
       await t.pump(const Duration(milliseconds: 100));
       expect(savedBinder().steward!.data.revoked, contains(aId));
-      // Close the panel and let its scans end (they hold files on real IO).
-      await t.pumpWidget(const SizedBox());
-      for (var i = 0; i < 8; i++) {
-        await t.runAsync(() => realIoPause(50));
-        await t.pump(const Duration(milliseconds: 50));
-      }
+      await drain(t);
       await io(t, () => connect('B'));
       await io(t, () => nb.prepareStewardSettings(binderPath));
       await pump(t);

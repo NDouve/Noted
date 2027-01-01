@@ -5,12 +5,17 @@
 import 'dart:convert';
 
 import 'package:noted_core/noted_core_read.dart';
+import 'package:noted_core/sheet.dart' show SheetAiText, SheetSearchTexts, WorkBudget, sheetAiText, sheetSearchCharacters, sheetSearchPlaces, sheetTextTooLarge, sheetTextWork;
 
 import 'connection.dart' show Permission;
 import 'library.dart';
+import 'search_places.dart';
 
 /// What a tool returns: text for the AI, and whether it is an error.
 typedef ToolOutput = ({String text, bool isError});
+
+/// A box in a page's text: its id and the offset its part ends at.
+typedef RenderedBox = ({String id, int end});
 
 /// The text a tool gives for a page that doesn't exist or that AI can't
 /// see: the same either way, so a Privileged or Guarded page can't be told
@@ -30,6 +35,22 @@ const String binderUnusableText =
 
 /// The text for a box that isn't there, or that the AI may not read.
 String noSuchBox(String id) => 'No box with id "$id".';
+
+/// The text for a range of a box that isn't a sheet the server can read.
+const String noRangesText = 'This box has no ranges.';
+
+/// The most UTF-16 units of a Sheet box's data that is decoded: twice the box's
+/// own cap.
+const int sheetReadMaxLength = 4 * 1024 * 1024;
+
+/// The most UTF-16 units of Sheet box data that one search decodes: four boxes at
+/// their own cap. A sheet it has no room for is searched by its stored snapshot.
+const int sheetSearchMaxLength = 8 * 1024 * 1024;
+
+/// The most characters of cells that one search looks at in all its sheets. One
+/// that may take [sheetSearchCharacters] and has no room for them is searched by
+/// its stored snapshot too.
+const int sheetSearchMaxCharacters = 64 * 1024 * 1024;
 
 /// The box types the server can render, by type id. Any other box
 /// (unsupported, or from a newer module) is a placeholder.
@@ -63,14 +84,49 @@ const Map<String, Set<int>> boxDataVersions = {
 bool isSupportedBox(BoxRecord b, [Set<String> off = const {}]) =>
     !off.contains(b.typeId) && (boxDataVersions[b.typeId]?.contains(b.dataVersion) ?? false);
 
+/// The box types the server shows but never writes, with the data versions it
+/// shows (0282, 0098): the code block, the text file box, the Plan box, the Map
+/// box and the Sheet box. They are not in [boxDataVersions], which stays the only gate for writes, revisions
+/// and merge requests, so no write path can reach them. The two tables are
+/// disjoint; `version_gate_test.dart` checks that each top version here is the
+/// module's `dataVersion`.
+const Map<String, Set<int>> boxReadOnlyVersions = {
+  'noted.code': {1},
+  'noted.textfile': {1},
+  'noted.plan': {1},
+  'noted.map': {1},
+  'noted.sheet': {1},
+};
+
+/// The names [boxType] gives the types of [boxReadOnlyVersions].
+const Map<String, String> boxReadOnlyNames = {
+  'noted.code': 'code',
+  'noted.textfile': 'text file',
+  'noted.plan': 'plan',
+  'noted.map': 'map',
+  'noted.sheet': 'sheet',
+};
+
+/// Whether the server can show box [b]: [isSupportedBox], or a type of
+/// [boxReadOnlyVersions] at one of its versions (and not in [off]). Used only
+/// by [NotedTools.boxType]; no write path asks it.
+bool isReadableBox(BoxRecord b, [Set<String> off = const {}]) =>
+    isSupportedBox(b, off) ||
+    (!off.contains(b.typeId) && (boxReadOnlyVersions[b.typeId]?.contains(b.dataVersion) ?? false));
+
 /// Decodes a box's data. The one place the server parses box data, so only
-/// after [isSupportedBox] (a source scan in `invariant_test.dart` keeps it so).
+/// after [isSupportedBox] (the write, revision and merge gate) or
+/// [isReadableBox] (rendering). The counting-decode tests in
+/// `version_gate_test.dart` and `code_read_test.dart` keep it so, and a
+/// source scan there checks which gate each call site uses.
 Object? decodeBoxData(RawJson data) => data.decode();
 
 /// How box data is decoded: [decodeBoxData], or a counting stand-in in tests.
 typedef BoxDecode = Object? Function(RawJson data);
 
-/// The page-reading tools of the MCP server, over [library].
+/// The page-reading tools of the MCP server, over [library]. One instance
+/// answers one tool call: its sheets share the work their formulas may take and
+/// what a search may decode of them.
 ///
 /// Enforced on every call, from the page AI access (0100):
 /// - Without a code only Open pages exist. Privileged and Guarded pages are
@@ -82,7 +138,8 @@ typedef BoxDecode = Object? Function(RawJson data);
 ///   one; this is a second check).
 /// - On a visible page every box can be read, AI boxes included (what an AI
 ///   wrote carries its marker). Encrypted and unsupported boxes are always a
-///   placeholder, never their data.
+///   placeholder, never their data. A Plan or a Map box is its stored snapshot; its data
+///   is never decoded.
 /// - Pages in locked binders are never visible.
 ///
 /// The server doesn't check codes: the app does, then gives a grant, and
@@ -120,6 +177,10 @@ final class NotedTools {
   /// How box data is decoded (a test counts the calls).
   final BoxDecode decode;
 
+  final WorkBudget _sheetWork = WorkBudget(sheetTextWork);
+  int _sheetsSearched = 0; // UTF-16 units
+  int _sheetCharacters = 0;
+
   bool _canRead(LibraryPage p) {
     if (p.locked) return false;
     if (_permissions case final permissions?) {
@@ -133,7 +194,7 @@ final class NotedTools {
   }
 
   /// The pages AI may know about, in a stable order.
-  List<LibraryPage> get visible => [
+  late final List<LibraryPage> visible = [
     for (final p in library.pages)
       if (_canRead(p)) p,
   ]..sort((a, b) => a.id.compareTo(b.id));
@@ -155,17 +216,7 @@ final class NotedTools {
   /// What [listPages] lists.
   List<Map<String, Object?>> pageEntries() {
     final shown = {for (final p in visible) p.id: p};
-    final metas = {for (final q in library.pages) q.id: q.page.meta};
-    String? parentOf(LibraryPage p) {
-      final seen = <String>{p.id};
-      var at = p.page.meta.parentId;
-      while (at != null && seen.add(at)) {
-        if (shown.containsKey(at)) return at;
-        at = metas[at]?.parentId;
-      }
-      return null;
-    }
-
+    final parentOf = _parents(shown.keys.toSet());
     final pages = [
       for (final p in shown.values)
         {
@@ -183,32 +234,79 @@ final class NotedTools {
     return pages;
   }
 
+  /// The visible pages of the binders whose folders are [paths], as the steward's
+  /// `list_binder` gives those of one, each with its binder's name.
+  ToolOutput listBinders(Set<String> paths) {
+    final shown = [
+      for (final p in library.pages)
+        if (p.location.binder != null && paths.contains(p.location.path) && _canRead(p)) p,
+    ];
+    final parentOf = _parents({for (final p in shown) p.id});
+    return (
+      text: const JsonEncoder.withIndent('  ').convert({
+        'pages': [
+          for (final p in shown)
+            {'id': p.id, 'title': p.title, 'parent': parentOf(p), 'order': p.page.meta.order, 'binder': p.location.name},
+        ],
+      }),
+      isError: false,
+    );
+  }
+
+  // Each page's nearest ancestor in [shown], so a hidden one in between is not
+  // revealed.
+  String? Function(LibraryPage) _parents(Set<String> shown) {
+    final metas = {for (final q in library.pages) q.id: q.page.meta};
+    return (p) {
+      final seen = <String>{p.id};
+      var at = p.page.meta.parentId;
+      while (at != null && seen.add(at)) {
+        if (shown.contains(at)) return at;
+        at = metas[at]?.parentId;
+      }
+      return null;
+    };
+  }
+
   // ---------------------------------------------------------------------------
   // read_page and read_box
 
   /// The page as markdown: its title, then each box in reading order (top
   /// to bottom, then left to right) with its type and content.
-  ToolOutput readPage(String id) {
+  ToolOutput readPage(String id) => switch (renderPage(id)) {
+    null => (text: noSuchPage(id), isError: true),
+    final r => (text: r.text, isError: false),
+  };
+
+  /// What [readPage] says of a visible page, with where each box ends in it, or
+  /// null when there is none.
+  ({String text, List<RenderedBox> boxes})? renderPage(String id) {
     final p = _visiblePage(id);
-    if (p == null) return (text: noSuchPage(id), isError: true);
+    if (p == null) return null;
     final b = StringBuffer('# ${p.title}\n');
     final nodes = readingOrder(p.page.nodes);
     if (nodes.isEmpty) b.write('\n(This page has no boxes.)\n');
+    final boxes = <RenderedBox>[];
     for (final n in nodes) {
       b.write('\n${_boxBlock(n, p.disallowed, p)}\n');
+      boxes.add((id: n.id, end: b.length));
     }
-    return (text: b.toString(), isError: false);
+    return (text: b.toString(), boxes: boxes);
   }
 
   /// The box [boxId] on a visible page, as [readPage] shows it. A box id is
   /// only unique on its page: with [pageId] only that page is looked at;
   /// without it, if several visible pages have the id, the first page by id
-  /// answers.
-  ToolOutput readBox(String boxId, {String? pageId}) {
+  /// answers. [range] is a part of a Sheet box, as [sheetAiText] takes it; a
+  /// blank one is none.
+  ToolOutput readBox(String boxId, {String? pageId, String? range}) {
     final found = _findBox(boxId, pageId);
     if (found == null) return (text: noSuchBox(boxId), isError: true);
     final (p, n) = found;
-    return (text: _boxBlock(n, p.disallowed, p), isError: false);
+    if (range == null || range.trim().isEmpty) return (text: _boxBlock(n, p.disallowed, p), isError: false);
+    if (boxType(n) != 'sheet') return (text: noRangesText, isError: true);
+    final (:text, :isError) = _sheetText(n as BoxRecord, range: range);
+    return isError ? (text: text, isError: true) : (text: _boxBlock(n, p.disallowed, p, text), isError: false);
   }
 
   /// The id of the page [readBox] reads the box on, or null when it finds none.
@@ -227,8 +325,8 @@ final class NotedTools {
   /// The AI box a box code was granted, read from its saved page. Nothing of
   /// the page is given, not its title or id, and a link to a page keeps only
   /// its text. A grant for a box that isn't an AI box, or isn't on the
-  /// page, answers as a missing box.
-  ToolOutput readGrantedBox(AiLinkBoxGrant grant) {
+  /// page, answers as a missing box. An AI box has no [range].
+  ToolOutput readGrantedBox(AiLinkBoxGrant grant, {String? range}) {
     // The hint first: a page with more than one copy is not read at all.
     if (library.isAmbiguous(grant.page)) return (text: ambiguousPageText, isError: true);
     final p = library.page(grant.page);
@@ -241,6 +339,7 @@ final class NotedTools {
     if (node is! BoxRecord || node.typeId != aiBoxTypeId) {
       return (text: noSuchBox(grant.box), isError: true);
     }
+    if (range != null && range.trim().isNotEmpty) return (text: noRangesText, isError: true);
     return (text: _boxBlock(node, p!.disallowed), isError: false);
   }
 
@@ -285,9 +384,9 @@ final class NotedTools {
   }
 
   // [disallowed] is the page's disallowed box types: such a box is shown, as
-  // before (0111), but has no revision.
-  String _boxBlock(CanvasNode n, Set<String> disallowed, [LibraryPage? page]) =>
-      '**${boxType(n)}** · box `${n.id}`${_boxMeta(n, disallowed)}\n\n${boxText(n, const {}, page)}';
+  // before (0111), but has no revision. [text] is its content when it is known.
+  String _boxBlock(CanvasNode n, Set<String> disallowed, [LibraryPage? page, String? text]) =>
+      '**${boxType(n)}** · box `${n.id}`${_boxMeta(n, disallowed)}\n\n${text ?? boxText(n, const {}, page)}';
 
   /// The content revision of box [n] ([boxContentRevision]) as the saved file
   /// holds it, or null: only for a box this server decodes anyway (a supported
@@ -331,7 +430,7 @@ final class NotedTools {
         'source:',
         if (page != null) 'page `${_idText(page)}`',
         if (source.box case final box?) 'box `${_idText(box)}`',
-        if (title != null && page != null && _visiblePage(page) != null) 'title: ${plainMarkdownText(title)}',
+        if (title != null && page != null && _linkedPage(page) != null) 'title: ${plainMarkdownText(title)}',
       ].join(' '));
     }
     if (parts.isNotEmpty) b.write('\n${parts.join(' · ')}');
@@ -346,7 +445,23 @@ final class NotedTools {
     return p != null && (box == null || p.page.node(box) is BoxRecord);
   }
 
-  int _boxesReadable(String box) => visible.where((p) => p.page.node(box) is BoxRecord).length;
+  int _boxesReadable(String box) => _boxPages[box]?.shown ?? 0;
+
+  // How many pages AI can see, and can't see, have a box with each id. A sheet can
+  // link to a box in every cell.
+  late final Map<String, ({int shown, int hidden})> _boxPages = () {
+    final out = <String, ({int shown, int hidden})>{};
+    for (final p in library.pages) {
+      final readable = _canRead(p);
+      final ids = <String>{};
+      for (final n in p.page.nodes) {
+        if (!ids.add(n.id) || n is! BoxRecord) continue;
+        final (:shown, :hidden) = out[n.id] ?? (shown: 0, hidden: 0);
+        out[n.id] = readable ? (shown: shown + 1, hidden: hidden) : (shown: shown, hidden: hidden + 1);
+      }
+    }
+    return out;
+  }();
 
   static String _isoTime(int ms) {
     try {
@@ -359,20 +474,29 @@ final class NotedTools {
   // An id from a file, kept inside its code span.
   static String _idText(String id) => id.replaceAll(RegExp(r'[`\r\n]'), '');
 
-  /// The kind of box [n] is: note, drawing, image, file, ai, flow, encrypted or
-  /// unsupported (a type in [off], passed by merge requests only, is
-  /// unsupported).
+  /// The kind of box [n] is: note, drawing, image, file, ai, flow, code, text
+  /// file, plan, map, sheet, encrypted or unsupported (a type in [off], passed by merge
+  /// requests only, is unsupported).
   String boxType(CanvasNode n, [Set<String> off = const {}]) {
     if (n is! BoxRecord) return 'unsupported';
     if (isEncrypted(n)) return 'encrypted';
-    if (!isSupportedBox(n, off)) return 'unsupported';
-    return boxTypeNames[n.typeId] ?? 'unsupported';
+    if (!isReadableBox(n, off)) return 'unsupported';
+    return boxTypeNames[n.typeId] ?? boxReadOnlyNames[n.typeId] ?? 'unsupported';
   }
 
   /// The content of box [n] as text for AI: a note as markdown, a drawing
-  /// as `[drawing]`, an image as `[image: alt]`, a file as `[file: name]`, a
-  /// flow as its snapshot and canonical data (`flowAiText`), and any other
-  /// box as a placeholder that holds none of its data.
+  /// as `[drawing]`, an image as `[image: alt]` and a file as `[file: name]`,
+  /// each with its size ([_imageText], [_fileText]), a
+  /// flow as its snapshot and canonical data (`flowAiText`), a code block as a
+  /// fenced block (`codeBlockAiText`), a text file as its name and fenced text
+  /// (`textFileAiText`), a plan or a map as its stored snapshot, fenced (`snapshotAiText`), a
+  /// sheet as the first part of its cells, fenced (`sheetAiText`),
+  /// and any other box as a placeholder that holds none of its data. Data is
+  /// decoded only for a type [boxType] named, and a plan's or a map's never; a code block,
+  /// text file or sheet whose data isn't exactly the v1 layout is a placeholder too,
+  /// and so is a plan or a map without a snapshot. Code, text files, plans, maps and sheets go
+  /// through the link filter ([_withoutHiddenAddresses]), and what the app cut
+  /// also loses an address cut short ([_withoutHiddenOrCutAddresses]).
   String boxText(CanvasNode n, [Set<String> off = const {}, LibraryPage? page]) {
     switch (boxType(n, off)) {
       case 'encrypted':
@@ -381,6 +505,10 @@ final class NotedTools {
         return '[unsupported box]';
       case 'drawing':
         return '[drawing]';
+      case 'plan' || 'map':
+        return snapshotAiText((n as BoxRecord).snapshotText, filter: _withoutHiddenOrCutAddresses) ?? '[unsupported box]';
+      case 'sheet':
+        return _sheetText(n as BoxRecord).text;
     }
     final box = n as BoxRecord;
     final data = _decodeSafe(box);
@@ -390,17 +518,52 @@ final class NotedTools {
       case aiBoxTypeId:
         return noteToMarkdown(data, markAi: true, linkTarget: _linkTarget);
       case 'noted.image':
-        final alt = data is Map && data['alt'] is String ? (data['alt']! as String).trim() : '';
-        return '[image: $alt]';
+        return _imageText(data);
       case 'noted.file':
-        final file = data is Map ? data['file'] : null;
-        final name = file is Map && file['name'] is String ? file['name']! as String : '';
-        return '[file: $name]';
+        return _fileText(data);
       case 'noted.flow':
         return _flowText(data, ai: true, page: page, boxId: box.id);
+      case 'noted.code':
+        return codeBlockAiText(data, filter: _withoutHiddenAddresses) ?? '[unsupported box]';
+      case 'noted.textfile':
+        return textFileAiText(data, filter: _withoutHiddenAddresses, cutFilter: _withoutHiddenOrCutEnd) ?? '[unsupported box]';
     }
     return '[unsupported box]';
   }
+
+  // An image box for AI: its description and its size in pixels, from the saved
+  // data only. A size that isn't a positive whole number is left out.
+  String _imageText(Object? data) {
+    if (data is! Map || data['image'] is! Map) return '[image, empty]';
+    final alt = _mediaName(_string(data['alt']).trim(), maxRunes: null);
+    final (width, height) = (data['width'], data['height']);
+    final size = width is int && width > 0 && height is int && height > 0 ? ' ($width × $height px)' : '';
+    return '${alt.isEmpty ? '[image, no description]' : '[image: $alt]'}$size';
+  }
+
+  // A file box for AI: its name and size. The file isn't looked for.
+  String _fileText(Object? data) {
+    final file = data is Map ? data['file'] : null;
+    if (file is! Map) return '[file, empty]';
+    final size = file['size'];
+    return '[file: ${_mediaName(_string(file['name']))}]${size is int && size > 0 ? ' (${formatByteSize(size)})' : ''}';
+  }
+
+  // A description or file name: hidden addresses cut, then one line, as a text
+  // file's name.
+  String _mediaName(String s, {int? maxRunes = 255}) => aiNameText(_withoutHiddenAddresses(s), maxRunes: maxRunes).trim();
+
+  static String _string(Object? v) => v is String ? v : '';
+
+  // A Sheet box's cells, or those of [range]. Data over [sheetReadMaxLength]
+  // isn't decoded. Only a refused range is an error.
+  SheetAiText _sheetText(BoxRecord box, {String? range}) {
+    if (_isLongSheet(box)) return (text: sheetTextTooLarge, isError: false);
+    return sheetAiText(_decodeSafe(box), range: range, budget: _sheetWork, filter: _withoutHiddenAddresses) ??
+        (text: '[unsupported box]', isError: false);
+  }
+
+  static bool _isLongSheet(BoxRecord box) => (box.data?.length ?? 0) > sheetReadMaxLength;
 
   // A flow box: for AI, the snapshot and the canonical data with links in
   // notes filtered; for search, the snapshot only. Data that isn't a flow is
@@ -427,36 +590,199 @@ final class NotedTools {
   // a remote connection. With [keepExit] the exit lines stay as saved:
   // [flowAiText] filters those itself, after it has checked their hash.
   Object? _flowWithoutHiddenLinks(Object? data, {required bool keepExit}) {
-    String text(String s) => s
-        .replaceAllMapped(_markdownLink, (m) {
-          final href = _linkTarget(m[2]!);
-          return href == null ? m[1]! : '[${m[1]}]($href)';
-        })
-        .replaceAllMapped(_bareLink, (m) => _linkTarget(m[0]!) ?? '');
     Object? walk(Object? v, bool item) => switch (v) {
-      final String s => text(s),
+      final String s => _withoutHiddenLinks(s),
       final List<Object?> l => [for (final e in l) walk(e, false)],
       final Map<Object?, Object?> m => {
         for (final e in m.entries)
-          text('${e.key}'): item && keepExit && e.key == 'exit' && e.value is String ? e.value : walk(e.value, false),
+          _withoutHiddenLinks('${e.key}'): item && keepExit && e.key == 'exit' && e.value is String ? e.value : walk(e.value, false),
       },
       _ => v,
     };
     if (data is! Map) return data;
     return {
       for (final e in data.entries)
-        text('${e.key}'): e.key == 'items' && e.value is List ? [for (final i in e.value as List) walk(i, true)] : walk(e.value, false),
+        _withoutHiddenLinks('${e.key}'): e.key == 'items' && e.value is List ? [for (final i in e.value as List) walk(i, true)] : walk(e.value, false),
     };
   }
 
-  static final RegExp _markdownLink = RegExp(r'\[([^\]\n]*)\]\(([^)\s]+)\)');
+  // The link filter of a flow box: a markdown link that [_linkTarget] refuses
+  // keeps its label, and any other refused `noted:` text is cut up to the next
+  // space or closing bracket.
+  String _withoutHiddenLinks(String s) => !_notedScheme.hasMatch(s)
+      ? s
+      : filterMarkdownLinks(s, _linkTarget).replaceAllMapped(_bareLink, (m) => _linkTarget(m[0]!) ?? '');
+
+  // The link filter of the read-only types, whose text may be code: only a page
+  // or box address ([_address]) this caller can't follow is cut, and a markdown
+  // link that starts with one keeps its label. Everything else stays as written. Linear in
+  // the length of [s]. With [cutToo], an address cut short is left out as well.
+  String _withoutHiddenAddresses(String s, {bool cutToo = false}) {
+    if (!_notedScheme.hasMatch(s)) return s;
+    bool hidden(String href) => _hidden[href.toLowerCase()] ??= _linkTarget(href.toLowerCase()) == null;
+    final text = filterMarkdownLinks(s, (href) => switch (_address.matchAsPrefix(href)?[0]) {
+      final address? when hidden(address) => null,
+      _ => href,
+    });
+    // Built one unit at a time and checked at its end, so an address that a cut
+    // joins together is found too.
+    final out = <int>[];
+    void dropCut() {
+      while (out.isNotEmpty && _isHexDigit(out.last)) {
+        final from = out.length - _addressMaxLength;
+        final address = _cutAddress.firstMatch(String.fromCharCodes(out.sublist(from < 0 ? 0 : from)))?[0];
+        if (address == null) return;
+        out.length -= address.length;
+      }
+    }
+
+    for (final unit in text.codeUnits) {
+      if (cutToo && !_isHexDigit(unit)) dropCut();
+      out.add(unit);
+      if (out.length <= _idLength || out[out.length - _idLength - 1] != 0x2f) continue;
+      final from = out.length - _addressMaxLength;
+      final address = _addressAtEnd.firstMatch(String.fromCharCodes(out.sublist(from < 0 ? 0 : from)))?[0];
+      if (address != null && hidden(address)) out.length -= address.length;
+    }
+    if (cutToo) dropCut();
+    return String.fromCharCodes(out);
+  }
+
+  // For a stored snapshot, whose names and cells the app cuts, with or without a
+  // mark: also without any page or box address of fewer than [_idLength] digits,
+  // since it can't be told whether the AI may follow it.
+  String _withoutHiddenOrCutAddresses(String s) => _withoutHiddenAddresses(s, cutToo: true);
+
+  // For a text file's preview, which is cut at its end only.
+  String _withoutHiddenOrCutEnd(String s) => _withoutCutEnd(_withoutHiddenAddresses(s));
+
+  static String _withoutCutEnd(String s) {
+    var end = s.length;
+    while (true) {
+      final from = end - _addressMaxLength;
+      final address = _cutAddress.firstMatch(s.substring(from < 0 ? 0 : from, end))?[0];
+      if (address == null) return s.substring(0, end);
+      end -= address.length; // what is before it may be one too
+    }
+  }
+
+  static bool _isHexDigit(int unit) => unit >= 0x30 && unit <= 0x39 || (unit | 0x20) >= 0x61 && (unit | 0x20) <= 0x66;
+
+  static final RegExp _cutAddress = RegExp('noted:(?:page|box)/[0-9a-f]{1,${_idLength - 1}}\$', caseSensitive: false);
+
+  // The addresses asked about so far: a sheet asks for each of its cells.
+  final Map<String, bool> _hidden = {};
+
+  static const int _idLength = 16;
+  static const int _addressMaxLength = 'noted:page/'.length + _idLength;
+  static final RegExp _address = RegExp('noted:(?:page|box)/[0-9a-f]{$_idLength}', caseSensitive: false);
+  static final RegExp _addressAtEnd = RegExp('${_address.pattern}\$', caseSensitive: false);
+
+  static final RegExp _notedScheme = RegExp('noted:', caseSensitive: false);
   static final RegExp _bareLink = RegExp(r'noted:[^\s)\]]+', caseSensitive: false);
 
-  // What search matches in box [n]: a flow's snapshot, any other box's text.
-  String _searchText(CanvasNode n) =>
-      boxType(n) == 'flow' ? _flowText(_decodeSafe(n as BoxRecord), ai: false) : boxText(n);
+  // What search matches in box [n]: a flow's snapshot, an image's description
+  // and a file's name alone, any other box's text. A text file's name is
+  // searched as it is, not as escaped for Markdown.
+  String _searchText(CanvasNode n) {
+    final type = boxType(n);
+    if (type == 'flow') return _flowText(_decodeSafe(n as BoxRecord), ai: false);
+    // Not [boxText]'s words and sizes, which a search would then match.
+    if (type == 'image') {
+      final data = _decodeSafe(n as BoxRecord);
+      return '[image: ${data is Map ? _string(data['alt']).trim() : ''}]';
+    }
+    if (type == 'file') {
+      final data = _decodeSafe(n as BoxRecord);
+      final file = data is Map ? data['file'] : null;
+      return '[file: ${file is Map ? _string(file['name']) : ''}]';
+    }
+    if (n is BoxRecord && n.typeId == 'noted.textfile' && type == boxReadOnlyNames[n.typeId]) {
+      return textFileAiText(
+            _decodeSafe(n),
+            escapeName: false,
+            filter: _withoutHiddenAddresses,
+            cutFilter: _withoutHiddenOrCutEnd,
+          ) ??
+          '[unsupported box]';
+    }
+    return boxText(n);
+  }
 
-  // Only reached for a box [boxType] found supported.
+  // What search says of box [n] when it holds every word of [q]. For the
+  // read-only types: where in the box, an entry for each place.
+  List<String> _matches(CanvasNode n, SearchQuery q) {
+    final type = boxType(n);
+    if (type == 'sheet') return _sheetMatches(n as BoxRecord, q);
+    final text = _searchText(n);
+    final ranges = q.rangesIn(text);
+    if (ranges == null) return const [];
+    final parts = switch (type) {
+      'code' => codeLines(text),
+      'text file' => textFileLines(text),
+      'plan' || 'map' => snapshotLines(text),
+      _ => null,
+    };
+    if (parts == null) return ['box ${n.id}: ${snippetOf(text, ranges).text}'];
+    final places = placesIn(q, parts);
+    // None: the words are around the text (a code block's language, a file's size).
+    return places.shown.isEmpty ? ['box ${n.id} ($type): ${snippetOf(text, ranges).text}'] : _placeEntries(n.id, type, places);
+  }
+
+  // A sheet that is too large, or that the search has no room for, is searched
+  // by its stored snapshot, without a place, and says so, match or not.
+  List<String> _sheetMatches(BoxRecord box, SearchQuery q) {
+    final length = box.data?.length ?? 0;
+    SheetSearchTexts? texts;
+    if (!_isLongSheet(box) &&
+        _sheetsSearched + length <= sheetSearchMaxLength &&
+        _sheetCharacters + sheetSearchCharacters <= sheetSearchMaxCharacters) {
+      _sheetsSearched += length;
+      texts = sheetSearchPlaces(_decodeSafe(box), budget: _sheetWork, filter: _withoutHiddenAddresses);
+      if (texts == null) return const [];
+    }
+    if (texts == null || texts.tooLarge) {
+      // Cleaned, filtered and cut as a plan's snapshot is.
+      final text = fencedText(snapshotAiText(box.snapshotText, filter: _withoutHiddenOrCutAddresses) ?? '') ?? '';
+      final ranges = q.rangesIn(text);
+      final tooLarge = texts != null || _isLongSheet(box);
+      final none = text.trim().isEmpty;
+      final why = tooLarge ? 'it is too large for this search' : 'this search had no room for it';
+      return [
+        if (ranges != null) 'box ${box.id} (sheet): ${snippetOf(text, ranges).text}',
+        // The snapshot doesn't tell a file's values from calculated ones.
+        'box ${box.id} (sheet): ${none ? 'nothing in it was searched' : 'the whole sheet was not searched, only its stored snapshot'}, $why'
+            '${ranges == null ? '' : '; a value in it may be from an imported file and out of date'}',
+      ];
+    }
+    final places = sheetPlaces(q, texts);
+    _sheetCharacters += texts.characters;
+    // Said without a match too: there may be one in what wasn't searched.
+    return [
+      if (places != null) ..._placeEntries(box.id, 'sheet', places),
+      if (_notSearched(texts) case final what?) 'box ${box.id} (sheet): $what',
+    ];
+  }
+
+  // What a search of a sheet left out, or null when it looked at all of it.
+  static String? _notSearched(SheetSearchTexts texts) {
+    final unfinished = texts.unfinished;
+    final results = unfinished == 1 ? 'the result of 1 formula was' : 'the results of $unfinished formulas were';
+    return switch (texts.stoppedAt) {
+      null when unfinished == 0 => null,
+      null => '$results not searched, they take too much work',
+      final place when unfinished == 0 => 'nothing from $place on was searched, the cells hold too much text',
+      final place =>
+        'nothing from $place on was searched, the cells hold too much text; before it $results not searched, they take too much work',
+    };
+  }
+
+  static List<String> _placeEntries(String id, String type, SearchPlaces places) => [
+    for (final (:place, :snippet) in places.shown) 'box $id (${[type, ?place].join(', ')}): $snippet',
+    if (places.more > 0) 'box $id ($type): and ${places.more} more',
+  ];
+
+  // Only reached for a box [boxType] named (supported or read-only).
   Object? _decodeSafe(BoxRecord box) {
     try {
       final raw = box.data;
@@ -477,37 +803,75 @@ final class NotedTools {
     if (link == null) return null;
     switch (link.kind) {
       case NotedLinkKind.page:
-        return _visiblePage(link.id) == null ? null : href;
+        return _linkedPage(link.id) == null ? null : href;
       case NotedLinkKind.box:
         // A remote connection is not told that a hidden page has the id too.
         if (_permissions != null) return _boxesReadable(link.id) == 1 ? href : null;
-        var found = false;
-        for (final p in library.pages) {
-          if (p.page.node(link.id) is! BoxRecord) continue;
-          if (!_canRead(p)) return null;
-          found = true;
+        final pages = _boxPages[link.id];
+        if (pages != null && pages.hidden > 0 && !_hiddenLinks.containsKey(link.id)) {
+          _hiddenLinks[link.id] = [
+            for (final p in library.pages)
+              if (!_canRead(p) && p.page.node(link.id) is BoxRecord) p,
+          ];
         }
-        return found ? href : null;
+        return pages != null && pages.hidden == 0 ? href : null;
     }
   }
+
+  // The visible page [id] a link or a seal names; another one is noted.
+  LibraryPage? _linkedPage(String id) {
+    final p = library.page(id);
+    if (p == null || _canRead(p)) return p;
+    if (_permissions == null) _hiddenLinks[id] = [p];
+    return null;
+  }
+
+  // By the id a link gave: the pages it needs that this caller can't read.
+  final Map<String, List<LibraryPage>> _hiddenLinks = {};
+
+  /// The pages that what was shown so far would link to if they were Open or
+  /// granted: for each such link, all it needs. One that needs a Guarded or a
+  /// locked page isn't here. Never for a remote connection.
+  Iterable<List<LibraryPage>> get hiddenLinks =>
+      _hiddenLinks.values.where((l) => l.every((p) => p.access == AiAccess.privileged && !p.locked));
 
   // ---------------------------------------------------------------------------
   // search
 
   /// Pages whose title or text holds every word of [query], as JSON with a
-  /// snippet of each match. Only visible pages are looked at.
+  /// snippet of each match, and where in the box it is for a code block, a text
+  /// file, a sheet, a plan and a map. Only visible pages are looked at.
   ToolOutput search(String query) {
-    final results = searchEntries(query);
-    if (results == null) return (text: noSearchWords, isError: true);
-    return (text: const JsonEncoder.withIndent('  ').convert({'query': query, 'results': results}), isError: false);
+    final (parsed, refusal) = parseSearch(query);
+    return parsed == null ? (text: refusal!, isError: true) : searchParsed(query, parsed);
   }
+
+  /// [search] with [query] as [parseSearch] gave it.
+  ToolOutput searchParsed(String query, SearchQuery parsed) =>
+      (text: const JsonEncoder.withIndent('  ').convert({'query': query, 'results': searchResults(parsed)}), isError: false);
 
   static const String noSearchWords = 'Give one or more words to search for.';
 
-  /// The results of [search], or null when [query] has no word.
-  List<Map<String, Object?>>? searchEntries(String query) {
-    final q = SearchQuery.parse(query);
-    if (q.isEmpty) return null;
+  /// The most words and phrases one search takes (one given twice counts once),
+  /// and the most characters of its query: every box is looked through for each.
+  static const int searchMaxTerms = 32;
+  static const int searchMaxLength = 1000;
+
+  /// The limits, as the tool's description and a refusal give them.
+  static const String searchLimitText = 'A search takes at most $searchMaxTerms words and phrases, and 1,000 characters.';
+
+  /// [query] parsed, or why it isn't searched for, which never repeats it. The
+  /// one place a query is parsed: a caller does it before it asks for a grant or
+  /// the library.
+  static (SearchQuery? parsed, String? refusal) parseSearch(String query) {
+    if (query.length > searchMaxLength) return (null, searchLimitText);
+    final parsed = SearchQuery.parse(query);
+    if (parsed.terms.length > searchMaxTerms) return (null, searchLimitText);
+    return parsed.isEmpty ? (null, noSearchWords) : (parsed, null);
+  }
+
+  /// The results of [search] for [q].
+  List<Map<String, Object?>> searchResults(SearchQuery q) {
     final results = <Map<String, Object?>>[];
     for (final p in visible) {
       final matches = <String>[];
@@ -515,9 +879,7 @@ final class NotedTools {
       for (final n in readingOrder(p.page.nodes)) {
         // Neither the placeholder nor the ciphertext is searchable.
         if (n is BoxRecord && isEncrypted(n)) continue;
-        final text = _searchText(n);
-        final ranges = q.rangesIn(text);
-        if (ranges != null) matches.add('box ${n.id}: ${snippetOf(text, ranges).text}');
+        matches.addAll(_matches(n, q));
       }
       if (matches.isNotEmpty) {
         results.add({'id': p.id, 'title': p.title, 'access': p.access.value, 'matches': matches});

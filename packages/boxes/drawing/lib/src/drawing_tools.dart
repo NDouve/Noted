@@ -53,12 +53,14 @@ class PenSettings extends ChangeNotifier {
 /// A drawing box on the page with its decoded data and coordinate frame.
 typedef _Drawing = (BoxRecord box, DrawingData data, DrawingFrame frame);
 
-/// Drawing boxes this device can run, topmost first.
+/// Drawing boxes this device can run, topmost first. While Focus view is on,
+/// only the box it shows: the others are hidden, so no tool reaches them.
 Iterable<_Drawing> _drawings(DrawingModule module, CanvasController c) sync* {
   final nodes = c.page.nodes;
   for (var i = nodes.length - 1; i >= 0; i--) {
     final n = nodes[i];
     if (n is! BoxRecord || n.typeId != DrawingCodec.id) continue;
+    if (c.focusViewId != null && n.id != c.focusViewId) continue;
     if (c.disallowedTypes.contains(n.typeId)) continue; // never decoded (0111)
     // A sealed box takes no strokes and loses none (task 6): a stroke over
     // it makes a new box.
@@ -79,7 +81,8 @@ Iterable<_Drawing> _drawings(DrawingModule module, CanvasController c) sync* {
 
 /// The pen: ink anywhere (0016). A stroke goes into the drawing box it
 /// starts in or near, which grows to fit it; otherwise it starts a new
-/// drawing box, which may overlap other boxes (0024).
+/// drawing box, which may overlap other boxes (0024). In Focus view it always
+/// goes into the drawing shown, and nowhere if that one is sealed.
 class PenTool extends CanvasTool {
   PenTool(this.module);
 
@@ -99,8 +102,10 @@ class PenTool extends CanvasTool {
   @override
   ToolSession? start(ToolContext context, ToolPointer pointer) {
     String? target;
+    final focused = context.controller.focusViewId != null;
+    if (focused && _drawings(module, context.controller).isEmpty) return null;
     for (final (box, _, _) in _drawings(module, context.controller)) {
-      if (box.bounds.rect.inflate(joinDistance).contains(pointer.position)) {
+      if (focused || box.bounds.rect.inflate(joinDistance).contains(pointer.position)) {
         target = box.id;
         break;
       }
@@ -175,7 +180,7 @@ class _PenSession extends ToolSession {
       maxY = math.max(maxY, _points[i + 1]);
     }
     // The ink's page extent, padded for the stroke's width, on whole pixels.
-    final pad = size / 2 + 2;
+    final pad = size / 2 + strokePadding;
     final ink = Rect.fromLTRB(
       (minX - pad).floorToDouble(),
       (minY - pad).floorToDouble(),
@@ -250,7 +255,8 @@ class _PenSession extends ToolSession {
 }
 
 /// The stroke eraser: removes whole strokes it touches. One drag is one
-/// undo step. A drawing box left without strokes is deleted.
+/// undo step. A drawing box left without strokes is deleted, as a step of its
+/// own.
 class EraserTool extends CanvasTool {
   EraserTool(this.module);
 
@@ -287,6 +293,9 @@ class _EraserSession extends ToolSession {
   /// Each touched box as it was before this drag.
   final Map<String, BoxRecord> _before = {};
 
+  /// Each touched box's [DrawingData.storedErased] before this drag.
+  final Map<String, ({Object? json})?> _storedErased = {};
+
   @override
   void update(ToolPointer pointer) {
     final from = _at;
@@ -312,6 +321,7 @@ class _EraserSession extends ToolSession {
       if (hits.isEmpty) continue;
       final ids = {for (final s in hits) s.id};
       _before.putIfAbsent(box.id, () => box);
+      _storedErased.putIfAbsent(box.id, () => data.storedErased);
       c.editBox(
         box.id,
         data.copyWith(
@@ -329,6 +339,8 @@ class _EraserSession extends ToolSession {
   @override
   void end() {
     final c = context.controller;
+    // The boxes that stay: one step together, each part on its own (0204).
+    final kept = <PageChange>[];
     for (final MapEntry(key: id, value: strokes) in _erased.entries) {
       final box = c.page.node(id);
       if (box is! BoxRecord) continue;
@@ -340,11 +352,13 @@ class _EraserSession extends ToolSession {
       // A box with a recorded other version is never removed (0020, 0120).
       if (r is LiveBox && !box.hasRecordedConflicts && r.codec.isEmpty(r.data)) {
         // Emptied: delete it, and let one undo bring it back with its ink.
+        // Known limit: [CanvasController.delete] records a step of its own.
         c.delete(id, undoTo: _before[id]);
       } else {
-        c.recordChange(PageChange.content(id, StrokeEdit(add: strokes)));
+        kept.add(PageChange.content(id, StrokeEdit(add: strokes, storedErased: _storedErased[id])));
       }
     }
+    if (kept.isNotEmpty) c.recordChange(PageChange.group(kept, independent: true));
   }
 
   @override

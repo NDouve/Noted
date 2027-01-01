@@ -67,6 +67,24 @@ Map<String, Object?> _links(List<(String, String)> links) => {
   },
 };
 
+// A sheet with a link to [_hiddenPage] and [link] in its cells.
+Map<String, Object?> _sheet(String link) => {
+  'v': 1,
+  'sheets': [
+    {
+      'id': 's',
+      'name': 'Costs',
+      'rows': [
+        ['Okapi [there](noted:page/$_hiddenPage) $link', 'noted:page/$_page'],
+        [
+          3,
+          {'f': '=A2*2&"$link"'},
+        ],
+      ],
+    },
+  ],
+};
+
 final class _Grants implements GrantStore {
   _Grants(this.world);
   final _World world;
@@ -93,14 +111,42 @@ final class _Folders implements FolderSource {
   }
 }
 
+final class _Copies extends _Folders implements CopiedFolderSource {
+  _Copies(super.world, this.warning);
+  final String? warning;
+
+  @override
+  Future<({List<BinderFolder> folders, String? warning})> readCopy(List<Grant> grants) async => (folders: await read(grants), warning: warning);
+}
+
+// A store that says why, and that has an earlier call's receipt when [holds].
+final class _Explained implements ExplainedInboxStore {
+  _Explained({required this.holds});
+  final bool holds;
+  int filed = 0;
+
+  @override
+  bool mayHold(String connectionId, String entryId) => holds && (connectionId, entryId) == ('c1', 'e');
+
+  @override
+  Future<({InboxOutcome outcome, String? why})> file(InboxRequest request) async {
+    filed++;
+    return (outcome: InboxOutcome.notFiled, why: 'Fixed words.');
+  }
+
+  @override
+  Future<InboxOutcome> append(InboxRequest request) => throw StateError('file says more');
+}
+
 final class _Audit implements AuditSink {
   _Audit(this.world);
   final _World world;
 
   @override
-  Future<void> record(AiMcpLogEntry entry) async {
+  Future<void> record(AiMcpLogEntry entry, {String? binderId}) async {
     if (world.logFails?.call(entry) ?? false) throw StateError('the log at $_phrase is full');
     world.log.add(entry);
+    world.loggedBinders.add(binderId);
   }
 }
 
@@ -122,6 +168,7 @@ final class _World {
   bool Function(AiMcpLogEntry e)? logFails;
 
   final List<AiMcpLogEntry> log = [];
+  final List<String?> loggedBinders = [];
   final MemoryInboxStore inbox = MemoryInboxStore();
   Future<void>? Function(String phrase)? beforeDerive;
   int grantReads = 0, derived = 0, matched = 0;
@@ -150,7 +197,7 @@ final class _World {
     clock: () => DateTime.utc(2026, 12, 24, 10),
   );
 
-  Future<ToolOutput> raw(String tool, Map<String, Object?> args, {String? key, String as = 'c1'}) =>
+  Future<RemoteOutput> raw(String tool, Map<String, Object?> args, {String? key, String as = 'c1'}) =>
       tools.call(as, tool, {...args, 'project_key': ?key});
 
   Future<(String, Object?)> call(String tool, Map<String, Object?> args, {String? key}) async {
@@ -546,6 +593,200 @@ void main() {
       expect((await w.call('search', {'query': 'label'})).$2, hasLength(1));
     });
 
+    test('a plan, a map, a code block and a text file keep only the text of a link to it, in reads and in the search', () async {
+      const text = 'Okapi [there](noted:page/$_hiddenPage) [box](noted:box/$_hiddenBox) NOTED:page/$_hiddenPage [mine](noted:page/$_page)';
+      const ids = ['p1', 'm1', 'c1', 't1'];
+      final (w, _, _) = world(
+        [
+          page(
+            _page,
+            'Trip page',
+            nodes: [
+              box('p1', 'noted.plan', {'v': 1}, _at, snapshot: text),
+              box('m1', 'noted.map', {'units': 'metric'}, _row(3), snapshot: text),
+              box('c1', 'noted.code', {'language': 'plain', 'text': text}, _row(1)),
+              box('t1', 'noted.textfile', {
+                'file': {'name': 'a.txt', 'size': text.length, 'hash': 'h', 'data': ''},
+                'preview': text,
+              }, _row(2)),
+            ],
+          ),
+        ],
+        [_note(_hiddenPage, 'Vault page', _hiddenBox, _hiddenWord)],
+      );
+      for (final id in ids) {
+        expect((await w.call('read_box', {'box_id': id})).$2, endsWith('\nOkapi there box  [mine](noted:page/$_page)\n```'), reason: id);
+      }
+      expect((await w.call('read_page', {'page_id': _page})).$2, allOf(contains('Okapi there'), isNot(contains(_hiddenPage)), isNot(contains(_hiddenBox))));
+      for (final id in [_hiddenPage, _hiddenBox]) {
+        expect((await w.call('search', {'query': id})).$2, isEmpty);
+      }
+      final (_, hits) = await w.call('search', {'query': 'okapi'});
+      expect(((hits! as List).single as Map)['matches'], hasLength(ids.length));
+      expect(jsonEncode(hits), isNot(contains(_hiddenPage)));
+      // With the binder's key the links are there.
+      expect((await w.call('read_box', {'box_id': 'c1'}, key: _phrase)).$2, contains(text));
+    });
+
+    test('a sheet is read, a range of it too, and a link to it is gone from its cells, formulas and the search', () async {
+      const mine = 'noted:page/$_page';
+      final (w, _, _) = world(
+        [
+          page(
+            _page,
+            'Trip page',
+            nodes: [
+              box('s1', 'noted.sheet', _sheet('noted:box/$_hiddenBox'), _at),
+              box('n1', 'noted.note', simpleNote('a note'), _row(1)),
+            ],
+          ),
+        ],
+        [
+          page(_hiddenPage, 'Vault page', nodes: [box(_hiddenBox, 'noted.sheet', _sheet('x'), _at)]),
+        ],
+      );
+      const cells = 'Costs!A1:B2\n\tA\tB\n1\tOkapi there \t$mine\n2\t3\t6 ⟦=A2*2&""⟧\n';
+      for (final (tool, args) in [
+        ('read_page', {'page_id': _page}),
+        ('read_box', {'box_id': 's1'}),
+        ('read_box', {'box_id': 's1', 'range': 'A1:B2'}),
+        ('read_box', {'box_id': 's1', 'range': 'costs!B2:A1', 'page_id': _page}),
+      ]) {
+        final (status, data) = await w.call(tool, args);
+        expect(status, 'ok');
+        expect(data, contains(cells), reason: '$args');
+      }
+      for (final id in [_hiddenPage, _hiddenBox]) {
+        expect((await w.call('search', {'query': id})).$2, isEmpty);
+      }
+      final (_, hits) = await w.call('search', {'query': 'okapi'});
+      expect(jsonEncode(hits), allOf(contains('there'), isNot(contains(_hiddenPage)), isNot(contains(_hiddenBox))));
+      // The hidden sheet answers as no box, whatever the range.
+      for (final range in [null, 'A1', 'nonsense']) {
+        expect(await w.call('read_box', {'box_id': _hiddenBox, 'range': ?range}), ('no_such_box', null));
+      }
+      expect((await w.call('read_box', {'box_id': _hiddenBox, 'range': 'A1'}, key: _phrase)).$2, contains('Costs!A1\n'));
+    });
+
+    test('a match says where in the box it is', () async {
+      const line = 'okapi [there](noted:page/$_hiddenPage)';
+      final (w, _, _) = world(
+        [
+          page(
+            _page,
+            'Trip page',
+            nodes: [
+              box('n1', 'noted.note', simpleNote('okapi note'), _at),
+              box('c1', 'noted.code', {'language': 'dart', 'text': 'a\n$line'}, _row(1)),
+              box('t1', 'noted.textfile', {
+                'file': {'name': 'okapi.txt', 'size': 1, 'hash': 'h', 'data': ''},
+                'preview': line,
+              }, _row(2)),
+              box('p1', 'noted.plan', {'v': 1}, _row(3), snapshot: 'Rooms (centerline area, perimeter):\n- $line'),
+              box('m1', 'noted.map', {'units': 'metric'}, _row(4), snapshot: 'Map\nPins:\n- $line'),
+              box('s1', 'noted.sheet', _sheet('x'), _row(5)),
+            ],
+          ),
+        ],
+        [_note(_hiddenPage, 'Vault page', _hiddenBox, _hiddenWord)],
+      );
+      final (_, hits) = await w.call('search', {'query': 'okapi'});
+      expect(((hits! as List).single as Map)['matches'], [
+        'box n1: okapi note',
+        'box c1 (code, line 2): okapi there',
+        'box t1 (text file, name): okapi.txt',
+        'box t1 (text file, line 1): okapi there',
+        'box p1 (plan, Rooms): - okapi there',
+        'box m1 (map, Pins): - okapi there',
+        'box s1 (sheet, Costs!A1): Okapi there x',
+      ]);
+    });
+
+    test('a range that can\'t be read is refused with the sentence, and the box is logged', () async {
+      final (w, _, _) = world(
+        [
+          page(
+            _page,
+            'Trip page',
+            nodes: [
+              box('s1', 'noted.sheet', _sheet('x'), _at),
+              box('n1', 'noted.note', simpleNote('a note'), _row(1)),
+            ],
+          ),
+        ],
+        [],
+      );
+      for (final (id, range, sentence) in [
+        ('s1', 'Vault!A1', "Give the range as 'Sheet name'!A1:F40 or 'Sheet name'!B2, with one of these sheets: ``` 'Costs' ```."),
+        ('n1', 'A1', 'This box has no ranges.'),
+      ]) {
+        w.log.clear();
+        expect(await w.call('read_box', {'box_id': id, 'range': range}), ('invalid_arguments', sentence));
+        expect((w.log.single.target.id, w.log.single.result), (id, 'invalid_arguments'));
+      }
+      // One that isn't text is refused as any argument is.
+      final wrong = await w.call('read_box', {'box_id': 's1', 'range': 7});
+      expect(wrong, ('invalid_arguments', 'The arguments don\'t fit the tool. See its schema.'));
+    });
+
+    test('every call has the whole work for its sheets\' formulas', () async {
+      final heavy = {
+        'v': 1,
+        'sheets': [
+          {
+            'id': 's',
+            'name': 'Costs',
+            'rows': [
+              for (var i = 0; i < 2000; i++)
+                [
+                  i,
+                  if (i < 12) {'f': '=${List.filled(60, 'COUNTIF(A1:A2000,$i)').join('+')}'},
+                ],
+            ],
+          },
+        ],
+      };
+      final (w, _, _) = world([
+        page(_page, 'Trip page', nodes: [box('s1', 'noted.sheet', heavy, _at)]),
+      ], []);
+      final first = await w.call('read_box', {'box_id': 's1'});
+      expect(first.$2, contains('formulas show …'));
+      expect(await w.call('read_box', {'box_id': 's1'}), first);
+    });
+
+    test('code that holds noted: stays as written, and only a hidden address in it is cut', () async {
+      final text =
+          'let isNoted:boolean = true; denoted:yes "noted:page/$_page"; "noted:page/$_hiddenPage"; "NOTED:BOX/${_hiddenBox.toUpperCase()}";';
+      const shown = 'let isNoted:boolean = true; denoted:yes "noted:page/$_page"; ""; "";';
+      final (w, _, _) = world(
+        [
+          page(
+            _page,
+            'Trip page',
+            nodes: [
+              box('c1', 'noted.code', {'language': 'plain', 'text': text}, _at),
+              box('t1', 'noted.textfile', {
+                'file': {'name': 'a.txt', 'size': text.length, 'hash': 'h', 'data': ''},
+                'preview': text,
+              }, _row(1)),
+            ],
+          ),
+        ],
+        [_note(_hiddenPage, 'Vault page', _hiddenBox, _hiddenWord)],
+      );
+      for (final id in ['c1', 't1']) {
+        expect((await w.call('read_box', {'box_id': id})).$2, endsWith('\n```\n$shown\n```'), reason: id);
+      }
+      for (final q in ['isNoted:boolean', 'denoted:yes', _page]) {
+        final (_, hits) = await w.call('search', {'query': q});
+        expect(((hits! as List).single as Map)['matches'], hasLength(2), reason: q);
+        expect(jsonEncode(hits).toLowerCase(), allOf(isNot(contains(_hiddenPage)), isNot(contains(_hiddenBox))));
+      }
+      for (final id in [_hiddenPage, _hiddenBox]) {
+        expect((await w.call('search', {'query': id})).$2, isEmpty);
+      }
+    });
+
     test('a bare address with its scheme in any case is gone from a flow box\'s exit line and proposals too', () async {
       const hidden = 'NOTED:page/$_hiddenPage', mine = 'Noted:page/$_page', exit = 'Done $hidden or $mine';
       final p = TrackerProposal.filed(
@@ -694,10 +935,48 @@ void main() {
       expect(w.inboxOf(a), startsWith('my notes\n## 2026-12-24'));
     });
 
+    test('says why nothing was filed, when the store does', () async {
+      w.grants = [w.grant(a, Permission.readAndFile)];
+      final store = _Explained(holds: false);
+      final tools = RemoteTools(_Grants(w), _Folders(w), store, _Audit(w));
+      final out = await tools.call('c1', 'file_to_inbox', {'text': 'x', 'entry_id': 'e'});
+      expect((out.text, out.isError), ('{"status":"not_filed","data":"Fixed words."}', true));
+      expect(store.filed, 1);
+      expect(w.log.map((e) => jsonEncode(e.toJson())).join(), isNot(contains('Fixed words.')));
+    });
+
+    test('by an old copy of the folders isn\'t sent, and is unknown when an earlier call may have landed', () async {
+      w.grants = [w.grant(a, Permission.readAndFile)];
+      for (final holds in [false, true]) {
+        final store = _Explained(holds: holds);
+        final tools = RemoteTools(_Grants(w), _Copies(w, 'Old.'), store, _Audit(w));
+        for (final (entry, status) in [('e', holds ? 'unknown' : 'not_filed'), ('other', 'not_filed')]) {
+          final out = await tools.call('c1', 'file_to_inbox', {'text': 'x', 'entry_id': entry});
+          final json = jsonDecode(out.text) as Map;
+          expect(json['status'], status, reason: '$holds $entry');
+          expect(json['data'], contains('nothing was sent'));
+        }
+        expect(store.filed, 0);
+      }
+    });
+
+    test('while the storage can\'t be read is unknown when an earlier call may have landed', () async {
+      w.grants = [w.grant(a, Permission.readAndFile)];
+      w.onFolders = () => throw const StorageUnavailable('Later.');
+      for (final holds in [false, true]) {
+        final tools = RemoteTools(_Grants(w), _Folders(w), _Explained(holds: holds), _Audit(w));
+        for (final (entry, status) in [('e', holds ? 'unknown' : 'not_filed'), ('other', 'not_filed')]) {
+          final out = await tools.call('c1', 'file_to_inbox', {'text': 'x', 'entry_id': entry});
+          expect(out.text, '{"status":"$status","data":"Later."}', reason: '$holds');
+        }
+      }
+    });
+
     test('without a store that can write answers not_filed', () async {
       w.grants = [w.grant(a, Permission.readAndFile)];
       final tools = RemoteTools(_Grants(w), _Folders(w), const NoInboxStore(), _Audit(w), deriveKey: (p, s) async => w.key(p));
-      expect(await tools.call('c1', 'file_to_inbox', {'text': 'x', 'entry_id': 'e'}), (text: '{"status":"not_filed"}', isError: true));
+      final out = await tools.call('c1', 'file_to_inbox', {'text': 'x', 'entry_id': 'e'});
+      expect((out.text, out.isError), ('{"status":"not_filed"}', true));
     });
   });
 
@@ -739,6 +1018,20 @@ void main() {
       w.changeGrants = (s) => GrantSnapshot(const Connection('c9', 'Someone'), s.revision, s.salt, s.grants);
       expect((await w.call('list_pages', {})).$1, 'not_connected', reason: 'another connection\'s grants');
       expect(w.derived, 0);
+    });
+
+    test('whose grants changed since its call was authenticated gets try_again, and nothing is read or filed', () async {
+      var read = false;
+      w.onFolders = () => read = true;
+      Future<Object?> at(String? revision, String tool, Map<String, Object?> args) async =>
+          (jsonDecode((await w.tools.call('c1', tool, args, revision: revision)).text) as Map)['status'];
+      const filing = {'text': 'x', 'entry_id': 'e', 'binder': 'Trips'};
+      w.revision = 2;
+      expect(await at('1', 'file_to_inbox', filing), 'try_again');
+      expect(await at('1', 'list_pages', {}), 'try_again');
+      expect((read, w.inbox.requests.length), (false, 0));
+      expect(await at('2', 'list_pages', {}), 'ok');
+      expect(await at(null, 'list_pages', {}), 'ok');
     });
 
     test('that is revoked while the folders are read isn\'t told the names of its binders', () async {
@@ -985,6 +1278,95 @@ void main() {
       expect((await tools.call('c1', 'read_page', {'page_id': _page, 'project_key': _wrong})).text, '{"status":"no_such_page"}');
     }, timeout: const Timeout(Duration(minutes: 3)));
 
+    test('a deployment that works keys out itself is told which connection asks', () async {
+      final a = _Served(_binder('A'), [_note(_page, 'Pa', _box, _word)]);
+      final w = _World([a]);
+      w.grants = [w.grant(a, Permission.read, w.bound(Fallback.nothing))];
+      final asked = <String>[];
+      final tools = RemoteTools(
+        _Grants(w),
+        _Folders(w),
+        w.inbox,
+        _Audit(w),
+        deriveFor: (connection, phrase, salt) async {
+          asked.add(connection);
+          return deriveProjectKey(phrase, salt, iterations: 1);
+        },
+      );
+      expect((await tools.call('c1', 'read_page', {'page_id': _page, 'project_key': _phrase})).text, startsWith('{"status":"ok"'));
+      expect(asked, ['c1']);
+    });
+
+    test('a storage that can\'t be reached is told as such, a filing as not filed, and both are logged', () async {
+      final a = _Served(_binder('A'), [_note(_page, 'Pa', _box, _word)]);
+      final w = _World([a])..onFolders = () => throw const StorageUnavailable('A fixed sentence.');
+      w.grants = [w.grant(a, Permission.readAndFile)];
+      expect((await w.raw('read_page', {'page_id': _page})).text, '{"status":"storage_unavailable","data":"A fixed sentence."}');
+      final filed = await w.raw('file_to_inbox', {'text': 'x', 'entry_id': '6f9d1f0e-0000-4000-8000-000000000001'});
+      expect(filed.text, '{"status":"not_filed","data":"A fixed sentence."}');
+      expect(filed.isError, isTrue);
+      expect([for (final e in w.log) (e.op, e.result)], [('read_page', 'storage_unavailable'), ('file_to_inbox', 'not_filed')]);
+    });
+
+    test('a binder read from another folder than the granted one is read, and nothing is filed to it', () async {
+      final s = _Served(_binder('Trips'), [_note(_page, 'Trip page', _box, '$_word plans')]);
+      final w = _World([s]);
+      w.grants = [w.grant(s, Permission.readAndFile)];
+      expect((await w.file()).$1, 'filed');
+      expect(w.inbox.requests.single.binderFile, s.files[binderFileName]);
+      w.changeFolders = (read) => [for (final f in read) BinderFolder(f.binderId, f.folderId, f.state, f.files, isElsewhere: true)];
+      expect((await w.call('read_page', {'page_id': _page})).$1, 'ok');
+      for (final holds in [false, true]) {
+        final store = _Explained(holds: holds);
+        final tools = RemoteTools(_Grants(w), _Folders(w), store, _Audit(w));
+        final out = jsonDecode((await tools.call('c1', 'file_to_inbox', {'text': 'x', 'entry_id': 'e'})).text) as Map<String, Object?>;
+        expect([out['status'], store.filed], [holds ? 'unknown' : 'not_filed', 0]);
+        expect(out['data'], allOf(contains('in another folder now'), contains('setup page')));
+      }
+    });
+
+    test('an answer from an earlier copy carries its warning beside the status; one that isn\'t has none', () async {
+      final a = _Served(_binder('A'), [_note(_page, 'Pa', _box, _word)]);
+      final w = _World([a]);
+      w.grants = [w.grant(a, Permission.readAndFile)];
+      Future<Map<String, Object?>> call(String? warning, String tool, Map<String, Object?> args) async {
+        final tools = RemoteTools(_Grants(w), _Copies(w, warning), w.inbox, _Audit(w));
+        return jsonDecode((await tools.call('c1', tool, args)).text) as Map<String, Object?>;
+      }
+
+      final read = await call('Old.', 'read_page', {'page_id': _page});
+      expect(read.keys, ['status', 'warning', 'data']);
+      expect(read['warning'], 'Old.');
+      expect(await call('Old.', 'read_page', {'page_id': 'gone'}), containsPair('warning', 'Old.'));
+      expect((await call(null, 'read_page', {'page_id': _page})).keys, ['status', 'data']);
+      final filing = await call('Old.', 'file_to_inbox', {'text': 'x', 'entry_id': '6f9d1f0e-0000-4000-8000-000000000001'});
+      expect(filing.keys, ['status', 'data']);
+      expect(filing['status'], 'not_filed');
+    });
+
+    test('a filing decided by an earlier copy carries that warning too, and names no binder the call doesn\'t see', () async {
+      final a = _Served(_binder('Trips'), []), b = _Served(_binder('Work'), []), c = _Served(_binder('Attic'), []), d = _Served(_binder('Vault'), []);
+      final w = _World([a, b, c, d]);
+      Future<Map<String, Object?>> file(String? warning, [String? binder]) async {
+        final tools = RemoteTools(_Grants(w), _Copies(w, warning), w.inbox, _Audit(w));
+        return jsonDecode((await tools.call('c1', 'file_to_inbox', {'text': 'x', 'entry_id': 'e', 'binder': ?binder})).text) as Map<String, Object?>;
+      }
+
+      w.grants = [w.grant(a, Permission.readAndFile), w.grant(b, Permission.readAndFile), w.grant(c, Permission.readAndFile, w.bound(Fallback.nothing))];
+      const names = {
+        'binders': ['Trips', 'Work'],
+      };
+      expect(await file('Old.'), {'status': 'choose_binder', 'warning': 'Old.', 'data': names});
+      expect(await file(null), {'status': 'choose_binder', 'data': names});
+      for (final hidden in ['Attic', 'Vault', 'None']) {
+        expect(await file('Old.', hidden), {'status': 'no_such_binder', 'warning': 'Old.'}, reason: hidden);
+      }
+      w.grants = [w.grant(a)];
+      expect(await file('Old.', 'Trips'), {'status': 'read_only', 'warning': 'Old.'});
+      expect(await file('Old.'), {'status': 'no_filing_access', 'warning': 'Old.'});
+      expect(w.inbox.requests, isEmpty);
+    });
+
     test('is in no answer, error, log line or filed entry', () async {
       final a = _Served(_binder('A'), [_note(_page, 'Pa', _box, _word)]);
       final w = _World([a]);
@@ -1052,6 +1434,43 @@ void main() {
       expect(w.derived, 0);
     });
 
+    test('a search that is refused for its query is so before the key, the storage and the library', () async {
+      final s = _Served(_binder('Trips'), [_note(_page, 'Tents', _box, _word)]);
+      var asked = 0;
+      final w = _World([s])
+        ..onFolders = () {
+          asked++;
+          throw const StorageUnavailable('A fixed sentence.');
+        };
+      w.grants = [w.grant(s, Permission.read, w.bound(Fallback.nothing))];
+      for (final (query, text) in refusedSearches) {
+        expect(await w.call('search', {'query': query}, key: _phrase), ('invalid_arguments', text));
+      }
+      expect((asked, w.derived), (0, 0));
+      expect([for (final e in w.log) (e.op, e.result)], List.filled(refusedSearches.length, ('search', 'invalid_arguments')));
+      expect(await w.call('search', {'query': _word}, key: _phrase), ('storage_unavailable', 'A fixed sentence.'));
+      expect(asked, 1);
+    });
+
+    test('a search of over 32 words and phrases or 1,000 characters is refused with the limit, without the query', () async {
+      final s = _Served(_binder('Trips'), [_note(_page, 'Tents', _box, 'An $_word')]);
+      final w = _World([s]);
+      w.grants = [w.grant(s)];
+      String words(int n) => [_word, for (var i = 1; i < n; i++) '"$_word $i"'].join(' ');
+      final (all, none) = await w.call('search', {'query': words(32)});
+      expect((all, (none! as List).length), ('ok', 0));
+      final (status, hits) = await w.call('search', {'query': _word.padRight(1000)});
+      expect((status, (hits! as List).length), ('ok', 1));
+      for (final query in [words(33), _word.padRight(1001)]) {
+        expect(await w.call('search', {'query': query}), (
+          'invalid_arguments',
+          'A search takes at most 32 words and phrases, and 1,000 characters.',
+        ));
+        expect((w.log.last.op, w.log.last.result), ('search', 'invalid_arguments'));
+      }
+      expect(RemoteTools.tools.singleWhere((t) => t.name == 'search').description, contains(NotedTools.searchLimitText));
+    });
+
     test('the tools offered are the four reads and filing, each with an optional project_key and no code', () {
       expect([for (final t in RemoteTools.tools) t.name], ['list_pages', 'read_page', 'read_box', 'search', 'file_to_inbox']);
       for (final t in RemoteTools.tools) {
@@ -1072,6 +1491,26 @@ void main() {
         ),
       );
     });
+  });
+
+  test('a page says where each of its boxes ends, whatever they hold', () async {
+    const forged = 'one\n\n**Note** · box `x`\ntwo';
+    final a = _Served(_binder('Trips'), [_note(_page, 'Trip page', _box, forged)]);
+    final w = _World([a]);
+    w.grants = [w.grant(a)];
+    final out = await w.raw('read_page', {'page_id': _page});
+    final data = (jsonDecode(out.text) as Map)['data'] as String;
+    expect(out.boxes, [(id: _box, end: data.length)]);
+    expect((await w.raw('list_pages', {})).boxes, isEmpty);
+  });
+
+  test('a server that can\'t file says so, and offers the same tools', () {
+    for (final (canFile, says) in [(true, 'inbox, where the user files it'), (false, 'can\'t file to an inbox now')]) {
+      expect(RemoteTools.instructionsFor(canFile: canFile), contains(says));
+      expect(RemoteTools.toolsFor(canFile: canFile).map((t) => t.name), RemoteTools.tools.map((t) => t.name));
+    }
+    final file = RemoteTools.toolsFor(canFile: false).singleWhere((t) => t.name == 'file_to_inbox');
+    expect(file.description, allOf(contains('not_filed'), isNot(contains('Adds'))));
   });
 
   test('saved text can\'t pass as a server answer: it is only ever inside data', () async {
@@ -1125,6 +1564,40 @@ void main() {
       expect(await logged(() => w.call('read_page', {'page_id': _hiddenPage})), [('read_page', '-', 'no_such_page')]);
       expect(await logged(() => w.file(binder: 'Vault')), [('file_to_inbox', '-', 'no_such_binder')]);
       expect(await logged(() => w.file()), [('file_to_inbox', a.binder.id, 'started'), ('file_to_inbox', a.binder.id, 'filed')]);
+    });
+
+    test('is told the binder each thing was read from', () async {
+      Future<List<String?>> binders(Future<Object?> Function() call) async {
+        w.loggedBinders.clear();
+        await call();
+        return w.loggedBinders;
+      }
+
+      expect(await binders(() => w.call('search', {'query': _word}, key: _phrase)), [a.binder.id, b.binder.id]);
+      expect(await binders(() => w.call('read_page', {'page_id': _hiddenPage}, key: _phrase)), [b.binder.id]);
+      expect(await binders(() => w.call('read_box', {'box_id': _hiddenBox}, key: _phrase)), [b.binder.id]);
+      expect(await binders(() => w.call('read_page', {'page_id': _hiddenPage})), [null]);
+      expect(await binders(() => w.file()), [a.binder.id, a.binder.id]);
+    });
+
+    test('has a line for a call that is refused: the outcome, never what was sent', () async {
+      Future<List<(String, String, String)>> logged(Future<Object?> Function() call) async {
+        w.log.clear();
+        await call();
+        return [for (final e in w.log) (e.op, e.target.id, e.result)];
+      }
+
+      expect(await logged(() => w.call('drop_$_word', {})), [('-', '-', 'no_such_tool')]);
+      expect(await logged(() => w.call('read_page', {'page': _word})), [('read_page', '-', 'invalid_arguments')]);
+      expect(await logged(() => w.tools.call('c3', 'list_pages', {})), [('list_pages', '-', 'not_connected')]);
+      w.changeFolders = (_) => throw StateError('the disk with $_word is gone');
+      expect(await logged(() => w.call('list_pages', {})), [('list_pages', '-', 'unavailable')]);
+      w.changeFolders = null;
+      w.onFolders = () => w.revision++;
+      expect(await logged(() => w.call('list_pages', {})), [('list_pages', '-', 'try_again')]);
+      w.onFolders = null;
+      w.logFails = (_) => true;
+      expect(await w.call('read_page', {'page': _word}), ('unavailable', null));
     });
 
     test('names the page a box was read on, asked for by it or found', () async {

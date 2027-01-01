@@ -412,6 +412,22 @@ StewardLevel stewardConfirmedLevelOf(
   return lowest ?? StewardLevel.read;
 }
 
+/// Whether this machine confirmed that the steward [steward] of binder
+/// [binderId] may replace text it didn't write in box [box] on page [page]
+/// (`stewardReplaceConfirmed`, rows `{binder, steward, page, box}`): switched on
+/// in this app, or allowed when asked after it was switched on elsewhere.
+bool stewardReplaceConfirmedOf(
+  Map<String, Object?> aiAccessJson,
+  StewardRef steward, {
+  required String binderId,
+  required String page,
+  required String box,
+}) {
+  final rows = aiAccessJson['stewardReplaceConfirmed'];
+  return rows is List &&
+      rows.any((e) => e is Map && e['binder'] == binderId && e['steward'] == steward.id && e['page'] == page && e['box'] == box);
+}
+
 /// The steward approvals in the JSON of `ai-access.json` (read only).
 List<StewardApproval> stewardApprovalsOf(Map<String, Object?> aiAccessJson) => [
   if (aiAccessJson['stewardApprovals'] is List)

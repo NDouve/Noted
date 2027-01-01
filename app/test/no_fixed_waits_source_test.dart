@@ -79,7 +79,7 @@ const Map<String, int> _baseline = {
   'ai_access_note_test.dart': 1,
   'ai_link_server_test.dart': 9,
   'ai_mcp_log_service_test.dart': 3,
-  'ai_merge_test.dart': 17,
+  'ai_merge_test.dart': 15,
   'ai_prune_revoked_test.dart': 3,
   'ai_running_lock_test.dart': 3,
   'ai_write_test.dart': 13,

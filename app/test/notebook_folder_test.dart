@@ -54,6 +54,34 @@ void main() {
     expectSettled([nb]);
   });
 
+  // A leave that times out detaches the chain, whose save still writes later,
+  // after dispose too: the folder is not free until it has ended.
+  test('a save left behind on a detached chain is not settled after dispose', () async {
+    final store = PageStore(await Directory('${root.path}/left').create());
+    final other = Notebook(
+      store,
+      buildModules(),
+      saveDelay: const Duration(hours: 1),
+      recoveryDirectory: Directory('${root.path}/rec'),
+      leaveSaveLimit: const Duration(milliseconds: 100),
+    );
+    await other.load();
+    final id = other.currentId!;
+    final next = await other.createPage();
+    await other.open(id);
+    other.current!.createBoxAt(const Bounds(40, 40, 0, 0));
+    final hold = Completer<void>();
+    unawaited(other.runOnChainForTest(() => hold.future));
+    await other.open(next);
+    other.dispose();
+
+    expect(other.inFlightForTest, contains('save of page $id'));
+
+    hold.complete();
+    await settleNotebooks(notebooks: [other]);
+    expect((await store.load(id)).nodes.length, 1);
+  });
+
   // Each kind of work the notebook reports, held open, makes settling give up
   // naming it; once it ends the notebook settles.
   Future<void> expectNamed(String name) => expectLater(
