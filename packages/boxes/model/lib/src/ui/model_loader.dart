@@ -77,6 +77,9 @@ final class ModelLoader extends ChangeNotifier {
   int? _length;
   bool _isDisposed = false;
 
+  // The folder changed while the file was asked for.
+  bool _isChanged = false;
+
   bool get isReady => state == ModelLoad.ready;
 
   /// Takes the box's [data] and its folder. With [wanted] the file is read, if
@@ -160,6 +163,8 @@ final class ModelLoader extends ChangeNotifier {
     switch (state) {
       case ModelLoad.syncing || ModelLoad.unavailable:
         retry();
+      case ModelLoad.loading:
+        _isChanged = true;
       case ModelLoad.damaged || ModelLoad.tooLarge:
         unawaited(_retryIfResized());
       case _:
@@ -206,6 +211,7 @@ final class ModelLoader extends ChangeNotifier {
     state = ModelLoad.loading;
     message = null;
     _length = null;
+    _isChanged = false;
     unawaited(_load(_data!, _store, ++_generation));
   }
 
@@ -241,7 +247,15 @@ final class ModelLoader extends ChangeNotifier {
         if (generation != _generation) return;
         _length = length;
         final key = '${ref.hash}|$file';
-        if (length == null || length < ref.size) {
+        final isWhole = length != null && length >= ref.size;
+        // The store that checks puts a kept copy back where a file is missing.
+        final isAsked = isWhole || _isChecked(ref, store);
+        if ((length ?? 0) > cap || (!isWhole && isAsked && ref.size > cap)) {
+          return _say(ModelLoad.tooLarge, ModelText.tooLarge);
+        }
+        final read = isAsked ? await _read(ref, store) : _found(AttachmentState.syncing, null);
+        if (generation != _generation) return;
+        if (!isWhole && read.state == ModelLoad.syncing) {
           if (_damaged case final damaged? when damaged.file == key) {
             detail = damaged.detail;
             return _say(ModelLoad.damaged, damaged.words);
@@ -256,11 +270,9 @@ final class ModelLoader extends ChangeNotifier {
               return _say(ModelLoad.damaged, '${ModelText.damaged}. ${ModelText.keptCopy}');
             }
           }
-          return _say(ModelLoad.syncing, ModelText.syncing);
+          // It may have come after the store looked.
+          if (_isChanged) return retry();
         }
-        if (length > cap) return _say(ModelLoad.tooLarge, ModelText.tooLarge);
-        final read = await _read(ref, store);
-        if (generation != _generation) return;
         if (read.bytes == null) {
           if (read.state == ModelLoad.damaged) _damaged = (file: key, words: read.words!, detail: detail);
           return _say(read.state, read.words);
@@ -305,6 +317,10 @@ final class ModelLoader extends ChangeNotifier {
 
   void _tooLarge(ModelData data, ImportException e) =>
       _say(ModelLoad.tooLarge, '${ModelText.tooLarge}\n${modelFileName(data)} ${e.reason}.');
+
+  /// Whether [store] checks the file of [ref] by the hash in its name.
+  static bool _isChecked(AttachmentRef ref, AttachmentStore? store) =>
+      store is VerifyingAttachmentStore && !namedByOtherHash(ref);
 
   Future<({Uint8List? bytes, ModelLoad state, String? words})> _read(AttachmentRef ref, AttachmentStore store) async {
     // A verifying store says where it kept a damaged copy (0132).
