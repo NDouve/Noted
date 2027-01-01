@@ -534,6 +534,30 @@ void main() {
     expect(w.saved.file!.file.keys, unorderedEquals(['name', 'size', 'hash', 'file']));
   });
 
+  for (final storage in [AttachmentStorage.folder, AttachmentStorage.embedded]) {
+    testWidgets('a file that is missing is kept with the page when it is chosen again, ${storage.name}', (t) async {
+      const text = 'Region;Amount\nNorth;1\nSouth;2\n';
+      final (files, data) = newerFile(text, options: {'delimiter': ';', 'header': true});
+      files
+        ..folder.clear()
+        ..storage = storage
+        ..picksText('a.csv', text);
+      final w = await open(t, data: data, files: files);
+      expect(find.byKey(visualStatusKey), findsNothing);
+      await w.press(w.control('replace'));
+      await w.press(find.byKey(chooseFileKey));
+      final file = w.saved.file!.file;
+      if (storage == AttachmentStorage.folder) {
+        expect(files.folder.keys, [file['file']]);
+      } else {
+        expect(file, contains('data'));
+        expect(w.snapshot, contains('South\t2'));
+      }
+      keepsFileKeys(w, 'chosen again');
+      expect(t.widget<Text>(find.byKey(visualStatusKey)).data, 'a.csv');
+    });
+  }
+
   testWidgets('a range, a header row and the same sheet picked again keep what this version doesn\'t know', (t) async {
     final w = await open(
       t,

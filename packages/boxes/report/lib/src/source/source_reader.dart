@@ -96,10 +96,13 @@ abstract class SourceReader<D extends ReportData, S extends Object> extends Chan
     final run = _fieldsRun = RunToken(), old = _candidate;
     final source = _candidate = report.use(ref, this);
     _drop(old);
-    while (source.table == null && source.problem == null) {
+    while (source.table == null) {
       if (source.isDisposed) return null;
+      final isAsked = source.ask(ref);
+      if (isAsked && source.problem != null && !source.isDue) break;
       await source.next;
       if (run.isCancelled) return null;
+      if (isAsked && source.problem != null) break;
     }
     final table = source.table;
     if (table == null) return SourceFields.failed(ref, source.problem!);

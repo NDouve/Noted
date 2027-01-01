@@ -878,6 +878,94 @@ void main() {
     },
   );
 
+  group('the columns of a missing file that is chosen again', () {
+    final missing = fileJson(_csv), name = missing['file']! as String;
+    FileRef ref(Map<String, Object?> file) => FileRef(file: file, isCsv: true, delimiter: ',', header: true);
+    final chosen = ref(fileJson(_csv, isEmbedded: true));
+    final wrong = ref({...missing, 'data': 'QUFB'}..remove('file'));
+
+    reportTest(
+      'are read from where it is now, and the box never shows that it is calculating',
+      [visual('v', _fileChart(missing))],
+      (rig) async {
+        final reader = rig.read('v');
+        await rig.wait();
+        expect(reader.settled, isA<SourceSyncing>());
+        final states = <Type>[];
+        reader.addListener(() => states.add(reader.state.runtimeType));
+        final asked = reader.readFields(chosen, attachments: rig.files);
+        // The box looks again meanwhile, for its own place.
+        reader.look();
+        await rig.wait();
+        expect((await asked)!.columns, hasLength(2));
+        expect(rowsOf(reader.settled), _sums);
+        expect(states, [VisualReady]);
+      },
+    );
+
+    for (final again in [false, true]) {
+      reportTest(
+        'are read while it is ${again ? 'looked for again' : 'first looked for'}',
+        [visual('v', _fileChart(missing))],
+        (rig) async {
+          final gate = Completer<void>();
+          if (!again) rig.files.gate = gate;
+          final reader = rig.read('v');
+          await rig.wait();
+          if (again) {
+            rig.files
+              ..gate = gate
+              ..stir();
+            await rig.wait();
+          }
+          final asked = reader.readFields(chosen, attachments: rig.files);
+          // The old read ends first.
+          gate.complete();
+          await rig.wait();
+          expect((await asked)!.columns, hasLength(2));
+          expect(rowsOf(reader.settled), _sums);
+        },
+      );
+    }
+
+    reportTest(
+      'end with why there are none, and the file is still found where the box has it',
+      [visual('v', _fileChart(missing))],
+      (rig) async {
+        final reader = rig.read('v');
+        await rig.wait();
+        final asked = reader.readFields(wrong, attachments: rig.files);
+        rig.files.arrive(name, bytesOf(_csv));
+        await rig.wait();
+        expect((await asked)!.problem, isA<SourceDamaged>());
+        expect(rowsOf(reader.settled), _sums);
+      },
+    );
+
+    reportTest(
+      'are those of each box\'s own choice',
+      [visual('v', _fileChart(missing)), visual('w', _fileChart(missing))],
+      (rig) async {
+        final reader = rig.read('v'), other = rig.read('w');
+        await rig.wait();
+        final failed = reader.readFields(wrong, attachments: rig.files);
+        final found = other.readFields(chosen, attachments: rig.files);
+        await rig.wait();
+        expect((await failed)!.problem, isA<SourceDamaged>());
+        expect((await found)!.columns, hasLength(2));
+      },
+    );
+
+    reportTest('end with nothing once the box is gone', [visual('v', _fileChart(missing))], (rig) async {
+      final reader = VisualReader(rig.report)..show(rig.visualData('v'), attachments: rig.files);
+      await rig.wait();
+      final asked = reader.readFields(chosen, attachments: rig.files);
+      reader.dispose();
+      await rig.wait();
+      expect(await asked, isNull);
+    });
+  });
+
   group('a result for an export', () {
     reportTest(
       'is the final state, and leaves nothing running',

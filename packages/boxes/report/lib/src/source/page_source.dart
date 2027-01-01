@@ -88,12 +88,40 @@ final class PageSource {
 
   /// Another box has the same file, perhaps in a place where it can be read.
   void offer(ReportSource other) {
-    if (other is! FileRef || !(_isAway || _problem is BadFile)) return;
-    final ours = (_ref as FileRef).file;
-    if (ours['file'] == other.file['file'] && ours['data'] == other.file['data']) return;
+    if (other is! FileRef || _isAsked || !(_isAway || _problem is BadFile) || _isAt(other)) return;
     _ref = other;
     _isStale = true;
   }
+
+  /// The user picked [other], which this serves: what is read next is the file
+  /// there, whatever the boxes [offer] meanwhile. False while another pick is
+  /// read: ask again after [next].
+  bool ask(ReportSource other) {
+    if (other is! FileRef || _table != null) return true;
+    if (!_isAt(other)) {
+      if (_isAsked) return false;
+      _ref = other;
+      _isStale = true;
+    }
+    if (_isStale) {
+      // It reads the file where it was.
+      _run?.cancel();
+      _run = null;
+      report.schedule();
+    }
+    _isAsked = isDue;
+    return true;
+  }
+
+  bool _isAsked = false;
+
+  bool _isAt(FileRef other) {
+    final ours = (_ref as FileRef).file;
+    return ours['file'] == other.file['file'] && ours['data'] == other.file['data'];
+  }
+
+  /// Whether a read is under way or about to be, so that [problem] is an old one.
+  bool get isDue => _isStale || _run != null;
 
   /// Whether the file may still come.
   bool get _isAway => _problem is SourceSyncing || _problem is SourceDamaged;
@@ -212,11 +240,15 @@ final class PageSource {
   }
 
   void _tell() {
+    final wasAsked = _isAsked;
+    _isAsked = false;
     _next?.complete();
     _next = null;
     for (final user in List.of(users)) {
       user.sourceChanged(this);
     }
+    // What was picked can't be read, and a box offered its own place again.
+    if (wasAsked && _isStale) report.schedule();
   }
 
   Future<SourceTable?> _readSheet(SheetRef ref, SheetData data, RunToken run) async {
