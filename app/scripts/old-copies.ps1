@@ -438,6 +438,20 @@ function Test-OldJson([string]$Name, $Hold) {
   $true
 }
 
+# Whether $Text is an installed-files.txt as Write-InstalledFileList in
+# build-installer.ps1 wrote it: Noted's first line, and a second with the
+# SHA-256 of the later lines, each followed by one LF. An edited one is the
+# user's. The file's own line endings don't matter.
+function Test-OldFileList([string]$Text) {
+  $reader = New-Object IO.StringReader($Text)
+  $first = $reader.ReadLine()
+  $second = $reader.ReadLine()
+  if ($first -cnotmatch '^# Noted [0-9]+\.[0-9]+\.[0-9]+\.[0-9]+\z') { return $false }
+  $rest = New-Object Text.StringBuilder
+  while ($null -ne ($line = $reader.ReadLine())) { [void]$rest.Append($line).Append("`n") }
+  $second -ceq "# sha256 $(Get-OldHash ([Text.Encoding]::UTF8.GetBytes($rest.ToString())))"
+}
+
 # Whether the held file has the form of the build output that belongs at
 # $Relative. These differ in each build, so no list of hashes can know them.
 # $false for a file that is no build output.
@@ -448,7 +462,7 @@ function Test-OldForm([string]$Relative, $Hold) {
     'data\app.so' { return Test-OldMagic $Hold 0 '7F-45-4C-46' }
     # ICU's common data: its magic, and CmnD as the data format.
     'data\icudtl.dat' { return (Test-OldMagic $Hold 2 'DA-27') -and (Test-OldMagic $Hold 12 '43-6D-6E-44') }
-    'installed-files.txt' { return (Read-OldText $Hold) -cmatch '^# Noted [0-9]+\.[0-9]+\.[0-9]+\.[0-9]+\r?\n' }
+    'installed-files.txt' { return Test-OldFileList (Read-OldText $Hold) }
     '.setup-complete' { return (Read-OldText $Hold) -cmatch '^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+(\r?\n)?\z' }
     'noted_mcp.version' { return (Read-OldText $Hold) -cmatch '^[0-9]+\.[0-9]+\.[0-9]+([-+][0-9A-Za-z.+-]+)?(\r?\n)?\z' }
     "$assets\NOTICES.Z" { return Test-OldMagic $Hold 0 '1F-8B-08' }
@@ -491,13 +505,17 @@ function Test-OldShipped([string]$Relative, $Hold, $Roots) {
   try { $Relative -eq 'README.txt' -and (Test-OldReadme $Hold) } catch { $false }
 }
 
-# The relative paths (backslashes) that can be Noted's own.
+# The relative paths (backslashes) that can be Noted's own. A's list adds its
+# names only when it is as Noted wrote it.
 function Get-OldOwnFiles($Roots) {
   $own = New-Object 'Collections.Generic.HashSet[string]' ([StringComparer]::OrdinalIgnoreCase)
   foreach ($n in Get-OldFixedFiles) { [void]$own.Add($n) }
   $list = Join-Path $Roots.A 'installed-files.txt'
   if ([IO.File]::Exists($list)) {
-    foreach ($line in [IO.File]::ReadAllLines($list)) { if ($line -and -not $line.StartsWith('#')) { [void]$own.Add($line.Trim()) } }
+    $text = [IO.File]::ReadAllText($list)
+    if (Test-OldFileList $text) {
+      foreach ($line in $text -split '\r\n|\r|\n') { if ($line -and -not $line.StartsWith('#')) { [void]$own.Add($line.Trim()) } }
+    }
   }
   , $own
 }

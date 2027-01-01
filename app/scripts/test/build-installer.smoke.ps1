@@ -67,14 +67,23 @@ try {
   $list = @([IO.File]::ReadAllLines((Join-Path $to 'installed-files.txt')))
   $files = @(Get-RelativeFile $to)
   Expect ($list[0] -ceq '# Noted 0.1.0.1') "the list starts with the file version ($($list[0]))"
+  # Computed from the file's own bytes: what follows the second line, with LF.
+  $raw = [Text.Encoding]::ASCII.GetString([IO.File]::ReadAllBytes((Join-Path $to 'installed-files.txt'))).Replace("`r`n", "`n")
+  $rest = [Text.Encoding]::ASCII.GetBytes($raw.Substring($raw.IndexOf("`n", $raw.IndexOf("`n") + 1) + 1))
+  $sha = [Security.Cryptography.SHA256]::Create()
+  $hash = (@($sha.ComputeHash($rest) | ForEach-Object { $_.ToString('x2') }) -join '')
+  $sha.Dispose()
+  Expect ($list[1] -ceq "# sha256 $hash") "the second line matches the rest ($($list[1]))"
   $expected = @($files) + '.setup-complete' | Sort-Object
-  Expect ((@($list | Select-Object -Skip 1 | Sort-Object) -join '|') -ceq ($expected -join '|')) 'the list is every file of the payload and the marker'
+  Expect ((@($list | Select-Object -Skip 2 | Sort-Object) -join '|') -ceq ($expected -join '|')) 'the list is every file of the payload and the marker'
   Expect ($list -ccontains 'data\app.so') 'names have backslashes'
   Expect (-not ($files -contains 'install-shortcuts.ps1') -and -not ($files -contains 'README.txt')) 'the two files for the zip are left out'
   Expect ($files -contains 'data\flutter_assets\README.txt') 'a deeper file of the same name is not'
   Expect ($files -contains 'LICENSE' -and $files -notcontains 'stale.txt') 'LICENSE is in and an earlier payload is gone'
   Expect ([IO.File]::ReadAllText((Join-Path $to 'data\app.so')) -ceq 'content of data\app.so') 'files are copied whole'
   Expect ([IO.File]::ReadAllBytes((Join-Path $to 'installed-files.txt'))[0] -eq 0x23) 'the list has no byte order mark'
+  $odd = 'caf' + [char]0xE9 + '.txt'
+  Expect ((Get-Refusal { Write-InstalledFileList (Join-Path $root 'odd.txt') @('a.txt', $odd) '1.0.0.0' }) -match 'ASCII names only') 'a name that is not ASCII is refused'
   Expect (Test-Path -LiteralPath (Join-Path $from 'README.txt')) 'the staged folder is unchanged'
   [IO.File]::Delete((Join-Path $from 'msvcp140.dll'))
   Expect ((Get-Refusal { New-InstallerPayload $from $to $license '1.0.0.0' }) -match 'lacks msvcp140\.dll$') 'a stage without a runtime DLL is refused by name'
