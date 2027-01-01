@@ -27,6 +27,7 @@ class MapNameField extends StatefulWidget {
 
 class _MapNameFieldState extends State<MapNameField> {
   late final TextEditingController _controller = TextEditingController(text: widget.map.nameOf(widget.item));
+  final MapNameFormatter _formatter = MapNameFormatter();
   late final FocusNode _focus = FocusNode(debugLabel: 'Map name', onKeyEvent: _onKey)..addListener(_focusChanged);
 
   @override
@@ -79,7 +80,7 @@ class _MapNameFieldState extends State<MapNameField> {
     return TextField(
       controller: _controller,
       focusNode: _focus,
-      inputFormatters: const [MapNameFormatter()],
+      inputFormatters: [_formatter],
       textInputAction: TextInputAction.done,
       style: NotedTypography.of(context).body,
       decoration: InputDecoration(
@@ -88,7 +89,7 @@ class _MapNameFieldState extends State<MapNameField> {
         constraints: BoxConstraints(minHeight: metrics.controlSize),
         border: OutlineInputBorder(borderRadius: metrics.borderMd),
       ),
-      onChanged: (_) => widget.map.typing(widget.item, _controller),
+      onChanged: (_) => widget.map.typing(widget.item, _controller, _formatter),
       onEditingComplete: widget.map.commitText,
     );
   }

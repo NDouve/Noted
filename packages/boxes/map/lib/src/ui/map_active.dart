@@ -57,7 +57,7 @@ final class MapNotice {
 /// The one name that has something typed in it that isn't written: the map's
 /// title, or a layer's or a pin's name.
 final class MapTextEntry {
-  MapTextEntry._(this.item, this.start, this.controller, this._was);
+  MapTextEntry._(this.item, this.start, this.controller, this._formatter, this._was);
 
   // The map when the typing began.
   final MapData _was;
@@ -66,6 +66,7 @@ final class MapTextEntry {
   final String? item;
   final String start;
   final TextEditingController controller;
+  final MapNameFormatter _formatter;
 }
 
 /// A map in Focus view: its data, the selection, the tool, and one method for
@@ -370,12 +371,12 @@ final class ActiveMap extends ChangeNotifier {
   String nameOf(String? item) => mapShown(item == null ? data.title : (data[item]?.name ?? ''));
 
   /// The user typed in the field for [item]'s name, or the title's.
-  void typing(String? item, TextEditingController controller) {
+  void typing(String? item, TextEditingController controller, MapNameFormatter formatter) {
     if (_isDisposed) return;
     final open = _text;
     if (open != null && identical(open.controller, controller)) return;
     commitText();
-    _text = MapTextEntry._(item, nameOf(item), controller, data);
+    _text = MapTextEntry._(item, nameOf(item), controller, formatter, data);
     // A name must not be lost with the view.
     _canvas.addEditorCommit(_hostCommit, boxId: boxId);
     _tell();
@@ -385,12 +386,12 @@ final class ActiveMap extends ChangeNotifier {
   void commitText() {
     final entry = _text;
     if (entry == null || _writing) return;
-    final typed = entry.controller.text, item = entry.item;
+    // The field leaves what is being composed alone, so it can be too long.
+    final typed = entry._formatter.ended(entry.controller.value).text, item = entry.item;
     // What another device changed is known before the name is written.
     if (_live.check(_canvas, boxId, data) == MapLiveState.changed) _loaded(_live.outside!);
     if (identical(_text, entry) && typed != entry.start && (item == null || data[item] != null)) {
       final isPin = item != null && data[item] is MapPin;
-      // The field leaves what is being composed alone, so it can be too long.
       final name = savableName(typed.trim());
       MapOutcome change(MapCommands c) => item == null
           ? c.setTitle(name)

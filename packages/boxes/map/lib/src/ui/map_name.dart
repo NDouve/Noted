@@ -23,35 +23,92 @@ String savableName(String text, [int length = MapDataLimits.nameLength]) {
   return cut > 0 ? plain.substring(0, cut) : cutText(plain, length);
 }
 
-/// Keeps a field to what [savableName] gives. What an input method is composing
-/// is left alone until it is done.
+/// Keeps one field to what can be saved. Only what an edit inserts is cut, to
+/// the room there is, and with no room the edit is refused: what the user didn't
+/// select stays. What an input method is composing is left alone until it is
+/// done.
 final class MapNameFormatter extends TextInputFormatter {
-  const MapNameFormatter();
+  /// The field before what is composed now, or before the last edit.
+  TextEditingValue? _before;
 
   @override
   TextEditingValue formatEditUpdate(TextEditingValue oldValue, TextEditingValue newValue) {
-    if (newValue.composing.isValid && !newValue.composing.isCollapsed) return newValue;
-    const limit = MapDataLimits.nameLength;
-    final text = newValue.text, selection = newValue.selection;
-    // What is too long is cut from what came in before the caret, not from the
-    // end of the name.
-    final caret = selection.isValid ? selection.end : text.length;
-    final hasTail = text.length - caret < limit;
-    final tail = hasTail ? savableName(text.substring(caret)) : '';
-    final head = savableName(hasTail ? text.substring(0, caret) : text, limit - tail.length);
-    final name = '$head$tail';
-    if (name == text) return newValue;
-    // A mark added to the last letter of a full name would take the letter away.
-    final old = oldValue.text;
-    if (old.length <= limit && old.length > name.length && old.startsWith(head) && old.endsWith(tail)) return oldValue;
+    if (!_isComposing(oldValue)) _before = oldValue;
+    return _isComposing(newValue) ? newValue : _fitted(_before ?? oldValue, newValue);
+  }
+
+  /// [value] as it is when its composition ends now, for a name that is saved in
+  /// the middle of one. The field before it is known, so what was composed is
+  /// cut, not the name's end.
+  TextEditingValue ended(TextEditingValue value) =>
+      _isComposing(value) ? _fitted(_before ?? TextEditingValue.empty, value) : value;
+
+  static bool _isComposing(TextEditingValue value) => value.composing.isValid && !value.composing.isCollapsed;
+
+  static TextEditingValue _fitted(TextEditingValue before, TextEditingValue value) {
+    final text = value.text.replaceAll(controlCharacters, ' ');
+    // A name can have been saved longer than this version saves one.
+    final most = math.max(MapDataLimits.nameLength, before.text.length);
+    if (text.length <= most) return text == value.text ? value : _with(value, text, (offset) => offset);
+
+    final (head, tail) = _kept(before, text, value.selection);
+    final end = text.length - tail, room = most - head - tail;
+    final inserted = text.substring(head, end);
+    var cut = CharacterRange.at(inserted, room).stringBeforeLength;
+    // One character can be longer than a name, with nothing else in it.
+    if (cut == 0 && head + tail == 0) cut = cutText(inserted, room).length;
+    if (cut == 0) return before;
+    final stop = head + cut;
+    return _with(
+      value,
+      text.replaceRange(stop, end, ''),
+      (offset) => offset <= stop ? offset : math.max(stop, offset - (end - stop)),
+    );
+  }
+
+  static TextEditingValue _with(TextEditingValue value, String text, int Function(int offset) moved) {
+    final selection = value.selection;
     return TextEditingValue(
-      text: name,
+      text: text,
       selection: selection.isValid
           ? selection.copyWith(
-              baseOffset: math.min(selection.baseOffset, head.length),
-              extentOffset: math.min(selection.extentOffset, head.length),
+              baseOffset: moved(selection.baseOffset),
+              extentOffset: moved(selection.extentOffset),
             )
           : selection,
     );
+  }
+
+  /// How much of [before] is still at the start and at the end of [text]; what
+  /// is between them was inserted.
+  static (int, int) _kept(TextEditingValue before, String text, TextSelection selection) {
+    final old = before.text.replaceAll(controlCharacters, ' '), was = before.selection;
+    // Typing and pasting put something for the selection.
+    if (was.isValid &&
+        was.end <= old.length &&
+        was.start + old.length - was.end <= text.length &&
+        text.startsWith(old.substring(0, was.start)) &&
+        text.endsWith(old.substring(was.end))) {
+      return (was.start, old.length - was.end);
+    }
+    // A correction can be anywhere. Where letters repeat it can be read in two
+    // ways: what is inserted mostly ends at the caret, if that explains as much.
+    (int, int) endingBy(int end) {
+      var tail = 0, head = 0;
+      final mostTail = math.min(old.length, text.length - end);
+      while (tail < mostTail && old.codeUnitAt(old.length - 1 - tail) == text.codeUnitAt(text.length - 1 - tail)) {
+        tail++;
+      }
+      final mostHead = math.min(old.length, text.length) - tail;
+      while (head < mostHead && old.codeUnitAt(head) == text.codeUnitAt(head)) {
+        head++;
+      }
+      return (head, tail);
+    }
+
+    final anywhere = endingBy(0);
+    if (!selection.isValid) return anywhere;
+    final atCaret = endingBy(math.min(selection.end, text.length));
+    return atCaret.$1 + atCaret.$2 >= anywhere.$1 + anywhere.$2 ? atCaret : anywhere;
   }
 }
