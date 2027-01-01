@@ -756,13 +756,26 @@ class _NotedAppState extends State<NotedApp> {
         // Logged so a normal close (Alt+F4, the close button) can be told
         // apart from a crash in the `flutter run` console.
         debugPrint('Noted: window close requested; saving before exit.');
-        widget.update?.exitStarted();
+        final update = widget.update;
+        update?.exitStarted();
+        // After the save began: the app stays open and works as before.
+        AppExitResponse stay() {
+          widget.notebook.setExiting(false);
+          update?.exitCancelled();
+          return AppExitResponse.cancel;
+        }
+
         try {
+          // Before the notebook is made ready to close: a "no" leaves it as it is.
+          if (!(update?.mayExit(beforeSave: true) ?? true)) {
+            update?.exitCancelled();
+            return AppExitResponse.cancel;
+          }
           // --- Saving at quit has a time limit (R-1 v5) ---------------------------
           // What doesn't save goes to recovery as on leaving a page; the question
           // "Your changes will be lost" can cancel the quit (and keeps a pending delete).
           if (!await saveBeforeExit(widget.notebook)) {
-            widget.update?.exitCancelled();
+            update?.exitCancelled();
             return AppExitResponse.cancel;
           }
           try {
@@ -778,20 +791,17 @@ class _NotedAppState extends State<NotedApp> {
           // --- end ---------------------------------------------------------------
           // While everything still runs: an update's setup must be able to hear
           // from this exit.
-          if (!(widget.update?.mayExit() ?? true)) {
-            widget.update?.exitCancelled();
-            return AppExitResponse.cancel;
-          }
+          if (!(update?.mayExit() ?? true)) return stay();
           // Encrypted boxes lock and the secure copy is cleared (0010).
           await appEncryptedAccess?.quit();
           await widget.aiLink?.dispose();
           widget.runningLock?.release();
           // Last: an update's setup is told whether to install.
-          await widget.update?.beforeExit();
+          await update?.beforeExit();
           return AppExitResponse.exit;
-        } on Object {
-          widget.update?.exitCancelled();
-          rethrow;
+        } on Object catch (e) {
+          debugPrint('Noted: the exit failed, so the app stays open: $e');
+          return stay();
         }
       },
       onHide: widget.notebook.coverHidden,

@@ -542,11 +542,14 @@ class AppUpdate extends ChangeNotifier {
   /// setup that hears nothing; and if only the later write fails, `abort`
   /// stands and the old Noted is started again. Always true without a ready
   /// setup.
-  bool mayExit() {
+  ///
+  /// [beforeSave]: the first question, before the notebook is made ready to close.
+  /// A setup that isn't ready yet may still get so while it saves.
+  bool mayExit({bool beforeSave = false}) {
     final handOver = _handOver;
     if (handOver == null) return true;
     if (!handOver.ready) {
-      _attempt++; // It stays unready, and [beforeExit] calls it off.
+      if (!beforeSave) _attempt++; // It stays unready, and [beforeExit] calls it off.
       return true;
     }
     if (_tell(handOver.folder, 'closing', 'abort')) {
