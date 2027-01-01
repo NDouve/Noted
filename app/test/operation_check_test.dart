@@ -589,6 +589,79 @@ void main() {
     await until(() => !aside.existsSync(), what: 'the expiry to finish');
   });
 
+  // Codex discovery (folder-access) R-3: a refusal while the registration still
+  // holds keeps the record, as a release does.
+  test('R-3 (discovery): expiry whose sweep is refused once, the registration kept: the next check finishes it', () async {
+    final (nb, aside) = await setAside();
+    // What an interrupted delete left of the set-aside.
+    for (final path in filesIn(aside)) {
+      if (path.endsWith(hashName(1))) {
+        File(path).renameSync('$path.4242-1a-2b.cas-old');
+      } else {
+        File(path).deleteSync();
+      }
+    }
+    var refused = 0;
+    coordinateWith(
+      _Before((paths) {
+        if (refused == 0 && paths.any((p) => p.endsWith('.cas-old'))) {
+          refused++;
+          throw StorageBusy(StorageBusyReason.coordination, paths);
+        }
+      }),
+    );
+    nb.discardDeleted(letGo);
+    await until(() => refused == 1, what: 'the sweep');
+    await pumpEventQueue(times: 200);
+    expect(filesIn(aside), hasLength(1), reason: 'refused');
+    await nb.checkFile('${pages.path}/${nb.currentId}.canvas');
+    await until(() => !aside.existsSync(), what: 'the expiry to finish');
+  });
+
+  test('R-3 (discovery): expiry whose folder removal is refused once, the registration kept: the next check finishes it', () async {
+    final (nb, aside) = await setAside();
+    final folder = aside.parent.path.replaceAll('\\', '/');
+    var refused = 0;
+    coordinateWith(
+      _Before((paths) {
+        if (refused == 0 && filesIn(aside).isEmpty && paths.length == 1 && paths.single == folder) {
+          refused++;
+          throw StorageBusy(StorageBusyReason.coordination, paths);
+        }
+      }),
+    );
+    await nb.discardPendingDelete();
+    expect(refused, 1, reason: 'the removal of the empty folder');
+    expect(aside.existsSync(), isTrue);
+    await nb.checkFile('${pages.path}/${nb.currentId}.canvas');
+    await until(() => !aside.existsSync(), what: 'the expiry to finish');
+  });
+
+  test('R-3 (discovery): expiry whose removal of the folder in deleted-attachments is refused once: the next check finishes it', () async {
+    final nb = await make();
+    final a = await nb.createPage();
+    await nb.open(a);
+    await nb.flush();
+    giveAssets('${pages.path}/$a.assets', 1);
+    await nb.delete(a);
+    final held = Directory('$real/app/deleted-attachments').listSync().single as Directory; // of this delete
+    expect(filesIn(held), hasLength(1), reason: 'control: set aside there');
+    var refused = 0;
+    coordinateWith(
+      _Before((paths) {
+        if (refused == 0 && held.listSync().isEmpty && paths.length == 1 && paths.single == '$real/app/deleted-attachments') {
+          refused++;
+          throw StorageBusy(StorageBusyReason.coordination, paths);
+        }
+      }),
+    );
+    await nb.discardPendingDelete();
+    expect(refused, 1, reason: 'the removal of the folder that held it');
+    expect(held.existsSync(), isTrue);
+    await nb.checkFile('${pages.path}/${nb.currentId}.canvas');
+    await until(() => !held.existsSync(), what: 'the expiry to finish');
+  });
+
   test('R-8: expiry in a folder removed from the app meanwhile: the set-aside is kept, and nothing is thrown', () async {
     final (nb, a, _) = await tree();
     await nb.moveToFolder(a, extra.path);
@@ -1257,7 +1330,7 @@ void main() {
     final a = nb.currentId!;
     await nb.flush();
     final (file, copy, late) = lateCopyOf(a);
-    final typed = nb.current!.createBoxAt(const Bounds(40, 400, 200, 40))!;
+    final typed = nb.current!.createBoxAt(const Bounds(40, 400, 200, 40));
     nb.conflictMergeHook = (merged) {
       nb.conflictMergeHook = null;
       release();

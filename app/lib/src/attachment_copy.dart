@@ -37,32 +37,36 @@ Future<void> removeFolderCoordinated(Directory dir, {bool recursive = false, Coo
 
 /// Removes [d] only if it is empty (never recursively), under the caller's
 /// [expect]; nothing happens when it holds anything, is gone, or the folder is
-/// busy (it stays, and the next clean-up tries again).
-Future<void> pruneEmptyFolder(Directory d, {required CoordinationCheck expect}) async {
+/// busy (it stays, and the next clean-up tries again). Returns whether it was refused as busy.
+Future<bool> pruneEmptyFolder(Directory d, {required CoordinationCheck expect}) async {
   try {
-    if (d.listSync(followLinks: false).isNotEmpty) return;
+    if (d.listSync(followLinks: false).isNotEmpty) return false;
     await removeFolderCoordinated(d, expect: expect);
   } on StorageBusy {
-    // Kept: busy.
+    return true; // kept: busy
   } on FileSystemException {
     // Not empty, or already gone.
   }
+  return false;
 }
 
 /// Removes [d] and the empty folders under it, under the caller's [expect].
-/// Never a folder that holds a file, and never one that is busy.
-Future<void> pruneEmptyDirs(Directory d, {required CoordinationCheck expect}) async {
-  if (FileSystemEntity.typeSync(d.path, followLinks: false) != FileSystemEntityType.directory) return;
+/// Never a folder that holds a file, and never one that is busy. Returns whether one was refused
+/// as busy.
+Future<bool> pruneEmptyDirs(Directory d, {required CoordinationCheck expect}) async {
+  if (FileSystemEntity.typeSync(d.path, followLinks: false) != FileSystemEntityType.directory) return false;
+  var refused = false;
   try {
     for (final e in d.listSync(followLinks: false)) {
-      if (e is Directory) await pruneEmptyDirs(e, expect: expect);
+      if (e is Directory && await pruneEmptyDirs(e, expect: expect)) refused = true;
     }
     if (d.listSync(followLinks: false).isEmpty) await removeFolderCoordinated(d, expect: expect);
   } on StorageBusy {
-    // Busy: it stays, and the next clean-up tries again.
+    return true; // it stays, and the next clean-up tries again
   } on FileSystemException {
     // Something is in it, or in use: it stays.
   }
+  return refused;
 }
 
 /// A source attachment file and the copy that was verified equal to it.

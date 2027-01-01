@@ -7772,24 +7772,22 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     } on Object {
       return _Expiry.kept;
     }
-    if (!rec.dir.existsSync()) return _Expiry.done;
+    // Gone, and so is the folder it was in, whose removal an earlier run may have been refused.
+    if (!rec.dir.existsSync() && (rec.inPlace || !rec.dir.parent.existsSync())) return _Expiry.done;
+    var busy = false; // the coordinator refused a step, though [check] still holds
     // What a crashed or interrupted delete left aside goes back first (not at a
     // quit: the sweep has no time limit; what it would put back stays).
     if (deadline == null) {
       try {
-        await sweepAsideFiles(
-          rec.dir,
-          extension: '',
-          expect: check,
-          stillAllowed: () => !_disposed,
-        );
+        await sweepAsideFiles(rec.dir, extension: '', expect: check, stillAllowed: () => !_disposed, onRefused: () => busy = true);
       } on Object catch (e) {
         debugPrint('Sweeping ${rec.dir.path} failed: $e');
       }
     }
+    if (busy) return _Expiry.kept; // what it would put back is still to go
     final List<File> files;
     try {
-      files = [for (final e in rec.dir.listSync(recursive: true, followLinks: false)) if (e is File) e];
+      files = [if (rec.dir.existsSync()) for (final e in rec.dir.listSync(recursive: true, followLinks: false)) if (e is File) e];
     } on FileSystemException {
       return _Expiry.kept;
     }
@@ -7869,13 +7867,13 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     }
     // Empty folders go, never one that holds anything.
     try {
-      await _expiryTurn(locDir, deadline, () async => _pruneSetAside(rec, check));
+      busy = await _expiryTurn(locDir, deadline, () => _pruneSetAside(rec, check));
     } on _LockTimeout {
       return _Expiry.stopped;
     } on NotebookException {
       return _Expiry.kept;
     }
-    if (!check.holds()) return _Expiry.kept; // a refusal is only logged above: never done on one
+    if (busy || !check.holds()) return _Expiry.kept; // never done on a refusal
     if (rec.dir.existsSync() && !rec.reported && (unknown > 0 || changed > 0) && !_notices.isClosed) {
       rec.reported = true;
       _notices.add(
@@ -7950,10 +7948,10 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   }
 
   // Removes the empty folders of [rec] (non-recursively, deepest first) and, for
-  // a folder in `deleted-attachments`, its own empty parent.
-  Future<void> _pruneSetAside(_AsideRecord rec, CoordinationCheck check) async {
-    await pruneEmptyDirs(rec.dir, expect: check);
-    if (!rec.inPlace) await pruneEmptyFolder(rec.dir.parent, expect: check); // other folders may be in it
+  // a folder in `deleted-attachments`, its own empty parent. Whether one was refused.
+  Future<bool> _pruneSetAside(_AsideRecord rec, CoordinationCheck check) async {
+    final refused = await pruneEmptyDirs(rec.dir, expect: check);
+    return !rec.inPlace && await pruneEmptyFolder(rec.dir.parent, expect: check) || refused; // other folders may be in it
   }
 
   // A record for the set-aside folder [dir] of page [id] made from its name (the

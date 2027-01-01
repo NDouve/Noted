@@ -741,13 +741,14 @@ Future<ReplaceResult> _replaceIfUnchanged(
 ///
 /// One coordinated call (a write on the folder, a move of each leftover it
 /// will consume) when a leftover is listed. A [StorageBusy] is caught here:
-/// nothing is consumed and it returns normally.
+/// nothing is consumed and it returns normally, after [onRefused].
 Future<List<String>> sweepAsideFiles(
   Directory directory, {
   String extension = '.canvas',
   bool Function(String targetName)? only,
   CoordinationCheck? expect,
   bool Function()? stillAllowed,
+  void Function()? onRefused,
 }) async {
   final out = <String>[];
   // The caller decided to sweep, and how (coordinated or not), with [expect];
@@ -792,6 +793,7 @@ Future<List<String>> sweepAsideFiles(
     // started, [out] holds what was consumed so far. Either way the leftover
     // is listed by the scan like any file it couldn't handle.
     if (!started) out.clear();
+    onRefused?.call();
   } on FileSystemException {
     // The coordinator failed after the body started (it is no longer a
     // StorageBusy): keep what was consumed; a scan must not throw for it.
