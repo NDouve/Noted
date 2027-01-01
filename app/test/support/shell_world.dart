@@ -94,13 +94,18 @@ class ShellWorld {
     return world;
   }
 
-  /// Pumps frames (and real IO time) until the window is quiet.
-  Future<void> settle(WidgetTester t) async {
-    stepForTest('ShellWorld.settle: pumping frames');
+  /// Some frames (and real IO time), whatever is under way: for a save the test holds.
+  Future<void> frames(WidgetTester t) async {
     for (var i = 0; i < 4; i++) {
       await t.pump(const Duration(milliseconds: 50));
       await t.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 20)));
     }
+  }
+
+  /// Pumps frames (and real IO time) until the window is quiet.
+  Future<void> settle(WidgetTester t) async {
+    stepForTest('ShellWorld.settle: pumping frames');
+    await frames(t);
     await letWorkEnd(t, nb);
     await t.pump(const Duration(milliseconds: 100));
   }

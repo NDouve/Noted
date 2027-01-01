@@ -83,11 +83,11 @@ void main() {
     });
     await t.enterText(title, 'Named');
     await t.testTextInput.receiveAction(TextInputAction.done);
-    await w.settle(t);
+    await w.frames(t);
     await t.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
     final handled = await t.sendKeyEvent(LogicalKeyboardKey.keyN);
     await t.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
-    await w.settle(t);
+    await w.frames(t);
     final during = w.nb.currentId;
     release.complete();
     await t.runAsync(() => held);
