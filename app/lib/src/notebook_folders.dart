@@ -1319,7 +1319,9 @@ extension NotebookFolders on Notebook {
     try {
       final listed = _loc[e.pageId];
       if (listed == null || _isLocked(listed) || _locOfFolder(e.folder) != null || Directory(e.folder).existsSync()) return false;
-      if (_binders.containsKey(listed) && !_listSaved(listed, _binderIds[Notebook._key(listed)])) return false; // see [_settleCarried]
+      final of = _keptBinders.idOf(e), now = _binderIds[Notebook._key(listed)];
+      if (_binders.containsKey(listed) && !_listSaved(listed, now)) return false; // see [_settleCarried]
+      if (of != null && of != now) return false; // the other binder's copy is of its own page
       final copies = [
         for (final o in rec.entriesFor(_normalizePath(_storeOf(listed).directory.path), e.pageId))
           if (_sameEdit(o, e)) o,

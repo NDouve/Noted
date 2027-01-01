@@ -552,7 +552,7 @@ class RecoveryListing {
 
 // A parsed entry file.
 /// What one entry file holds, for [EntryGuard].
-typedef HeldPage = ({String folder, String pageId, String page, String? base});
+typedef HeldPage = ({String folder, String pageId, String page, String? base, String? binder});
 
 /// Asked before an entry's file goes: whether [going] may be unlinked, replaced
 /// by [by] (null: nothing takes its place) or marked done, which has it deleted
@@ -711,7 +711,8 @@ class RecoveryStore {
   EntryGuard? mayGo;
 
   /// The id of the binder that a folder is listed for, or was last: a new entry names it.
-  String? Function(String folder)? binderOf;
+  /// [notedBinder]: the one known for the entry of a key, before the one its file names.
+  String? Function(String folder)? binderOf, notedBinder;
 
   // [also]: entries on disk that the index may not have yet.
   // [looks]: as in [EntryGuard].
@@ -736,13 +737,12 @@ class RecoveryStore {
   // What the other entries of the page in the same folder hold on the disk now: one
   // page id can be in two folders, and each lands in its own.
   List<HeldPage> _othersOf(HeldPage going, String path) {
-    final out = <HeldPage>[], here = entriesFor(going.folder, going.pageId);
-    final binder = here.where((x) => x.file.path == path).firstOrNull?.binder;
-    for (final x in here) {
-      if (x.file.path == path || _apart(x.binder, binder)) continue;
+    final out = <HeldPage>[];
+    for (final x in entriesFor(going.folder, going.pageId)) {
+      if (x.file.path == path) continue;
       try {
-        final e = _parse(x.file.readAsStringSync());
-        if (e.id == going.pageId) out.add((folder: e.folder, pageId: e.id, page: e.text, base: e.base));
+        final e = _heldBy(_parse(x.file.readAsStringSync()));
+        if (e.pageId == going.pageId && !_apart(e.binder, going.binder)) out.add(e);
       } on Object {
         // Gone or unreadable: it holds nothing.
       }
@@ -750,8 +750,8 @@ class RecoveryStore {
     return out;
   }
 
-  static HeldPage _heldBy(_Env e) => (folder: e.folder, pageId: e.id, page: e.text, base: e.base);
-  static HeldPage _heldByEntry(RecoveryEntry e) => (folder: e.folder, pageId: e.pageId, page: e.pageText, base: e.baseText);
+  HeldPage _heldBy(_Env e) => (folder: e.folder, pageId: e.id, page: e.text, base: e.base, binder: notedBinder?.call(_keyOfEnv(e)) ?? e.binder);
+  HeldPage _heldByEntry(RecoveryEntry e) => (folder: e.folder, pageId: e.pageId, page: e.pageText, base: e.baseText, binder: notedBinder?.call(e.key) ?? e.binder);
 
   static int _tmpCounter = 0;
   static final Map<String, Future<void>> _chains = {};
@@ -1644,7 +1644,7 @@ class RecoveryStore {
         }
         // One that holds what this write doesn't stays: the write goes beside it,
         // and whether it may go is asked once the edits are on the disk.
-        mayReplace = await _askMayGo(_heldBy(e), f.path, null, (folder: folder, pageId: page.id, page: text, base: baseText));
+        mayReplace = await _askMayGo(_heldBy(e), f.path, null, (folder: folder, pageId: page.id, page: text, base: baseText, binder: binder));
         if (!mayReplace()) {
           mayReplace = null;
           selectedKey = null;
@@ -2024,11 +2024,11 @@ class RecoveryStore {
         // What the pair holds and the entry that stands for it may not: its base.
         final heldBase = already || timeSuperseded ? _baseOf(holder) : m.base;
         final mayGo = await _askMayGo(
-          (folder: m.folder, pageId: m.id, page: text, base: m.base),
+          (folder: m.folder, pageId: m.id, page: text, base: m.base, binder: null),
           pageFile.path,
           looks,
           null,
-          [(folder: m.folder, pageId: m.id, page: text, base: heldBase)],
+          [(folder: m.folder, pageId: m.id, page: text, base: heldBase, binder: null)],
         );
         if (tx?.abandoned ?? false) throw const RecoveryTimeout();
         if (!mayGo()) {
@@ -3374,12 +3374,12 @@ class RecoveryTx {
   /// What [RecoveryStore.mayGo] says of [entry] now. With [by], what is about to
   /// take its place: new edits, so no page folder is looked at.
   Future<bool> mayGo(RecoveryEntry entry, {HeldPage? by}) async =>
-      (await store._askMayGo(RecoveryStore._heldByEntry(entry), entry.file.path, by == null ? looks : null, by))();
+      (await store._askMayGo(store._heldByEntry(entry), entry.file.path, by == null ? looks : null, by))();
 
   /// As [mayGo], of one version [entry] holds, asked as an entry with no base
   /// and not as a kept copy; nothing is said for [entry] itself.
   Future<bool> pageMayGo(RecoveryEntry entry, String page, {HeldPage? by}) async => (await store._askMayGo(
-    (folder: entry.folder, pageId: entry.pageId, page: page, base: null),
+    (folder: entry.folder, pageId: entry.pageId, page: page, base: null, binder: store._heldByEntry(entry).binder),
     entry.file.path,
     by == null ? looks : null,
     by,

@@ -41,6 +41,7 @@ import 'icloud_folders.dart';
 import 'inbox_texts.dart';
 import 'held_titles.dart';
 import 'kept_edits_hold.dart';
+import 'edits_in.dart';
 import 'kept_for.dart';
 import 'known_copies.dart';
 import 'moved_pages.dart';
@@ -2084,7 +2085,8 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     return RecoveryStore(d)
       ..onIndexed = _adoptMarks
       ..mayGo = _entryMayGo
-      ..binderOf = _binderAt;
+      ..binderOf = _binderAt
+      ..notedBinder = _keptBinders.noted;
   }();
 
   /// Where the texts a steward replaced are kept. Null: `steward-history` beside
@@ -3130,9 +3132,9 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   @visibleForTesting
   String? lastKeepRefusalForTest;
 
-  /// Test seam: [_editsIn].
+  /// Test seam: [editsIn].
   @visibleForTesting
-  static bool editsInForTest(NotedPage eb, NotedPage ep, NotedPage nb) => _editsIn(eb, ep, nb);
+  static bool editsInForTest(NotedPage eb, NotedPage ep, NotedPage nb) => editsIn(eb, ep, nb);
 
   /// Test seam: runs a replay pass over the pages that are not open, as the
   /// backoff and the folder checks do.
@@ -21324,34 +21326,6 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     return off;
   }
 
-  // Whether the edits of [ep] (made against [eb]) are already in [nb]: every
-  // box it added or changed is in [nb] exactly as it is there (a box with
-  // more conflict versions is not the same: it is merged), every box it deleted is absent, and the page header
-  // is its own (whole). Only ever used to skip; a false "no" just merges.
-  static bool _editsIn(NotedPage eb, NotedPage ep, NotedPage nb) {
-    final baseById = {for (final n in eb.nodes) n.id: n};
-    final epIds = {for (final n in ep.nodes) n.id};
-    for (final m in ep.nodes) {
-      final b = baseById[m.id];
-      if (b != null && b.toRaw() == m.toRaw()) continue;
-      final x = nb.node(m.id);
-      if (x == null) return false;
-      if (x.toRaw() == m.toRaw()) continue;
-      return false;
-    }
-    for (final b in eb.nodes) {
-      if (!epIds.contains(b.id) && nb.node(b.id) != null) return false;
-    }
-    // The stacking order: a reorder of the boxes both have is an edit too.
-    List<String> common(NotedPage p, Set<String> ids) => [for (final x in p.nodes) if (ids.contains(x.id)) x.id];
-    final both = baseById.keys.toSet().intersection(epIds);
-    final eo = common(eb, both), po = common(ep, both);
-    if (!listEquals(eo, po) && !listEquals(common(nb, both), po)) return false;
-    // The whole header (every field, so a new one cannot be missed), by its text.
-    final eh = eb.meta.fields.toRaw().text, ph = ep.meta.fields.toRaw().text;
-    return ph == eh || nb.meta.fields.toRaw().text == ph;
-  }
-
   // A save couldn't land: keep exactly what the save would have written, so
   // the edit survives quitting (0066). The only caller of RecoveryStore.write.
   // [session]: the open page's own writer (3.4.1), else a closed writer that
@@ -21504,7 +21478,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       return tx.write(folder: folder, page: page, baseText: baseText, time: time, replaceable: replaceable, beside: beside, passOver: {...passOver, ...canvasHeld, for (final x in copies.keys) x.key, for (final x in rec.entriesFor(folder, page.id)) if (_ofAnother(x)) x.key});
     }
 
-    final by = (folder: folder, pageId: page.id, page: writePage(page), base: baseText);
+    final by = (folder: folder, pageId: page.id, page: writePage(page), base: baseText, binder: _binderAt(folder));
     for (final e in entries) {
       if (!replaceable.contains(e.key) || passOver.contains(e.key) || _isKeptCopy(e)) continue;
       final made = <RecoveryEntry>[];
@@ -21588,6 +21562,20 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       false => listed,
       null => null,
     };
+  }
+
+  // As [_homeOf], of the page that [e] was kept for. What another binder in its folder
+  // has for a page with that id says nothing of it ([_anotherIn]).
+  Future<String?> _homeOfKept(HeldPage e, FolderLooks? looks) async {
+    if (!_anotherIn(e)) return _homeOf(e.pageId, e.folder, looks);
+    final listed = _loc[e.pageId];
+    return listed != null && e.binder != null && _binderIds[_key(listed)] == e.binder && !_heldAt(listed) ? listed : null;
+  }
+
+  // Whether the folder that [e] was kept for holds another binder now, listed or not yet.
+  bool _anotherIn(HeldPage e) {
+    final own = _locOfFolder(resolveStoredPath(e.folder)), now = own == null ? null : _binderIds[_key(own)];
+    return own != null && _heldAt(own) || {e.binder, now}.nonNulls.length > 1;
   }
 
   // Whether [e] is of another page than the one with its id in [loc], as far as the
@@ -21683,9 +21671,11 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     const unknown = (page: null, known: false);
     // Nothing to look for when the other entries embed it all.
     if (look(unknown)?.isEmpty ?? false) return () => look(unknown)?.isEmpty ?? false;
-    final loc = await _homeOf(id, going.folder, looks);
+    final apart = _anotherIn(going), loc = await _homeOfKept(going, looks);
     if (loc == null) return () => false;
     final folder = _storeOrFolder(loc).directory.path;
+    // Another binder may have come into the folder unseen: its page says nothing.
+    if (_binderIds[_key(loc)] case final of? when (await looks?.soon(folder, within, () async => (await _idOnDisk(Directory(loc)),)))?.$1 != of) return () => false;
     final file = look(unknown) != null ? unknown : await looks?.soon(folder, within, () => _pageFileSoon(loc, id)) ?? unknown;
     final risk = look(file);
     if (risk == null) return () => false;
@@ -21698,6 +21688,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       }
     }
     return () {
+      if (_anotherIn(going) != apart) return false;
       final now = look(file.known ? looks?.now(folder, () => _pageFileNow(loc, id)) ?? unknown : file);
       return now != null && (now.isEmpty || (looks?.now(folder, () => _attachmentsHeldNow(loc, id, now)) ?? false));
     };
@@ -21804,7 +21795,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       // Not what the page, its folder or another copy holds already.
       if (await tx.pageMayGo(e, writePage(asked), by: by)) continue;
       await tx.copying((stillWanted) async {
-        final copy = await _writeCopy(rec, tx, e.folder, p, e.time, stillWanted: stillWanted);
+        final copy = await _writeCopy(rec, tx, e.folder, p, e.time, binder: _keptBinders.idOf(e), stillWanted: stillWanted);
         if (had.add(copy.key)) made.add(copy);
       });
     }
@@ -21825,11 +21816,12 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     }
   }
 
-  // A kept copy of [page] ([_isKeptCopy]), written unless there is one.
-  Future<RecoveryEntry> _writeCopy(RecoveryStore rec, RecoveryTx tx, String folder, NotedPage page, DateTime time, {bool Function()? stillWanted}) async {
+  // A kept copy of [page] ([_isKeptCopy]), written unless its binder has one. [binder]:
+  // null is the one of [folder].
+  Future<RecoveryEntry> _writeCopy(RecoveryStore rec, RecoveryTx tx, String folder, NotedPage page, DateTime time, {String? binder, bool Function()? stillWanted}) async {
     final text = writePage(page);
     for (final x in rec.entriesFor(folder, page.id)) {
-      if (_isKeptCopy(x) && x.pageText == text) return x;
+      if (_isKeptCopy(x) && x.pageText == text && {_keptBinders.idOf(x), binder ?? _binderAt(folder)}.nonNulls.length < 2) return x;
     }
     return tx.write(
       folder: folder,
@@ -21838,6 +21830,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       time: time,
       freshSlot: true,
       landed: RecoveryLanded.settle(out: text, superseded: true),
+      binder: binder,
       stillWanted: stillWanted,
     );
   }
@@ -22215,7 +22208,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
         return KeepOutcome(KeepKind.kept, gen: apart.key);
       }
       // Already in the writer's base: nothing to merge.
-      if (nb != null && _editsIn(eb, e.page, nb)) continue;
+      if (nb != null && editsIn(eb, e.page, nb)) continue;
       if (e.baseText == null) {
         // An entry with no base (a `_dupN` copy of an old pair, a rollback copy)
         // is folded as replay folds it: a conflict copy in its recovery form,

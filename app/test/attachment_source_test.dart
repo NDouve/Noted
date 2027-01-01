@@ -1148,7 +1148,7 @@ void main() {
       final clock = Stopwatch()..start();
       final may = await IOOverrides.runWithIOOverrides(
         () async => (await nb.recoveryStoreForTest!.mayGo!(
-          (folder: pages.path, pageId: k.page, page: writePage(embedded), base: null),
+          (folder: pages.path, pageId: k.page, page: writePage(embedded), base: null, binder: null),
           null,
           () => const [],
           FolderLooks(const Duration(seconds: 5), () => clock.elapsed, Timer.new),

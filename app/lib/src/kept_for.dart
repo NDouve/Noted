@@ -22,6 +22,9 @@ class KeptFor {
   /// The id of the binder [e] was kept for; null: not known.
   String? idOf(RecoveryEntry e) => _noted[e.key] ?? e.binder;
 
+  /// The one noted here for the entry [key] ([RecoveryStore.notedBinder]).
+  String? noted(String key) => _noted[key];
+
   /// The title binder [id] had when it was taken out of the list; null: not since the start.
   String? goneTitle(String id) => _gone[id];
 

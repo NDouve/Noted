@@ -13,7 +13,7 @@ import 'package:noted/main.dart';
 import 'package:noted/src/notebook.dart';
 import 'package:noted/src/recovery_store.dart' show RecoveryAiOrigin, RecoveryLanded;
 import 'package:noted/src/save_trouble.dart';
-import 'package:noted_canvas/noted_canvas.dart';
+import 'package:noted_box_attachments/noted_box_attachments.dart';
 import 'package:noted_core/noted_core.dart';
 
 import 'support/notebook_folder.dart';
@@ -87,6 +87,14 @@ void main() {
     await swap();
     await nb.flush();
     return box;
+  }
+
+  // A box with a file, in the page or only named.
+  BoxRecord fileBox({required bool embedded}) {
+    const codec = FileCodec();
+    final bytes = utf8.encode('the bytes of the file'), hash = contentHash(bytes);
+    final ref = AttachmentRef(name: 'a.txt', size: bytes.length, hash: hash, bytes: embedded ? bytes : null);
+    return commitBox(createBox(codec, const Bounds(0, 0, 100, 50)), codec, FileData(ref: embedded ? ref : ref.inFolder(attachmentFileName(hash, 'txt'))));
   }
 
   bool inFolder(String folder, String box) =>
@@ -252,26 +260,28 @@ void main() {
     });
   }
 
-  for (final both in [false, true]) test('kept edits follow their binder, when that is removed, to a folder that a removed one had${both ? ' and left edits of a page with the same id' : ''}: they stay its own', () async {
-    await nb.open(nb.tree.roots.firstWhere((p) => nb.binderOfPage(p.id) == null).id);
-    final was = readPage(text), job = '${root.path}/app/binders/Job';
-    final theirs = createBox(buildModules().codecs.codecFor('noted.note')!, const Bounds(5, 5, 200, 40));
-    await nb.recoveryStoreForTest!.write(folder: nb.binders.single.path, page: was.withMeta(was.meta.withTitle('Kept')), baseText: text, time: DateTime.utc(2026));
-    Directory('${root.path}/app/binders').createSync();
-    await removedFrom('app/binders/Job', kept: both ? was.insertNode(theirs) : null);
-    await userMove(Directory(work), job);
-    await nb.checkFolders();
-    await nb.discoverBinders();
-    expect(nb.binderMovedTo(nb.binders.single.path), hasLength(1), reason: 'set-up');
-    await nb.removeBinder(nb.binders.single.path);
-    final mine = [for (final f in entries()) if (!(read(f)['page'] as String).contains(theirs.id)) (read(f)['binder'], (read(f)['folder'] as String).endsWith('Job'))];
-    expect(mine, [(id, true)]);
-    await nb.addBinder(job);
-    await replay();
-    expect(readPage(File('$job/$page.canvas').readAsStringSync()).meta.title, 'Kept');
-    expect(inFolder(job, theirs.id), isFalse, reason: "the other binder's edit");
-    expect(entries(), hasLength(both ? 1 : 0));
-  });
+  for (final both in [false, true]) {
+    test('kept edits follow their binder, when that is removed, to a folder that a removed one had${both ? ' and left edits of a page with the same id' : ''}: they stay its own', () async {
+      await nb.open(nb.tree.roots.firstWhere((p) => nb.binderOfPage(p.id) == null).id);
+      final was = readPage(text), job = '${root.path}/app/binders/Job';
+      final theirs = createBox(buildModules().codecs.codecFor('noted.note')!, const Bounds(5, 5, 200, 40));
+      await nb.recoveryStoreForTest!.write(folder: nb.binders.single.path, page: was.withMeta(was.meta.withTitle('Kept')), baseText: text, time: DateTime.utc(2026));
+      Directory('${root.path}/app/binders').createSync();
+      await removedFrom('app/binders/Job', kept: both ? was.insertNode(theirs) : null);
+      await userMove(Directory(work), job);
+      await nb.checkFolders();
+      await nb.discoverBinders();
+      expect(nb.binderMovedTo(nb.binders.single.path), hasLength(1), reason: 'set-up');
+      await nb.removeBinder(nb.binders.single.path);
+      final mine = [for (final f in entries()) if (!(read(f)['page'] as String).contains(theirs.id)) (read(f)['binder'], (read(f)['folder'] as String).endsWith('Job'))];
+      expect(mine, [(id, true)]);
+      await nb.addBinder(job);
+      await replay();
+      expect(readPage(File('$job/$page.canvas').readAsStringSync()).meta.title, 'Kept');
+      expect(inFolder(job, theirs.id), isFalse, reason: "the other binder's edit");
+      expect(entries(), hasLength(both ? 1 : 0));
+    });
+  }
 
   for (final moves in [false, true]) {
     test("edits whose file names no binder, left in the folder by a removed one: ${moves ? 'a page with the same id moved there' : 'an edit of the other one that is kept for its closed page'} goes beside them", () async {
@@ -301,15 +311,132 @@ void main() {
     });
   }
 
+  // A kept copy of a version that embeds a file. The page of its own binder needs the file.
+  for (final when in ['and is opened', 'and is not opened yet', 'while the first is still listed']) {
+    for (final refers in [false, true]) {
+      test('another binder comes into the folder $when, its page ${refers ? 'naming the file too' : 'without the file'}: a copy kept for its file stays, and that page gets nothing of it', () async {
+        final was = readPage(text), folder = nb.binders.single.path, file = fileBox(embedded: true);
+        await nb.open(nb.tree.roots.firstWhere((p) => nb.binderOfPage(p.id) == null).id);
+        final named = writePage(was.insertNode(fileBox(embedded: false).withId(file.id))), copy = was.insertNode(file);
+        await swap();
+        File('$far/$page.canvas').writeAsStringSync(named);
+        final there = File('$work/$page.canvas')..writeAsStringSync(refers ? named : text);
+        await nb.recoveryStoreForTest!.write(folder: folder, page: copy, baseText: writePage(copy), time: DateTime.utc(2026), freshSlot: true, landed: RecoveryLanded.settle(out: writePage(copy), superseded: true));
+        if (when != 'while the first is still listed') await nb.removeBinder(folder);
+        if (when == 'and is opened') await nb.addBinder(work);
+        final before = there.readAsStringSync();
+        for (var i = 0; i < 2; i++) {
+          await replay();
+        }
+        expect([for (final f in entries()) (read(f)['binder'], read(f)['page'])], [(id, writePage(copy))]);
+        expect(there.readAsStringSync(), before);
+      });
+    }
+  }
+
+  for (final refers in [false, true]) {
+    test('edits that landed, the last to hold a file, are of a binder whose folder holds another one now, its page ${refers ? 'naming the file too' : 'without the file'}: a copy for the file stays, of the first alone', () async {
+      final was = readPage(text), folder = nb.binders.single.path, file = fileBox(embedded: true);
+      await nb.open(nb.tree.roots.firstWhere((p) => nb.binderOfPage(p.id) == null).id);
+      final named = writePage(was.insertNode(fileBox(embedded: false).withId(file.id)));
+      await swap();
+      File('$far/$page.canvas').writeAsStringSync(named);
+      final there = File('$work/$page.canvas')..writeAsStringSync(refers ? named : text);
+      final e = await nb.recoveryStoreForTest!.write(folder: folder, page: was.insertNode(file), baseText: text, time: DateTime.utc(2026));
+      // The same copy of a third binder, which was there too.
+      const third = 'cccccccccccccccc';
+      final copy = writePage(e.page);
+      await nb.recoveryStoreForTest!.transaction((tx) => tx.write(folder: folder, page: e.page, baseText: copy, time: DateTime.utc(2026, 2), freshSlot: true, binder: third, landed: RecoveryLanded.settle(out: copy, superseded: true)));
+      await nb.removeBinder(folder);
+      nb.recoveryStoreForTest!.markLanded(e.gen);
+      await nb.addBinder(work);
+      await replay();
+      await restart();
+      await replay();
+      expect([for (final f in entries()) (read(f)['binder'], read(f)['page'] == copy, read(f)['base'] == copy)], unorderedEquals([(id, true, true), (third, true, true)]));
+      expect(there.readAsStringSync(), refers ? named : text);
+    });
+  }
+
+  test('a kept copy does not go because edits of another binder, whose file names none, hold its file', () async {
+    final was = readPage(text), folder = nb.binders.single.path, store = nb.recoveryStoreForTest!, file = fileBox(embedded: true);
+    await nb.open(nb.tree.roots.firstWhere((p) => nb.binderOfPage(p.id) == null).id);
+    final named = writePage(was.insertNode(fileBox(embedded: false).withId(file.id))), copy = was.insertNode(file);
+    final theirs = await store.write(folder: folder, page: copy, baseText: text, time: DateTime.utc(2026));
+    theirs.file.writeAsStringSync(jsonEncode(read(theirs.file)..remove('binder')));
+    await nb.refreshRecoveryIndexForTest();
+    await nb.removeBinder(folder);
+    await swap();
+    File('$work/$page.canvas').writeAsStringSync(named);
+    await nb.addBinder(work);
+    await store.write(folder: folder, page: copy, baseText: writePage(copy), time: DateTime.utc(2026, 2), freshSlot: true, landed: RecoveryLanded.settle(out: writePage(copy), superseded: true));
+    final coded = base64Encode(utf8.encode('the bytes of the file'));
+    bool has() => File('$work/$page.canvas').readAsStringSync().contains(coded) || entries().any((f) => read(f)['binder'] != null && (read(f)['page'] as String).contains(coded));
+    expect(has(), isTrue, reason: 'set-up');
+    for (var i = 0; i < 3; i++) {
+      await replay();
+      expect(has(), isTrue);
+    }
+    expect(theirs.file.existsSync(), isTrue);
+  });
+
+  test('a copy that may go stays when another binder came into the folder before it went', () async {
+    final folder = nb.binders.single.path, copy = writePage(readPage(text).insertNode(fileBox(embedded: true))), store = nb.recoveryStoreForTest!;
+    await nb.open(nb.tree.roots.firstWhere((p) => nb.binderOfPage(p.id) == null).id);
+    late bool Function() may;
+    await store.transaction((tx) async => may = await store.mayGo!((folder: folder, pageId: page, page: copy, base: copy, binder: id), null, () => const [], tx.looks));
+    expect(may(), isTrue, reason: 'set-up: its page does not refer to the file');
+    await nb.removeBinder(folder);
+    await swap();
+    await nb.addBinder(work);
+    expect(may(), isFalse);
+  });
+
+  for (final opened in [false, true]) {
+    test('kept edits with a file follow their binder out of a folder that holds another one now${opened ? ', which is opened too' : ''}: nothing of them stays there', () async {
+      final folder = nb.binders.single.path, file = fileBox(embedded: true), loose = await nb.createPage();
+      await nb.flush();
+      await nb.open(nb.tree.roots.firstWhere((p) => nb.binderOfPage(p.id) == null && p.id != loose).id);
+      await swap();
+      File('$work/$page.canvas').deleteSync();
+      await nb.recoveryStoreForTest!.write(folder: folder, page: readPage(text).insertNode(file), baseText: text, time: DateTime.utc(2026));
+      await nb.removeBinder(folder);
+      if (opened) await nb.addBinder(work);
+      await nb.addBinder(far);
+      await replay();
+      expect(File('$far/$page.canvas').readAsStringSync(), contains(base64Encode(utf8.encode('the bytes of the file'))));
+      expect(entries(), isEmpty);
+    });
+  }
+
+  test('edits kept for a folder that is gone do not go because another binder keeps the same for its page with the same id', () async {
+    final was = readPage(text), edit = was.withMeta(was.meta.withTitle('Own')), store = nb.recoveryStoreForTest!;
+    await nb.open(nb.tree.roots.firstWhere((p) => nb.binderOfPage(p.id) == null).id);
+    final mine = await store.write(folder: nb.binders.single.path, page: edit, baseText: text, time: DateTime.utc(2026));
+    await nb.removeBinder(nb.binders.single.path);
+    await userMove(Directory(work), far);
+    final other = Directory('${root.path}/Other')..createSync();
+    File('${other.path}/$page.canvas').writeAsStringSync(text);
+    await nb.addBinder(other.path);
+    expect(nb.binderOfPage(page), nb.binders.single.path, reason: 'set-up');
+    await store.write(folder: nb.binders.single.path, page: edit, baseText: text, time: DateTime.utc(2026, 2));
+    await replay();
+    expect(mine.file.existsSync(), isTrue);
+    await nb.removeBinder(nb.binders.single.path); // two folders never both list the page
+    await nb.addBinder(far);
+    await replay();
+    expect(readPage(File('$far/$page.canvas').readAsStringSync()).meta.title, 'Own');
+  });
+
   for (final own in [false, true]) {
     test("deleting a page neither names nor deletes what a removed binder left in the folder for its page with the same id${own ? ', and deletes its own' : ''}", () async {
       final was = readPage(text), store = nb.recoveryStoreForTest!, folder = nb.binders.single.path;
       NotedPage titled(String t) => was.withMeta(was.meta.withTitle(t));
       const ai = RecoveryAiOrigin(code: 'c1', hash: 'h1', box: 'b1', mode: 'replace');
-      final edit = titled('Edit'), copy = writePage(titled('Copy'));
+      final edit = titled('Edit'), copy = titled('Copy').insertNode(fileBox(embedded: true));
       final left = [
         await store.write(folder: folder, page: edit, baseText: text, time: DateTime.utc(2026)),
-        await store.write(folder: folder, page: titled('Copy'), baseText: copy, time: DateTime.utc(2026, 2), freshSlot: true, landed: RecoveryLanded.settle(out: copy, superseded: true)),
+        await store.write(folder: folder, page: copy, baseText: writePage(copy), time: DateTime.utc(2026, 2), freshSlot: true, landed: RecoveryLanded.settle(out: writePage(copy), superseded: true)),
         for (final t in ['Held', 'Damaged']) await store.write(folder: folder, page: titled(t), baseText: text, time: DateTime.utc(2026, 3), freshSlot: true, ai: ai),
       ];
       left.last.file.writeAsStringSync(jsonEncode({...read(left.last.file), 'ai': 'unreadable'}));
