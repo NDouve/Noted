@@ -73,8 +73,8 @@ void main() {
       },
     )..sharingRetryDelays = const [Duration(milliseconds: 1)];
 
-    test('a publish that lands and then $how: done, one page', () async {
-      expect(await lost().createPage(pages.path, id, bytes('mine')), PageCreate.done);
+    test('a publish that lands and then $how: ${throws ? 'in doubt' : 'done'}, one page', () async {
+      expect(await lost().createPage(pages.path, id, bytes('mine')), throws ? PageCreate.unconfirmed : PageCreate.done);
       expect(names(), ['$id.canvas']);
     });
 

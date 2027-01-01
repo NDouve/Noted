@@ -149,8 +149,12 @@ void main() {
           return throws ? throw const FileSystemException('lost', null, OSError('', 64)) : false;
         };
         final r = await createPage([taken, free]);
-        expect(r, isA<AiLinkStewardDone>(), reason: '$r');
-        expect((r as AiLinkStewardDone).result['page'], taken);
+        if (throws) {
+          expect(linkErrorOutput(r as AiLinkError).text, aiPublicationUnsureText);
+        } else {
+          expect(r, isA<AiLinkStewardDone>(), reason: '$r');
+          expect((r as AiLinkStewardDone).result['page'], taken);
+        }
         expect(readPage(File(pagePath(taken)).readAsStringSync()).meta.title, 'Fresh');
         expect(File(pagePath(free)).existsSync(), isFalse, reason: 'no second page');
         expect(strays(), isEmpty);

@@ -141,13 +141,13 @@ void main() {
         },
       );
       expect(landed, isTrue);
-      if (readable) {
-        expect(first.text, startsWith('Written to box aiA.'));
-      } else {
-        expect(first.text, contains('may have been saved'));
-      }
-      expect([for (final r in rows()) r.state], [AiEntryState.started, if (readable) AiEntryState.landed]);
+      expect(first.text, contains('may have been saved'));
+      expect([for (final r in rows()) r.state], [AiEntryState.started]);
       debugPublishAsAndroid = nonLinkPublisher = null;
+      // Noted's sweep takes the kept aside away.
+      for (final f in page().parent.listSync()) {
+        if (f is File && f.path.contains('-NOTED-MCP-')) f.deleteSync();
+      }
       expect((await append()).text, startsWith('Already written.'));
       expect(copies(), 1);
     });

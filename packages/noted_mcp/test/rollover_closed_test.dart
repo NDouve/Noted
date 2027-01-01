@@ -438,7 +438,7 @@ void main() {
       );
       expect(clears, 2, reason: 'the clear was tried again');
       expect(out.isError, isTrue);
-      expect(out.text, contains('Nothing was changed'));
+      expect(out.text, contains(notClearedText));
       expect(texts(liveBox()), ['one', 'two', 'three', 'late'], reason: 'nothing written after the limit');
       expect(copies(), hasLength(1));
     });

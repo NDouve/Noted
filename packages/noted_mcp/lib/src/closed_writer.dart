@@ -44,8 +44,8 @@ enum PageReplace {
   /// to hold exactly it when the aside was about to be dropped (R-2; discovery
   /// R-1, R-7): replaced again, unreadable, its identity changed or in
   /// doubt. The aside stays for Noted. The write may have landed: it is
-  /// neither counted as landed nor retried. Also when the page could not be put
-  /// back and nothing is at its path: only the aside holds it.
+  /// neither counted as landed nor retried. Also when publishing failed and the
+  /// page could not be put back: only the aside holds it.
   unconfirmed,
 }
 
@@ -299,13 +299,12 @@ final class ClosedWriter {
   /// successful publish it deletes the aside only if it still verifies. If publishing
   /// fails, the aside is put back the same exclusive way (kept as a conflict
   /// copy if that is not possible) and the answer is [PageReplace.refused],
-  /// unless the new text is at the page's path all the same, or what is there
-  /// can't be read: then it goes on as after a publish. Any other failure after
-  /// the move aside puts it back too. One that can't be put back, with no file at
-  /// the page's path, answers [PageReplace.unconfirmed]. [abandonCommit] takes
+  /// unless the new text may be at the page's path all the same:
+  /// [PageReplace.unconfirmed]. Any other failure after the move aside puts it
+  /// back too, and answers [PageReplace.busy] if it can't. [abandonCommit] takes
   /// back [mayCommit]'s yes when the page is known to be as it was: nothing was
-  /// moved aside, or the system refused the publish and the aside is back at the
-  /// page's path.
+  /// moved aside, or the aside is back at the page's path because it could not be
+  /// read or the system refused the publish.
   ///
   /// The page's folder is checked, by its identity, right before each of these
   /// steps: nothing is moved, published or deleted in another folder that took
@@ -458,49 +457,65 @@ final class ClosedWriter {
       // An aside that is not downloaded is not read: put it back, then busy.
       if (isDataless(aside.path)) {
         away = null;
-        return await _putBack(aside, file, at) ? PageReplace.busy : _notPutBack(path);
+        await _putBack(aside, file, at);
+        return PageReplace.busy;
       }
-      // A read that fails puts it back below.
-      if (!_same(await aside.readAsBytes(), expected)) {
+      final List<int> moved;
+      try {
+        moved = await aside.readAsBytes();
+      } on Object {
+        // Back as it was, with nothing published: the commit is taken back.
+        away = null;
+        if (!await _putBack(aside, file, at)) return PageReplace.busy;
+        abandonCommit?.call();
+        return PageReplace.refused;
+      }
+      if (!_same(moved, expected)) {
         // The page changed after the first look: put it back, as it was.
         away = null;
-        return await _putBack(aside, file, at) ? PageReplace.changed : _notPutBack(path);
+        return await _putBack(aside, file, at) ? PageReplace.changed : PageReplace.busy;
       }
       if (beforePublish != null) await beforePublish!();
       // What is published is the text this writer wrote.
       final own = staged.isOwn();
       away = null;
       if (!own || inbox && !mayCommit!()) {
-        return await _putBack(aside, file, at) ? PageReplace.busy : _notPutBack(path);
+        await _putBack(aside, file, at);
+        return PageReplace.busy;
       }
       // Another folder is there now: the aside stays where it was moved.
-      if (!at.stands) return _notPutBack(path);
-      final sent = staged.file;
+      if (!at.stands) return PageReplace.busy;
       bool published;
       try {
-        published = await publish(sent, file.path);
+        published = await publish(staged.file, file.path);
       } on Object catch (e) {
         published = false;
+        bool nothingThere() => FileSystemEntity.typeSync(path, followLinks: false) == FileSystemEntityType.notFound;
+        if (!at.stands) return inbox ? PageReplace.unconfirmed : PageReplace.refused;
         // The new text may be there all the same (a network folder that lost
-        // the answer): refused only when it is seen not to be.
-        if (!_unanswered(sent, path) && _landed(path, text) == false) {
-          final nothingSeen =
-              e is FileSystemException && FileSystemEntity.typeSync(path, followLinks: false) == FileSystemEntityType.notFound;
-          if (await _putBack(aside, file, at)) {
-            // The system refused the publish, nothing came to the page's path and the
-            // previous bytes are back there: the commit is taken back, as above.
-            if (nothingSeen && definitelyRefused(e, windows: sharingAsWindows)) abandonCommit?.call();
-            return PageReplace.refused;
-          }
-          if (_notPutBack(path) == PageReplace.unconfirmed) return PageReplace.unconfirmed;
+        // the answer): refused only when it is seen not to be. With nothing
+        // seen there, the old page goes back.
+        final open = _unanswered(staged.file, path) || _landed(path, text) != false, nothingSeen = nothingThere();
+        final back = nothingSeen && await _putBack(aside, file, at);
+        if (open) return PageReplace.unconfirmed;
+        if (back) {
+          // The system refused the publish, nothing came to the page's path and the
+          // previous bytes are back there: the commit is taken back, as above.
+          if (e is FileSystemException && definitelyRefused(e, windows: sharingAsWindows)) abandonCommit?.call();
+          return PageReplace.refused;
         }
+        if (nothingThere()) return PageReplace.unconfirmed;
       }
       if (!published) {
         // There, or a file that can't be read: the drop below confirms it or
         // leaves it in doubt, and never counts a guess as landed.
         if (_landed(path, text) != false) {
           published = true;
-        } else if (_unanswered(sent, path)) {
+        } else if (switch (publishAnswerOf(staged.file)) {
+          PublishAnswer.landed || PublishAnswer.unknown => true,
+          // In another folder that took its place, a file says nothing of this one.
+          _ => at.stands && _unanswered(staged.file, path),
+        }) {
           // It may have landed and been replaced since: never "not written",
           // which the caller would write again. With nothing seen there, the
           // old page goes back.
@@ -563,7 +578,7 @@ final class ClosedWriter {
       return PageReplace.done;
     } on Object {
       // Not put back: nothing was published, and the aside is a conflict copy.
-      if (away != null && !await _putBack(away, File(path), at)) return _notPutBack(path);
+      if (away != null && !await _putBack(away, File(path), at)) return PageReplace.busy;
       return PageReplace.refused;
     } finally {
       if (tmp != null) await _cleanUp(tmp);
@@ -671,18 +686,6 @@ final class ClosedWriter {
       } on Object {
         return false;
       }
-    }
-  }
-
-  // The answer when the aside could not be put back at [path]. With another file
-  // there, that is the page now: busy. With none, the page is only in the aside,
-  // so "nothing was changed" would be untrue.
-  PageReplace _notPutBack(String path) {
-    try {
-      final there = FileSystemEntity.typeSync(path, followLinks: false);
-      return there == FileSystemEntityType.notFound ? PageReplace.unconfirmed : PageReplace.busy;
-    } on Object {
-      return PageReplace.unconfirmed;
     }
   }
 
@@ -828,13 +831,18 @@ final class ClosedWriter {
         abandonCommit?.call();
         return PageCreate.busy;
       }
-      final made = staged.file;
+      Future<PageCreate> put() async {
+        if (!await publish(staged.file, target)) return PageCreate.taken;
+        return PageCreate.done;
+      }
+
       var end = PageCreate.refused;
-      var isRefusal = false;
+      var failed = false, isRefusal = false;
       try {
-        end = await publish(made, target) ? PageCreate.done : PageCreate.taken;
+        end = await put();
       } on Object catch (e) {
         // Looked at below.
+        failed = true;
         isRefusal = e is FileSystemException && definitelyRefused(e, windows: sharingAsWindows);
       }
       if (end == PageCreate.done) return end;
@@ -846,8 +854,8 @@ final class ClosedWriter {
         await Future<void>.delayed(wait);
         landed = _landed(target, text);
       }
-      if (landed == true) return PageCreate.done;
-      if (landed == null || _unanswered(made, target)) return PageCreate.unconfirmed;
+      if (landed == true) return failed ? PageCreate.unconfirmed : PageCreate.done;
+      if (landed == null || _unanswered(staged.file, target)) return PageCreate.unconfirmed;
       // The system refused the file and nothing came to its path.
       if (isRefusal && FileSystemEntity.typeSync(target, followLinks: false) == FileSystemEntityType.notFound) {
         abandonCommit?.call();

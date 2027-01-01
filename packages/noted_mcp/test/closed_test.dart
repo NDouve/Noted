@@ -1611,15 +1611,16 @@ void main() {
     // or the page it finds at the name is its own.
     for (final throws in [true, false]) {
       final how = throws ? 'throws' : 'finds its own page there';
-      test('a publish that lands and then $how: done, one page and nothing left over', () async {
+      test('a publish that lands and then $how: ${throws ? 'in doubt, the old page kept' : 'done, one page and nothing left over'}', () async {
         final f = File('${folder.path}/p.canvas')..writeAsStringSync('old');
         w = writerWith((tmp, target) async {
           tmp.copySync(target);
           return throws ? throw const FileSystemException('lost', null, OSError('', 64)) : false;
         });
-        expect(await w.replacePage(f.path, expected: old, text: fresh), PageReplace.done);
+        expect(await w.replacePage(f.path, expected: old, text: fresh), throws ? PageReplace.unconfirmed : PageReplace.done);
         expect(f.readAsStringSync(), 'new');
-        expect(names(), ['p.canvas']);
+        final kept = names().where((n) => n != 'p.canvas').toList();
+        expect([for (final n in kept) File('${folder.path}/$n').readAsStringSync()], throws ? ['old'] : isEmpty);
       });
 
       for (final real in [false, true]) {

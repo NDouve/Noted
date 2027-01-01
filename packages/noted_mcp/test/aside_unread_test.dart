@@ -139,14 +139,14 @@ void main() {
     );
   }
 
-  test('the aside can\'t be read and nothing can be put back: the answer leaves it open, the bytes stay', () async {
+  test('the aside can\'t be read and nothing can be put back: busy, the bytes stay', () async {
     final page = File('${folder.path}/x.canvas')..writeAsStringSync('old');
     final w = writerWith((_, _) => throw const FileSystemException('no'));
     expect(
       await _asideHeld(
         () => w.replacePage(page.path, expected: old, text: fresh),
       ),
-      PageReplace.unconfirmed,
+      PageReplace.busy,
     );
     expect(files().values, [
       'old',
@@ -185,13 +185,13 @@ void main() {
     },
   );
 
-  test('the page changed right before the move and can\'t be put back: the answer leaves it open', () async {
+  test('the page changed right before the move and can\'t be put back: busy', () async {
     final page = File('${folder.path}/x.canvas')..writeAsStringSync('old');
     final w = writerWith((_, _) => throw const FileSystemException('no'))
       ..beforeAside = () async => page.writeAsStringSync('from sync');
     expect(
       await w.replacePage(page.path, expected: old, text: fresh),
-      PageReplace.unconfirmed,
+      PageReplace.busy,
     );
     expect(files().values, ['from sync']);
   });
@@ -228,10 +228,10 @@ void main() {
         expect(tries, 5);
       });
 
-      test('errno $code that doesn\'t end: five tries, the answer leaves it open, the bytes stay', () async {
+      test('errno $code that doesn\'t end: five tries, busy, the bytes stay', () async {
         final r = await replace((_) => held(code));
         expect(tries, 5);
-        expect(r, PageReplace.unconfirmed);
+        expect(r, PageReplace.busy);
         expect(files().keys.single, contains('-NOTED-MCP-'));
         expect(files().values, ['old']);
       });
@@ -250,7 +250,7 @@ void main() {
 
     // A regression guard (it passes without the change).
     test('another error is not tried again', () async {
-      expect(await replace((_) => held(112)), PageReplace.unconfirmed);
+      expect(await replace((_) => held(112)), PageReplace.busy);
       expect(tries, 1);
     });
   });
