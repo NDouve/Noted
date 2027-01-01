@@ -334,6 +334,10 @@ final class ModelControl extends ChangeNotifier {
 
   void _dropDraft() {
     linkDraft = null;
+    _endCommit();
+  }
+
+  void _endCommit() {
     _drafting?.removeEditorCommit(commitLink);
     _drafting = null;
   }
@@ -345,14 +349,21 @@ final class ModelControl extends ChangeNotifier {
   }
 
   /// Adds the typed address, if it is one. Its field may still be open: what is
-  /// typed on replaces this one.
+  /// typed on replaces this one. What is no address stays as it is typed, with
+  /// nothing to commit until it is typed on: Redo waits for a registered editor.
   void commitLink() {
     final typed = linkDraft, was = _linkWas;
-    _dropDraft();
     final link = typed == null ? null : ModelLink.tryParse(typed);
-    if (link == null) return;
+    if (link == null) return _endCommit();
+    _dropDraft();
     _linkWas = link.href;
     _setLink(typed!, was: was);
+  }
+
+  /// The view was left: what is typed is added, or forgotten if it is no address.
+  void endLink() {
+    commitLink();
+    if (linkDraft != null) dropLink();
   }
 
   /// [setLink] for an address given in the open field.

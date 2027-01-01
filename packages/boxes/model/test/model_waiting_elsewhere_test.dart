@@ -384,6 +384,63 @@ void main() {
     _plain(w);
   });
 
+  group('half an address is typed,', () {
+    const half = 'https://exa mple';
+    final typed = find.widgetWithText(TextField, half);
+
+    Future<ModelWorld> halfTyped(WidgetTester t) async {
+      final w = await _open(t);
+      w.control.setTitle('Mine');
+      await w.settle();
+      await w.tap(find.text('Change'));
+      await t.enterText(_field, half);
+      await w.settle();
+      return w;
+    }
+
+    testWidgets('then Undo: the field stays as it is, and Redo works', (t) async {
+      final w = await halfTyped(t);
+      w.c.undo();
+      await w.settle();
+      expect(w.saved.title, isNot('Mine'));
+      expect(typed, findsOneWidget);
+      expect(w.c.hasOpenEditorCommits, isFalse, reason: 'Redo is off while an editor has something to commit');
+      w.c.redo();
+      await w.settle();
+      expect(w.saved.title, 'Mine');
+      expect(typed, findsOneWidget);
+      await t.enterText(_field, _mine);
+      w.c.commitOpenEditors();
+      await w.settle();
+      expect(w.saved.linkText, _mine);
+      _plain(w);
+    });
+
+    for (final isFlushed in [false, true]) {
+      final how = isFlushed ? ' after a save' : '';
+      testWidgets('then the panel is closed$how: it is there when the panel opens', (t) async {
+        final w = await halfTyped(t);
+        if (isFlushed) w.c.commitOpenEditors();
+        w.module.panel.toggle();
+        await w.settle();
+        w.module.panel.toggle();
+        await w.settle();
+        expect(typed, findsOneWidget);
+        expect(w.saved.linkText, _old);
+      });
+
+      testWidgets('then the view is left$how: it is forgotten', (t) async {
+        final w = await halfTyped(t);
+        if (isFlushed) w.c.commitOpenEditors();
+        await w.leave();
+        expect(w.c.hasOpenEditorCommits, isFalse);
+        await w.enter();
+        expect(_field, findsNothing);
+        expect(w.saved.linkText, _old);
+      });
+    }
+  });
+
   testWidgets('another device\'s page link under an open field isn\'t written over by a typed address', (t) async {
     final w = await _open(t);
     await w.tap(find.text('Change'));
