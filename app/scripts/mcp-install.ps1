@@ -740,20 +740,37 @@ function Get-McpExpectedVersion([string]$Exe, [string]$Expect, [string]$Pubspec,
 }
 
 # --- The installer ------------------------------------------------------
-# -1, 0 or 1: how server version $A compares with $B (major.minor.patch, a
-# pre-release before its release, build metadata ignored).
+# -1, 0 or 1: how server version $A compares with $B by semver's precedence
+# (major.minor.patch, a pre-release before its release, build metadata
+# ignored). A pre-release goes field by field: numbers as numbers, a number
+# before text, text by its characters, and fewer fields before more.
 function Compare-McpVersion([string]$A, [string]$B) {
+  # Digits of any length: the longer number is higher.
+  function Compare-Digits([string]$M, [string]$N) {
+    $M = $M.TrimStart('0')
+    $N = $N.TrimStart('0')
+    if ($M.Length -ne $N.Length) { return [Math]::Sign($M.Length - $N.Length) }
+    [Math]::Sign([string]::CompareOrdinal($M, $N))
+  }
   $x = ($A -split '\+')[0] -split '-', 2
   $y = ($B -split '\+')[0] -split '-', 2
   $p = $x[0] -split '\.'
   $q = $y[0] -split '\.'
   for ($i = 0; $i -lt 3; $i++) {
-    $c = ([decimal]$p[$i]).CompareTo([decimal]$q[$i])
-    if ($c) { return [Math]::Sign($c) }
+    $c = Compare-Digits $p[$i] $q[$i]
+    if ($c) { return $c }
   }
   if ($x.Count -ne $y.Count) { return $(if ($x.Count -gt $y.Count) { -1 } else { 1 }) }
   if ($x.Count -eq 1) { return 0 }
-  [Math]::Sign([string]::CompareOrdinal($x[1], $y[1]))
+  $p = @($x[1] -split '\.')
+  $q = @($y[1] -split '\.')
+  for ($i = 0; $i -lt [Math]::Min($p.Count, $q.Count); $i++) {
+    $m = $p[$i] -cmatch '^[0-9]+$'
+    $n = $q[$i] -cmatch '^[0-9]+$'
+    $c = if ($m -and $n) { Compare-Digits $p[$i] $q[$i] } elseif ($m) { -1 } elseif ($n) { 1 } else { [Math]::Sign([string]::CompareOrdinal($p[$i], $q[$i])) }
+    if ($c) { return $c }
+  }
+  [Math]::Sign($p.Count - $q.Count)
 }
 
 # Installs the MCP server $Source as $Root\Noted\mcp\noted_mcp.exe, which is
