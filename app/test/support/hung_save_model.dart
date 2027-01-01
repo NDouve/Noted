@@ -32,9 +32,6 @@ const refusalsTried = hungAll
     ? [(0, 1), (0, 2), (0, 3), (0, 6), (1, 1), (1, 2), (1, 4), (2, 1), (2, 2), (2, 4), (3, 1), (3, 2), (3, 4), (4, 1), (4, 3), (5, 2), (6, 2)]
     : [(0, 6), (1, 4)];
 
-// The maintainer decides: entries with different bases are combined at a re-key.
-const untilAmended = 'fails until 0227 is amended';
-
 typedef Script = ({Stop stop, End end, List<String> steps});
 
 // A page whose saves stop, while the user edits, undoes, leaves, moves or deletes
@@ -862,7 +859,7 @@ void discardOrMoveTests(List<String> thens) {
   for (final then in thens) {
     for (final refused in ['both', 'delete', 'mark-landed']) {
       if (then.startsWith('discard') && refused == 'mark-landed') continue; // it marks nothing
-      void run(String name, List<List<String>> edits, {String? skip}) => test('two entries$name, then $then, $refused refused, and an end at any step', () => clock.run(() async {
+      void run(String name, List<List<String>> edits) => test('two entries$name, then $then, $refused refused, and an end at any step', () => clock.run(() async {
         final wrong = <String>[];
         for (final since in edits) {
           for (final refusals in [(0, 0), if (hungAll || then.startsWith('discard')) (0, 1), (1, 1), ...refusalsTried]) {
@@ -878,12 +875,12 @@ void discardOrMoveTests(List<String> thens) {
           }
         }
         expect(wrong, isEmpty);
-      }), timeout: const Timeout(Duration(minutes: 9)), skip: skip);
+      }), timeout: const Timeout(Duration(minutes: 9)));
 
       // The two are combined into one over the page of the older, which no file holds.
       final apart = then.startsWith('moved elsewhere');
       run('', [['undo'], if (!apart) ['delete'], if (hungAll || apart) ['undo', 'delete', 'word 1.'], if (!apart) ['word 1.']]);
-      if (apart) run(' of which the older has an edit that stays', [['delete'], ['word 1.']], skip: untilAmended);
+      if (apart) run(' of which the older has an edit that stays', [['delete'], ['word 1.']]);
     }
   }
 }

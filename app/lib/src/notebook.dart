@@ -7980,7 +7980,8 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
         if (folded.isNotEmpty) {
           final last = folded.last.freshGen;
           for (var i = 0; i < mine.length; i++) {
-            if (mine[i].preexisting) mine[i] = _Rekey(p, mine[i].old, last, true);
+            // One that stayed apart from it has a generation of its own.
+            if (mine[i].preexisting && !rec.indexEntries.any((x) => x.key == mine[i].freshGen)) mine[i] = _Rekey(p, mine[i].old, last, true);
           }
         }
         // Each copy is read back before anything is deleted.
@@ -21407,7 +21408,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
         }
         _wakeGiveBack(page.id);
         if (session != null) return _keepAsSession(rec, tx, folder, page, baseText, session, seq, entries);
-        return _keepAsClosed(rec, tx, folder, page, baseText, base, entries);
+        return _keepAsClosed(rec, tx, folder, page, baseText, base, entries, rekeyed: exactBase);
       }));
     } on RecoveryRefused catch (e) {
       return logged(KeepOutcome(KeepKind.refused, why: e.why));
@@ -22164,8 +22165,9 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     NotedPage page,
     String? baseText,
     NotedPage? basePage,
-    List<RecoveryEntry> entries,
-  ) async {
+    List<RecoveryEntry> entries, {
+    bool rekeyed = false,
+  }) async {
     final nb = basePage ?? (baseText == null ? null : _tryRead(baseText));
     var np = page;
     final sorted = [...entries]..sort((a, b) => a.time.compareTo(b.time));
@@ -22191,6 +22193,14 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
           );
         }
         eb = r;
+      }
+      // The base of an entry that is re-keyed may be the page of the one before it, and in
+      // no file yet. Over that base, a page of both would lose what the other one added: two
+      // of different bases stay apart and are replayed in turn, as where they came from. One
+      // that was made over this very page is merged as ever.
+      if (rekeyed && e.baseText != baseText && e.baseText != writePage(np)) {
+        final apart = await tx.write(folder: folder, page: np, baseText: baseText, time: DateTime.now().toUtc(), freshSlot: true);
+        return KeepOutcome(KeepKind.kept, gen: apart.key);
       }
       // Already in the writer's base: nothing to merge.
       if (nb != null && _editsIn(eb, e.page, nb)) continue;
