@@ -14,9 +14,10 @@ extension NewerRecords on ClosedAccess {
   /// The records that hold the key of [token], approved or not; null without a
   /// record with its id and a hash its key matches, or when one is revoked or
   /// expired. It only chooses the text of a refusal: it grants, records and
-  /// logs nothing. An encrypted box or one its page disallows is never decoded;
-  /// of a newer data version, only a steward box is, for its codes and
-  /// tombstones by the shape known here.
+  /// logs nothing. An encrypted box, one its page disallows or one of another
+  /// data version is never decoded. A steward box of a newer version, or a
+  /// newer version recorded in one, leaves what it revoked unknown: no steward
+  /// code of its binder is proven (0211, 0331, 0332).
   Future<KeyProof?> keyProof(String token) async {
     final parsed = parseAiToken(token);
     if (parsed == null) return null;
@@ -26,16 +27,21 @@ extension NewerRecords on ClosedAccess {
     var ai = false;
     var steward = false;
     var refused = false;
+    // The binders of the steward records that hold the key, and those with a
+    // steward box or recorded version newer than this build.
+    final stewardOf = <String>{};
+    final unread = <String>{};
     // Whether [e] is a record of this key.
     bool mine(Object? e) => e is Map && e['id'] == id && e['hash'] is String && aiKeyMatches(parsed.key, e['hash'] as String);
     // A record of this key, [unknown] when something in it is newer.
-    void proven(Map<Object?, Object?> e, bool unknown, {bool ofSteward = false}) {
+    void proven(Map<Object?, Object?> e, bool unknown, {String? binder}) {
       final expires = e['expires'];
       final until = expires is String ? DateTime.tryParse(expires) : null;
       if (e['revoked'] != null || (expires != null && (until == null || !now.isBefore(until)))) refused = true;
       newer = newer || unknown;
-      steward = steward || ofSteward;
-      ai = ai || !ofSteward;
+      steward = steward || binder != null;
+      ai = ai || binder == null;
+      if (binder != null) stewardOf.add(binder);
     }
 
     // ---- ai-access.json ----
@@ -113,7 +119,7 @@ extension NewerRecords on ClosedAccess {
           if ((m['binder'] is String && m['binder'] != b.id) || (m['box'] is String && json['id'] is String && m['box'] != json['id'])) continue;
           // Revocations in an unknown shape, or in a copy that can't be read.
           if ((revoked != null && revoked is! List) || copies.any((c) => c.binder == null)) return null;
-          proven(m, StewardSettings.tryRead(json) == null || StewardCode.fromJson(m) == null, ofSteward: true);
+          proven(m, StewardSettings.tryRead(json) == null || StewardCode.fromJson(m) == null, binder: b.id);
         }
       }
     }
@@ -121,31 +127,31 @@ extension NewerRecords on ClosedAccess {
     // ---- steward boxes ----
     for (final b in _stewardBoxes(library)) {
       final box = b.box;
+      final binder = b.page.location.binder!.id;
+      if (box.dataVersion > stewardBoxVersion) unread.add(binder);
       // Never an encrypted box, or one its page disallows.
       final open = !stewardBoxIsEncrypted(box) && _typeAllowed(library, b.page, stewardBoxTypeId);
-      // A recorded other version's tombstones count, whatever its version.
-      if (open) {
-        for (final c in box.conflictsAtEveryDepth) {
-          final raw = c.node;
-          if (raw == null) continue;
-          final CanvasNode other;
-          try {
-            other = readNode(raw, fallbackId: box.id);
-          } on Object {
-            continue;
-          }
-          final theirs = other is BoxRecord ? _boxJson(other, stewardBoxTypeId, other.dataVersion) : null;
-          final gone = theirs?['revoked'];
-          if (gone is List && gone.contains(id)) refused = true;
+      // A recorded other version's tombstones count. Its header tells its
+      // version, whether or not the box may be decoded.
+      for (final c in box.conflictsAtEveryDepth) {
+        final raw = c.node;
+        if (raw == null) continue;
+        final CanvasNode other;
+        try {
+          other = readNode(raw, fallbackId: box.id);
+        } on Object {
+          continue;
         }
+        if (other is! BoxRecord || other.typeId != stewardBoxTypeId) continue;
+        if (other.dataVersion > stewardBoxVersion) unread.add(binder);
+        final theirs = open ? _boxJson(other, stewardBoxTypeId, stewardBoxVersion) : null;
+        final gone = theirs?['revoked'];
+        if (gone is List && gone.contains(id)) refused = true;
       }
-      // Of a newer version: its data as stored.
-      final later = open && b.data == null && box.dataVersion > stewardBoxVersion;
-      final data = later ? _boxJson(box, stewardBoxTypeId, box.dataVersion) : b.data?.json;
+      final data = b.data?.json;
       if (data == null) continue;
       final revoked = data['revoked'];
       if (revoked is List && revoked.contains(id)) refused = true;
-      final binder = b.page.location.binder!.id;
       if (inFile.contains(binder)) continue; // foreign
       final codes = data['codes'];
       for (final e in codes is List ? codes : const <Object?>[]) {
@@ -154,9 +160,9 @@ extension NewerRecords on ClosedAccess {
         if ((m['binder'] is String && m['binder'] != binder) || (m['box'] is String && m['box'] != box.id)) continue;
         // Its tombstones can't be told.
         if (box.hasRepeatingConflict || (revoked != null && revoked is! List)) return null;
-        proven(m, later || StewardCode.fromJson(m) == null, ofSteward: true);
+        proven(m, StewardCode.fromJson(m) == null, binder: binder);
       }
     }
-    return refused || !(ai || steward) ? null : (newer: newer, ai: ai, steward: steward);
+    return refused || stewardOf.any(unread.contains) || !(ai || steward) ? null : (newer: newer, ai: ai, steward: steward);
   }
 }

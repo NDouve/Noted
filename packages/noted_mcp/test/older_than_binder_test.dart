@@ -39,13 +39,29 @@ void main() {
   });
   tearDown(() => root.deleteSync(recursive: true));
 
+  // The data text of every box the server decoded.
+  late List<String> decoded;
+  setUp(() => decoded = []);
+
   NotedToolbox toolbox() => NotedToolbox(
     data,
     session: 's',
     app: 'Test App',
     greetingTimeout: const Duration(milliseconds: 500),
     responseTimeout: const Duration(seconds: 5),
+    boxDecode: (raw) {
+      decoded.add(raw.text);
+      return raw.decode();
+    },
   );
+
+  // Every newer steward box and version here holds `"more"`: none was decoded.
+  void expectNewerUnread() => expect(decoded.where((t) => t.contains('"more"')), isEmpty);
+
+  // The pages and binder file of Trips, as stored.
+  Map<String, String> binderBytes() => {
+    for (final f in Directory(trips).listSync().whereType<File>()) f.path: base64Encode(f.readAsBytesSync()),
+  };
 
   // An entry of ai-access.json.
   Map<String, Object?> entry({String role = 'reader', Object? target, String? expires, String? revoked}) => {
@@ -451,20 +467,18 @@ void main() {
       };
     }
 
-    // Answered alike for any code while Noted is closed: they need it running.
-    const needRunning = ['describe_code', 'merge_requests', 'propose_merge', 'request_writer_code'];
-
     Future<Map<String, String>> viaAlias(String code) => runZoned(() => everyTool(code), zoneValues: {viaAliasKey: true});
 
-    test('its code holder is told to update, by code and by alias', () async {
+    test('its code holder is answered as for a wrong code, by code and by alias', () async {
       store();
       final ordinary = await everyTool(_wrongKey);
+      final ordinaryAlias = await viaAlias(_wrongKey);
       newerVersionBox();
-      for (final answers in [await everyTool(token(_id)), await viaAlias(token(_id))]) {
-        for (final MapEntry(key: tool, value: text) in answers.entries) {
-          expect(text, needRunning.contains(tool) ? ordinary[tool] : _older, reason: tool);
-        }
-      }
+      final before = binderBytes();
+      expect(await everyTool(token(_id)), ordinary);
+      expect(await viaAlias(token(_id)), ordinaryAlias);
+      expectNewerUnread();
+      expect(binderBytes(), before);
     });
 
     final others = <String, (void Function(), String)>{
@@ -490,17 +504,20 @@ void main() {
       });
     }
 
-    test('while Noted runs: the holder is told to update, others get the bad-code answer', () async {
+    test('while Noted runs: its holder gets the bad-code answer too', () async {
       newerVersionBox();
+      final before = binderBytes();
       final f = await FakeNoted.start(data, features: aiLinkFeatures);
       f.answer = (_) => AiLinkResponse.error(AiLinkCode.badCode).encode();
       addTearDown(f.close);
       final holder = await everyTool(token(_id));
       final other = await everyTool(_wrongKey);
       for (final tool in holder.keys) {
-        expect(holder[tool], _older, reason: tool);
+        expect(holder[tool], badCodeText, reason: tool);
         expect(other[tool], badCodeText, reason: tool);
       }
+      expectNewerUnread();
+      expect(binderBytes(), before);
     });
   });
 
@@ -518,23 +535,34 @@ void main() {
     Future<List<String>> read(String code) async => [for (final op in reads) (await toolbox().steward(op, code: code)).text];
 
     test('tells the code holder to update Noted and its AI server, by code and by alias', () async {
-      newerVersionBox();
+      newerSteward();
       await fake();
       expect(await read(token(_id)), everyElement(stewardNeedsUpdateText));
       expect(await runZoned(() => read(token(_id)), zoneValues: {viaAliasKey: true}), everyElement(stewardNeedsUpdateText));
     });
 
     test('answers anyone else with the bad-code answer', () async {
-      newerVersionBox();
+      newerSteward();
       await fake();
       expect(await read(_wrongKey), everyElement(badCodeText));
       expect(await read(token(_unknownId)), everyElement(badCodeText));
-      newerVersionBox(revoked: [_id]);
+      newerSteward(revoked: [_id]);
       expect(await read(token(_id)), everyElement(badCodeText));
+    });
+
+    test('answers the holder of a code in a newer steward box with the bad-code answer', () async {
+      newerVersionBox();
+      final before = binderBytes();
+      await fake();
+      expect(await read(token(_id)), everyElement(badCodeText));
+      expect(await runZoned(() => read(token(_id)), zoneValues: {viaAliasKey: true}), everyElement(badCodeText));
+      expectNewerUnread();
+      expect(binderBytes(), before);
     });
   });
 
-  // Revoked only in the other version of a conflicted box, whatever the box.
+  // Revoked in the other version of a conflicted box: read at the box's own
+  // version, and not proven at a newer one.
   for (final (name, version) in [('its own version', stewardBoxVersion), ('a newer version', stewardBoxVersion + 1)]) {
     test('a newer code revoked in a recorded other version of $name is not told to update', () async {
       newerStewardBox(revokedIn: version);
@@ -566,4 +594,125 @@ void main() {
       expect((await toolbox().steward('steward_info', code: token(_id))).text, badCodeText);
     });
   }
+
+  group('a steward box or version this build cannot read', () {
+    // A steward box [id] on page [pageId] in [folder]. [codes] of it, if any,
+    // and [others] recorded in its conflicts.
+    BoxRecord stewardBox({
+      String id = 'stw2',
+      int version = stewardBoxVersion + 1,
+      List<String> revoked = const [],
+      List<BoxRecord> others = const [],
+    }) {
+      var box = BoxRecord.create(
+        id: id,
+        typeId: stewardBoxTypeId,
+        dataVersion: version,
+        bounds: const Bounds(0, 200, 300, 100),
+        data: RawJson.encode({
+          ...StewardBoxData.empty().json,
+          'revoked': revoked,
+          if (version > stewardBoxVersion) 'more': true,
+        }),
+        snapshotText: '',
+        rev: 'r-$id-$version',
+      );
+      for (final o in others) {
+        box = box.withConflict(BoxConflict.other(node: o.toRaw(), at: 5));
+      }
+      return box;
+    }
+
+    BoxRecord encrypted(BoxRecord box) {
+      final fields = box.fields.set('noted', box.noted.set('encrypted', const RawJson.trusted('true')).toRaw());
+      return BoxRecord.tryRead(fields, fields.toRaw())!;
+    }
+
+    void put(BoxRecord box, {String? folder, String pageId = Ids.binderPriv}) {
+      final file = File('${folder ?? trips}/$pageId.canvas');
+      final page = readPage(file.readAsStringSync());
+      file.writeAsStringSync(writePage(page.node(box.id) == null ? page.insertNode(box) : page.replaceNode(box)));
+    }
+
+    // Records [others] in the conflicts of the known box `stw`.
+    void record(List<BoxRecord> others) {
+      var box = readPage(File('$trips/${Ids.binderPage}.canvas').readAsStringSync()).node('stw')! as BoxRecord;
+      for (final o in others) {
+        box = box.withConflict(BoxConflict.other(node: o.toRaw(), at: 5));
+      }
+      put(box, pageId: Ids.binderPage);
+    }
+
+    // The two records that can prove a steward code, each told to update.
+    final records = <String, void Function()>{'the binder file': newerSteward, 'a box': newerStewardBox};
+
+    // What can stand in the binder beside either. `stw` is the known box.
+    final unreadable = <String, void Function()>{
+      'a newer box beside it': () => put(stewardBox()),
+      'an encrypted newer box beside it': () => put(encrypted(stewardBox())),
+      'a newer version recorded in another box': () =>
+          put(stewardBox(version: stewardBoxVersion, others: [stewardBox()])),
+      'a newer version recorded under a known one': () => put(
+        stewardBox(version: stewardBoxVersion, others: [stewardBox(version: stewardBoxVersion, others: [stewardBox()])]),
+      ),
+      'a newer version recorded in an encrypted box': () =>
+          put(encrypted(stewardBox(version: stewardBoxVersion, others: [stewardBox()]))),
+    };
+
+    for (final MapEntry(key: source, value: install) in records.entries) {
+      for (final MapEntry(key: name, value: add) in unreadable.entries) {
+        test('a code in $source, $name: not proven, and nothing of it is read', () async {
+          install();
+          expect(await answers(token(_id)), everyElement(_older));
+          add();
+          final before = binderBytes();
+          decoded = [];
+          expect(await answers(token(_id)), everyElement(badCodeText));
+          expect(await runZoned(() => answers(token(_id)), zoneValues: {viaAliasKey: true}), everyElement(badCodeText));
+          expectNewerUnread();
+          expect(binderBytes(), before);
+        });
+      }
+    }
+
+    test('a newer version recorded in the box that holds the code: not proven', () async {
+      newerStewardBox();
+      record([stewardBox(id: 'stw')]);
+      final before = binderBytes();
+      expect(await answers(token(_id)), everyElement(badCodeText));
+      expectNewerUnread();
+      expect(binderBytes(), before);
+    });
+
+    for (final MapEntry(key: source, value: install) in records.entries) {
+      test('a code in $source: a newer box in another binder changes nothing', () async {
+        install();
+        final taxes = '${root.path}/Taxes';
+        put(stewardBox(), folder: taxes, pageId: Ids.privBinderPage);
+        expect(await answers(token(_id)), everyElement(_older));
+        expectNewerUnread();
+      });
+    }
+
+    final aiCodes = <String, void Function()>{
+      'in ai-access.json': () => store([entry(role: 'curator')]),
+      'in an AI box': () => boxCode(role: 'curator'),
+    };
+    for (final MapEntry(key: source, value: install) in aiCodes.entries) {
+      test('an AI code $source keeps its answer beside a newer steward box', () async {
+        install();
+        put(stewardBox());
+        expect(await answers(token(_id)), everyElement(_older));
+        expectNewerUnread();
+      });
+    }
+
+    // Older versions are read no further than before: they hide nothing.
+    test('an older box and an older recorded version change nothing', () async {
+      newerStewardBox();
+      put(stewardBox(version: 0, revoked: [_id]));
+      record([stewardBox(id: 'stw', version: 0)]);
+      expect(await answers(token(_id)), everyElement(_older));
+    });
+  });
 }
