@@ -195,13 +195,19 @@ extension _EditorDrafts on CanvasController {
 
   // [merged], with the boxes [ids] that [mine] edited and [theirs] deleted as
   // they are in [mine] when the merge would drop a recorded version this build
-  // can't read (invariant 2): marking the deletion writes their records again.
+  // can't read (invariant 2): the deletion is added after their records, which
+  // stay as written. Records that aren't a list take none; the edit stays.
   NotedPage _withRecordsOf(Set<String> ids, NotedPage before, NotedPage mine, NotedPage theirs, NotedPage merged) {
     if (mergeLosesRecord(base: before, mine: mine, theirs: theirs, merged: merged) == null) return merged;
     for (final id in ids) {
-      final box = mine.node(id);
-      if (box is! BoxRecord || merged.node(id) is! BoxRecord || !box.hasRecordedConflicts) continue;
-      merged = merged.replaceNode(box);
+      final box = mine.node(id), flagged = merged.node(id);
+      if (box is! BoxRecord || flagged is! BoxRecord || !box.hasRecordedConflicts) continue;
+      final records = box.rawConflicts;
+      merged = merged.replaceNode(
+        records == null || box.conflicts.any((k) => k.deleted && k.node == null)
+            ? box
+            : box.withRawConflicts([...records, for (final k in flagged.conflicts) if (k.deleted) k.raw]),
+      );
     }
     return merged;
   }

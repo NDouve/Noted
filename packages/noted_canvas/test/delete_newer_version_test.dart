@@ -124,5 +124,7 @@ void main() {
     final now = c.page.node('a')! as BoxRecord;
     expect(now.data!.decode(), 'typed');
     expect(writePage(c.page), contains(_unreadable));
+    expect(now.noted['conflicts']!.text, startsWith('[$_unreadable,'), reason: 'as written');
+    expect(now.conflicts.single.deleted, isTrue, reason: 'the deletion can still be chosen');
   });
 }

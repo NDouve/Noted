@@ -640,6 +640,8 @@ void main() {
       _commit('one typed');
       expect(text(live()), 'one typed');
       expect(writePage(c.page), contains('{"newer":"entry"}'));
+      expect(live().conflicts.single.deleted, isTrue, reason: 'the deletion can still be chosen');
+      expect(live().noted['conflicts']!.text, startsWith('[{"newer":"entry"},'));
     });
 
     testWidgets('what was added and moved meanwhile stays, unmarked', (t) async {
