@@ -918,6 +918,52 @@ void main() {
       expect(done, isTrue);
     });
 
+    test('the lock or the grant gone while a set-aside file is put back: that is the reason', () async {
+      for (final isLate in [true, false]) {
+        final w = World();
+        inTrips(w, aside).writeAsStringSync(header);
+        var asked = 0;
+        w.writer.debugHeldFor = () {
+          // After the first question of the try.
+          if (++asked == 1) return Duration.zero;
+          if (!isLate) w.stands = false;
+          return isLate ? const Duration(seconds: 6) : Duration.zero;
+        };
+        final answer = await w.send('e1');
+        expect((answer.status, answer.data), ('not_queued', isLate ? RequestWriter.heldTooLong : RequestWriter.withdrawn));
+        expect(w.files.keys, [aside]);
+      }
+    });
+
+    test('a queue file gone between the listing and the read is a change: looked at again', () async {
+      File copy(World w, int n) => inTrips(w, 'noted-requests-2027-01 ($n).jsonl');
+      final once = World();
+      at(once, RequestStep.locked, () => copy(once, 1).writeAsStringSync(header));
+      once.writer.debugBeforeRead = (path) {
+        if (path == copy(once, 1).path) copy(once, 1).deleteSync();
+      };
+      expect((await once.send('e1')).status, 'queued');
+      // One that is gone at every look ends the looking.
+      final always = World();
+      var n = 1;
+      at(always, RequestStep.locked, () => copy(always, n).writeAsStringSync(header));
+      always.writer.debugBeforeRead = (path) {
+        copy(always, n++).deleteSync();
+        copy(always, n).writeAsStringSync(header);
+      };
+      expect((await always.send('e1')).data, RequestWriter.unreadableQueue);
+      expect(always.file.existsSync(), isFalse);
+    });
+
+    test('the month\'s file taken back by another writer while it is set aside: looked at again', () async {
+      final w = World();
+      await w.send('e0');
+      at(w, RequestStep.movedAside, () => w.trips.listSync().whereType<File>().singleWhere((f) => f.path.endsWith('.cas-old')).renameSync(w.file.path));
+      expect((await w.send('e1')).status, 'queued');
+      expect(w.count('e0'), 1);
+      expect(w.count('e1'), 1);
+    });
+
     test('two servers writing in one folder never answer a drive or a set-aside reason', () async {
       final w = World(withNoted: false);
       final binders = w.binders.path, identity = w.identity;
@@ -925,7 +971,7 @@ void main() {
         for (final who in ['a', 'b', 'c', 'd']) Isolate.run(() => _manySends(binders, identity, who)),
       ]);
       for (final answer in said.expand((a) => a)) {
-        expect(answer, isNot(anyOf(RequestWriter.noExclusive, RequestWriter.setAsideStays)));
+        expect(answer, isNot(anyOf(RequestWriter.noExclusive, RequestWriter.setAsideStays, RequestWriter.cantWrite)));
       }
     }, timeout: const Timeout(Duration(minutes: 3)));
 

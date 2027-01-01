@@ -18,7 +18,7 @@ import 'package:noted_core/src/storage/exclusive_publish.dart' show isFolderOfId
 // ignore: implementation_imports
 import 'package:noted_core/src/storage/replace_if_unchanged.dart';
 // ignore: implementation_imports
-import 'package:noted_core/src/storage/stored_read.dart' show StoredBytes, readStored;
+import 'package:noted_core/src/storage/stored_read.dart' show StoredBytes, StoredMissing, readStored;
 import 'package:noted_mcp/noted_mcp.dart' show LockClass, LockGate, LockIdentity;
 
 import 'storage.dart';
@@ -180,6 +180,9 @@ final class RequestWriter {
   /// A test seam for how long the lock has been held. Null in production.
   Duration Function()? debugHeldFor;
 
+  /// A test seam, called before each queue file is read. Null in production.
+  void Function(String path)? debugBeforeRead;
+
   /// How often a request is tried while others change the file.
   static const int tries = 5;
 
@@ -267,6 +270,15 @@ final class RequestWriter {
   /// Reads the queue files of the folder [folder] for the binder [binderId].
   /// Nothing is written.
   Future<QueueView> read(String folder, String binderId) async {
+    // A file gone between the listing and the read is another writer's change.
+    for (var i = 0; i < tries; i++) {
+      if (await _readOnce(folder, binderId) case final view?) return view;
+    }
+    return QueueView._(const {}, const {}, const {}, const {}, const {}, true, null);
+  }
+
+  // Null: a listed file was gone when it was to be read.
+  Future<QueueView?> _readOnce(String folder, String binderId) async {
     final requests = <ChangeRequest>[], results = <RequestResult>[];
     final months = <String, ({Uint8List bytes, QueueFile<ChangeRequest> file})>{};
     final asides = <String, List<String>>{};
@@ -288,6 +300,7 @@ final class RequestWriter {
           unreadable = true;
           continue;
         }
+        debugBeforeRead?.call(e.path);
         // One over the limit isn't read at all, nor is any past the total.
         final length = await e.length();
         if (length > requestFileMaxBytes) {
@@ -299,6 +312,7 @@ final class RequestWriter {
         Uint8List? bytes;
         if (length <= requestFileMaxBytes) {
           final stored = await readStored(e.path);
+          if (stored is StoredMissing) return null;
           if (stored is! StoredBytes) {
             unreadable = true;
             continue;
@@ -324,6 +338,8 @@ final class RequestWriter {
           months[name] = (bytes: bytes ?? Uint8List(0), file: file ?? QueueFile.requests(Uint8List(requestFileMaxBytes + 1), binderId: binderId));
         }
       }
+    } on PathNotFoundException {
+      return null;
     } on FileSystemException {
       unreadable = true;
     }
@@ -501,7 +517,11 @@ final class RequestWriter {
     if (view.unreadable) return _not(unreadableQueue);
     // Set-aside files that differ from the first look are another writer's at
     // work: looked at anew.
-    if (view.setAside.isNotEmpty) return _asidesOf(view) == found ? _not(setAsideStays) : null;
+    if (view.setAside.isNotEmpty) {
+      // Nothing was put back for want of the lock or the grant: that is said.
+      if (!holds()) return _not(_gone(send));
+      return _asidesOf(view) == found ? _not(setAsideStays) : null;
+    }
     if (_known(send, view) case final answer?) return answer;
 
     var receipt = _receipts.of(o.connectionId, o.requestId);
@@ -610,9 +630,10 @@ final class RequestWriter {
       } on PublishNotInstalled {
         unrecord();
         return _not(cantWrite);
-      } on Object {
+      } on Object catch (e) {
         // Whether it was published is what the file shows.
-        if (!isRecorded) return _not(cantWrite);
+        // A file that isn't where it was is another writer's change.
+        if (!isRecorded) return e is PathNotFoundException ? null : _not(cantWrite);
         return await _readBack(send, receipt);
       }
       if (result.refused) {

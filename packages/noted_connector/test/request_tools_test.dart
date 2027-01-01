@@ -5,11 +5,13 @@
 // request_change and request_status over the running server: who is offered
 // them, what a request must meet, what is answered and logged.
 
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:noted_connector/src/change_requests.dart';
+import 'package:noted_connector/src/local_storage.dart';
 import 'package:noted_connector/src/request_writer.dart';
 import 'package:noted_connector/src/state.dart';
 import 'package:noted_connector/src/storage.dart';
@@ -558,6 +560,57 @@ void main() {
     }
   });
 
+  group('a second call that overlaps the first', () {
+    late _Gated gated;
+
+    Future<void> serve() async {
+      gated = _Gated(LocalStorage(bench.root));
+      bench.onDrive = (_, _) => gated;
+      await bench.restart();
+    }
+
+    test('refused after the first has landed: unknown, neither not_queued nor no_such_box', () async {
+      await serve();
+      for (final (id, refuse) in <(String, Future<void> Function())>[
+        ('e1', () async => throw const StorageUnavailable('Gone.')),
+        ('e2', () async => plans(access: 'guarded')),
+      ]) {
+        final held = Completer<void>(), go = Completer<void>();
+        gated.gate = () async {
+          held.complete();
+          await go.future;
+          await refuse();
+        };
+        final second = change(args(id: id));
+        await held.future;
+        expect((await change(args(id: id))).$1, 'queued');
+        go.complete();
+        expect((await second).$1, 'unknown', reason: id);
+      }
+    });
+
+    test('refused while the first is being sent: it waits, and is not not_queued', () async {
+      await serve();
+      final sending = Completer<void>(), go = Completer<void>(), refused = Completer<void>();
+      bench.server.requests!.writer.onStep = (s) async {
+        if (s != RequestStep.receipt) return;
+        sending.complete();
+        await go.future;
+      };
+      final first = change();
+      await sending.future;
+      gated.gate = () async {
+        refused.complete();
+        throw const StorageUnavailable('Gone.');
+      };
+      final second = change();
+      await refused.future;
+      go.complete();
+      expect((await first).$1, 'queued');
+      expect((await second).$1, 'unknown');
+    });
+  });
+
   group('a folder or a file that can\'t be read', () {
     List<FileSystemEntity> listOf(Directory d) => d.listSync(followLinks: false);
 
@@ -678,4 +731,41 @@ BoxRecord _recorded(BoxRecord b, String name, Object? value) {
   return _noted(b, 'conflicts', [
     {'node': node.single, 'at': 1},
   ]);
+}
+
+// The folders of the disk, whose next read first does what a test says.
+final class _Gated implements ConnectorStorage {
+  _Gated(this.inner);
+
+  final ConnectorStorage inner;
+  Future<void> Function()? gate;
+
+  @override
+  String get kind => inner.kind;
+
+  @override
+  String? get whyNoFiling => inner.whyNoFiling;
+
+  @override
+  bool get canFile => inner.canFile;
+
+  @override
+  int get refusals => inner.refusals;
+
+  @override
+  InboxStore inbox(bool Function(InboxRequest request) stillGranted) => inner.inbox(stillGranted);
+
+  @override
+  Future<void> close() => inner.close();
+
+  @override
+  Future<FoundBinders> discover() => inner.discover();
+
+  @override
+  Future<List<BinderFolder>> read(List<Grant> grants) async {
+    final now = gate;
+    gate = null;
+    await now?.call();
+    return inner.read(grants);
+  }
 }

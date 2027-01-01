@@ -321,11 +321,17 @@ final class ChangeRequests {
     final mode = AiLinkMode.fromWire(args['mode'])!, content = args['content']! as String;
     final expect = args['expect_revision'] as String?;
     final id = requestId(connectionId, args['entry_id']! as String);
-    final receipt = _store.state.asked[connectionId]?[id];
     final hash = requestHash(page: pageId, box: boxId, mode: mode.wire, content: content, revision: expect);
-    // A refusal given here, not by the writer.
-    Future<RemoteOutput> refuse(String status, [String? why, ({String binderId, String page, String box})? at]) =>
-        _done(connectionId, change, RequestWriter.settled(receipt, hash, (status: status, data: why)), at: at);
+    // A refusal given here, not by the writer. A call that overlaps this one may
+    // be landing the line: what is under way is waited for, and the receipt is
+    // read at that moment. A retry is never told that the box isn't there.
+    Future<RemoteOutput> refuse(String status, [String? why, ({String binderId, String page, String box})? at]) async {
+      await writer.idle;
+      final receipt = _store.state.asked[connectionId]?[id];
+      final said = receipt != null && status == 'no_such_box' ? 'unknown' : status;
+      return _done(connectionId, change, RequestWriter.settled(receipt, hash, (status: said, data: why)), at: at);
+    }
+
     if (_storage.kind != 'local') return refuse('not_queued', onOneDrive);
     final List<BinderFolder> read;
     final NotedLibrary library;
@@ -336,8 +342,7 @@ final class ChangeRequests {
     }
     // 1 to 4 first, a retry too.
     final first = _look(asking, read, library, pageId, boxId);
-    // A retry is never told that the box isn't there.
-    if (first == null) return refuse(receipt == null ? 'no_such_box' : 'unknown');
+    if (first == null) return refuse('no_such_box');
     final at = (binderId: first.binder.id, page: pageId, box: boxId);
     if (utf8.encode(content).length > requestContentMaxBytes) return refuse('not_queued', contentTooLong, at);
     // Logged before it is sent: one that can't be isn't sent.
