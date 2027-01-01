@@ -19451,7 +19451,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
                   !_superseded.containsKey(e.key) &&
                   !nothingOfIt(e),
             ));
-    final settled = settleAiEntry(view.unfinished, onFile, held: held);
+    final settled = settleAiEntry(view.unfinished, onFile, page: pageId, held: held);
     return switch (settled.outcome) {
       AiEntryOutcome.landed => (
         no: AiLinkWritten(box: req.box, revision: onFile, duplicate: true),
@@ -19463,10 +19463,11 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   }
 
   // The first row of a try of the entry of [req].
-  AiEntryRow _aiEntryStarted(AiLinkWriteBox req, AiCode code, String attempt, {String? before, String? saved, String? after}) => AiEntryRow(
+  AiEntryRow _aiEntryStarted(String pageId, AiLinkWriteBox req, AiCode code, String attempt, {String? before, String? saved, String? after}) => AiEntryRow(
     time: aiAccess!.entries.now,
     code: code.id,
     box: req.box,
+    page: pageId,
     entry: req.entryId!,
     content: aiEntryContentHash(req.content),
     attempt: attempt,
@@ -19540,9 +19541,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
         shown = now;
         data = p.data;
         final started = _aiEntryStarted(
-          req,
-          code,
-          attempt,
+          pageId, req, code, attempt,
           before: _contentRevision(c.page, req.box),
           saved: onFile,
           after: boxContentRevision(RawJson.encode(p.codec!.encode(p.data)).decode()),
@@ -19723,9 +19722,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       _AttachmentRepair? repair;
       if (log != null) {
         final started = _aiEntryStarted(
-          req,
-          code,
-          newId(),
+          pageId, req, code, newId(),
           before: snap.revision,
           after: _revisionUnder(snap, candidate, req.box),
         );
@@ -19912,7 +19909,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     );
     AiEntryRow? row;
     if (log != null) {
-      row = _aiEntryStarted(req, code, newId(), before: _contentRevision(page, req.box), after: _contentRevision(next, req.box));
+      row = _aiEntryStarted(pageId, req, code, newId(), before: _contentRevision(page, req.box), after: _contentRevision(next, req.box));
       if (!await log.append(row)) return AiLinkResponse.error(AiLinkCode.busy, aiEntryLogText);
     }
     // What the check of the entry said last, when it is what refused.
@@ -20032,7 +20029,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       candidate = next;
       if (log != null) {
         // Without its row a write could land twice: nothing is written.
-        final started = _aiEntryStarted(req, code, newId(), before: s.revision, after: _revisionUnder(s, next, req.box));
+        final started = _aiEntryStarted(pageId, req, code, newId(), before: s.revision, after: _revisionUnder(s, next, req.box));
         if (!await log.append(started)) {
           throw _SaveRefused(AiLinkResponse.error(AiLinkCode.busy, aiEntryLogText));
         }

@@ -975,7 +975,7 @@ final class ClosedAccess {
             return _Refusal(AiLinkCode.busy, page, aiEntryOpenNotedText);
           case AiEntryStanding.unfinished:
             if (view.unfinished.any(byApp.contains)) return _Refusal(AiLinkCode.busy, page, aiEntryOpenNotedText);
-            final settled = settleAiEntry(view.unfinished, onFile, held: false);
+            final settled = settleAiEntry(view.unfinished, onFile, page: page.id, held: false);
             switch (settled.outcome) {
               case AiEntryOutcome.landed:
                 await logEntry(settled.row!.to(AiEntryState.landed, _clock().toUtc(), after: onFile));
@@ -993,9 +993,9 @@ final class ClosedAccess {
           time: _clock().toUtc(),
           code: code.id,
           box: boxId,
+          page: page.id,
           entry: entryId,
-          content: hash,
-          attempt: _newRev(),
+          content: hash, attempt: _newRev(),
           state: AiEntryState.started,
           before: onFile,
           after: _revisionIn(next as List<int>, boxId),

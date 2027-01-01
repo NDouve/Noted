@@ -7968,6 +7968,7 @@ void main() {
       String? before,
       String? saved,
       String? after,
+      String? page,
       bool byServer = false,
       Duration ago = const Duration(minutes: 1),
     }) {
@@ -7991,6 +7992,7 @@ void main() {
           'before': ?before,
           'saved': ?saved,
           'after': ?after,
+          'page': ?page,
         })}\n',
         mode: FileMode.append,
       );
@@ -8091,7 +8093,7 @@ void main() {
           snapshotText: 'old$entry',
           newRev: 'r-other',
         );
-        earlier(t.code, 'started', before: savedRevision(t.a), after: boxContentRevision(after.data!.decode()));
+        earlier(t.code, 'started', before: savedRevision(t.a), after: boxContentRevision(after.data!.decode()), page: t.a);
         final other = writePage(p.replaceNode(after)).replaceAll(RegExp('"pageId"\\s*:\\s*"${t.a}"'), '"pageId":"other"');
         expect(readPage(other).id, 'other');
         file.writeAsStringSync(other);
@@ -8106,6 +8108,66 @@ void main() {
         expectDuplicate(await append(t.nb, t.code));
         expect(savedText(t.a), 'old$entry');
       });
+
+      test('$where: every row of a try names its page', () async {
+        final t = await page(closed);
+        expectLanded(await append(t.nb, t.code));
+        expect([for (final r in rows()) r['page']], [t.a, t.a]);
+      });
+
+      for (final moved in [false, true]) {
+        for (final byServer in [false, true]) {
+          final who = byServer ? 'the server' : 'the app', what = moved ? 'moved to a binder' : 'renamed';
+          // The page's id is in its file: a new title, or another binder, keeps it.
+          Future<String> changed(Notebook nb, String id) async {
+            if (moved) {
+              final b = await nb.addBinder(folder.path);
+              expect(await nb.moveToLocation(id, binderPath: b.path), isTrue, reason: 'set-up');
+            } else {
+              await nb.rename(id, 'Another title');
+            }
+            await nb.flush();
+            return moved ? '${folder.path}/$id.canvas' : fileOf(id).path;
+          }
+
+          String textAt(String path) =>
+              ((readPage(File(path).readAsStringSync()).node('ba')! as BoxRecord).data!.decode()! as Map)['text']! as String;
+
+          test('$where: $who stopped after the publish, and the page was $what since: a duplicate', () async {
+            final t = await page(closed);
+            earlier(t.code, 'started', before: 'bbbbbbbbbbbbbbbb', after: savedRevision(t.a), page: t.a, byServer: byServer);
+            final path = await changed(t.nb, t.a);
+            expectDuplicate(await append(t.nb, t.code));
+            expect(textAt(path), 'old');
+          });
+
+          test('$where: $who stopped before the publish, and the page was $what since: the retry lands once', () async {
+            final t = await page(closed);
+            earlier(t.code, 'started', before: savedRevision(t.a), after: 'aaaaaaaaaaaaaaaa', page: t.a, byServer: byServer);
+            final path = await changed(t.nb, t.a);
+            expectLanded(await append(t.nb, t.code));
+            expectDuplicate(await append(t.nb, t.code));
+            expect(textAt(path), 'old$entry');
+          });
+        }
+      }
+
+      for (final at in ['before', 'after']) {
+        test('$where: the try was for another page, the box here as it was $at it: it cannot be told, nothing is written', () async {
+          final t = await page(closed);
+          final now = savedRevision(t.a);
+          earlier(
+            t.code,
+            'started',
+            before: at == 'before' ? now : 'bbbbbbbbbbbbbbbb',
+            after: at == 'after' ? now : 'aaaaaaaaaaaaaaaa',
+            page: 'another',
+          );
+          final file = fileOf(t.a).readAsStringSync();
+          expectError(await append(t.nb, t.code), AiLinkCode.saveFailed, aiEntryUnsureText);
+          expect(fileOf(t.a).readAsStringSync(), file);
+        });
+      }
 
       test('$where: other content under the same id is refused', () async {
         final t = await page(closed);
@@ -8830,7 +8892,7 @@ void main() {
       expectLanded(await append(t.nb, t.code));
       expect(appLog().readAsStringSync(), isNot(contains('wombat')));
       expect({for (final r in rows()) ...r.keys}, {
-        't', 'code', 'box', 'entry', 'content', 'attempt', 'state', 'before', 'saved', 'after', //
+        't', 'code', 'box', 'entry', 'content', 'attempt', 'state', 'before', 'saved', 'after', 'page', //
       });
     });
 
@@ -8845,6 +8907,16 @@ void main() {
       service.entries.trim();
       expect(states(), ['landed', 'started', 'landed']);
       expectDuplicate(await append(await restart(t.nb), t.code), revision: 'aaaaaaaaaaaaaaaa');
+    });
+
+    test('a trim keeps a row as it was written, with keys this version does not know', () async {
+      final t = await page(false);
+      earlier(t.code, 'landed', ago: const Duration(hours: 25));
+      earlier(t.code, 'landed', after: 'aaaaaaaaaaaaaaaa', page: t.a);
+      final line = jsonEncode({...rows().last, 'later': {'k': 1}});
+      appLog().writeAsStringSync('${appLog().readAsLinesSync().first}\n$line\n');
+      service.entries.trim();
+      expect(appLog().readAsLinesSync(), [line]);
     });
 
     test('the trim of the server\'s log keeps every entry row of the last 24 hours, and the activity does not list them', () async {

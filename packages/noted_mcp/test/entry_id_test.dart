@@ -161,6 +161,60 @@ void main() {
     expect(rows().last.state, AiEntryState.landed);
   });
 
+  // The same row as if the try had been for page [page]; null: as an older
+  // server wrote it.
+  void onPage(String? page) {
+    final lines = [
+      for (final line in serverLog().readAsLinesSync())
+        if (parseAiEntryRow(line) == null)
+          line
+        else
+          jsonEncode({...(jsonDecode(line) as Map).cast<String, Object?>()..remove('page'), 'page': ?page}),
+    ];
+    serverLog().writeAsStringSync('${lines.join('\n')}\n');
+  }
+
+  test('the rows of a try name its page', () async {
+    await append();
+    expect([for (final r in rows()) r.page], [Ids.aiOpen, Ids.aiOpen]);
+  });
+
+  test('a crash after the publish, and the page has another title since: still a duplicate', () async {
+    await append();
+    dropLanded();
+    final p = readPage(page().readAsStringSync());
+    page().writeAsStringSync(writePage(p.withMeta(p.meta.withTitle('Another title'))));
+    expect((await append()).text, startsWith('Already written.'));
+    expect(copies(), 1);
+  });
+
+  for (final published in [true, false]) {
+    test('a crash ${published ? 'after' : 'before'} the publish of a try for another page: it cannot be told, nothing is written', () async {
+      if (published) {
+        await append();
+        dropLanded();
+      } else {
+        await expectLater(append(beforeReplace: (_) => throw StateError('crash')), throwsStateError);
+      }
+      onPage('another');
+      final before = page().readAsStringSync();
+      expect((await append()).text, aiEntryUnsureText);
+      expect(page().readAsStringSync(), before);
+    });
+
+    test('a crash ${published ? 'after' : 'before'} the publish, its row without a page: settled by the box, as before', () async {
+      if (published) {
+        await append();
+        dropLanded();
+      } else {
+        await expectLater(append(beforeReplace: (_) => throw StateError('crash')), throwsStateError);
+      }
+      onPage(null);
+      expect((await append()).text, startsWith(published ? 'Already written.' : 'Written to box aiA.'));
+      expect(copies(), 1);
+    });
+  }
+
   test('a crash, then a user edit: the server cannot tell, says so and writes nothing', () async {
     await append();
     dropLanded();
@@ -243,7 +297,7 @@ void main() {
     await append();
     final text = serverLog().readAsStringSync();
     expect(text, isNot(contains('wombat')));
-    expect(rows().first.toJson().keys, {'t', 'code', 'box', 'entry', 'content', 'attempt', 'state', 'before', 'after'});
+    expect(rows().first.toJson().keys, {'t', 'code', 'box', 'entry', 'content', 'attempt', 'state', 'before', 'after', 'page'});
     expect([for (final e in readLog(data)) e.op], ['write_entry', 'write_entry', 'write_box']);
   });
 
