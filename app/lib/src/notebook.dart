@@ -25639,7 +25639,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
             final stamp = fileStamp(path);
             if (_bytesText(_readSync(path)) == out && fileStamp(path) == stamp) onPublishedStamp(stamp);
           }
-          w = const _WriteOutcome(landed: true);
+          w = _WriteOutcome(landed: true, written: next);
         }
         // Applied again, an append that was there would be there twice.
         if (saidYes && w.mayBeInstalled) throw const _UnconfirmedSave();
