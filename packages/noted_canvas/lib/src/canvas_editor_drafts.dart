@@ -80,7 +80,8 @@ extension _EditorDrafts on CanvasController {
 
   // The others with a draft whose editor can write nothing once [page] is taken
   // in: [page] has the box sealed, of another type or at a newer data version than
-  // its codec reads.
+  // its codec reads. Marked encrypted too, when the editor answers that by
+  // committing ([BeforeExternal]); any other keeps its text and places it itself.
   Set<String> _shutBy(NotedPage page) {
     final gone = _goneBy(page);
     return {
@@ -94,7 +95,10 @@ extension _EditorDrafts on CanvasController {
   bool _isShutBy(BoxRecord box, BoxRecord next) {
     final codec = modules.codecs.codecFor(box.typeId);
     if (codec == null) return false;
-    return next.isSealed || next.typeId != box.typeId || next.dataVersion > codec.dataVersion;
+    return next.isSealed ||
+        staysAsMarked(next) && _editorCommits.entries.any((e) => e.value == box.id && _beforeExternal.containsKey(e.key)) ||
+        next.typeId != box.typeId ||
+        next.dataVersion > codec.dataVersion;
   }
 
   // What closes the editor of [commit], whose box goes or won't be read, or
@@ -155,7 +159,7 @@ extension _EditorDrafts on CanvasController {
     _shutting = shutting;
     _outdated = {
       for (final id in shutting)
-        if (page.node(id) case final BoxRecord next when !next.isSealed && next.typeId == (_page.node(id)! as BoxRecord).typeId) id,
+        if (page.node(id) case final BoxRecord next when !next.isSealed && !staysAsMarked(next) && next.typeId == (_page.node(id)! as BoxRecord).typeId) id,
     };
     try {
       _runCommits(drafts);

@@ -513,8 +513,8 @@ class CanvasController extends ChangeNotifier {
   }
 
   /// Saves new content for box [id] through its codec. Returns the updated
-  /// record, or null if the box is gone, sealed or saved at a newer data
-  /// version than its codec reads (nothing changes).
+  /// record, or null if the box is gone, sealed or saved at a newer data version
+  /// than its codec reads (nothing changes), or marked encrypted ([commitOver]).
   ///
   /// A box that an outside change took off the page in this frame is put back
   /// with [data], flagged as an edit against a deletion ([applyExternal]).
@@ -530,6 +530,7 @@ class CanvasController extends ChangeNotifier {
     if (box is! BoxRecord || box.isSealed || _disallowed.contains(box.typeId)) return null;
     final codec = modules.codecs.codecFor(box.typeId);
     if (codec == null || box.dataVersion > codec.dataVersion) return null;
+    if (staysAsMarked(box)) return isEdit ? commitOverMarked(this, box, _replacedOutside[id]?.firstOrNull, codec, data, _clock()) : null;
     final next = commitBox(box, codec, data, device: deviceName, at: _stampTime);
     _mayShrink.add(id);
     _replacedOutside.remove(id);
@@ -1198,7 +1199,7 @@ class CanvasController extends ChangeNotifier {
     if (box == null) return _commitRemoved(id, data, bounds: bounds, undo: undo);
     if (box is! BoxRecord || _disallowed.contains(box.typeId)) return null;
     // It stays as it came, with no text in the clear beside it.
-    if (hasEncryptionMark(box) && !hasEncryptedType(box)) return null;
+    if (staysAsMarked(box)) return null;
     final base = _madeFrom(box, data, undo);
     if (base != null) return _editOver(id, base, data, bounds: bounds, undo: undo);
     if (box.isSealed) return null;
@@ -1221,18 +1222,17 @@ class CanvasController extends ChangeNotifier {
     return next;
   }
 
-  /// Replaces the data of several boxes through their codecs as one undo
-  /// step, for example when their attachments are embedded or moved to the
-  /// folder. Boxes that are gone, sealed or of a newer data version than their
-  /// codec reads are skipped. Returns how many
-  /// changed. [keepStored]: as in [commitBox].
+  /// Replaces the data of several boxes through their codecs as one undo step, for
+  /// example when their attachments are embedded or moved to the folder. Boxes that
+  /// are gone, sealed, [staysAsMarked] or of a newer data version than their codec
+  /// reads are skipped. Returns how many changed. [keepStored]: as in [commitBox].
   int replaceBoxData(Map<String, Object?> dataById, {bool keepStored = false}) {
     if (_readOnly) return 0;
     var page = _page;
     final before = <PageChange>[];
     dataById.forEach((id, data) {
       final box = page.node(id);
-      if (box is! BoxRecord || box.isSealed || _disallowed.contains(box.typeId)) return;
+      if (box is! BoxRecord || box.isSealed || staysAsMarked(box) || _disallowed.contains(box.typeId)) return;
       final codec = modules.codecs.codecFor(box.typeId);
       if (codec == null) return;
       // A record from a newer data version stays byte for byte (invariant 2).

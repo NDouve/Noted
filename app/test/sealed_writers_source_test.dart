@@ -137,6 +137,10 @@ const Map<String, (int, String)> _callers = {
     1,
     '_commitOver: returns before it when the record the module was given is sealed; a box sealed by the replacement is merged by mergePage, which keeps the certified side',
   ),
+  'packages/noted_canvas/lib/src/commit_over.dart|commitBox': (
+    1,
+    'commitOverMarked: CanvasController.commit returns before it for a sealed record, and the edit only goes in a new box beside it',
+  ),
   'packages/noted_canvas/lib/src/box_host.dart|commit': (
     1,
     'CanvasController.commit refuses a sealed record',

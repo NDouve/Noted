@@ -290,13 +290,15 @@ class _BoxHostState extends State<BoxHost> {
     BoxModule<Object?>? module;
     LiveBox? live;
     if (node is BoxRecord) {
-      final r = _resolve(node);
+      final had = _resolution, r = _resolve(node);
       if (r is LiveBox && !widget.disallowedTypes.contains(node.typeId)) {
         live = r;
         _shown = node;
         moduleEditsOf(c).remove(node.id);
         editsOverOf(c)[node.id]?.isOpen = false;
         _placed = null;
+        // Given the same data again, the editor still has what was typed.
+        if (!identical(r, had)) forgetTypedApart(c, node.id);
         module = c.modules.moduleFor(node.typeId);
       }
     }

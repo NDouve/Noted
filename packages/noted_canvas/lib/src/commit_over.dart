@@ -19,6 +19,18 @@ final Expando<Map<String, EditOver>> _editsOver = Expando('editsOver');
 /// module commits through the box host, by box id.
 Map<String, EditOver> editsOverOf(CanvasController c) => _editsOver[c] ??= {};
 
+// What was typed over a box that came marked encrypted ([commitOverMarked]), by
+// that box's id: the new box it is in, until its module is given other data.
+final Expando<Map<String, BoxRecord>> _typedApart = Expando('typedApart');
+
+/// The module of box [id] of [c] is given other data: what is typed next is
+/// another edit.
+void forgetTypedApart(CanvasController c, String id) => _typedApart[c]?.remove(id);
+
+/// Whether [box] came marked encrypted without being of an encrypted type: it is
+/// never written, nor is anything recorded in it.
+bool staysAsMarked(BoxRecord box) => hasEncryptionMark(box) && !hasEncryptedType(box);
+
 /// What a module committed over an outside change, from its first commit until it
 /// is built with that change.
 class EditOver {
@@ -50,6 +62,9 @@ class EditOver {
 /// drop (invariant 2), stays as it is, with [mine] beside it as Place both puts
 /// it: that copy is returned, else null. [placed] is the copy returned for the
 /// edit before this one.
+///
+/// So does a box that came marked encrypted ([staysAsMarked]), with [mine] in one
+/// new box, which takes the next edits too.
 BoxRecord? commitOver(
   CanvasController c,
   BoxRecord base,
@@ -61,6 +76,14 @@ BoxRecord? commitOver(
   final before = c.page;
   var page = before;
   final theirs = page.node(base.id)! as BoxRecord;
+  if (staysAsMarked(theirs)) {
+    final apart = _typedApart[c] ??= {}, last = apart[base.id];
+    final isOpen = last != null && identical(before.node(last.id), last);
+    if (_sameData(base, mine) || !isOpen && _sameData(theirs, mine)) return null;
+    final copy = _placeBeside(c, theirs, mine, codec, now, last);
+    if (copy != null) apart[base.id] = copy;
+    return copy;
+  }
   // A sealed box records the module's last commit, which this one holds too.
   final last = theirs.isSealed ? _lastCommitIn(theirs, base) : null;
   if (last != null) page = page.replaceNode(_without(theirs, last));
@@ -85,6 +108,29 @@ BoxRecord? commitOver(
   }
   c.commitMerged(merged);
   return null;
+}
+
+/// A commit of [data] to [marked], a box of [c] that came marked encrypted
+/// ([staysAsMarked]): as [commitOver], from the version its module last committed
+/// or shows ([replaced]), or from an empty one when that isn't known. The box
+/// itself never changes, so the answer is null.
+Null commitOverMarked(CanvasController c, BoxRecord marked, BoxRecord? replaced, BoxCodec<Object?> codec, Object? data, int now) {
+  final shown = moduleEditsOf(c)[marked.id] ?? replaced;
+  final isKnown = shown != null && shown.typeId == codec.typeId && !shown.isSealed && !staysAsMarked(shown);
+  final base = isKnown
+      ? shown
+      : BoxRecord.create(
+          id: marked.id,
+          typeId: codec.typeId,
+          dataVersion: codec.dataVersion,
+          bounds: marked.bounds,
+          data: RawJson.encode(codec.encode(codec.create())),
+          snapshotText: '',
+          rev: newId(),
+        );
+  final mine = commitBox(base, codec, data, device: c.deviceName, at: c.deviceName == null ? null : now);
+  commitOver(c, base, mine, codec, now: now);
+  moduleEditsOf(c)[marked.id] = mine;
 }
 
 // The entry of [theirs] that records [base] and nothing this build can't read:
@@ -124,8 +170,10 @@ BoxRecord? _placeBeside(CanvasController c, BoxRecord theirs, BoxRecord mine, Bo
   final again = last != null && identical(page.node(last.id), last);
   if (again) page = page.removeNode(last.id);
   final other = BoxConflict.other(node: mine.withoutConflicts().toRaw(), at: now);
+  // A marked box isn't read, and the copy's codes are taken out by its codec.
+  final kept = staysAsMarked(theirs) ? mine.withBounds(theirs.bounds) : theirs;
   page = placeBoth(
-    page.replaceNode(theirs.withoutConflicts().withConflict(other)),
+    page.replaceNode(kept.withoutConflicts().withConflict(other)),
     theirs.id,
     codec: codec,
   ).replaceNode(theirs);

@@ -217,7 +217,6 @@ void main() {
     ('of another type', _box('theirs', 'r2', type: 'test.other')),
     ('at a newer data version', _box('theirs', 'r2', version: 2)),
     ('at a newer data version with the same data', _box('one', 'r2', version: 2)),
-    ('with only an encryption mark', _box('one', 'r2', header: ',"encrypted":true')),
   ]) {
     testWidgets('a replacement $name is recorded as it is, never decoded', (t) async {
       await open(t);
@@ -233,6 +232,76 @@ void main() {
       expect(_decoded, isNot(contains('theirs')));
       expect(_versions, everyElement(1));
       expect(t.takeException(), isNull);
+    });
+  }
+
+  // The texts of the boxes beside the one at [_id].
+  List<String> beside(NotedPage page) => [
+    for (final n in page.nodes)
+      if (n is BoxRecord && n.id != _id) text(n),
+  ];
+
+  for (final key in ['encrypted', 'cipher']) {
+    for (final data in ['one', 'theirs']) {
+      testWidgets('a replacement marked $key ($data) stays as it came, what is typed in one new box', (t) async {
+        await open(t);
+        final theirs = _box(data, 'r2', header: ',"$key":true', unreadable: true);
+        replace(theirs);
+        _commit('one t');
+        _commit('one typed');
+        expect(live().toRaw(), theirs.toRaw());
+        expect(beside(c.page), ['one typed']);
+        expect(beside(saved.last), ['one typed']);
+        expect(_decoded, isNot(contains('theirs')));
+        await t.pumpAndSettle();
+        // What the editor still held as it closed goes in the same box.
+        _commit('one typed on');
+        await t.pumpAndSettle();
+        expect(live().toRaw(), theirs.toRaw());
+        expect(beside(c.page), ['one typed on']);
+        expect(t.takeException(), isNull);
+      });
+    }
+
+    test('commit, for a box marked $key, leaves it as it came', () {
+      final marked = _box('theirs', 'r2', header: ',"$key":true');
+      final c = CanvasController(
+        NotedPage.create(PageMeta.create(id: 'p', title: 'T', order: 0)).insertNode(marked),
+        ModuleRegistry()..register(const _Module(), alwaysOn: true, isDefault: true),
+      );
+      addTearDown(c.dispose);
+      expect(c.commit(_id, 'theirs'), isNull);
+      expect(c.page.nodes, hasLength(1), reason: 'nothing was typed');
+      expect(c.commit(_id, 'typed', isEdit: false), isNull);
+      expect(c.page.nodes, hasLength(1), reason: 'not an edit');
+      expect(c.commit(_id, 't'), isNull);
+      expect(c.commit(_id, 'typed'), isNull);
+      expect((c.page.node(_id)! as BoxRecord).toRaw(), marked.toRaw());
+      expect(beside(c.page), ['typed']);
+    });
+
+    test('replaceBoxData, for a box marked $key, leaves it as it came', () {
+      final marked = _box('theirs', 'r2', header: ',"$key":true');
+      final c = CanvasController(
+        NotedPage.create(PageMeta.create(id: 'p', title: 'T', order: 0)).insertNode(marked),
+        ModuleRegistry()..register(const _Module(), alwaysOn: true, isDefault: true),
+      );
+      addTearDown(c.dispose);
+      expect(c.replaceBoxData({_id: 'typed'}), 0);
+      expect((c.page.node(_id)! as BoxRecord).toRaw(), marked.toRaw());
+    });
+
+    test('a draft that answers a version marked $key is not merged into it', () {
+      final c = CanvasController(
+        NotedPage.create(PageMeta.create(id: 'p', title: 'T', order: 0)).insertNode(_box('one', 'r1')),
+        ModuleRegistry()..register(const _Module(), alwaysOn: true, isDefault: true),
+      );
+      addTearDown(c.dispose);
+      c.addEditorCommit(() => c.commit(_id, 'typed'), boxId: _id, beforeExternal: (_, _) => () => c.commit(_id, 'typed'));
+      final marked = _box('one', 'r2', header: ',"$key":true');
+      c.applyExternal(c.page.replaceNode(marked), save: false);
+      expect((c.page.node(_id)! as BoxRecord).toRaw(), marked.toRaw());
+      expect(beside(c.page), ['typed']);
     });
   }
 
