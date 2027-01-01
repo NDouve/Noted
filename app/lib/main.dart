@@ -20,7 +20,7 @@ import 'package:noted_box_flow/noted_box_flow.dart';
 import 'package:noted_box_note/noted_box_note.dart';
 import 'package:noted_box_plan/noted_box_plan.dart' show PlanModule, PlanUnits;
 import 'package:noted_box_report/noted_box_report.dart' show SlicerModule, VisualModule;
-import 'package:noted_box_sheet/noted_box_sheet.dart' show SheetModule;
+import 'package:noted_box_sheet/noted_box_sheet.dart' show SheetClipboard, SheetModule;
 import 'package:noted_box_steward/noted_box_steward.dart';
 import 'package:noted_box_template/noted_box_template.dart';
 import 'package:noted_canvas/noted_canvas.dart';
@@ -46,6 +46,7 @@ import 'src/microsoft_account.dart';
 import 'src/notebook.dart';
 import 'src/onedrive_sync.dart';
 import 'src/open_files.dart';
+import 'src/previous_versions_dialog.dart';
 import 'src/recovery_lock.dart';
 import 'src/recovery_notice.dart';
 import 'src/recovery_store.dart';
@@ -196,6 +197,8 @@ Future<void> main(List<String> args) async {
   );
   final notebook = buildAppNotebook(settings: settings, recoveryLock: recoveryLock);
   FileClipboard.read = readClipboardFiles;
+  NoteClipboard.readHtml = SheetClipboard.readHtml = readClipboardHtml;
+  NoteClipboard.changeCount = SheetClipboard.changeCount = clipboardChangeCounter;
   final openFiles = OpenFileService(notebook);
   // Null in a build without NOTED_MS_CLIENT_ID: no Microsoft sign-in at all.
   final microsoft = MicrosoftAccount.create();
@@ -720,6 +723,8 @@ class _NotedAppState extends State<NotedApp> {
     widget.notebook.aiApprover = (request) => showAiApprovalDialog(_navigatorKey, request);
     // Questions about changes that couldn't be saved (R-1 v5) are asked here too.
     widget.notebook.questioner = (q, title) => showTroubleQuestion(_navigatorKey, q, title);
+    // So is Previous versions, opened from the box menu.
+    previousVersionsContextOf = () => _navigatorKey.currentContext;
     // Encrypted boxes: their dialogs are asked in this window; relock on
     // timeout and when the app leaves the screen.
     final encrypted = appEncryptedAccess;
@@ -763,6 +768,7 @@ class _NotedAppState extends State<NotedApp> {
       onResume: () {
         unawaited(widget.notebook.retrySettings());
         widget.notebook.retryCovers();
+        widget.notebook.lookForMissingBinders();
       },
     );
   }

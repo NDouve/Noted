@@ -3,11 +3,7 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 import 'package:noted_core/noted_core.dart';
-
-import '../engine/address.dart';
-import 'sheet_cell.dart';
-import 'sheet_data.dart';
-import 'sheet_rows.dart';
+import 'package:noted_core/sheet.dart';
 
 /// A Sheet box's undoable change: small steps applied in order. Its inverse
 /// holds only what the steps replaced.

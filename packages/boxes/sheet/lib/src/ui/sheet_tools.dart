@@ -2,6 +2,8 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
+import 'dart:math' as math;
+
 import 'package:flutter/foundation.dart' show TargetPlatform, defaultTargetPlatform;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -100,6 +102,22 @@ enum SheetTool {
     fillRight => LogicalKeyboardKey.keyR,
     _ => null,
   };
+}
+
+/// [format] with [by] more decimals, for a cell that shows [shown]. Null for a
+/// date, and past the fewest and the most there can be.
+SheetNumberFormat? withMoreDecimals(SheetNumberFormat? format, int by, String Function() shown) {
+  final kind = format?.kind;
+  if (kind == SheetFormatKind.date || kind == SheetFormatKind.datetime) return null;
+  final now = format?.decimals ?? RegExp(r'\.(\d+)').firstMatch(shown())?[1]!.length ?? 0;
+  final next = math.min(now, SheetNumberFormat.maxDecimals) + by;
+  if (next < 0 || next > SheetNumberFormat.maxDecimals) return null;
+  return SheetNumberFormat(
+    kind ?? SheetFormatKind.number,
+    decimals: next,
+    grouping: format?.grouping ?? false,
+    currency: format?.currency,
+  );
 }
 
 /// The module's command ids that aren't a [SheetTool].

@@ -23,7 +23,11 @@ class TableActionHandler extends StatefulWidget {
   final EditorState editorState;
   final int position;
   final Alignment alignment;
-  final Matrix4 transform;
+
+  /// Noted patch: worked out only while the handle is seen. It adds up the
+  /// columns before a cell, for every cell of the table.
+  final Matrix4 Function() transform;
+
   final double? height;
   final TableDirection dir;
 
@@ -39,13 +43,15 @@ class _TableActionHandlerState extends State<TableActionHandler> {
 
   @override
   Widget build(BuildContext context) {
+    final visible = (widget.visible || _visible || _menuShown) &&
+        widget.editorState.editable;
+
     return Container(
       alignment: widget.alignment,
-      transform: widget.transform,
+      transform: visible ? widget.transform() : Matrix4.identity(),
       height: widget.height,
       child: Visibility(
-        visible: (widget.visible || _visible || _menuShown) &&
-            widget.editorState.editable,
+        visible: visible,
         child: MouseRegion(
           onEnter: (_) => setState(() => _visible = true),
           onExit: (_) => setState(() => _visible = false),

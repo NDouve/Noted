@@ -82,6 +82,14 @@ Object? valueAt(EditorState editor, int row, int col) =>
     cellAt(editor, row, col).children.first.attributes['formulaValue'];
 
 void main() {
+  /// How often the clipboard changed.
+  var clipboardChanges = 0;
+  setUp(() => NoteClipboard.changeCount = () async => clipboardChanges);
+  tearDown(() {
+    NoteClipboard.changeCount = null;
+    NoteClipboard.readHtml = () async => null;
+  });
+
   group('codec', () {
     test('a formula cell reads as its stored value in the snapshot', () {
       final data = doc([
@@ -374,6 +382,38 @@ void main() {
       expect(valueAt(editor, 2, 1), '#REF!');
       expect(snapshot(c), '1 | 2\n3 | #REF!\n | #REF!');
       expect(t.takeException(), isNull);
+    });
+
+    testWidgets('a deleted row comes back from the page once the note is left (N-7)', (t) async {
+      final c = await pump(t, sample());
+      final editor = await edit(t, c);
+      await frames(t, 10);
+      final whole = snapshot(c);
+      TableActions.delete(editor.document.root.children.first, 1, editor, TableDirection.row);
+      await frames(t, 10);
+      final cut = snapshot(c);
+      expect(cut, isNot(whole));
+      t.state<PageCanvasState>(find.byType(PageCanvas)).focusCanvas();
+      await frames(t, 10);
+      expect(c.editingId, isNull);
+      expect(c.canUndo, isTrue);
+      c.undo();
+      await frames(t, 10);
+      expect(snapshot(c), whole);
+      expect(c.canUndo, isFalse, reason: 'measuring the table is not a step');
+      c.redo();
+      await frames(t, 10);
+      expect(snapshot(c), cut);
+      expect(t.takeException(), isNull);
+    });
+
+    testWidgets('a table that is only opened and left is no step', (t) async {
+      final c = await pump(t, sample());
+      await edit(t, c);
+      await frames(t, 10);
+      t.state<PageCanvasState>(find.byType(PageCanvas)).focusCanvas();
+      await frames(t, 10);
+      expect((c.canUndo, c.hasOpenEditorCommits), (false, false));
     });
 
     testWidgets('inserting and deleting columns adjust the formulas', (
@@ -926,13 +966,15 @@ void main() {
         end: Position(path: para(0, 1).path, offset: 10),
       );
       await frames(t);
-      await chord(t, LogicalKeyboardKey.keyC);
       // The platform clipboard channel does not answer inside the test's
       // fake-async zone: stand in for it.
-      AppFlowyClipboard.mockSetData(
-        const AppFlowyClipboardData(text: r'=A1*2+$A$1'),
+      final messenger = t.binding.defaultBinaryMessenger;
+      messenger.setMockMethodCallHandler(
+        SystemChannels.platform,
+        (call) async => call.method == 'Clipboard.getData' ? {'text': r'=A1*2+$A$1'} : null,
       );
-      addTearDown(() => AppFlowyClipboard.mockSetData(null));
+      addTearDown(() => messenger.setMockMethodCallHandler(SystemChannels.platform, null));
+      await chord(t, LogicalKeyboardKey.keyC);
       editor.selection = Selection.collapsed(Position(path: para(1, 1).path));
       await frames(t);
       await chord(t, LogicalKeyboardKey.keyV);
@@ -1036,7 +1078,7 @@ void main() {
       await select(3); // a different destination
       gate.complete();
       await frames(t);
-      expect(reads, 1, reason: 'the cancelled paste must not read the clipboard again');
+      expect(reads, 2 + 1, reason: 'one for each copy; the cancelled paste must not read the clipboard again');
       expect(textAt(editor, 3, 1), 'plain', reason: 'the cancelled paste must not land in the newly selected cell');
       expect(textAt(editor, 1, 1), '=A1*2');
       expect(t.takeException(), isNull);
@@ -1044,7 +1086,8 @@ void main() {
 
     // A formula (row 0) is copied and pasted into row 1 with the clipboard
     // delayed; [during] happens while the paste waits; then the clipboard
-    // answers [answer].
+    // answers [answer]. Of its reads one is of the copy, which looks whether the
+    // clipboard has it.
     Future<({int reads, Node table, dynamic editor})> delayedPaste(
       WidgetTester t, {
       required Future<void> Function(EditorState editor, Future<void> Function(int row) select) during,
@@ -1101,7 +1144,7 @@ void main() {
           await select(3);
         },
       );
-      expect(r.reads, 1);
+      expect(r.reads, 2 + 1, reason: 'the copy, the cut and the paste');
       expect(textAt(r.editor as EditorState, 3, 1), 'plain');
       expect(textAt(r.editor as EditorState, 1, 1), '=A1*2');
     });
@@ -1115,7 +1158,7 @@ void main() {
           await select(3);
         },
       );
-      expect(r.reads, 1);
+      expect(r.reads, 1 + 1, reason: 'the copy and the paste');
       expect(textAt(r.editor as EditorState, 3, 1), 'plain');
       expect(textAt(r.editor as EditorState, 1, 1), '=A1*2');
     });
@@ -1128,7 +1171,7 @@ void main() {
           await chord(t, LogicalKeyboardKey.keyC);
         },
       );
-      expect(r.reads, 1);
+      expect(r.reads, 2 + 1, reason: 'both copies and the paste');
       expect(textAt(r.editor as EditorState, 3, 1), 'plain');
       expect(textAt(r.editor as EditorState, 1, 1), '=A1*2');
     });
@@ -1258,9 +1301,39 @@ void main() {
     );
     }
 
+    testWidgets('the same formula copied by another program is pasted as it is', (t) async {
+      final r = await delayedPaste(t, during: (editor, select) async => clipboardChanges++);
+      expect(textAt(r.editor as EditorState, 1, 1), '=A1*2');
+    });
+
+    testWidgets('and with HTML, copied before the number of the first copy was read', (t) async {
+      NoteClipboard.readHtml = () async => '<b>=A1*2</b>'; // Noted never writes HTML
+      final r = await delayedPaste(t, during: (editor, select) async {});
+      expect(textAt(r.editor as EditorState, 1, 1), '=A1*2');
+    });
+
+    testWidgets('and while another program owns the clipboard', (t) async {
+      final r = await delayedPaste(
+        t,
+        during: (editor, select) async => NoteClipboard.changeCount = () async => null,
+      );
+      expect(textAt(r.editor as EditorState, 1, 1), '=A1*2');
+    });
+
+    for (final html in [null, '<b>=A1*2</b>']) {
+      testWidgets('where the clipboard has no number, a formula ${html == null ? 'is shifted' : "with another program's HTML is not"}', (t) async {
+        NoteClipboard.changeCount = null;
+        final r = await delayedPaste(
+          t,
+          during: (editor, select) async => NoteClipboard.readHtml = () async => html,
+        );
+        expect(textAt(r.editor as EditorState, 1, 1), html == null ? '=A2*2' : '=A1*2');
+      });
+    }
+
     testWidgets('a clipboard that no longer holds the copied formula still pastes as usual', (t) async {
       final r = await delayedPaste(t, during: (editor, select) async {}, answer: '=Z9');
-      expect(r.reads, 2, reason: 'the ordinary paste reads the clipboard itself');
+      expect(r.reads, 1 + 2, reason: 'the copy, and the ordinary paste reads the clipboard itself');
       expect(textAt(r.editor as EditorState, 1, 1), '=Z9');
     });
   });

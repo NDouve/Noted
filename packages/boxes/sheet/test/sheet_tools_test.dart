@@ -4,6 +4,8 @@
 
 // The commands, the clipboard, the tabs, and where the commands are shown.
 
+import 'dart:convert';
+
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -166,6 +168,204 @@ void main() {
     expect(w.saved.sheets.length, 2);
   });
 
+  group('the CSV is of the sheet that shows,', () {
+    final three = boxOf([
+      for (final name in ['A', 'B', 'C'])
+        sheetJson([
+          ['in $name'],
+        ], name: name),
+    ]);
+
+    Future<String> csvOf(WidgetTester t, SheetWorld w) async {
+      final file = await t.runAsync(() => w.module.export(w.saved, ExportFormat.csv, const ExportContext(size: Size(640, 360))));
+      return utf8.decode(file!.bytes);
+    }
+
+    Future<void> expectCsv(WidgetTester t, SheetWorld w, String name) async {
+      expect(w.saved.sheets[w.state.sheet].name, name);
+      expect(await csvOf(t, w), contains('in $name'));
+    }
+
+    Future<SheetWorld> showing(WidgetTester t, String name) async {
+      final w = SheetWorld(t, three);
+      await w.pump();
+      await w.click('A1');
+      await t.tap(find.byKey(ValueKey('sheet-tab-${'ABC'.indexOf(name)}')), kind: PointerDeviceKind.mouse);
+      await t.pump(const Duration(milliseconds: 400));
+      await expectCsv(t, w, name);
+      return w;
+    }
+
+    SheetData edit(SheetData data, SheetOutcome Function(SheetCommands c) change) =>
+        changed(change(SheetCommands(data))).data;
+
+    testWidgets('after it was deleted, and after that is undone', (t) async {
+      final w = await showing(t, 'C');
+      await w.run(SheetTool.deleteSheet.id);
+      await expectCsv(t, w, 'B');
+      w.c.undo();
+      await t.pump();
+      await t.pump();
+      await expectCsv(t, w, 'B');
+    });
+
+    testWidgets('after undo took it', (t) async {
+      final w = await showing(t, 'B');
+      await w.run(SheetTool.addSheet.id);
+      expect(w.state.sheet, 2, reason: 'the new one');
+      w.c.undo();
+      await t.pump();
+      await t.pump();
+      expect(w.saved.sheets, hasLength(3));
+      await expectCsv(t, w, 'C');
+    });
+
+    testWidgets('after sync took it', (t) async {
+      final w = await showing(t, 'C');
+      w.outside(edit(three, (c) => c.deleteSheet(2)));
+      await t.pump();
+      await t.pump();
+      await expectCsv(t, w, 'B');
+    });
+
+    testWidgets('after it was renamed', (t) async {
+      final w = await showing(t, 'C');
+      w.outside(edit(three, (c) => c.renameSheet(2, 'Costs')));
+      await t.pump();
+      expect(w.module.shownSheet(w.saved), 2);
+    });
+
+    testWidgets('when it is the first one, never picked, and gets another place', (t) async {
+      final w = SheetWorld(t, three);
+      await w.pump();
+      w.outside(edit(three, (c) => c.moveSheet(0, 2)));
+      await t.pump();
+      await t.pump();
+      await expectCsv(t, w, 'A');
+    });
+
+    testWidgets('after it was deleted or sync took it, with no view left', (t) async {
+      for (final sync in [false, true]) {
+        final w = await showing(t, 'C');
+        if (sync) {
+          w.outside(edit(three, (c) => c.deleteSheet(2)));
+          await t.pump();
+          await t.pump();
+        } else {
+          await w.run(SheetTool.deleteSheet.id);
+        }
+        await t.pumpWidget(const SizedBox());
+        expect(await csvOf(t, w), contains('in B'));
+      }
+    });
+
+    group('with two imports of one file,', () {
+      Future<void> pick(WidgetTester t, SheetWorld w, String id, String name, {int? at}) async {
+        w.id = id;
+        final view = find.byWidgetPredicate((widget) => widget is SheetBoxView && widget.box.boxId == id);
+        final tab = find.byKey(ValueKey('sheet-tab-${at ?? 'ABC'.indexOf(name)}'));
+        await t.tap(find.descendant(of: view, matching: tab), kind: PointerDeviceKind.mouse);
+        await t.pump(const Duration(milliseconds: 400));
+        expect(w.saved.sheets[w.state.sheet].name, name);
+      }
+
+      /// A page with both, C shown in the second and then A in the first.
+      Future<(SheetWorld, String, String)> both(WidgetTester t) async {
+        final w = SheetWorld(t, three, size: const Size(400, 260));
+        const codec = SheetCodec();
+        final second = commitBox(createBox(codec, const Bounds(480, 20, 400, 260)), codec, three), first = w.id;
+        w.c.insertBox(second);
+        await w.pump();
+        await pick(t, w, second.id, 'C');
+        await pick(t, w, first, 'A');
+        return (w, first, second.id);
+      }
+
+      Future<void> syncTakesC(WidgetTester t, SheetWorld w, String id) async {
+        w.id = id;
+        w.outside(edit(three, (c) => c.deleteSheet(2)));
+        await t.pump();
+        await t.pump();
+        await expectCsv(t, w, 'B');
+      }
+
+      testWidgets('after sync took the one the other box shows', (t) async {
+        final (w, first, second) = await both(t);
+        await syncTakesC(t, w, second);
+        w.id = first;
+        await expectCsv(t, w, 'A');
+      });
+
+      testWidgets('after that, with no view left', (t) async {
+        final (w, first, second) = await both(t);
+        await syncTakesC(t, w, second);
+        await t.pumpWidget(const SizedBox());
+        expect(await csvOf(t, w), contains('in B'));
+        w.id = first;
+        expect(await csvOf(t, w), contains('in A'));
+      });
+
+      testWidgets('after a cell was edited in one of them', (t) async {
+        final (w, first, second) = await both(t);
+        await w.click('B2');
+        await w.type('=1+1');
+        await w.key(LogicalKeyboardKey.enter);
+        await t.pump(const Duration(seconds: 1));
+        expect(w.cell('B2'), '=1+1');
+        await pick(t, w, second, 'B');
+        w.id = first;
+        await expectCsv(t, w, 'A');
+        await t.pumpWidget(const SizedBox());
+        expect(await csvOf(t, w), contains('in A'));
+      });
+
+      testWidgets('when one was never picked', (t) async {
+        final w = SheetWorld(t, three, size: const Size(400, 260));
+        const codec = SheetCodec();
+        final second = commitBox(createBox(codec, const Bounds(480, 20, 400, 260)), codec, three), first = w.id;
+        w.c.insertBox(second);
+        await w.pump();
+        w.id = second.id;
+        w.outside(edit(three, (c) => c.renameSheet(2, 'Costs')));
+        await t.pump();
+        await pick(t, w, second.id, 'B');
+        w.id = first;
+        await expectCsv(t, w, 'A');
+      });
+
+      testWidgets('known limit: with equal data it is the sheet picked last in either, and right once its tab is '
+          'clicked in the box', (t) async {
+        final (w, first, second) = await both(t);
+        w.id = second;
+        expect(w.saved.sheets[w.state.sheet].name, 'C');
+        expect(await csvOf(t, w), contains('in A'), reason: 'the box can\'t be told from the first');
+        await pick(t, w, second, 'C');
+        await expectCsv(t, w, 'C');
+        await pick(t, w, first, 'A');
+        await expectCsv(t, w, 'A');
+      });
+
+      testWidgets('known limit: a click on the tab that shows already is enough, also in the active box', (t) async {
+        final (w, first, second) = await both(t);
+        // Both lose A. The box that isn't active shows another sheet last.
+        for (final id in [second, first]) {
+          w.id = id;
+          w.outside(edit(three, (c) => c.deleteSheet(0)));
+          await t.pump();
+          await t.pump();
+          if (id == second) await pick(t, w, second, 'C', at: 1);
+        }
+        w.id = second;
+        final grid = t.widget<Focus>(find.ancestor(of: w.grid, matching: find.byType(Focus)).first).focusNode!;
+        expect(grid.hasFocus, isTrue, reason: 'it is still the active one');
+        expect(w.saved.sheets[w.state.sheet].name, 'C');
+        expect(await csvOf(t, w), contains('in B'), reason: 'the box can\'t be told from the first');
+        await pick(t, w, second, 'C', at: 1);
+        await expectCsv(t, w, 'C');
+      });
+    });
+  });
+
   testWidgets('copy and paste inside brings formulas and styles', (t) async {
     final w = await open(t, cell: 'C2');
     await w.run(SheetTool.bold.id);
@@ -180,6 +380,24 @@ void main() {
     await w.key(LogicalKeyboardKey.arrowDown);
     await w.key(LogicalKeyboardKey.keyV, ctrl: true);
     expect(w.cell('B3'), '2');
+  });
+
+  testWidgets('a paste of Noted\'s own copy for the same text from elsewhere: one Undo brings all back', (t) async {
+    final w = await open(t, cell: 'C2');
+    await w.run(SheetTool.bold.id);
+    await w.click('B4');
+    await w.run(SheetTool.alignRight.id);
+    await w.click('C2');
+    await w.key(LogicalKeyboardKey.keyC, ctrl: true);
+    w.clipboard = '4\n'; // what another program shows as 4
+    await w.click('B4');
+    final before = w.json;
+    await w.key(LogicalKeyboardKey.keyV, ctrl: true);
+    expect((w.cell('B4'), cellOf(w.saved, 'B4')!.style!.bold), ('=A4*2', true));
+    w.c.undo();
+    await t.pump();
+    expect(w.json, before);
+    expect((w.cell('B4'), cellOf(w.saved, 'B4')!.style!.alignment), ('3', SheetAlignment.right));
   });
 
   testWidgets('a paste from outside is typed input, and never a formula', (t) async {

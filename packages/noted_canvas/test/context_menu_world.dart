@@ -268,6 +268,7 @@ class World {
   final GlobalKey<PageCanvasState> key = GlobalKey<PageCanvasState>();
   bool readOnly = false;
   Set<String> disallowed = const {};
+  List<Command> Function(String boxId)? boxCommands;
   ContextMenuStyle style = ContextMenuStyle.list;
   Size size = const Size(1200, 800);
   double textScale = 1;
@@ -352,6 +353,7 @@ class World {
           attachments: store,
           disallowedTypes: disallowed,
           contextMenuStyle: style,
+          boxCommands: boxCommands,
           boxTypeName: (id) => id == 'test.text' ? 'Note' : null,
           toolbar: const ContextualToolbarLayout(
             leading: [],

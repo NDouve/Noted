@@ -102,7 +102,7 @@ final class ExportContext {
   /// What makes [renderView]'s PNG; null where the host has none.
   final Future<Uint8List?> Function()? viewRenderer;
 
-  /// The boxes of the page the exported box is on (Box API 0.30), or null where
+  /// The boxes of the page the exported box is on (Box API 0.34), or null where
   /// there is no page.
   final PageBoxes? page;
 

@@ -107,7 +107,8 @@ void searchSuite() {
           expect(_text(t, 'find-count'), '1 of 1');
 
           // S5: a binder whose folder is away is listed under NOT SEARCHED.
-          final away = Directory('${folder.path}-away');
+          // Not beside its old place: there it would be found again by its id (0280).
+          final away = Directory('${s.env.folder('Moved away').path}${Platform.pathSeparator}Work');
           folder.renameSync(away.path);
           await s.until(() => s.nb.binders.single.status == BinderStatus.unavailable, what: 'unavailable');
           await t.enterText(field, 'needl');
@@ -135,7 +136,7 @@ void searchSuite() {
       );
     });
 
-    testWidgets('T1: New binder from template needs no folder picker; it makes "<template>" in the default binder folder (then "<template> 2") and opens the cover with the title focused', (t) async {
+    testWidgets("T1: New binder from template needs no folder picker; its folder, in the default binder folder, takes the binder's title (then with a number) and the cover opens with the title focused", (t) async {
       await withSession(t, 'bindertemplate', (s) async {
         final folder = s.env.folder('Work');
         final binder = await s.nb.addBinder(folder.path);
@@ -145,7 +146,9 @@ void searchSuite() {
         await s.flush();
         await s.nb.saveBinderAsTemplate(binder.path, name: 'Team');
         final picks = s.picks;
-        for (final expected in ['Team', 'Team 2']) {
+        // Made as "Team", the template's name; then named after the title the template holds (0280).
+        for (final name in ['Work', 'Work 2']) {
+          final expected = 'binders${Platform.pathSeparator}$name'; // the default binder folder; the source "Work" is elsewhere
           await s.tapKey('pages-menu', settle: 500);
           await s.tapText('New binder from template…', settle: 700);
           await s.tapText('Team', settle: 1200);
@@ -153,6 +156,7 @@ void searchSuite() {
           expect(s.picks, picks, reason: 'no folder picker');
           final made = s.nb.binders.firstWhere((b) => b.path.endsWith('${Platform.pathSeparator}$expected'));
           expect(s.env.contains(made.path), isTrue);
+          expect(Directory('${Directory(made.path).parent.path}${Platform.pathSeparator}Team').existsSync(), isFalse, reason: 'renamed, not copied');
           expect(made.tree.roots.map((x) => x.title), ['Inside']);
           expect(find.text('Binder cover'), findsOneWidget);
           final title = t.widget<TextField>(find.byKey(const ValueKey('cover-title')));

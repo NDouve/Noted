@@ -10,7 +10,7 @@ import 'package:noted_core/noted_core.dart';
 import 'box_pick_list.dart' show pickRowLabel;
 import 'canvas_controller.dart';
 
-/// What a module can read of a [PageBox] now (Box API 0.30).
+/// What a module can read of a [PageBox] now (Box API 0.34).
 enum PageBoxState {
   /// The box is on the page and this device reads it. A sealed or conflicted
   /// box is live too: its current version.
@@ -33,7 +33,7 @@ enum PageBoxState {
   unreadable,
 }
 
-/// The boxes of an open page as a module may read them (Box API 0.30): the
+/// The boxes of an open page as a module may read them (Box API 0.34): the
 /// one way a box uses another box's content. It can't change a box.
 ///
 /// The data of a box in another state than [PageBoxState.live] is never
@@ -183,7 +183,7 @@ final class PageBoxes {
   }
 }
 
-/// One box of the page (Box API 0.30). It holds nothing of the box: each
+/// One box of the page (Box API 0.34). It holds nothing of the box: each
 /// member reads the page as it is now.
 final class PageBox {
   const PageBox._(this._boxes, this.id, this.typeId);

@@ -9,7 +9,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:noted_core/noted_core_read.dart';
 import 'package:noted_mcp/noted_mcp.dart';
 
-import 'closed_test.dart' show readLog, token;
+import 'closed_test.dart' show askLater, blockLog, readLog, token;
 import 'fixture.dart';
 
 // The steward's tools while Noted is closed (0239, 0241): the server checks an
@@ -308,6 +308,37 @@ void main() {
     expect(jsonEncode(children), jsonEncode([...before, ...markdownToNoteBlocks('more')]));
   });
 
+  test('a closed append after a paragraph that holds only a formula keeps the formula (steward R-9)', () async {
+    install();
+    approve();
+    final boxId = json(await call('create_box', {'page_id': Ids.binderPriv, 'content': '# Plan'}))['box']! as String;
+    final page = readPage(File(pagePath(Ids.binderPriv)).readAsStringSync());
+    final box = page.node(boxId)! as BoxRecord;
+    final d = (box.data!.decode()! as Map).cast<String, Object?>();
+    final doc = Map<String, Object?>.from(d['document']! as Map);
+    final formula = {
+      'type': 'paragraph',
+      'data': {
+        'delta': [
+          {
+            'insert': '',
+            'attributes': {'formula': 'x+1'},
+          },
+        ],
+      },
+    };
+    final before = [...(doc['children']! as List), formula];
+    doc['children'] = before;
+    File(pagePath(Ids.binderPriv)).writeAsStringSync(
+      writePage(page.replaceNode(box.withContent(data: RawJson.encode({...d, 'document': doc}), dataVersion: 1, snapshotText: box.snapshotText, newRev: 'r-formula'))),
+    );
+    final out = await call('edit_box', {'page_id': Ids.binderPriv, 'box_id': boxId, 'content': 'more', 'mode': 'append'});
+    expect(out.isError, isFalse, reason: out.text);
+    final after = readPage(File(pagePath(Ids.binderPriv)).readAsStringSync()).node(boxId)! as BoxRecord;
+    final children = ((after.data!.decode()! as Map)['document']! as Map)['children']! as List;
+    expect(jsonEncode(children), jsonEncode([...before, ...markdownToNoteBlocks('more')]));
+  });
+
   for (final shape in ['children is not a list', 'document is not an object']) {
   test('a closed append to a note whose $shape is refused and the file is unchanged (R-3)', () async {
     install();
@@ -383,6 +414,47 @@ void main() {
     final out = await call('create_box', {'page_id': Ids.binderPage, 'content': 'x'});
     expect(out.isError, isTrue);
     expect(readLog(data).last.result, aiMcpResultPendingApproval);
+  });
+
+  group('a request for approval that cannot be recorded is busy:', () {
+    test('never approved here', () async {
+      install();
+      File('${data.path}/ai-access.json').writeAsStringSync(jsonEncode({'format': 1, 'codes': <Object?>[]}));
+      blockLog(data);
+      expect((await call('list_binder')).text, startsWith(askLater));
+    });
+
+    test('closed writes turned on since the approval', () async {
+      install();
+      approve(grantedClosedWrites: false);
+      blockLog(data);
+      expect((await call('create_box', {'page_id': Ids.binderPage, 'content': 'x'})).text, startsWith(askLater));
+    });
+
+    test('closed writes turned on while the write waited for its hold', () async {
+      install();
+      for (final blocked in [false, true]) {
+        approve();
+        if (blocked) blockLog(data);
+        final t = NotedToolbox(
+          data,
+          session: 's',
+          app: 'Test App',
+          greetingTimeout: const Duration(milliseconds: 500),
+          responseTimeout: const Duration(seconds: 5),
+          beforeClosedHold: (_) async => approve(grantedClosedWrites: false),
+        );
+        final out = await t.steward('create_box', code: token(_id), args: {'page_id': Ids.binderPage, 'content': 'x'});
+        expect(out.isError, isTrue);
+        if (blocked) {
+          expect(out.text, startsWith(askLater));
+        } else {
+          // The row is what makes Noted ask, so "it will ask you" is true.
+          expect(out.text, approveInNotedFirst);
+          expect(readLog(data).last.result, aiMcpResultPendingApproval);
+        }
+      }
+    });
   });
 
   test('inbox: add, read only its own, file; another code sees none of it', () async {
@@ -1079,7 +1151,7 @@ void main() {
         put('mineAi', owned({_id: 'write'}));
         expect(await listed(), isNot(contains('mineAi')));
         final move = await call('move_box', {'page_id': Ids.binderPriv, 'box_id': 'mineAi', 'x': 5, 'y': 6});
-        expect(move.text, contains('needs Organize; this box gives this steward Read'));
+        expect(move.text, allOf(contains('needs Organize'), isNot(contains('Read'))));
         final edit = await call('edit_box', {'page_id': Ids.binderPriv, 'box_id': 'mineAi', 'content': 'x', 'mode': 'append'});
         expect(edit.text, linkErrorOutput(AiLinkError(AiLinkCode.notWritable)).text);
       });
@@ -1096,7 +1168,7 @@ void main() {
         });
         final out = await call('move_box', {'page_id': Ids.binderPriv, 'box_id': 'theirs', 'x': 5, 'y': 6});
         expect(out.isError, isTrue);
-        expect(out.text, contains('needs Organize; this box gives this steward Read'));
+        expect(out.text, allOf(contains('needs Organize'), isNot(contains('Read'))));
         expect(await listed(), isNot(contains('theirs')));
       });
 

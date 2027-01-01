@@ -11,6 +11,7 @@ import 'package:noted/main.dart';
 import 'package:noted/src/home.dart';
 import 'package:noted/src/notebook.dart';
 import 'package:noted_core/noted_core.dart';
+import 'support/busy_retry.dart';
 import 'support/io_trace.dart';
 import 'support/notebook_folder.dart';
 
@@ -25,7 +26,7 @@ void main() {
     root = await Directory.systemTemp.createTemp('noted_binder_gone');
     pages = await Directory('${root.path}/pages').create();
     folder = await Directory('${root.path}/Work').create();
-    away = Directory('${root.path}/Work-away');
+    away = Directory(awayFrom('${root.path}/Work'));
     opened = [];
   });
 
@@ -347,7 +348,7 @@ void main() {
     await Future<void>.delayed(const Duration(milliseconds: 600));
     await nb.flush();
     expect(nb.binders, isEmpty);
-    expect(File('${root.path}/app/binders.json').readAsStringSync(), isNot(contains('Work')));
+    expect(savedText(File('${root.path}/app/binders.json')), isNot(contains('Work')));
     expect(nb.pageTitleOf(d.sub), isNull);
     expect(nb.pageTitleOf(d.page), isNull);
   });

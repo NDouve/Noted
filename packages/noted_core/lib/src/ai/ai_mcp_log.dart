@@ -6,9 +6,12 @@ import 'dart:convert';
 
 import 'ai_code.dart';
 import 'ai_link.dart';
+import 'inbox_receipt_log.dart';
 
 // The rows of `entry_id` appends, which the server writes as lines of this log.
 export 'ai_entry_log.dart';
+// The receipts of filings to an inbox, which the server writes there too.
+export 'inbox_receipt_log.dart';
 
 /// The name of the MCP server's access log, beside `ai-access.json` in the
 /// app's data folder (run 2026-11-01-03). The server appends to it, one JSON
@@ -129,6 +132,8 @@ List<AiMcpLogEntry> parseAiMcpLog(String text) {
     } on FormatException {
       continue;
     }
+    // A filing's receipt says nothing its `file_to_inbox` lines don't.
+    if (json is Map && json['op'] == inboxReceiptOp) continue;
     final entry = AiMcpLogEntry.fromJson(json);
     if (entry != null) entries.add(entry);
   }

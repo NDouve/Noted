@@ -30,9 +30,16 @@ class CopySourceChanged implements Exception {
 /// to it. Never synced, and never on a page, in an export or in what an AI
 /// reads.
 class WorkingCopies {
-  WorkingCopies(this.root, {Directory? legacyRoot, Future<void> Function()? settle})
-    : legacyRoot = legacyRoot ?? Directory('${Directory.systemTemp.path}${_sep}noted-open'),
-      _settle = settle ?? (() => Future<void>.delayed(const Duration(milliseconds: 500)));
+  /// [settle] and [typeAt] (what is at a path, links not followed) are seams
+  /// for tests.
+  WorkingCopies(
+    this.root, {
+    Directory? legacyRoot,
+    Future<void> Function()? settle,
+    FileSystemEntityType Function(String path)? typeAt,
+  }) : legacyRoot = legacyRoot ?? Directory('${Directory.systemTemp.path}${_sep}noted-open'),
+       _settle = settle ?? (() => Future<void>.delayed(const Duration(milliseconds: 500))),
+       _typeAt = typeAt ?? ((path) => FileSystemEntity.typeSync(path, followLinks: false));
 
   static final String _sep = Platform.pathSeparator;
   static final RegExp _id = RegExp(r'^copy-[A-Za-z0-9_-]+$');
@@ -45,6 +52,9 @@ class WorkingCopies {
 
   // The wait between the two looks of [list].
   final Future<void> Function() _settle;
+
+  // What is at a path, for [_refuseLinks].
+  final FileSystemEntityType Function(String path) _typeAt;
 
   final Map<String, Future<void>> _turns = {};
 
@@ -107,6 +117,23 @@ class WorkingCopies {
 
   Directory _folder(String key) => Directory('${root.path}$_sep$key');
 
+  // Throws when [dir] or a folder above it is a link (on Windows also a
+  // junction): a copy there would be kept somewhere else. A link directly under
+  // `/` is the system's own layout (`/home`, `/tmp` and `/var` are links on
+  // several systems, and only an administrator can make one), so it is accepted.
+  void _refuseLinks(Directory dir) {
+    for (var at = dir.absolute; at.parent.path != at.path; at = at.parent) {
+      // With a separator at its end, a path to a link is what the link leads to.
+      final path = at.path.replaceFirst(_endSeparators, '');
+      if (path.isEmpty || _typeAt(path) != FileSystemEntityType.link) continue;
+      if (Platform.isWindows || at.parent.path != '/') {
+        throw FileSystemException('A folder of the working copies is a link', path);
+      }
+    }
+  }
+
+  static final RegExp _endSeparators = RegExp(Platform.isWindows ? r'[\\/]+$' : r'/+$');
+
   File _file(String key, String id, String name) =>
       File('${_folder(key).path}$_sep$id${_sep}data$_sep$name');
 
@@ -143,12 +170,16 @@ class WorkingCopies {
     }
   }
 
-  /// A copy called [name] that still holds [hash], or null.
+  /// A copy called [name] that still holds [hash], or null. Throws a
+  /// [FileSystemException] when it is under a linked folder: another app would
+  /// be handed a file that is somewhere else.
   Future<File?> unchanged(String key, String name, String hash) async {
     for (final c in await _ready(key)) {
       if (c.name != name) continue;
       final f = _file(key, c.id, name);
-      if ((await _look(f)).hash == hash) return f;
+      if ((await _look(f)).hash != hash) continue;
+      _refuseLinks(f.parent);
+      return f;
     }
     return null;
   }
@@ -157,10 +188,14 @@ class WorkingCopies {
   /// to a new folder, published without replacing anything, checked there and
   /// only then marked complete. Throws [CopySourceChanged] when [bytes] are
   /// something else, and a [FileSystemException] when the copy can't be saved;
-  /// what was written so far then stays, ignored.
+  /// what was written so far then stays, ignored. It isn't saved under a linked
+  /// folder either, and nothing is made there.
   Future<File> create(String key, String name, String hash, Stream<List<int>> bytes) async {
+    _refuseLinks(_folder(key));
     await _folder(key).create(recursive: true);
     final own = await _folder(key).createTemp('copy-');
+    // Again, now that all of them are there and before anything is written.
+    _refuseLinks(own);
     final tmp = File('${own.path}${_sep}copy.tmp');
     await tmp.create(exclusive: true);
     final out = await tmp.open(mode: FileMode.writeOnlyAppend);

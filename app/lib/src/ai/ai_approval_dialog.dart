@@ -56,6 +56,8 @@ class _AiApprovalDialogState extends State<AiApprovalDialog> {
       title: Text(
         r.writerCodes != null
             ? 'Issue Writer codes to the steward?'
+            : r.replaceOthers
+            ? 'Allow replacing text you wrote?'
             : r.perWrite
             ? 'Allow this write?'
             : 'Allow this AI connection?',
@@ -65,47 +67,60 @@ class _AiApprovalDialogState extends State<AiApprovalDialog> {
         alignment: Alignment.topLeft,
         heightFactor: 1,
         child: SizedBox(
-        width: r.writerCodes != null ? 480 : null,
-        child: ConstrainedBox(
-          constraints: const BoxConstraints(maxWidth: 480),
-          child: Column(
-        mainAxisSize: MainAxisSize.min,
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Text(r.message, key: const ValueKey('ai-approval-message')),
-          if (r.writerCodes != null) ...[
-            SizedBox(height: space),
-            _CodeRows(rows: r.writerCodes!),
-          ],
-          if (r.reachName != null && r.reachName!.isNotEmpty) ...[
-            SizedBox(height: space / 2),
-            // The name on its own line, apart from the sentence, so a long or
-            // odd one can't read as part of it.
-            // Labelled and quoted: the name may be text an AI wrote, so it must
-            // not read as the dialog's own words.
-            Text(
-              'Shown in Noted as: "${r.reachName!}"',
-              key: const ValueKey('ai-approval-reach'),
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                color: Theme.of(context).colorScheme.onSurfaceVariant,
+          width: r.writerCodes != null ? 480 : null,
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 480),
+            // Large text or many boxes: the question scrolls, the answers stay.
+            // The route's primary scroll view, so Page Up and Page Down reach it
+            // from the focused answer.
+            child: Scrollbar(
+              thumbVisibility: true,
+              child: ScrollConfiguration(
+                behavior: ScrollConfiguration.of(context).copyWith(scrollbars: false),
+                child: SingleChildScrollView(
+                  primary: true,
+                  padding: EdgeInsets.only(right: space),
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(r.message, key: const ValueKey('ai-approval-message')),
+                      if (r.writerCodes != null) ...[
+                        SizedBox(height: space),
+                        _CodeRows(rows: r.writerCodes!),
+                      ],
+                      if (r.reachName != null && r.reachName!.isNotEmpty) ...[
+                        SizedBox(height: space / 2),
+                        // The name on its own line, apart from the sentence, so a
+                        // long or odd one can't read as part of it.
+                        // Labelled and quoted: the name may be text an AI wrote,
+                        // so it must not read as the dialog's own words.
+                        Text(
+                          'Shown in Noted as: "${r.reachName!}"',
+                          key: const ValueKey('ai-approval-reach'),
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                            color: Theme.of(context).colorScheme.onSurfaceVariant,
+                          ),
+                        ),
+                      ],
+                      if (r.preview != null) ...[
+                        SizedBox(height: space),
+                        Text(
+                          r.preview!,
+                          key: const ValueKey('ai-approval-preview'),
+                          maxLines: 6,
+                          overflow: TextOverflow.ellipsis,
+                          style: Theme.of(context).textTheme.bodySmall,
+                        ),
+                      ],
+                    ],
+                  ),
+                ),
               ),
             ),
-          ],
-          if (r.preview != null) ...[
-            SizedBox(height: space),
-            Text(
-              r.preview!,
-              key: const ValueKey('ai-approval-preview'),
-              maxLines: 6,
-              overflow: TextOverflow.ellipsis,
-              style: Theme.of(context).textTheme.bodySmall,
-            ),
-          ],
-        ],
           ),
-        ),
         ),
       ),
       actions: [
@@ -130,48 +145,23 @@ class _AiApprovalDialogState extends State<AiApprovalDialog> {
   }
 }
 
-/// The boxes of a request for Writer codes, in a list that scrolls when there
-/// are many.
-class _CodeRows extends StatefulWidget {
+/// The boxes of a request for Writer codes; they scroll with the question.
+class _CodeRows extends StatelessWidget {
   const _CodeRows({required this.rows});
 
   final List<AiWriterCodeRow> rows;
 
   @override
-  State<_CodeRows> createState() => _CodeRowsState();
-}
-
-class _CodeRowsState extends State<_CodeRows> {
-  final ScrollController _scroll = ScrollController();
-
-  @override
-  void dispose() {
-    _scroll.dispose();
-    super.dispose();
-  }
-
-  @override
   Widget build(BuildContext context) {
     final gap = NotedMetrics.of(context).space3 / 2;
-    return ConstrainedBox(
-      constraints: const BoxConstraints(maxHeight: 320),
-      // A visible scrollbar: a list that clips its last row shows that it scrolls.
-      child: Scrollbar(
-        controller: _scroll,
-        thumbVisibility: true,
-        child: SingleChildScrollView(
-          controller: _scroll,
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              for (final (i, row) in widget.rows.indexed) ...[
-                if (i > 0) SizedBox(height: gap),
-                _CodeRow(key: ValueKey('ai-approval-code-row-$i'), row: row),
-              ],
-            ],
-          ),
-        ),
-      ),
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        for (final (i, row) in rows.indexed) ...[
+          if (i > 0) SizedBox(height: gap),
+          _CodeRow(key: ValueKey('ai-approval-code-row-$i'), row: row),
+        ],
+      ],
     );
   }
 }
@@ -212,7 +202,8 @@ class _CodeRow extends StatelessWidget {
           field('Page', row.page),
           field('Label', row.label),
           field('Saved on this computer as', '"${row.alias}"', key: const ValueKey('writer-code-alias'), wrap: true),
-          Row(
+          Wrap(
+            crossAxisAlignment: WrapCrossAlignment.center,
             children: [
               Text('Permission: ', style: small?.copyWith(color: theme.colorScheme.onSurfaceVariant)),
               Chip(

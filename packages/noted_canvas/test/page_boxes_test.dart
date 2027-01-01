@@ -2,7 +2,7 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-// PageBoxes (Box API 0.30): what a module reads of the other boxes of its page,
+// PageBoxes (Box API 0.34): what a module reads of the other boxes of its page,
 // when each box is decoded, and when a reader is told.
 
 import 'package:flutter/material.dart';
@@ -519,6 +519,18 @@ void main() {
       c.applyExternal(_page([_box('b', 'two')]));
       expect(c.boxes['a']!.state, PageBoxState.live, reason: 'the draft kept the box');
       expect(c.boxes.localRevision, before + 1);
+    });
+
+    // An editor's own edit, merged into a box replaced under it (lane bugs-core).
+    test('goes up for an edit merged into a replaced box, and it is told', () async {
+      final c = open([_box('a', 'one')]);
+      final seen = told(c);
+      final before = c.boxes.localRevision;
+      c.commitMerged(c.page.replaceNode(_box('a', 'merged', rev: 'r2')));
+      expect(c.boxes.localRevision, before + 1);
+      await turn();
+      expect(seen.single, before + 1);
+      expect((c.boxes['a']!.data! as _Data).text, 'merged');
     });
 
     test('stays for a measured height and for a reflow', () {

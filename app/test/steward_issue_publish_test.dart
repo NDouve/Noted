@@ -124,6 +124,7 @@ void main() {
     nb.mergeOpenFailsForTest = null;
     for (final g in gates) {
       g.afterSaveOnce = null;
+      g.afterNewOnce = null;
       g.failReplace = null;
     }
     await nb.flush();
@@ -302,6 +303,50 @@ void main() {
     return writePage(page.replaceNode(record));
   }
 
+  // 2026-12-23 area-invariants R-5.
+  group('the box on screen replaced by one this build may not read, while its code is issued', () {
+    for (final last in [false, true]) {
+      for (final (what, version, allowed) in [('of a newer data version', 99, true), if (last) ('on a page that disallows AI boxes', 1, false)]) {
+        test('$what, ${last ? 'before the last check' : 'before the file is judged'}: busy, nothing is published, and its data is never parsed', () async {
+          await boot();
+          final code = await connected();
+          final box = await makeAi(code);
+          await nb.flush();
+          final file = File('$binderPath/$p1.canvas');
+          final before = file.readAsBytesSync();
+          final parsed = <BoxRecord>[];
+          Notebook.boxParsedForTest = parsed.add;
+          addTearDown(() => Notebook.boxParsedForTest = null);
+          var swapped = false;
+          void swap() {
+            if (swapped) return;
+            swapped = true;
+            final c = nb.current!;
+            final b = c.page.node(box)! as BoxRecord;
+            final other = b.withContent(data: RawJson.parse('{"opaque":1e999}'), dataVersion: version, snapshotText: '', newRev: 'r-opaque', device: 'PC-B', at: 99);
+            final page = c.page.replaceNode(other);
+            c.applyExternal(allowed ? page : page.withMeta(page.meta.withBoxType(aiBoxTypeId, false)), save: false);
+          }
+
+          if (last) {
+            gates.singleWhere((g) => g.directory.path == binderPath).beforeReplaceOnce = () async => swap();
+          } else {
+            nb.syncHook = (point, path) async {
+              if (point == 'closed-update-read' && path.contains(p1)) swap();
+            };
+          }
+
+          final entry = codesOf(await ask(code, one(p1, box))).single;
+
+          expect(swapped, isTrue);
+          expect(entry['refused'], 'busy', reason: '$entry');
+          expect(file.readAsBytesSync(), before, reason: 'nothing was published');
+          expect(parsed, isNotEmpty, reason: 'the box of the file is read');
+          expect([for (final b in parsed) if (b.data!.text.contains('opaque')) b.id], isEmpty);
+        });
+      }
+    }
+  });
   group('round-3 R-1: the answer is bounded by the cutoff and carries what was recorded', () {
     test('a publish stalled before its last check, on an open page: busy within the bound; the old Writer, the file and the screen are unchanged afterwards', () async {
       final timings = SwitchableTimings();
@@ -1061,9 +1106,13 @@ void main() {
     // copy, which waits for the page and is merged into it at its next event: a
     // write of the page that is not the settlement's. The copy is removed here,
     // and the checks the publication queued have ended, unless [keepCopy].
-    Future<({String box, String first, String alias, String original, String published, void Function(String) show})> pendingReplacement({bool keepCopy = false}) async {
+    Future<({String box, String first, String alias, String original, String published, void Function(String) show})> pendingReplacement({bool keepCopy = false, void Function(String box, String code)? another}) async {
       final code = await connected();
       final box = await makeAi(code, page: p2);
+      if (another != null) {
+        final second = await makeAi(code, page: p2);
+        another(second, codesOf(await ask(code, one(p2, second))).single['code']! as String);
+      }
       final first = codesOf(await ask(code, one(p2, box))).single;
       expect(first['code'], isA<String>(), reason: '${first['refused']}');
       await nb.flush();
@@ -1580,6 +1629,24 @@ void main() {
         await savedAndWorking(s.box, s.alias, s.first);
       });
     }
+
+    // A write to another box of the page that lands and then fails is taken in as
+    // any landing is, which settles the plan: nothing else says so here.
+    test('an AI write to another box of the page that lands and then fails, with a plan pending: the plan is settled', () async {
+      await boot();
+      late final String otherBox, otherCode;
+      final s = await pendingReplacement(another: (box, code) => (otherBox, otherCode) = (box, code));
+      s.show(s.published);
+      expect(nb.issuePendingForTest(s.box), isTrue);
+      final store = gates.singleWhere((g) => g.directory.path == binderPath);
+      store.afterSaveOnce = () async => throw const FileSystemException('late error');
+      expect(await write(otherCode, otherBox, AiLinkMode.append, 'wombat'), isA<AiLinkWritten>());
+      expect(store.afterSaveOnce == null, isTrue, reason: 'the write failed after it landed');
+      await ended();
+      expect(nb.issuePendingForTest(s.box), isFalse, reason: 'the landing settled the plan');
+      expect('wombat'.allMatches((await saved(p2, otherBox)).snapshotText), hasLength(1));
+      await savedAndWorking(s.box, s.alias, s.first);
+    });
 
     test('R-3: the page moves to another binder while the plan is pending: the alias is saved from the new place', () async {
       await boot();
@@ -2830,19 +2897,26 @@ void main() {
       final giveUp = DateTime.now().add(const Duration(seconds: 30));
       late AiLinkResponse r;
       late Stopwatch sw;
+      late Duration freed;
+      const cutoff = Duration(seconds: 3); // after the request began
       do {
         asked.clear();
         final b = await blocker(code);
         timings.current = const Duration(seconds: 8);
         sw = Stopwatch()..start();
         final request = ask(code, args).whenComplete(() => sw.stop());
-        await Future<void>.delayed(const Duration(milliseconds: 2600)); // the cutoff is 3 s after the request began
+        await Future<void>.delayed(const Duration(milliseconds: 2600));
+        freed = sw.elapsed;
         b.hold.complete(false); // the queue is free with about 0.4 s to the cutoff
         r = await request;
         timings.current = const AiLinkTimings().deadline;
         await b.request;
-        // Busy for the whole request at the cutoff: cut before it reached the queue (a loaded machine).
-      } while (r is AiLinkError && r.code == AiLinkCode.busy && ranIntoCutoff(sw.elapsed, const Duration(seconds: 8)) && DateTime.now().isBefore(giveUp));
+        // Sent again after a loaded machine: the timer was late and freed the
+        // queue after the cutoff, or the request was cut (busy as a whole)
+        // before it reached the queue.
+      } while ((freed >= cutoff || r is AiLinkError && r.code == AiLinkCode.busy && ranIntoCutoff(sw.elapsed, const Duration(seconds: 8))) &&
+          DateTime.now().isBefore(giveUp));
+      expect(freed, lessThan(cutoff), reason: 'the queue was free before the cutoff');
       final entry = codesOf(r).single;
       expect(entry['refused'], 'busy', reason: '$entry');
       expect(asked, hasLength(1), reason: 'only the blocker: no question for the last fraction of a second');
@@ -3087,5 +3161,302 @@ void main() {
       expect(codeOf(await read(reader, box)), AiLinkCode.notWritable);
       expect(spy.decodes, 0, reason: 'a disallowed type is never decoded');
     });
+  });
+
+  // An error of a steward's write after its page file took it (a network folder
+  // that lost the answer): "Nothing was changed" would be sent again, and an
+  // append or a new box would be there twice.
+  group('a steward write that fails after the last check said yes', () {
+    late String code;
+    late String note; // a note box of the steward on p2, 'one'
+    const late_ = FileSystemException('late error');
+    GateStore gate() => gates.singleWhere((g) => g.directory.path == binderPath);
+    File fileOf(String page) => File('$binderPath/$page.canvas');
+    NotedPage onDisk(String page) => readPage(fileOf(page).readAsStringSync());
+    int boxes(String page) => onDisk(page).nodes.whereType<BoxRecord>().length;
+    int pageFiles() => Directory(binderPath).listSync().where((f) => f.path.endsWith('.canvas')).length;
+    String textOf(String box) => (onDisk(p2).node(box)! as BoxRecord).snapshotText;
+    Map<String, Object?> more() => {'page_id': p2, 'box_id': note, 'content': 'wombat', 'mode': 'append'};
+
+    Future<void> ready() async {
+      await boot();
+      code = await connected();
+      await nb.flush();
+      final r = await tool(code, 'create_box', {'page_id': p2, 'content': 'one'});
+      note = (r as AiLinkStewardDone).result['box']! as String;
+    }
+
+    void expectError(AiLinkResponse r, String message) {
+      expect(r, isA<AiLinkError>(), reason: '$r');
+      expect((r as AiLinkError).code, AiLinkCode.saveFailed);
+      expect(r.message, message);
+    }
+
+    for (final (op, args, check) in <(String, Map<String, Object?> Function(), void Function(Map<String, Object?> done))>[
+      ('edit_box', more, (_) => expect('wombat'.allMatches(textOf(note)), hasLength(1))),
+      ('create_box', () => {'page_id': p2, 'content': 'two'}, (_) => expect(boxes(p2), 2)),
+      ('create_ai_box', () => {'page_id': p2}, (_) => expect(boxes(p2), 2)),
+      ('create_flow_box', () => {'page_id': p2, 'ops': const [{'op': 'addItem', 'id': 'p1', 'title': 'Core'}]}, (_) => expect(boxes(p2), 2)),
+      ('move_box', () => {'page_id': p2, 'box_id': note, 'x': 500, 'y': 600}, (_) => expect((onDisk(p2).node(note)! as BoxRecord).bounds.x, 500)),
+      ('set_page_layout', () => {'page_id': p2, 'layout': 'managed'}, (_) => expect(onDisk(p2).meta.isManaged, isTrue)),
+      ('rename_page', () => {'page_id': p2, 'title': 'Renamed'}, (_) {
+        expect(onDisk(p2).meta.title, 'Renamed');
+      }),
+      ('move_page', () => {'page_id': p2, 'parent_id': p1}, (_) => expect(onDisk(p2).meta.parentId, p1)),
+    ]) {
+      test('$op that lands and then fails is answered as done, and is there once', () async {
+        await ready();
+        gate().afterSaveOnce = () async => throw late_;
+        final r = await tool(code, op, args());
+        expect(gate().afterSaveOnce == null, isTrue, reason: 'the write failed after it landed');
+        expect(r, isA<AiLinkStewardDone>(), reason: r is AiLinkError ? '${r.code} ${r.message}' : '$r');
+        check((r as AiLinkStewardDone).result);
+      });
+    }
+
+    test('an inbox entry that lands and then fails is answered as done, and is there once', () async {
+      await ready();
+      await nb.open(p2); // the inbox page is closed
+      gate().afterSaveOnce = () async => throw late_;
+      final r = await tool(code, 'add_inbox_entry', {'text': 'wombat'});
+      expect(gate().afterSaveOnce == null, isTrue);
+      expect(r, isA<AiLinkStewardDone>(), reason: r is AiLinkError ? '${r.code} ${r.message}' : '$r');
+      final id = (r as AiLinkStewardDone).result['entry']! as String;
+      expect(fileOf(p1).readAsStringSync(), contains(id));
+    });
+
+    test('create_page that lands and then fails is answered as done, one page, listed', () async {
+      await ready();
+      final before = pageFiles();
+      gate().afterNewOnce = () async => throw late_;
+      final r = await tool(code, 'create_page', {'title': 'New', 'parent_id': p1});
+      expect(gate().afterNewOnce == null, isTrue);
+      expect(r, isA<AiLinkStewardDone>(), reason: r is AiLinkError ? '${r.code} ${r.message}' : '$r');
+      final id = (r as AiLinkStewardDone).result['page']! as String;
+      expect(pageFiles(), before + 1);
+      expect(onDisk(id).meta.title, 'New');
+      await nb.open(id);
+      expect(nb.currentId, id);
+    });
+
+    test('create_page that fails with its file not to be found: it may have been created', () async {
+      await ready();
+      final before = {for (final f in Directory(binderPath).listSync()) f.path};
+      gate().afterNewOnce = () async {
+        final made = Directory(binderPath).listSync().whereType<File>().where((f) => f.path.endsWith('.canvas') && !before.contains(f.path));
+        made.single.deleteSync();
+        throw late_;
+      };
+      expectError(await tool(code, 'create_page', {'title': 'New', 'parent_id': p1}), 'The page may have been created. List the binder before trying again.');
+      expect(gate().afterNewOnce == null, isTrue);
+    });
+
+    test('an append that fails with another version in the file since: it may have been saved', () async {
+      await ready();
+      final before = fileOf(p2).readAsStringSync();
+      gate().afterSaveOnce = () async {
+        expect(textOf(note), contains('wombat'), reason: 'it landed');
+        fileOf(p2).writeAsStringSync(before);
+        throw late_;
+      };
+      expectError(await tool(code, 'edit_box', more()), aiPublicationUnsureText);
+    });
+
+    test('an append whose place another file takes during the publish: it may have been saved, and it is not applied again', () async {
+      await ready();
+      final older = fileOf(p2).readAsStringSync();
+      final newer = writePage(readPage(older).withMeta(readPage(older).meta.withTitle('Synced')));
+      addTearDown(() => debugAfterMoveAside = null);
+      debugAfterMoveAside = (target) async {
+        debugAfterMoveAside = null;
+        File(target).writeAsStringSync(newer);
+      };
+      expectError(await tool(code, 'edit_box', more()), aiPublicationUnsureText);
+      expect(fileOf(p2).readAsStringSync(), newer);
+    });
+
+    test('an append that fails before its publish: nothing was changed, and sent again it is there once', () async {
+      await ready();
+      final before = fileOf(p2).readAsStringSync();
+      gate().failReplace = const FileSystemException('disk full');
+      expectError(await tool(code, 'edit_box', more()), AiLinkCode.saveFailed.defaultMessage);
+      expect(fileOf(p2).readAsStringSync(), before);
+      gate().failReplace = null;
+      expect((await tool(code, 'edit_box', more())).ok, isTrue);
+      expect('wombat'.allMatches(textOf(note)), hasLength(1));
+    });
+
+    test('an append that stops with an error nothing expects: it may have been saved', () async {
+      await ready();
+      nb.syncHook = (point, _) async {
+        if (point == 'closed-update-read') throw StateError('unexpected');
+      };
+      expectError(await tool(code, 'edit_box', more()), aiPublicationUnsureText);
+    });
+
+    test("an append on the open page that can't be saved: kept on screen, and not to be sent again", () async {
+      await ready();
+      await nb.open(p2);
+      gate().failReplace = const FileSystemException('disk full');
+      expectError(await tool(code, 'edit_box', more()), aiKeptText);
+      gate().failReplace = null;
+      await nb.retrySave();
+      expect('wombat'.allMatches(textOf(note)), hasLength(1));
+    });
+
+    test('create_page that fails before its publish: nothing was changed, no page', () async {
+      await ready();
+      final before = pageFiles();
+      nb.syncHook = (point, _) async {
+        if (point == 'new-before-publish') throw const FileSystemException('disk full');
+      };
+      expectError(await tool(code, 'create_page', {'title': 'New', 'parent_id': p1}), AiLinkCode.saveFailed.defaultMessage);
+      expect(pageFiles(), before);
+    });
+
+    test('create_page whose publish the system refuses for certain: nothing was changed, no page', () async {
+      await ready();
+      final before = pageFiles();
+      var refused = 0;
+      debugPublishAsAndroid = true;
+      nonLinkPublisher = (from, to, hook, {retainLink = false}) {
+        hook?.call();
+        refused++;
+        throw FileSystemException('no space', to, OSError('', Platform.isWindows ? 112 : 28));
+      };
+      final r = await tool(code, 'create_page', {'title': 'New', 'parent_id': p1});
+      debugPublishAsAndroid = null;
+      nonLinkPublisher = null;
+      expect(refused, 1);
+      expectError(r, AiLinkCode.saveFailed.defaultMessage);
+      expect(pageFiles(), before);
+    });
+
+    for (final (op, args) in <(String, Map<String, Object?> Function())>[
+      ('edit_box', more),
+      ('create_box', () => {'page_id': p2, 'content': 'two'}),
+      ('rename_page', () => {'page_id': p2, 'title': 'Renamed'}),
+    ]) {
+      test('$op on a closed page whose file is damaged: unreadable, the file unchanged', () async {
+        await ready();
+        fileOf(p2).writeAsStringSync('{"nodes": [');
+        expectError(await tool(code, op, args()), "This page's file can't be read as a page, so it was left as it is.");
+        expect(fileOf(p2).readAsStringSync(), '{"nodes": [');
+      });
+    }
+
+    // Lets the steward roll [note] over.
+    void allowRollover() {
+      final live = onDisk(p2);
+      final b = live.node(note)! as BoxRecord;
+      final d = (b.data!.decode()! as Map).cast<String, Object?>();
+      final set = dataWithSettings(d, boxSettingsWithRollover(settingsOfData(d), mode: RolloverMode.fromWire('steward')!));
+      fileOf(p2).writeAsStringSync(
+        writePage(live.replaceNode(b.withContent(data: RawJson.encode(set), dataVersion: 1, snapshotText: b.snapshotText, newRev: 'set'))),
+      );
+    }
+
+    Future<AiLinkResponse> roll(String archive) =>
+        tool(code, 'rollover_box', {'page_id': p2, 'box_id': note, 'archive_page': archive, 'reason': 'stage closed'});
+
+    test("a rollover to the steward's own closed page whose copy lands and then fails goes on: one copy, the box cleared", () async {
+      await ready();
+      allowRollover();
+      await nb.open(await nb.createPage(binderPath: binderPath)); // the steward's page is closed
+      final before = boxes(p1);
+      gate().afterSaveOnce = () async => throw late_;
+      final r = await roll(p1);
+      expect(gate().afterSaveOnce == null, isTrue, reason: 'the write failed after it landed');
+      expect(r, isA<AiLinkStewardDone>(), reason: r is AiLinkError ? '${r.code} ${r.message}' : '$r');
+      expect(boxes(p1), before + 1);
+      expect(textOf(note), isNot(contains('one')));
+    });
+
+    test('a rollover whose archive page is damaged: unreadable, both files unchanged', () async {
+      await ready();
+      allowRollover();
+      final p3 = await nb.createPage(binderPath: binderPath);
+      fileOf(p3).writeAsStringSync('{"nodes": [');
+      final live = fileOf(p2).readAsStringSync();
+      expectError(await roll(p3), "This page's file can't be read as a page, so it was left as it is.");
+      expect(fileOf(p3).readAsStringSync(), '{"nodes": [');
+      expect(fileOf(p2).readAsStringSync(), live);
+    });
+
+    for (final (what, answer) in [
+      ('meets a file error', 'The app could not save the change.'),
+      ('finds the page damaged', "The box's page file can't be read as a page."),
+      ('finds the box turned off', 'This box does not take writes from an AI.'),
+      // Codex 2026-12-29 R-11: these two answered that the copy stays.
+      ('finds the archive page gone', 'Noted is busy (it may still be starting). Try again in a moment.'),
+      ('keeps meeting a changed page, the archive page gone', 'The page keeps changing. Try again.'),
+    ]) {
+      test('a rollover whose clear $what: the answer says that a copy may be there, and sent again there is one copy', () async {
+        await ready();
+        allowRollover();
+        final p3 = await nb.createPage(binderPath: binderPath);
+        final live = fileOf(p2).readAsStringSync();
+        addTearDown(() => nb.rolloverHookForTest = null);
+        nb.rolloverHookForTest = (s) async {
+          if (s != 'verified') return;
+          switch (what) {
+            case 'meets a file error':
+              gate().failReplace = const FileSystemException('disk full');
+            case 'finds the page damaged':
+              fileOf(p2).writeAsStringSync('{"nodes": [');
+            case 'finds the box turned off':
+              final p = onDisk(p2);
+              fileOf(p2).writeAsStringSync(writePage(p.withMeta(p.meta.withBoxType('noted.note', false))));
+            default:
+              final changes = what.startsWith('keeps') ? 4 : 1;
+              var reads = 0;
+              nb.syncHook = (point, _) async {
+                if (point != 'closed-update-read') return;
+                if (++reads == changes) {
+                  fileOf(p3).renameSync('${fileOf(p3).path}.away');
+                } else {
+                  fileOf(p2).writeAsStringSync('$live${' ' * reads}');
+                }
+              };
+          }
+        };
+        final r = await roll(p3);
+        expect((r as AiLinkError).message, '$answer A copy may be on the archive page: check it before trying again. The live entries were not cleared.');
+        nb.rolloverHookForTest = null;
+        nb.syncHook = null;
+        gate().failReplace = null;
+        final away = File('${fileOf(p3).path}.away');
+        if (away.existsSync()) away.renameSync(fileOf(p3).path);
+        fileOf(p2).writeAsStringSync(live);
+        expect(boxes(p3), 1);
+        final again = await roll(p3);
+        expect(again, isA<AiLinkStewardDone>(), reason: again is AiLinkError ? again.message : '$again');
+        expect(boxes(p3), 1);
+        expect(textOf(note), isNot(contains('one')));
+      });
+    }
+
+    for (final step in ['copy', 'clear']) {
+      test('a rollover whose $step lands and then fails goes on as if it had not failed: one copy, the box cleared', () async {
+        await ready();
+        allowRollover();
+        final p3 = await nb.createPage(binderPath: binderPath);
+        void arm() => gate().afterSaveOnce = () async => throw late_;
+        if (step == 'copy') {
+          arm();
+        } else {
+          nb.rolloverHookForTest = (s) async {
+            if (s == 'verified') arm();
+          };
+          addTearDown(() => nb.rolloverHookForTest = null);
+        }
+        final r = await roll(p3);
+        expect(gate().afterSaveOnce == null, isTrue, reason: 'the write failed after it landed');
+        expect(r, isA<AiLinkStewardDone>(), reason: r is AiLinkError ? '${r.code} ${r.message}' : '$r');
+        expect(boxes(p3), 1);
+        expect((onDisk(p3).nodes.single as BoxRecord).snapshotText, contains('one'));
+        expect(textOf(note), isNot(contains('one')));
+      });
+    }
   });
 }

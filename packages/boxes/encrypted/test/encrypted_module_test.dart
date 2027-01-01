@@ -289,6 +289,40 @@ void main() {
       expect(pageJson(c), isNot(contains(marker)));
     });
 
+    // R-1 of the review of 2026-12-29: the other boxes stay mounted offstage.
+    testWidgets('Focus view on one box closes every other one, and leaving it opens them again', (t) async {
+      final (a, _) = await sealedData(passphrase: _p1, inner: noteInner('alpha'));
+      final (b, _) = await sealedData(passphrase: _p1, kdf: a.kdf, inner: noteInner('beta'));
+      final c = await pump(t, pageOf([encryptedRecord('a', a), encryptedRecord('b', b, y: 400)]));
+      await unlock(t, passphrase: _p1);
+      await unlock(t);
+      // Unlocking put the caret in 'b'.
+      await t.tap(find.byType(NoteEditorView).first);
+      await frames(t);
+      await type(t, await edit(t), marker);
+      // Typed and entered with no frame in between.
+      await editorOf(t).insertTextAtCurrentSelection('LAST');
+      expect(c.enterFocusView('b'), isTrue);
+      expect(encryptedBoxDebugState('a'), (plain: false, lastJson: false, dataKey: false));
+      expect(encryptedBoxDebugState('b'), (plain: true, lastJson: true, dataKey: true));
+      await t.pumpAndSettle();
+      expect(noteLiveCount('a'), 0);
+      // Focus view gives the note it shows the caret: the one editor is that of 'b'.
+      final shown = t.widget<AppFlowyEditor>(find.byType(AppFlowyEditor, skipOffstage: false)).editorState;
+      expect(shown.getNodeAtPath([0])!.delta!.toPlainText(), 'beta');
+      expect(find.textContaining(marker, findRichText: true, skipOffstage: false), findsNothing);
+      expect(pageJson(c), isNot(contains(marker)));
+      final raw = rawOf(c, 'a');
+      final rev = (c.page.node('a')! as BoxRecord).rev;
+      c.leaveFocusView();
+      await t.pumpAndSettle();
+      expect(encryptedBoxDebugState('a')!.dataKey, isTrue);
+      expect(find.textContaining('${marker}LAST', findRichText: true), findsOneWidget);
+      expect(debugSealCounters.derivations, 1);
+      expect(rawOf(c, 'a'), raw);
+      expect((c.page.node('a')! as BoxRecord).rev, rev);
+    });
+
     testWidgets('a locked box can be shown in Focus view, and unlocking stays in it', (t) async {
       final c = await pump(t, pageOf([]));
       final id = await create(t, c);
@@ -330,6 +364,60 @@ void main() {
       expect(rawOf(c, id), raw);
       expect(saved.length, commits);
       expect(pageJson(c), isNot(contains(marker)));
+    });
+
+    testWidgets('an editing session is never a page undo step: the page history holds nothing of it', (t) async {
+      final (data, _) = await sealedData(inner: noteInner('secret'));
+      final c = await pump(t, pageOf([encryptedRecord('e', data)]));
+      await unlock(t, passphrase: 'correct horse battery');
+      void nothing(String when) =>
+          expect((c.canUndo, c.canRedo, c.hasOpenEditorCommits), (false, false, false), reason: when);
+      final editor = await edit(t);
+      await type(t, editor, marker);
+      nothing('while typing');
+      c.commitOpenEditors();
+      nothing('at a page switch');
+      editor.undoManager.undo();
+      await frames(t);
+      nothing('after the editor undo');
+      editor.undoManager.redo();
+      await frames(t);
+      key.currentState!.focusCanvas();
+      await frames(t);
+      nothing('after leaving');
+      access.lockAllNow();
+      await t.pumpAndSettle();
+      nothing('after the lock');
+      expect(pageJson(c), isNot(contains(marker)));
+    });
+
+    testWidgets('the toolbar has the editor history while the box is edited only', (t) async {
+      final (data, _) = await sealedData(inner: noteInner('secret'));
+      final c = await pump(t, pageOf([encryptedRecord('e', data)]));
+      await unlock(t, passphrase: 'correct horse battery');
+      await type(t, await edit(t), marker);
+      expect(c.editorHistory.canUndo, isTrue);
+      key.currentState!.focusCanvas();
+      await frames(t);
+      expect(c.editorHistory.canUndo, isFalse, reason: 'the box was left');
+      await type(t, await edit(t), marker);
+      expect(c.editorHistory.canUndo, isTrue);
+      c.readOnly = true;
+      await frames(t);
+      expect(c.editorHistory.canUndo, isFalse, reason: 'the page is read-only');
+    });
+
+    testWidgets('a lock takes the editor history from the toolbar at once', (t) async {
+      final c = await pump(t, pageOf([]));
+      await create(t, c);
+      await type(t, await edit(t), marker);
+      expect(c.editorHistory.canUndo, isTrue);
+      var told = 0;
+      c.editorHistory.addListener(() => told++);
+      access.lockAllNow();
+      expect((c.editorHistory.canUndo, c.editorHistory.canRedo, told), (false, false, 1), reason: 'before any frame');
+      await t.pumpAndSettle();
+      expect(c.editorHistory.canUndo, isFalse);
     });
 
     testWidgets('leaving the page reports the held KEK, so the auto-lock can still lock all (R-3)', (t) async {
@@ -624,6 +712,76 @@ void main() {
       await t.pumpAndSettle();
       expect(find.textContaining('theirs', findRichText: true), findsOneWidget);
       expect(savedData('e'), everyElement(changed.data!.text), reason: 'shown, never sealed again');
+    });
+
+    testWidgets('typing before the frame that shows an outside change keeps both, sealed', (t) async {
+      final (data, dataKey) = await sealedData(passphrase: _p1, inner: noteInner('mine'));
+      final c = await pump(t, pageOf([encryptedRecord('e', data)]));
+      await unlock(t, passphrase: _p1);
+      final editor = await edit(t);
+      final changed = encryptedRecord('e', data.withBody(sealBodyFor(dataKey, data, 'theirs')));
+      saved.clear();
+      c.applyExternal(c.page.replaceNode(changed), save: false);
+      await editor.insertTextAtCurrentSelection('TYPED');
+      final live = c.page.node('e')! as BoxRecord;
+      expect(live.conflicts, hasLength(1), reason: 'the replacement is kept');
+      expect((readNode(live.conflicts.single.node!, fallbackId: 'e') as BoxRecord).data!.text, changed.data!.text);
+      expect(live.data!.text, isNot(changed.data!.text));
+      await frames(t);
+      expect(identical(editorOf(t), editor), isTrue);
+      expect(find.textContaining('mineTYPED', findRichText: true), findsOneWidget);
+      expect((c.page.node('e')! as BoxRecord).conflicts, hasLength(1));
+      for (final page in saved) {
+        expect(writePage(page), isNot(anyOf(contains('TYPED'), contains('theirs'))));
+      }
+      expect(t.takeException(), isNull);
+    });
+  });
+
+  group('the caret of the inner note', () {
+    Selection at(int offset) => Selection.collapsed(Position(path: [0], offset: offset));
+
+    // The controller, and the box as another device would save it with a text.
+    Future<(CanvasController, BoxRecord Function(String))> open(WidgetTester t) async {
+      final (data, dataKey) = await sealedData(passphrase: _p1, inner: noteInner('mine'));
+      final c = await pump(t, pageOf([encryptedRecord('e', data)]));
+      await unlock(t, passphrase: _p1);
+      final editor = await edit(t);
+      editor.updateSelectionWithReason(at(2), reason: SelectionUpdateReason.uiEvent);
+      await frames(t);
+      expect(c.editingId, 'e');
+      return (c, (String text) => encryptedRecord('e', data.withBody(sealBodyFor(dataKey, data, text))));
+    }
+
+    testWidgets('stays with its text over an outside change', (t) async {
+      final (c, saved) = await open(t);
+      c.applyExternal(c.page.replaceNode(saved('now mine too')), save: false);
+      await frames(t);
+      expect(c.editingId, 'e');
+      expect(editorOf(t).selection, at(6));
+      await type(t, editorOf(t), 'X');
+      expect(find.textContaining('now miXne too', findRichText: true), findsOneWidget);
+      expect(pageJson(c), isNot(contains('miXne')));
+    });
+
+    testWidgets('comes back after the page was read-only for a moment; the box was locked then', (t) async {
+      final (c, _) = await open(t);
+      c.readOnly = true;
+      await frames(t);
+      expect(encryptedBoxDebugState('e'), (plain: false, lastJson: false, dataKey: false));
+      c.readOnly = false;
+      await frames(t);
+      expect(c.editingId, 'e');
+      expect(editorOf(t).selection, at(2));
+    });
+
+    testWidgets('a lock leaves nothing to come back to: unlocked again, the caret is at the end', (t) async {
+      await open(t);
+      access.lockAllNow();
+      await frames(t);
+      await unlock(t, passphrase: _p1);
+      await frames(t);
+      expect(editorOf(t).selection, at(4), reason: 'not at 2, where it was');
     });
   });
 

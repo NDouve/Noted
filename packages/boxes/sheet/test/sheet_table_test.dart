@@ -6,7 +6,7 @@ import 'dart:async';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:noted_box_sheet/sheet_model.dart';
-import 'package:noted_box_sheet/src/model/sheet_snapshot.dart' show resultsOf;
+import 'package:noted_core/sheet.dart' show resultsOf;
 
 import 'model_test_support.dart';
 

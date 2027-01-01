@@ -4,14 +4,7 @@
 
 import 'dart:math' as math;
 
-import '../engine/address.dart';
-import '../engine/calculation.dart';
-import '../engine/formula.dart';
-import '../engine/limits.dart';
-import '../engine/value.dart';
-import 'cell_text.dart';
-import 'sheet_data.dart';
-import 'sheet_snapshot.dart' show keepResults, resultsOf;
+import 'package:noted_core/sheet.dart';
 
 /// The cells of one sheet, or of a range of it, as evaluated values.
 ///

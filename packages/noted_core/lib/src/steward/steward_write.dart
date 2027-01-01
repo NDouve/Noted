@@ -4,7 +4,7 @@
 
 import 'dart:convert';
 
-import '../ai/ai_box.dart' show aiBoxTypeId, unrecognizedDocumentShape;
+import '../ai/ai_box.dart' show aiBoxTypeId, isEmptyParagraph, unrecognizedDocumentShape;
 import '../ai/ai_code_format.dart' show aiKeyHash;
 import '../ai/box_settings.dart';
 import '../format/flow/flow_data.dart';
@@ -153,27 +153,6 @@ String stewardDocumentHash(Object? document) {
   return aiKeyHash(jsonEncode(sort(document)));
 }
 
-// Whether [block] and its whole subtree are empty paragraphs: each node a
-// paragraph whose `data.delta` is a list of empty string inserts (or none),
-// with no `children` or a list of such nodes. Anything else (text, whitespace,
-// an embed, another block type, a malformed node) counts as content, so an
-// append keeps it (0244, storage R-1).
-bool _emptyParagraph(Object? block) {
-  final todo = <Object?>[block];
-  while (todo.isNotEmpty) {
-    final node = todo.removeLast();
-    if (node is! Map || node['type'] != 'paragraph') return false;
-    final data = node['data'];
-    final delta = data is Map ? data['delta'] : null;
-    if (delta is! List || !delta.every((op) => op is Map && op['insert'] == '')) return false;
-    if (!node.containsKey('children')) continue;
-    final children = node['children'];
-    if (children is! List) return false;
-    todo.addAll(children);
-  }
-  return true;
-}
-
 /// Why [applyStewardNoteWrite] would lose data: an append to a `document` that
 /// isn't an object, or whose `children` isn't a list ([unrecognizedDocumentShape]),
 /// would replace it. Null otherwise (an absent shape, or a replace, which
@@ -201,7 +180,7 @@ Map<String, Object?> applyStewardNoteWrite(Map<String, Object?> data, StewardWri
   final children = <Object?>[];
   if (write.mode == StewardWriteMode.append && kids is List) {
     children.addAll(kids);
-    if (children.isNotEmpty && _emptyParagraph(children.last)) children.removeLast();
+    if (children.isNotEmpty && isEmptyParagraph(children.last)) children.removeLast();
   }
   children.addAll(written);
   if (children.isEmpty) {
@@ -318,7 +297,8 @@ const String stewardAutoCommitUnconfirmed = 'pending_approval';
 /// leaves the box readable only; both modes need the box's level Write
 /// ([BoxSettings.stewardLevel]; a box the code made is Organize), confirmed
 /// on this machine unless the code made it ([confirmedHere]); `replace` also
-/// needs the document to be the one the code last wrote (`steward.text`).
+/// needs the document to be the one that steward last wrote: the mark
+/// `steward.text` matches it and is that steward's ([BoxSettings.textIsOf]).
 String? stewardEditRefusal(
   Map<String, Object?> data,
   String code,
@@ -334,11 +314,14 @@ String? stewardEditRefusal(
   final what = mode == StewardWriteMode.replace ? 'Replacing this box' : 'Adding to this box';
   final why = stewardLevelRefusal(StewardLevel.write, levels.stored, levels.confirmed, what);
   if (why != null) return why;
-  if (mode == StewardWriteMode.replace && BoxSettings.read(raw)?.stewardText != stewardDocumentHash(data['document'])) {
-    return 'The box was changed in Noted since this steward wrote it, so it can only be appended to.';
-  }
-  return null;
+  if (mode != StewardWriteMode.replace) return null;
+  final s = BoxSettings.read(raw);
+  final own = s != null && s.textIsOf(_stewardOf(code, steward)) && s.stewardText == stewardDocumentHash(data['document']);
+  return own ? null : stewardReplaceChangedText;
 }
+
+/// The refusal of a replace over text that isn't the steward's own last write.
+const String stewardReplaceChangedText = 'The box was changed in Noted since this steward wrote it, so it can only be appended to.';
 
 /// Whether the data [json] of a box of [typeId] reads the way the box's module
 /// reads it (its codec's `decode` does not throw), for the types the closed

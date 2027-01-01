@@ -104,24 +104,71 @@ const Duration linkMenuDelay = Duration(milliseconds: 200);
 /// What the clicks on one editor's links share. The text spans are rebuilt
 /// after every click (the selection changes), so the first click's timer and
 /// the open menu must live with the editor, not in a span.
+///
+/// The timer and the frame callback after it reach only this object, and it
+/// reaches the editor only through [_step], which [cancel] drops: a box that
+/// locks during the wait is let go at once (invariant 3).
 class _LinkClicks {
-  Timer? timer;
+  Timer? _timer;
 
-  /// The link the timer belongs to: a click on another link is a first click.
-  String? link;
+  /// What the click still waits to do; holds the editor, its node and text.
+  VoidCallback? _step;
+  int _turn = 0;
+
+  /// The link the timer belongs to, its place and its address: a click on
+  /// another link, or on one whose address changed, is a first click.
+  (String place, String href)? link;
   bool menuOpen = false;
+
+  bool get waiting => _timer?.isActive ?? false;
+
+  void afterDelay(VoidCallback step) {
+    cancel();
+    _step = step;
+    _timer = Timer(linkMenuDelay, _run);
+  }
+
+  void afterFrame(VoidCallback step) {
+    _step = step;
+    final turn = ++_turn;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      // Another click or [cancel] since: that step is not this frame's.
+      if (turn == _turn) _run();
+    });
+    // A selection that was the link already draws no frame by itself.
+    WidgetsBinding.instance.scheduleFrame();
+  }
+
+  void _run() {
+    final step = _step;
+    _step = null;
+    step?.call();
+  }
+
+  void cancel() {
+    _turn++;
+    _timer?.cancel();
+    _timer = null;
+    _step = null;
+  }
 }
 
 final Expando<_LinkClicks> _linkClicks = Expando<_LinkClicks>('link clicks');
 
+/// Ends the wait for a second click on a link of [editor], and drops the click
+/// that still waits to open the link menu: its box locked, or the editor goes.
+/// The timer holds the editor, and the click the address (invariant 3).
+void cancelLinkClick(EditorState editor) => _linkClicks[editor]
+  ?..cancel()
+  ..link = null;
+
 /// Noted's handling of clicks on linked text, in place of appflowy's
 /// `defaultTextSpanDecoratorForAttribute`, whose link menu lives in the root
 /// overlay where no lock can reach it (invariant 3). A second click within
-/// [linkMenuDelay], a click with Ctrl or Cmd held, or a click in a note that
-/// can't be edited opens the link; a single click selects it and, after the
-/// delay, calls [onMenu] (Noted's own link dialog; one is open at a time). A
-/// click with Shift held does neither. Nothing runs on a
-/// disposed editor.
+/// [linkMenuDelay] or a click with Ctrl or Cmd held opens the link; a single
+/// click selects it and, after the delay, calls [onMenu] (Noted's own link
+/// dialog; one is open at a time), also in a note that can't be edited (0267).
+/// A click with Shift held does neither. Nothing runs on a disposed editor.
 TextSpanDecoratorForAttribute linkTextSpanDecorator(
   EditorState editor, {
   required Future<void> Function(BuildContext context, Node node, int index, int length) onMenu,
@@ -130,27 +177,28 @@ TextSpanDecoratorForAttribute linkTextSpanDecorator(
   if (href is! String) return before;
   final clicks = _linkClicks[editor] ??= _LinkClicks();
   final recognizer = TapGestureRecognizer()
-    ..onTap = () async {
+    ..onTap = () {
       if (editor.isDisposed || clicks.menuOpen) return;
-      final link = '${node.path}:$index';
-      final second = (clicks.timer?.isActive ?? false) && clicks.link == link;
+      final link = ('${node.path}:$index', href);
+      final second = clicks.waiting && clicks.link == link;
       clicks.link = link;
-      clicks.timer?.cancel();
+      clicks.cancel();
       if (HardwareKeyboard.instance.isShiftPressed) return;
       if (second ||
-          !editor.editable ||
           HardwareKeyboard.instance.isControlPressed ||
           HardwareKeyboard.instance.isMetaPressed) {
-        await editorLaunchUrl(href);
+        // Not awaited: a wait here would hold the editor until the system has
+        // opened the link.
+        unawaited(editorLaunchUrl(href));
         return;
       }
-      clicks.timer = Timer(linkMenuDelay, () {
+      clicks.afterDelay(() {
         if (editor.isDisposed) return;
         editor.updateSelectionWithReason(
           Selection.single(path: node.path, startOffset: index, endOffset: index + text.text.length),
           reason: SelectionUpdateReason.uiEvent,
         );
-        WidgetsBinding.instance.addPostFrameCallback((_) async {
+        clicks.afterFrame(() async {
           if (editor.isDisposed || !context.mounted || clicks.menuOpen) return;
           clicks.menuOpen = true;
           try {
@@ -159,8 +207,6 @@ TextSpanDecoratorForAttribute linkTextSpanDecorator(
             clicks.menuOpen = false;
           }
         });
-        // A selection that was the link already draws no frame by itself.
-        WidgetsBinding.instance.scheduleFrame();
       });
     };
   return TextSpan(
@@ -170,6 +216,77 @@ TextSpanDecoratorForAttribute linkTextSpanDecorator(
     mouseCursor: SystemMouseCursors.click,
   );
 };
+
+/// [linkTextSpanDecorator]'s click on the run [text] at [index] of [node], for
+/// a click that landed on the light view and has just made [editor]: the
+/// second click then lands on the editor and finds this one waiting.
+void clickLink(
+  BuildContext context,
+  EditorState editor,
+  Node node,
+  int index,
+  TextInsert text, {
+  required Future<void> Function(BuildContext context, Node node, int index, int length) onMenu,
+}) {
+  const plain = TextSpan(text: '');
+  final span = linkTextSpanDecorator(editor, onMenu: onMenu)(context, node, index, text, plain, plain) as TextSpan;
+  (span.recognizer! as TapGestureRecognizer).onTap!();
+}
+
+/// A click on the link [href] at [place] (its block and where it starts there)
+/// in the light view of a note that can't be edited, with the rules of
+/// [linkTextSpanDecorator]: [onMenu] is called for a single click. [note] is
+/// what holds the wait ([cancelReadLinkClick]).
+void readLinkClick(Object note, String place, String href, {required VoidCallback onMenu}) {
+  final clicks = _linkClicks[note] ??= _LinkClicks();
+  final link = (place, href);
+  final second = clicks.waiting && clicks.link == link;
+  clicks.link = link;
+  clicks.cancel();
+  if (HardwareKeyboard.instance.isShiftPressed) return;
+  if (second || HardwareKeyboard.instance.isControlPressed || HardwareKeyboard.instance.isMetaPressed) {
+    unawaited(editorLaunchUrl(href));
+    return;
+  }
+  clicks.afterDelay(onMenu);
+}
+
+/// Drops the click of [note] that still waits (see [readLinkClick]), and with
+/// it the address.
+void cancelReadLinkClick(Object note) {
+  _linkClicks[note]?.cancel();
+  _linkClicks[note] = null;
+}
+
+/// The link dialog of a note that can't be edited: the address, with Open link,
+/// Copy link and Close. [lockSignal] closes it, and a lock drops its answer.
+Future<void> viewLink(
+  BuildContext context,
+  String href, {
+  FutureOr<bool> Function(String text)? copyHandler,
+  Listenable? lockSignal,
+  bool privateInput = false,
+}) async {
+  var locked = false;
+  void onLock() => locked = true;
+  lockSignal?.addListener(onLock);
+  final LinkChoice? choice;
+  try {
+    choice = await showLinkDialog(
+      context,
+      initial: href,
+      canRemove: false,
+      copyHandler: copyHandler,
+      lockSignal: lockSignal,
+      privateInput: privateInput,
+      linkActions: true,
+      readOnly: true,
+    );
+  } finally {
+    lockSignal?.removeListener(onLock);
+  }
+  if (!locked && choice is OpenLink) await openLink(href, context: context.mounted ? context : null);
+}
 
 /// Where the link path's diagnostics go. Fixed lines only: never link text or
 /// note content. The app replaces it with one that also writes a log file, so a
@@ -604,7 +721,8 @@ void _notice(ScaffoldMessengerState? messenger) {
 /// is copied and the address stays). [lockSignal] closes the dialog, with the
 /// address cleared, when it fires. With [linkActions] (a click on an existing
 /// link) it also offers Open link and Copy link; Copy link goes to
-/// [copyHandler] when there is one.
+/// [copyHandler] when there is one. With [readOnly] the address is only shown,
+/// with nothing that changes the note.
 Future<LinkChoice?> showLinkDialog(
   BuildContext context, {
   required String initial,
@@ -613,6 +731,7 @@ Future<LinkChoice?> showLinkDialog(
   Listenable? lockSignal,
   bool privateInput = false,
   bool linkActions = false,
+  bool readOnly = false,
 }) {
   final hold = DialogHold(initial: initial, copyHandler: copyHandler, lockSignal: lockSignal);
   return showDialog<LinkChoice>(
@@ -623,6 +742,7 @@ Future<LinkChoice?> showLinkDialog(
       canRemove: canRemove,
       privateInput: privateInput,
       linkActions: linkActions,
+      readOnly: readOnly,
     ),
   ).whenComplete(hold.answered);
 }
@@ -705,20 +825,26 @@ class _LinkDialog extends StatefulWidget {
     required this.canRemove,
     this.privateInput = false,
     this.linkActions = false,
+    this.readOnly = false,
   });
 
   final DialogHold hold;
   final bool canRemove;
   final bool privateInput;
   final bool linkActions;
+  final bool readOnly;
 
   @override
   State<_LinkDialog> createState() => _LinkDialogState();
 }
 
 class _LinkDialogState extends State<_LinkDialog> {
+  // Read-only, the caret is at the start, so a long address shows from there.
   late final TextEditingController _controller = TextEditingController(text: widget.hold.initial)
-    ..selection = TextSelection(baseOffset: 0, extentOffset: widget.hold.initial.length);
+    ..selection = TextSelection(
+      baseOffset: widget.readOnly ? widget.hold.initial.length : 0,
+      extentOffset: widget.readOnly ? 0 : widget.hold.initial.length,
+    );
 
   @override
   void initState() {
@@ -754,7 +880,7 @@ class _LinkDialogState extends State<_LinkDialog> {
     final value = _controller.value;
     final selection = value.selection;
     if (handler == null || !selection.isValid || selection.isCollapsed) return Future<void>.value();
-    return _afterCopy(cut, selection, textFingerprint(value.text), _sendText(handler, selection.textInside(value.text)));
+    return _afterCopy(cut && !widget.readOnly, selection, textFingerprint(value.text), _sendText(handler, selection.textInside(value.text)));
   }
 
   Future<void> _afterCopy(bool cut, TextSelection selection, (int, int) fingerprint, FutureOr<bool> pending) async {
@@ -835,13 +961,16 @@ class _LinkDialogState extends State<_LinkDialog> {
       autofillHints: null,
       controller: _controller,
       autofocus: true,
+      readOnly: widget.readOnly,
+      // Read-only, all of it shows: where Open link goes.
+      maxLines: widget.readOnly ? null : 1,
       keyboardType: TextInputType.url,
       // In an encrypted box the keyboard learns and suggests nothing from it.
       enableIMEPersonalizedLearning: !secure,
       enableSuggestions: !secure,
       autocorrect: !secure,
       decoration: const InputDecoration(labelText: 'Address', hintText: 'https://example.com'),
-      onSubmitted: (_) => _save(),
+      onSubmitted: widget.readOnly ? null : (_) => _save(),
       contextMenuBuilder: secure
           ? (context, state) => AdaptiveTextSelectionToolbar.buttonItems(
               anchors: state.contextMenuAnchors,
@@ -860,7 +989,8 @@ class _LinkDialogState extends State<_LinkDialog> {
   Widget _dialog(Widget field, bool secure) {
     final scheme = Theme.of(context).colorScheme;
     return AlertDialog(
-      title: Text(widget.canRemove ? 'Edit link' : 'Insert link'),
+      scrollable: widget.readOnly, // a very long address scrolls, the buttons stay
+      title: Text(widget.readOnly ? 'Link' : widget.canRemove ? 'Edit link' : 'Insert link'),
       content: SizedBox(
         width: 360,
         child: secure
@@ -884,7 +1014,7 @@ class _LinkDialogState extends State<_LinkDialog> {
                 children: [
                   field,
                   // Never in an encrypted box: it has a lock signal, a secure copy and private input.
-                  if (_pickersOffered) ...[
+                  if (_pickersOffered && !widget.readOnly) ...[
                     const SizedBox(height: 12),
                     Wrap(
                       spacing: 8,
@@ -908,7 +1038,7 @@ class _LinkDialogState extends State<_LinkDialog> {
               ),
       ),
       actions: [
-        if (widget.linkActions && widget.canRemove) ...[
+        if (widget.linkActions && (widget.canRemove || widget.readOnly)) ...[
           TextButton(
             key: const ValueKey('link-open'),
             onPressed: () => Navigator.of(context).pop(const OpenLink()),
@@ -923,8 +1053,8 @@ class _LinkDialogState extends State<_LinkDialog> {
             onPressed: () => Navigator.of(context).pop(const RemoveLink()),
             child: const Text('Remove link'),
           ),
-        TextButton(onPressed: () => Navigator.of(context).pop(), child: const Text('Cancel')),
-        FilledButton(key: const ValueKey('link-save'), onPressed: _save, child: const Text('Save')),
+        TextButton(onPressed: () => Navigator.of(context).pop(), child: Text(widget.readOnly ? 'Close' : 'Cancel')),
+        if (!widget.readOnly) FilledButton(key: const ValueKey('link-save'), onPressed: _save, child: const Text('Save')),
       ],
     );
   }

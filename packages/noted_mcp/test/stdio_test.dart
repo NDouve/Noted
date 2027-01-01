@@ -36,7 +36,7 @@ void main() {
         )
         .timeout(const Duration(seconds: 90));
     expect(init.serverInfo.name, 'noted');
-    expect(init.serverInfo.version, '0.14.0');
+    expect(init.serverInfo.version, '0.19.0');
     expect(init.capabilities.tools, isNotNull);
     server.notifyInitialized();
     return server;
@@ -44,7 +44,7 @@ void main() {
 
   String textOf(CallToolResult r) => (r.content.single as TextContent).text;
 
-  test('a client initializes, lists the eight tools and the steward tools, and reads an Open page', () async {
+  test('a client initializes, lists the eight tools, the steward tools and file_to_inbox, and reads an Open page', () async {
     final root = Directory.systemTemp.createTempSync('noted_mcp_stdio');
     addTearDown(() => root.deleteSync(recursive: true));
     final server = await connect(writeFixture(root));
@@ -59,6 +59,7 @@ void main() {
       'describe_code',
       'merge_requests',
       'propose_merge',
+      'file_to_inbox',
       // The flow and AI box creation ops and the label op are link ops behind
       // create_box and edit_box.
       ...aiLinkStewardOps.where((o) => o != 'create_flow_box' && o != 'edit_flow_box' && o != 'create_ai_box' && o != 'set_box_label'),
@@ -77,6 +78,46 @@ void main() {
     );
     expect(noCode.isError, isTrue, reason: 'write_box needs a code');
 
+    await server.shutdown();
+  }, timeout: const Timeout(Duration(minutes: 3)));
+
+  test('read_box gives the range it is asked for', () async {
+    final root = Directory.systemTemp.createTempSync('noted_mcp_stdio_range');
+    addTearDown(() => root.deleteSync(recursive: true));
+    final data = writeFixture(root);
+    const id = 'f0000000000000f1';
+    final sheet = BoxRecord.create(
+      id: 'sheet',
+      typeId: 'noted.sheet',
+      dataVersion: 1,
+      bounds: const Bounds(0, 0, 100, 40),
+      data: RawJson.encode({
+        'v': 1,
+        'sheets': [
+          {
+            'id': 's',
+            'name': 'Budget',
+            'rows': [
+              ['Rent', 1200],
+              ['Food', 300],
+            ],
+          },
+        ],
+      }),
+      snapshotText: '',
+      rev: 'r',
+    );
+    File('${data.path}/pages/$id.canvas').writeAsStringSync(writePage(page(id, 'Costs', ai: 'open', nodes: [sheet])));
+    final server = await connect(data);
+
+    Future<String> read([String? range]) async {
+      final r = await server.callTool(CallToolRequest(name: 'read_box', arguments: {'box_id': 'sheet', 'range': ?range}));
+      expect(r.isError, isNot(true), reason: textOf(r));
+      return textOf(r);
+    }
+
+    expect(await read(), contains('\nBudget!A1:B2\n\tA\tB\n1\tRent\t1200\n2\tFood\t300\n'));
+    expect(await read('B2'), allOf(contains('\nBudget!B2\n\tB\n2\t300\n'), isNot(contains('Rent'))));
     await server.shutdown();
   }, timeout: const Timeout(Duration(minutes: 3)));
 

@@ -31,6 +31,7 @@ import 'package:noted_box_encrypted/src/seal.dart';
 import 'package:noted_box_note/noted_box_note.dart';
 import 'package:noted_box_note/src/math_blocks.dart' show MathView;
 import 'package:noted_box_note/src/note_commands.dart' show NoteCommandFocus;
+import 'package:noted_box_note/src/note_link.dart' show linkMenuDelay;
 import 'package:noted_canvas/noted_canvas.dart';
 
 import 'support.dart';
@@ -116,7 +117,8 @@ void main() {
     ]},
   }));
 
-  Future<CanvasController> open(WidgetTester t, {bool table = false}) async {
+  // With [beside], a second box 'f' that stays locked.
+  Future<CanvasController> open(WidgetTester t, {bool table = false, bool beside = false}) async {
     t.view.physicalSize = const Size(1400, 900);
     t.view.devicePixelRatio = 1;
     addTearDown(t.view.reset);
@@ -130,14 +132,19 @@ void main() {
     });
     addTearDown(() => t.binding.defaultBinaryMessenger.setMockMethodCallHandler(SystemChannels.platform, null));
     final (data, _) = await sealedData(passphrase: pass, inner: inner(table: table));
-    final c = CanvasController(pageOf([encryptedRecord('e', data)]), modules, onChanged: (_) {});
+    final (other, _) = await sealedData(passphrase: pass, inner: inner());
+    final c = CanvasController(
+      pageOf([encryptedRecord('e', data), if (beside) encryptedRecord('f', other, y: 600)]),
+      modules,
+      onChanged: (_) {},
+    );
     await t.pumpWidget(MaterialApp(
       theme: notedThemeData(Brightness.light),
       localizationsDelegates: noteLocalizationsDelegates,
       home: Scaffold(body: PageCanvas(key: key, controller: c)),
     ));
     await t.pumpAndSettle();
-    await t.tap(k('enc-unlock'));
+    await t.tap(k('enc-unlock').first);
     await t.pumpAndSettle();
     await t.enterText(k('enc-passphrase'), pass);
     await t.tap(k('enc-ok'));
@@ -578,6 +585,161 @@ void main() {
     await expectReleased(t, weak, 'lock during the click wait', held: false);
     expect(k('link-address'), findsNothing);
     expect(t.takeException(), isNull);
+  });
+
+  // The clock stays inside the click's 200 ms wait: what is checked is that the
+  // end of the box lets go at once, not that the wait has run out.
+  Future<void> expectReleasedInWait(WidgetTester t, WeakReference<EditorState> weak, DateTime clicked) async {
+    for (var i = 0; i < 6; i++) {
+      await t.pump(const Duration(milliseconds: 10));
+    }
+    expect(find.byType(AppFlowyEditor), findsNothing);
+    await t.runAsync(() => forceGC(fullGcCycles: 3).timeout(const Duration(seconds: 60)));
+    if (weak.target != null && const bool.fromEnvironment('paths')) {
+      HttpOverrides.global = null;
+      debugPrint('Retaining path [click wait]: ${await t.runAsync(() => formattedRetainingPath(weak))}');
+    }
+    expect(t.binding.clock.now().difference(clicked), lessThan(linkMenuDelay));
+    expect(weak.target, isNull, reason: 'something still holds the editor state during the click wait');
+  }
+
+  ends.forEach((how, end) {
+    testWidgets('released inside the 200 ms wait after a click on a link: $how', (t) async {
+      final c = await open(t);
+      final weak = WeakReference<EditorState>(ed(t));
+      final clicked = t.binding.clock.now();
+      await t.tapAt(t.getTopLeft(find.textContaining('SECRETLINK', findRichText: true).last) + const Offset(20, 8));
+      await t.pump(const Duration(milliseconds: 50));
+      await end(t, c);
+      await expectReleasedInWait(t, weak, clicked);
+      await t.pump(const Duration(milliseconds: 400));
+      expect(k('link-address'), findsNothing);
+      expect(t.takeException(), isNull);
+    });
+  });
+
+  // Focus view on another box ends the editor as a lock does. The box stays in
+  // the tree, offstage, and comes back with another editor.
+  Future<void> collected(WidgetTester t, WeakReference<EditorState> weak) async {
+    await t.pumpAndSettle();
+    await t.pump(const Duration(seconds: 2));
+    await t.runAsync(() => forceGC(fullGcCycles: 3).timeout(const Duration(seconds: 60)));
+    expect(weak.target, isNull, reason: 'something still holds the editor state');
+  }
+
+  scenarios.forEach((name, scenario) {
+    testWidgets('released when Focus view shows another box: $name', (t) async {
+      final c = await open(t, table: scenario.table, beside: true);
+      final weak = WeakReference<EditorState>(ed(t));
+      await scenario.run(t);
+      expect(c.enterFocusView('f'), isTrue);
+      await expectReleased(t, weak, name, held: false);
+      expect(t.takeException(), isNull);
+    });
+  });
+
+  testWidgets('released while a link opened from the box is still opening', (t) async {
+    final gate = Completer<void>();
+    final before = linkOpener;
+    linkOpener = (_) => gate.future;
+    addTearDown(() => linkOpener = before);
+    await open(t);
+    final weak = WeakReference<EditorState>(ed(t));
+    await t.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
+    await t.tapAt(t.getTopLeft(find.textContaining('SECRETLINK', findRichText: true).last) + const Offset(20, 8));
+    await t.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
+    await t.pump(const Duration(milliseconds: 50));
+    access.lockAllNow();
+    await expectReleased(t, weak, 'lock while a link opens', held: false);
+    gate.complete();
+    await frames(t);
+    expect(t.takeException(), isNull);
+  });
+
+  openOver.forEach((over, opener) {
+    if (opener == null) return;
+    testWidgets('released when Focus view shows another box, with $over open', (t) async {
+      final c = await open(t, beside: true);
+      await opener(t);
+      final weak = WeakReference<EditorState>(ed(t));
+      expect(c.enterFocusView('f'), isTrue);
+      await expectReleased(t, weak, over, held: false);
+    });
+
+    testWidgets('Focus view on another box in a hidden window takes $over away', (t) async {
+      final c = await open(t, beside: true);
+      await opener(t);
+      final weak = WeakReference<EditorState>(ed(t));
+      t.binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
+      addTearDown(() => t.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed));
+      expect(c.enterFocusView('f'), isTrue);
+      for (var i = 0; i < 10 && WidgetsBinding.instance.hasScheduledFrame; i++) {
+        await t.pump(const Duration(milliseconds: 16));
+      }
+      expect(find.byType(AlertDialog, skipOffstage: false), findsNothing);
+      expect(find.byType(UploadImageMenu, skipOffstage: false), findsNothing);
+      expect(find.byType(AppFlowyEditor, skipOffstage: false), findsNothing);
+      await t.pump(const Duration(seconds: 2));
+      await t.runAsync(() => forceGC(fullGcCycles: 3).timeout(const Duration(seconds: 60)));
+      expect(weak.target, isNull, reason: 'something still holds the editor state');
+    });
+  });
+
+  pending.forEach((name, how) {
+    testWidgets('a pending $name paste does not keep the editor when Focus view shows another box', (t) async {
+      final read = FileClipboard.read;
+      addTearDown(() => FileClipboard.read = read);
+      final c = await open(t, table: how.table, beside: true);
+      final weak = WeakReference<EditorState>(ed(t));
+      final nodes = c.page.nodes.length;
+      final gate = how.gate();
+      await how.paste(t);
+      expect(name == 'image' ? imageReads : clipReads, greaterThanOrEqualTo(1));
+      expect(c.enterFocusView('f'), isTrue);
+      await collected(t, weak);
+      gate.complete();
+      await frames(t);
+      expect(t.takeException(), isNull);
+      expect(c.page.nodes.length, nodes);
+    });
+  });
+
+  for (final key in [LogicalKeyboardKey.keyX, LogicalKeyboardKey.keyC]) {
+    final what = key == LogicalKeyboardKey.keyX ? 'Cut' : 'Copy';
+    testWidgets('a pending secure $what does not keep the editor when Focus view shows another box', (t) async {
+      final c = await open(t, beside: true);
+      final weak = WeakReference<EditorState>(ed(t));
+      ed(t).selection = Selection(start: Position(path: [0], offset: 11), end: Position(path: [0], offset: 15));
+      await frames(t);
+      final gate = access.secureCopyGate = Completer<void>();
+      await ctrl(t, key);
+      expect(access.secureCopyAsks, 1);
+      expect(c.enterFocusView('f'), isTrue);
+      await collected(t, weak);
+      gate.complete();
+      await frames(t);
+      expect(access.copies, isEmpty);
+      expect(t.takeException(), isNull);
+    });
+  }
+
+  testWidgets('the editor from before Focus view is released once the box is open again', (t) async {
+    final c = await open(t, beside: true);
+    final weak = WeakReference<EditorState>(ed(t));
+    await ed(t).insertTextAtCurrentSelection('TYPEDSECRET');
+    c.enterFocusView('f');
+    c.leaveFocusView();
+    await t.pumpAndSettle();
+    expect(find.textContaining('SECRETLINK', findRichText: true), findsOneWidget, reason: 'open again');
+    await collected(t, weak);
+  });
+
+  testWidgets('control: a pinned editor state is still reachable after Focus view shows another box', (t) async {
+    final c = await open(t, beside: true);
+    final weak = WeakReference<EditorState>(ed(t));
+    pinned = ed(t);
+    c.enterFocusView('f');
+    await expectReleased(t, weak, 'control', held: true);
   });
 }
 
