@@ -716,7 +716,7 @@ void main() {
 
           // Otherwise the box is a moved or resized one: last write wins.
           if (inked(mine) || inked(theirs)) {
-            expect(at, Offset(m.dx == o.dx ? t.dx : m.dx, m.dy == o.dy ? t.dy : m.dy), reason: 'seed $seed.$round');
+            expect(at, m == o ? t : m, reason: 'seed $seed.$round');
           }
           final ink = _ink(out);
           Map<String, int> colors(NotedPage p) => {for (final s in _data(p).strokes) s.id: s.color};
