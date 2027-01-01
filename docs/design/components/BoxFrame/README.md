@@ -9,6 +9,7 @@ The frame the canvas draws around every box. A box type chooses framed (the defa
 - Frameless: no fill, border or shadow while idle; selected, a 2px dashed `accent` outline (dash 6, gap 4) with the same handles.
 - Conflict: 2px `conflict` border and a `! Conflict` chip.
 - Landed (on top of another box): 3px `error` border and a `! Landed` chip.
+- Keyboard focus on a chip or on the page's issue icon: a `focus-ring` gap in `surface`, then a `focus-ring` wide `accent` ring, outside the red. It takes no room.
 - Chip: `error` fill, `onError` (`on-accent`) text, `radius-full`, padding `space-2` at the sides, `small` semibold, 20px high, centred on the top edge, `space-2` from the right. It opens that box's issue. None on a read-only page.
 - Label tag: DIGEST, SOURCE or SNAPSHOT; a sealed box without a label shows SNAPSHOT; " · changed after sealing" is added when it was. `surface`, 1px `border-box`, `radius-sm`, padding `space-1` at the sides, `small` semibold `text-muted`, 20px high, on the chip's line, `space-2` from the left. It takes no pointer.
 - 200% text: chip and tag text and height grow (at most 2×), centred on the same line.

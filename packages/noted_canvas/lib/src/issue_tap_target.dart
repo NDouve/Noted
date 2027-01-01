@@ -4,6 +4,8 @@
 
 import 'package:flutter/material.dart';
 
+import 'noted_theme.dart';
+
 /// A click target for an issue warning (the corner icon, a box's chip): it
 /// takes keyboard focus (Enter and Space activate it), shows a focus ring and
 /// tells assistive technology what it does.
@@ -33,6 +35,7 @@ class _IssueTapTargetState extends State<IssueTapTarget> {
   @override
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
+    final ring = NotedMetrics.of(context).focusRing;
     return Semantics(
       button: true,
       focusable: true,
@@ -61,8 +64,8 @@ class _IssueTapTargetState extends State<IssueTapTarget> {
               borderRadius: widget.circle ? null : BorderRadius.circular(999),
               boxShadow: _focused
                   ? [
-                      BoxShadow(color: scheme.primary, spreadRadius: 4),
-                      BoxShadow(color: scheme.surface, spreadRadius: 2),
+                      BoxShadow(color: scheme.primary, spreadRadius: 2 * ring),
+                      BoxShadow(color: scheme.surface, spreadRadius: ring),
                     ]
                   : null,
             ),

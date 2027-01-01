@@ -31,6 +31,7 @@ class NotedMetrics extends ThemeExtension<NotedMetrics> {
     this.row = DesignMetrics.row,
     this.icon = DesignMetrics.icon,
     this.handle = DesignMetrics.handle,
+    this.focusRing = DesignMetrics.focusRing,
     this.paperPitch = DesignMetrics.paperPitch,
     this.sidebarWidth = DesignMetrics.sidebarWidth,
     this.titleBarHeight = DesignMetrics.titleBarHeight,
@@ -92,6 +93,7 @@ class NotedMetrics extends ThemeExtension<NotedMetrics> {
   final double row;
   final double icon;
   final double handle;
+  final double focusRing;
   final double paperPitch;
   final double sidebarWidth;
   final double titleBarHeight;
@@ -157,6 +159,7 @@ class NotedMetrics extends ThemeExtension<NotedMetrics> {
     double? row,
     double? icon,
     double? handle,
+    double? focusRing,
     double? paperPitch,
     double? sidebarWidth,
     double? titleBarHeight,
@@ -191,6 +194,7 @@ class NotedMetrics extends ThemeExtension<NotedMetrics> {
     row: row ?? this.row,
     icon: icon ?? this.icon,
     handle: handle ?? this.handle,
+    focusRing: focusRing ?? this.focusRing,
     paperPitch: paperPitch ?? this.paperPitch,
     sidebarWidth: sidebarWidth ?? this.sidebarWidth,
     titleBarHeight: titleBarHeight ?? this.titleBarHeight,
@@ -230,6 +234,7 @@ class NotedMetrics extends ThemeExtension<NotedMetrics> {
       row: l(row, other.row),
       icon: l(icon, other.icon),
       handle: l(handle, other.handle),
+      focusRing: l(focusRing, other.focusRing),
       paperPitch: l(paperPitch, other.paperPitch),
       sidebarWidth: l(sidebarWidth, other.sidebarWidth),
       titleBarHeight: l(titleBarHeight, other.titleBarHeight),

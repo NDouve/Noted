@@ -312,6 +312,8 @@ abstract final class DesignMetrics {
   static const double icon = 18;
   /// Resize handle squares on a selected box.
   static const double handle = 8;
+  /// Width of a keyboard focus ring, and of the gap inside a ring that goes around a filled mark.
+  static const double focusRing = 2;
   /// Default spacing of dot, graph and ruled page backgrounds at 100% zoom.
   static const double paperPitch = 20;
   /// Default sidebar width, at every desktop width.

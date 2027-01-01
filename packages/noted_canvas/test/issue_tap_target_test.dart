@@ -74,4 +74,26 @@ void main() {
       });
     }
   }
+
+  testWidgets("the focus ring's width and gap are the focus-ring token", (t) async {
+    final theme = notedThemeData(Brightness.light);
+    final metrics = theme.extension<NotedMetrics>()!;
+    expect(metrics.focusRing, DesignMetrics.focusRing);
+    await t.pumpWidget(
+      MaterialApp(
+        theme: theme.copyWith(
+          extensions: [...theme.extensions.values.where((e) => e is! NotedMetrics), metrics.copyWith(focusRing: 5)],
+        ),
+        home: Center(
+          child: IssueTapTarget(label: 'issue', onTap: () {}, child: const SizedBox(width: 34, height: 34)),
+        ),
+      ),
+    );
+    await t.sendKeyEvent(LogicalKeyboardKey.tab);
+    await t.pumpAndSettle();
+    final box = t.widget<DecoratedBox>(
+      find.descendant(of: find.byType(IssueTapTarget), matching: find.byType(DecoratedBox)),
+    );
+    expect((box.decoration as BoxDecoration).boxShadow!.map((s) => s.spreadRadius), [10, 5]);
+  });
 }
