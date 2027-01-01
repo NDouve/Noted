@@ -271,13 +271,22 @@ When a UI Automation client connects mid-test, the engine opens a semantics hand
 
 `app/integration_test/perf_benchmark.dart` (not run by `flutter test integration_test`, because its name does not end in `_test.dart`; the checklist entry point is unchanged) opens a page with 200 note boxes (plain, multi-paragraph, and one in ten with a 3x3 table with formulas) and 20 drawing boxes (36 strokes of 30 to 60 points each), laid out on a grid 22 boxes wide, and prints one `PERF_SUMMARY {json}` line. It asserts only generous bounds (open under 60 s, typing and frame p90 under 1 s).
 
-Run (debug build):
+It refuses the real APPDATA. From `app/`, in Windows PowerShell, the debug build:
 
-    flutter test integration_test/perf_benchmark.dart -d windows
+    powershell -File scripts\run-integration-tests.ps1 integration_test\perf_benchmark.dart
 
-Run in profile mode (`flutter test` has no `--profile`; `flutter drive` does):
+Profile mode (`flutter test` has no `--profile`; `flutter drive` does), in a child PowerShell, so your own variables stay as they are:
 
-    flutter drive --driver=integration_test/perf_driver.dart --target=integration_test/perf_benchmark.dart -d windows --profile
+    powershell -NoProfile {
+      if (-not $env:PUB_CACHE) { $env:PUB_CACHE = "$env:LOCALAPPDATA\Pub\Cache" }
+      $env:FLUTTER_SUPPRESS_ANALYTICS = 'true'
+      $scratch = "$env:TEMP\noted_perf_$([guid]::NewGuid().ToString('N'))"
+      $env:APPDATA = "$scratch\Roaming"
+      $env:LOCALAPPDATA = "$scratch\Local"
+      New-Item -ItemType Directory $env:APPDATA, $env:LOCALAPPDATA | Out-Null
+      try { flutter drive --driver=integration_test/perf_driver.dart --target=integration_test/perf_benchmark.dart -d windows --profile }
+      finally { Remove-Item -Recurse -Force $scratch }
+    }
 
 Measured: page open (`Notebook.open` to first frame, and to the frame after which no box changes height); typing (200 characters by default, `--dart-define=PERF_KEYSTROKES=<n>`, inserted by editor transaction, as the other tests do, because synthetic key events produce no IME text; the transaction is what the IME ends in, so rebuild, layout and paint are the same; the time from applying it to the end of `pump()`, which includes waiting for the next frame, plus the build time of those frames; each keystroke over 50 ms is listed in `slowKeystrokes` with the number of note editors mounted before and after it, whether one was mounted just before it and, since the keystroke before, whether the note's height changed and whether the canvas rebuilt the other boxes; `heightChanges` and `canvasRebuilds` count those over all keystrokes); pan (mouse wheel, 160 and 120 steps) and zoom (60 scale events, which Ctrl+wheel and pinch also end in; no key events, because the key simulator does not work in profile builds), with build/raster/total time of each `FrameTiming`. Caveat: rasterizer time reads 0 ms in every run here (also in Flutter's own `watchPerformance` summary), so the figures are UI-thread time (build, layout, paint); `total` is the frame's vsync-to-raster-finish span.
 

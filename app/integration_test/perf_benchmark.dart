@@ -7,16 +7,10 @@
 //
 //     powershell -File scripts\run-integration-tests.ps1 integration_test\perf_benchmark.dart
 //
-// (debug build), or, for numbers that mean something:
+// (debug build). For numbers that mean something, run it in profile mode: the
+// command is in docs/testing/checklist-coverage.md ("Performance benchmark").
 //
-//     flutter drive --driver=integration_test/perf_driver.dart \
-//         --target=integration_test/perf_benchmark.dart -d windows --profile
-//
-// in a shell where APPDATA and LOCALAPPDATA are new scratch folders and
-// PUB_CACHE is the real pub cache (the benchmark refuses the real APPDATA).
-//
-// It prints one `PERF_SUMMARY {json}` line. See
-// docs/testing/checklist-coverage.md ("Performance benchmark").
+// It prints one `PERF_SUMMARY {json}` line.
 //
 // Measured, against a 16 ms frame budget:
 //
