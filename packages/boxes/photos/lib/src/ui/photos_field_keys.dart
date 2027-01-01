@@ -4,7 +4,7 @@
 
 import 'dart:async';
 
-import 'package:flutter/foundation.dart' show TargetPlatform, defaultTargetPlatform;
+import 'package:flutter/foundation.dart' show TargetPlatform, debugPrint, defaultTargetPlatform;
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 
@@ -188,13 +188,15 @@ final class PhotosFieldOpening {
 
   /// Does [key] in [field], whose text is at most [most] long, and says when
   /// that [changed] its text. What it asks the clipboard for is done only if
-  /// the field [isOpen] still. What ends the field is for the caller.
+  /// the field [isOpen] still, and is [refuse]d if the clipboard fails. What
+  /// ends the field is for the caller.
   FutureOr<void> edit(
     PhotosFieldKey key,
     TextEditingController field,
     int most, {
     required bool Function() isOpen,
     VoidCallback? changed,
+    required void Function(String why) refuse,
   }) {
     void step(VoidCallback edit, {bool isTyping = false}) {
       final before = field.value;
@@ -206,14 +208,20 @@ final class PhotosFieldOpening {
       changed?.call();
     }
 
+    // The keys after it are done all the same.
+    void failed(Object e, String done) {
+      debugPrint('Noted: the clipboard failed: ${e.runtimeType}');
+      if (isOpen()) refuse('The text couldn\'t be $done.');
+    }
+
     if (key._isPaste) {
       return Clipboard.getData(Clipboard.kTextPlain).then((data) {
         if (data?.text case final text? when isOpen()) step(() => PhotosFieldKey._replace(field, most, text));
-      });
+      }).catchError((Object e) => failed(e, 'pasted'));
     } else if (key._isCopy || key._isCut) {
       return _copy(field, () {
         if (key._isCut && isOpen()) step(() => PhotosFieldKey._replace(field, most, ''));
-      });
+      })?.catchError((Object e) => failed(e, key._isCut ? 'cut' : 'copied'));
     } else if (key._isUndo) {
       _goBack(field, _undo, _redo, changed);
     } else if (key._isRedo) {

@@ -287,6 +287,7 @@ class _PhotosDetailFieldState extends State<PhotosDetailField> {
         widget.target.most,
         isOpen: () => mounted,
         changed: () => _onChanged(_text.text),
+        refuse: _box.refuse,
       );
     }
     return null;

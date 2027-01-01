@@ -255,6 +255,25 @@ void main() {
         await t.pumpAndSettle();
         _expectDone(clipboard, 'north wall', []);
       }, variant: platforms);
+
+      for (final (done, chord) in [
+        ('pasted', _paste),
+        ('copied', _copy),
+        ('cut', _cut),
+      ]) {
+        testWidgets('what can\'t be $done is said, and the keys after it are done', (t) async {
+          final clipboard = _Clipboard(t);
+          final w = await place.open(t);
+          await _send(t, [_four, _all]);
+          clipboard.fails = true;
+          await _send(t, [chord, _home, _four]);
+          await t.pumpAndSettle();
+          expect(_field().text, '44');
+          expect(clipboard.copied, isEmpty);
+          expect(w.active.notice?.text, 'The text couldn\'t be $done.');
+          expect(find.textContaining('secret'), findsNothing);
+        }, variant: platforms);
+      }
     });
   }
 }

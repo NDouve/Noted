@@ -511,7 +511,13 @@ class PhotosBoxViewState extends State<PhotosBoxView> {
       key.key == LogicalKeyboardKey.escape ? active.escape() : active.commitText();
       if (active.text == null) _surface.requestFocus();
     } else {
-      return opening.edit(key, entry.controller, entry.target.most, isOpen: () => mounted && identical(active.text, entry));
+      return opening.edit(
+        key,
+        entry.controller,
+        entry.target.most,
+        isOpen: () => mounted && identical(active.text, entry),
+        refuse: active.refuse,
+      );
     }
     return null;
   }
