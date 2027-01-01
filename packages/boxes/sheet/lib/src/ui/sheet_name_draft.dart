@@ -11,6 +11,7 @@ const String sheetNameKeptNotice = 'That name can\'t be used. Your text is in a 
 /// to say it.
 const String sheetKeptNotice = 'This text was kept: it couldn\'t go in its own box.';
 const String sheetKeptGoneNotice = 'This text was kept: its box was deleted.';
+const String sheetKeptNameNotice = 'This text was kept: that name can\'t be used.';
 
 /// The name of a sheet while it is typed in its tab.
 final class _SheetNameDraft {
@@ -255,14 +256,18 @@ extension _KeptText on SheetBoxViewState {
       LiveState.changed => _live.outside!,
       LiveState.same => data,
     };
-    if (now == null) {
-      final gone = canvas.page.node(id) == null;
-      final kept = typed.isEmpty ? null : _keepBeside(canvas, id, typed, gone: widget.box.bounds.topLeft);
-      if (kept != null) widget.module.tell(kept, gone ? sheetKeptGoneNotice : sheetKeptNotice);
-      return;
-    }
-    if (change(SheetCommands(now)) case SheetChanged(:final data, :final undo)) {
+    final outcome = now == null ? null : change(SheetCommands(now));
+    if (outcome case SheetChanged(:final data, :final undo)) {
       canvas.editBox(id, data, undo: undo);
+    } else if ((outcome == null || outcome is SheetRefused) && typed.isNotEmpty) {
+      // The box can't take it, or refuses the name.
+      final notice = canvas.page.node(id) == null
+          ? sheetKeptGoneNotice
+          : outcome != null && _draft == null
+          ? sheetKeptNameNotice
+          : sheetKeptNotice;
+      final kept = _keepBeside(canvas, id, typed, gone: widget.box.bounds.topLeft);
+      if (kept != null) widget.module.tell(kept, notice);
     }
   }
 

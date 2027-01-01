@@ -464,6 +464,30 @@ void main() {
       expect(w.saved.sheets.single.name, 'Costs');
     });
 
+    testWidgets('and is taken is kept in a new box when its box is taken away', (t) async {
+      final two = boxOf([
+        sheetJson([
+          ['1'],
+        ], name: 'Main'),
+        sheetJson([
+          ['2'],
+        ], name: 'Other'),
+      ]);
+      final w = SheetWorld(t, two);
+      await w.pump();
+      await w.click('A1');
+      await w.run(SheetTool.renameSheet.id);
+      await t.enterText(find.byKey(const ValueKey('sheet-name-field')), 'Other');
+      await t.pumpWidget(const SizedBox());
+      await t.pump();
+      final others = w.c.page.nodes.whereType<BoxRecord>().where((b) => b.id != w.id);
+      expect([for (final b in others) b.snapshotText], ['Other']);
+      expect(w.saved.sheets.map((s) => s.name), ['Main', 'Other']);
+      await w.pump();
+      await t.pump();
+      expect(find.text(sheetKeptNameNotice), findsOneWidget);
+    });
+
     testWidgets('is written when its box is taken away', (t) async {
       final w = await naming(t);
       await t.pumpWidget(const SizedBox());
