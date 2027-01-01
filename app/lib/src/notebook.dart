@@ -3015,7 +3015,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   // Found adds in progress, by folder key, with the removed ids each took out.
   final Map<String, List<String>> _foundAdds = {};
   // Candidate reads reused while the binder file is unchanged, by file path.
-  final Map<String, ({int size, int time, _Candidate read})> _candidateReads = {};
+  final Map<String, ({int size, int time, BinderCandidate read})> _candidateReads = {};
   // What the last pass saw of ids listed here: copies beside the listed folder
   // (by the key of the listed folder) and where an unavailable one went.
   Map<String, List<String>> _alsoIn = const {};
@@ -12832,6 +12832,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     final recorded = _binderIds[key];
     if (recorded != null && recorded != binder.id) return false;
     _knownCopies.own(binder.id, path);
+    if (folderNameFits(_folderName(path), binder.title)) _names.fits(binder.id);
     final changed = recorded != binder.id;
     if (changed) _heldTitles.known(path, binder.id);
     _binderIds[key] = binder.id;
@@ -26577,9 +26578,9 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   // placeholder) is `failed`; a file that was read but isn't a binder file with
   // an id of this form is a settled "not one". The read is reused while the
   // file's size and time are unchanged.
-  Future<_Candidate> _readCandidate(String path) => _inFlight('readCandidate', () => _readCandidateInner(path));
+  Future<BinderCandidate> _readCandidate(String path) => _inFlight('readCandidate', () => _readCandidateInner(path));
 
-  Future<_Candidate> _readCandidateInner(String path) async {
+  Future<BinderCandidate> _readCandidateInner(String path) async {
     try {
       final stat = await File(path).stat();
       final size = stat.size;
@@ -26591,25 +26592,15 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       if (await _read(path) case StoredBytes(:final bytes)) {
         return _candidateOf(path, size, time, bytes);
       }
-      return const _Candidate.failed();
+      return const BinderCandidate.failed();
     } on FileSystemException catch (e) {
       debugPrint('Reading $path failed: $e');
-      return const _Candidate.failed();
+      return const BinderCandidate.failed();
     }
   }
 
-  _Candidate _candidateOf(String path, int size, int time, List<int> bytes) {
-    _Candidate result;
-    try {
-      final binder = Binder.parse(utf8.decode(bytes));
-      result = RegExp(r'^[0-9a-f]{16}$').hasMatch(binder.id)
-          ? _Candidate.found(binder.id, binder.title)
-          : const _Candidate.notOne();
-    } on BinderFormatException {
-      result = const _Candidate.notOne();
-    } on FormatException {
-      result = const _Candidate.notOne();
-    }
+  BinderCandidate _candidateOf(String path, int size, int time, List<int> bytes) {
+    final result = BinderCandidate.of(bytes);
     _candidateReads[path] = (size: size, time: time, read: result);
     return result;
   }
@@ -29325,19 +29316,6 @@ enum _SettingsKind { fresh, current, upgrade }
 // read isn't settled yet, the file is locked or can't be read now, or it is
 // damaged. Only a successful read clears the last two.
 enum _SettingsHold { pending, locked, damaged }
-
-// What reading one candidate folder's binder file gave.
-class _Candidate {
-  const _Candidate.found(this.id, this.title) : failed = false;
-  const _Candidate.notOne() : id = null, title = null, failed = false;
-  const _Candidate.failed() : id = null, title = null, failed = true;
-
-  final String? id;
-  final String? title;
-
-  /// An I/O failure (a lock, an offline placeholder): says nothing about the file.
-  final bool failed;
-}
 
 // What load or a retry adopts from `binders.json`: the listed binder folders
 // and the ids the file records for them.

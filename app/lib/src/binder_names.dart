@@ -3,6 +3,7 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 import 'dart:async' show Completer;
+import 'dart:convert' show utf8;
 import 'dart:io';
 import 'dart:math' show max;
 
@@ -23,6 +24,15 @@ abstract final class KeepsName {
   static const noAccess =
       'Noted has no access to the folder it is in, so it keeps its name. To rename it, remove the binder from the sidebar, '
       'rename its folder in Finder or Files, then open it again.';
+  static const fileChanged = "The binder's file changed. Try again.";
+
+  /// Why a folder whose binder file reads as [read] isn't renamed to [title] for the
+  /// binder [id], or null: it isn't that binder's any more, or has another title.
+  static String? changedSince(StoredRead read, String id, String title) {
+    if (read is! StoredBytes) return fileChanged;
+    final now = BinderCandidate.of(read.bytes);
+    return now.id == id && now.title == title ? null : fileChanged;
+  }
 }
 
 /// How a rename of a binder's folder ended: why it kept its name, or null.
@@ -47,6 +57,33 @@ class FolderRename {
 Future<int> parentTimeOf(String path) async {
   final s = await File(path).parent.stat();
   return s.type == FileSystemEntityType.notFound ? -1 : s.modified.microsecondsSinceEpoch;
+}
+
+/// What reading one candidate folder's binder file gave.
+class BinderCandidate {
+  const BinderCandidate._(this.id, this.title) : failed = false;
+  const BinderCandidate.failed() : id = null, title = null, failed = true;
+
+  /// What [bytes] are: a binder with an id of this form, or a settled "not one".
+  factory BinderCandidate.of(List<int> bytes) {
+    try {
+      final binder = Binder.parse(utf8.decode(bytes));
+      if (_binderId.hasMatch(binder.id)) return BinderCandidate._(binder.id, binder.title);
+    } on BinderFormatException {
+      // Not a binder.
+    } on FormatException {
+      // Not text.
+    }
+    return const BinderCandidate._(null, null);
+  }
+
+  static final RegExp _binderId = RegExp(r'^[0-9a-f]{16}$');
+
+  final String? id;
+  final String? title;
+
+  /// An I/O failure (a lock, an offline placeholder): says nothing about the file.
+  final bool failed;
 }
 
 /// The one folder beside [from] that holds the binder [id], or null: none, more
@@ -143,6 +180,10 @@ class BinderNames {
   /// The folder [name] fitted the title of the binder [id] until the title was
   /// changed on this device: the folder follows the title while it has that name.
   void fitted(String id, String name) => _fitted[id] = name;
+
+  /// The folder of the binder [id] has the name of its title without a rename: it
+  /// follows only a title changed on this device from here on.
+  void fits(String id) => _fitted.remove(id);
 
   /// Whether the folder [name] of the binder [id] follows its title.
   bool follows(String id, String name) => _fitted[id] == name;

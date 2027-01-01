@@ -1629,11 +1629,13 @@ extension NotebookFolders on Notebook {
   }
 
   // The title of the binder in [path] was changed here from [was]: its folder follows
-  // from now on if it had that title.
+  // from now on if it had that title and doesn't have the new one.
   Future<void> _titleChangedFrom(String path, String was) async {
     try {
-      final id = _binderIds[Notebook._key(path)];
-      if (id != null && await _folderFits(path, was)) _names.fitted(id, _folderName(path));
+      final id = _binderIds[Notebook._key(path)], title = _binders[path]?.binder?.title;
+      if (id == null) return;
+      if (title != null && await _folderFits(path, title)) return _names.fits(id);
+      if (await _folderFits(path, was)) _names.fitted(id, _folderName(path));
     } on FileSystemException catch (e) {
       debugPrint('Reading $path for its name failed: ${e.message}');
     }
@@ -1774,7 +1776,8 @@ extension NotebookFolders on Notebook {
       if (path == null || title == null) return;
       // Most folders aren't Noted's to name: found out before anything waits for this.
       if (await _folderFits(path, title)) {
-        _names.kept(id, _folderName(path), FolderNameNote(KeepsName.hasTitle, title: title, passes: false));
+        _names.fits(id);
+        _names.kept(id,_folderName(path), FolderNameNote(KeepsName.hasTitle, title: title, passes: false));
       } else if (await _mayFollow(id, path)) {
         final waitsFor = _names.noteOf(id, _folderName(path), title)?.waitsFor;
         if (waitsFor != null && await parentTimeOf(path) == waitsFor) {
@@ -1882,7 +1885,7 @@ extension NotebookFolders on Notebook {
       var listed = false;
       final outcome = await _lockRunUngated(Directory(from), () async {
         if (await _titleOnDisk(from, id) != title) {
-          end = const (reason: "The binder's file changed. Try again.", again: true);
+          end = const (reason: KeepsName.fileChanged, again: true);
           return MoveOutcome.busy;
         }
         final expect = captureCoordinationCheck([from, to]);
@@ -1893,7 +1896,7 @@ extension NotebookFolders on Notebook {
           ask: askDownload,
           expect: expect,
           beforeOsCall: () {
-            final why = claim.problem()?.message ?? _renameBlocker(section);
+            final why = claim.problem()?.message ?? _renameBlocker(section) ?? KeepsName.changedSince(_readSync('$from${Platform.pathSeparator}$binderFileName'), id, title);
             if (why != null) {
               end = (reason: why, again: true);
               throw StorageBusy(StorageBusyReason.coordination, [from], why);

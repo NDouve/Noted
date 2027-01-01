@@ -235,6 +235,52 @@ void main() {
       expect(folders(), ['By hand']);
     });
 
+    // Changed here and then fitting the folder again: the folder is the user's as before.
+    for (final (how, titles) in [
+      ('and changed back', ['Kitchen garden', 'Garden plans']),
+      ('only in its case', ['garden Plans']),
+    ]) {
+      for (final open in [false, true]) {
+        test('$how${open ? ' while a page was open' : ''}: another device\'s title does not name the folder', () async {
+          final nb = await started();
+          final b = await shelved(nb, 'Garden plans');
+          final page = await nb.createPage(binderPath: b.path);
+          if (!open) await nb.open(standalone(nb));
+          // Refused, so that the folder has its name when the title is changed back.
+          if (!open) lockFolder(b.path);
+          for (final t in titles) {
+            await title(nb, b.path, t);
+          }
+          unregisterCoordinator(root.path);
+          if (open) await nb.open(standalone(nb));
+          await settled(nb);
+          titleOnDisk(b.path, 'Theirs');
+          await nb.checkBinderFile('${b.path}$sep$binderFileName');
+          await settled(nb);
+          expect(nameOf(nb, 'Theirs'), 'Garden plans');
+          nb.showCover(b.path);
+          await settled(nb);
+          expect(folders(), ['Garden plans']);
+          expect(File('${b.path}$sep$page.canvas').existsSync(), isTrue);
+        });
+      }
+    }
+
+    test('here and changed back on another device: a later title of that device does not name the folder', () async {
+      final nb = await started();
+      final b = await shelved(nb, 'Garden plans');
+      await nb.createPage(binderPath: b.path);
+      await title(nb, b.path, 'Kitchen garden');
+      for (final t in ['Garden plans', 'Theirs']) {
+        titleOnDisk(b.path, t);
+        await nb.checkBinderFile('${b.path}$sep$binderFileName');
+        await settled(nb);
+      }
+      await nb.open(standalone(nb));
+      await settled(nb);
+      expect(folders(), ['Garden plans']);
+    });
+
     test('a long title that was cut for the folder is followed', () async {
       final nb = await started();
       nb.folderSeams.budgetAnywhere = true;

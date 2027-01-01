@@ -268,6 +268,41 @@ void main() {
       await settled(nb);
       expect(folders(), ['Theirs']);
     });
+
+    for (final (what, swap) in <(String, void Function(File file, Directory folder))>[
+      ('another title', (file, _) => file.writeAsStringSync(Binder.parse(file.readAsStringSync()).withTitle('Theirs').write())),
+      (
+        'another binder',
+        (file, folder) {
+          folder.renameSync('${folder.path} away');
+          folder.createSync();
+          file.writeAsStringSync(Binder.create(id: 'bbbbbbbbbbbbbbbb', title: 'Mine', color: 'red').write());
+        },
+      ),
+    ]) {
+      test('$what that arrives while the move waits for its turn stops it', () async {
+        final nb = await started();
+        final b = await nb.createBinder();
+        final file = File('${b.path}$sep$binderFileName');
+        String? put;
+        registerCoordinator(
+          root.path,
+          _Refuser((w) {
+            // The turn is given: nothing but the move itself is left.
+            if (put == null && w.intents.any((i) => i.kind == CoordinationKind.move && i.path == b.path)) {
+              swap(file, Directory(b.path));
+              put = file.readAsStringSync();
+            }
+            return false;
+          }),
+        );
+        await nb.updateBinder(b.path, title: 'Mine');
+        await settled(nb);
+        expect(put, isNotNull);
+        expect(folders(), isNot(contains('Mine')));
+        expect(file.readAsStringSync(), put, reason: 'the folder that was put there stays where it is');
+      });
+    }
   });
 
   group('waits for', () {
