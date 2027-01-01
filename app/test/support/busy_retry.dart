@@ -74,8 +74,9 @@ T? readNow<T>(T Function() read) {
   }
 }
 
-/// The text of [file], waiting until it is there (at most 10 s). In a widget
-/// test, call it in `runAsync`.
+/// The text of [file], waiting until it is there (at most 10 s). Not for a
+/// widget test, where the app's write goes on only with the frames: pump
+/// between looks with [readNow] there.
 Future<String> textWhenThere(File file) async {
   final end = DateTime.now().add(const Duration(seconds: 10));
   while (DateTime.now().isBefore(end)) {

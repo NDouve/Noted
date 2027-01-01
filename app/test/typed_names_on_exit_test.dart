@@ -272,8 +272,14 @@ void main() {
     expect(nb.current!.page.meta.title, 'Alpha');
     for (var i = 0; i < 60; i++) {
       final held = waiting();
-      final text = (await t.runAsync(() => textWhenThere(File('${work.path}$sep$id.canvas'))))!;
-      expect(held.isNotEmpty || readPage(text).meta.title == 'Alpha', isTrue, reason: 'the title is on disk');
+      // The page is set aside for a moment while it is replaced, which goes on with the frames.
+      String? text;
+      for (var n = 0; n < 400 && (text = readNow(File('${work.path}$sep$id.canvas').readAsStringSync)) == null; n++) {
+        await t.pump(const Duration(milliseconds: 10));
+        // no-fixed-wait: polls the page's file, with the loop's condition
+        await t.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 5)));
+      }
+      expect(held.isNotEmpty || readPage(text!).meta.title == 'Alpha', isTrue, reason: 'the title is on disk');
       await t.pump(const Duration(milliseconds: 10));
       await t.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 5)));
     }
