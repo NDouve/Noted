@@ -21849,7 +21849,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
           _relist = false;
           await tx.list(beforeEdits: true);
         }
-        for (final x in rec.entriesFor(folder, replaced.id)) {
+        for (final x in _entriesIn(rec, folder, replaced.id)) {
           if (_isKeptCopy(x) && holds(x.page)) return x;
         }
         return _writeCopy(rec, tx, folder, replaced, DateTime.now().toUtc());
@@ -24091,8 +24091,8 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     // equal as well; a done, landed or superseded one never stands for an entry
     // that waits ([_standsFor]): `done` is also what a failed delete leaves on a
     // copy nothing landed from, for example of a move that rolled back)
-    final kept = rec
-        .entriesFor(toFolder, id)
+    // (nor does one of another binder than that folder's: it never lands there)
+    final kept = _entriesIn(rec, toFolder, id)
         .where((o) => o.pageText == e.pageText && o.baseText == e.baseText && o.ai == e.ai && o.consumed == e.consumed)
         .where((o) => _consumedCopies.containsKey(o.key) == _consumedCopies.containsKey(e.key) && _standsFor(rec, e, o.key))
         .firstOrNull;

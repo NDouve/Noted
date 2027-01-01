@@ -380,6 +380,28 @@ void main() {
     expect(theirs.file.existsSync(), isTrue);
   });
 
+  test('a save over the last copy of a file keeps its own, also when a copy of another binder holds it', () async {
+    final folder = nb.binders.single.path, file = fileBox(embedded: true), store = nb.recoveryStoreForTest!;
+    await nb.open(nb.tree.roots.firstWhere((p) => nb.binderOfPage(p.id) == null).id);
+    final full = readPage(text).insertNode(file);
+    File('$work/$page.canvas').writeAsStringSync(writePage(full));
+    await store.transaction((tx) => tx.write(folder: folder, page: full, baseText: writePage(full), time: DateTime.utc(2026), freshSlot: true, binder: 'cccccccccccccccc', landed: RecoveryLanded.settle(out: writePage(full), superseded: true)));
+    await nb.open(page);
+    // A file box that names the file, and can't be read: the file can't be put back in it.
+    final ref = (file.data!.decode()! as Map)['file'] as Map;
+    final damaged = commitBox(nb.current!.page.node(file.id)! as BoxRecord, const FileCodec(), null).withContent(
+      data: RawJson.encode({'file': {...ref, 'file': '${ref['hash']}.txt', 'data': 'no file'}}),
+      dataVersion: 1,
+      snapshotText: file.snapshotText,
+      newRev: newId(),
+    );
+    expect(nb.current!.putBoxRecord(damaged), isTrue, reason: 'set-up');
+    nb.current!.createBoxAt(const Bounds(40, 40, 0, 0));
+    await nb.flush();
+    expect(File('$work/$page.canvas').readAsStringSync(), isNot(contains(base64Encode(utf8.encode('the bytes of the file')))), reason: 'set-up');
+    expect([for (final f in entries()) read(f)['binder']], unorderedEquals([id, 'cccccccccccccccc']));
+  });
+
   test('a copy that may go stays when another binder came into the folder before it went', () async {
     final folder = nb.binders.single.path, copy = writePage(readPage(text).insertNode(fileBox(embedded: true))), store = nb.recoveryStoreForTest!;
     await nb.open(nb.tree.roots.firstWhere((p) => nb.binderOfPage(p.id) == null).id);
@@ -408,6 +430,26 @@ void main() {
       expect(entries(), isEmpty);
     });
   }
+
+  test('edits whose page is moved by hand into a folder where another binder left the same edits: both are kept or saved', () async {
+    final loose = await nb.createPage();
+    await nb.flush();
+    await nb.open(nb.tree.roots.firstWhere((p) => nb.binderOfPage(p.id) == null && p.id != loose).id);
+    final at = nb.defaultFolderPath, folder = nb.binders.single.path, store = nb.recoveryStoreForTest!;
+    final was = readPage(File('$at/$loose.canvas').readAsStringSync()), edit = was.withMeta(was.meta.withTitle('Own'));
+    final theirs = await store.write(folder: folder, page: edit, baseText: writePage(was), time: DateTime.utc(2026));
+    await nb.removeBinder(folder);
+    await swap();
+    await nb.addBinder(work);
+    await userMove(File('$at/$loose.canvas'), '$work/$loose.canvas');
+    await nb.filesChanged({'$at/$loose.canvas', '$work/$loose.canvas'});
+    await nb.checkFolders();
+    expect(nb.binderOfPage(loose), folder, reason: 'set-up');
+    await store.write(folder: at, page: edit, baseText: writePage(was), time: DateTime.utc(2026, 2));
+    await replay();
+    expect(readPage(File('$work/$loose.canvas').readAsStringSync()).meta.title, 'Own');
+    expect([for (final f in entries()) f.path], [theirs.file.path]);
+  });
 
   test('edits kept for a folder that is gone do not go because another binder keeps the same for its page with the same id', () async {
     final was = readPage(text), edit = was.withMeta(was.meta.withTitle('Own')), store = nb.recoveryStoreForTest!;
