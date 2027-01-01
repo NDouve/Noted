@@ -1203,6 +1203,31 @@ void main() {
       });
     }
 
+    // A label is no content, but it is lost with the box that has it.
+    String labelled(String node) => node.replaceFirst('"type":"noted.note",', '"type":"noted.note","label":"red",');
+    List<String?> labels() => [
+      box().rawLabel?.text,
+      for (final c in box().conflicts) BoxRecord.tryRead(RawObject.parse(c.node!.text), c.node!)!.rawLabel?.text,
+    ];
+
+    for (final (what, there, saved, expected) in [
+      ('the page', version('then', r1), labelled(version('then', r2, r1)), [null, '"red"']),
+      ('a recorded version', version('now', r3, r1, version('then', r1)), labelled(version('then', r2, r1)), [null, null, '"red"']),
+    ]) {
+      test('where only the label of the save differs from $what', () async {
+        await keep(_page([there]), _page([saved]));
+        expect(labels(), expected);
+      });
+    }
+
+    test('but one box where the label is the same too', () async {
+      await keep(
+        _page([labelled(version('then', r1))]),
+        _page([labelled(version('then', r2, r1)), _note('00000000000000b1', 'only in the save')]),
+      );
+      expect(labels(), ['"red"']);
+    });
+
     test('where the page is then edited from the revision of the save', () async {
       await keep(
         _old.replaceFirst(a, '00000000000000d1'),

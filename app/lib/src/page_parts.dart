@@ -57,16 +57,19 @@ NotedPage asCopied(NotedPage saved, CodecRegistry codecs, Set<String> off) =>
 /// [saved] as the entry of Keep both holds it, beside the page that is [page]
 /// now (null: there is none). The merge takes one version of a box for older
 /// where `rev` and `baseRev` say so, and its text is then gone. So each box not
-/// sealed takes those of the page's box of the same content, or the `rev` under
-/// which the page records that content, or else one of its own and no base.
+/// sealed takes those of the page's box of the same content and label, or the
+/// `rev` under which the page records those, or one of its own and no base.
 NotedPage forKeepBoth(NotedPage saved, NotedPage? page) {
   BoxRecord kept(BoxRecord box) {
+    // With its label, which is no content and would go with the version.
+    bool same(BoxRecord other) => sameBoxContent(other, box) && other.rawLabel == box.rawLabel;
+
     final there = page?.node(box.id);
     if (there is BoxRecord) {
-      if (sameBoxContent(there, box)) return _withRevs(box, there.rev, there.baseRev);
+      if (same(there)) return _withRevs(box, there.rev, there.baseRev);
       for (final record in there.conflictsAtEveryDepth) {
         final version = _versionOf(record);
-        if (version != null && sameBoxContent(version, box)) return _withRevs(box, version.rev, null);
+        if (version != null && same(version)) return _withRevs(box, version.rev, null);
       }
     }
     // From the whole box: the same save gives the same entry.
