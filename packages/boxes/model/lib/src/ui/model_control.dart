@@ -20,6 +20,7 @@ import '../render/model_renderer.dart';
 import 'model_edits.dart';
 import 'model_field.dart';
 import 'model_loader.dart';
+import 'model_import.dart' show modelHeldRefusal;
 import 'model_measure.dart';
 import 'model_measure_painter.dart';
 import 'model_module.dart';
@@ -458,6 +459,7 @@ final class ModelControl extends ChangeNotifier {
         return say('${ModelText.stopped}.');
       }
       if (_isDisposed) return;
+      if (modelHeldRefusal(module, description) case final refusal?) return say(refusal);
       final unit = format == ModelFormat.stl ? await askUnit(name) : description.fileUnit ?? ModelFileUnit.mm;
       final store = _store();
       if (unit == null || _isDisposed || store == null) return;

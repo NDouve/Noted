@@ -407,6 +407,15 @@ void main() {
       expect(read, isEmpty);
     });
 
+    for (final (name, bytes) in [('big.stl', rackStl()), ('big.3mf', plainThreeMf(rack))]) {
+      testWidgets('a model that would hold too much is refused before its unit is asked: $name', (t) async {
+        final fake = FakeRenderers()..heldBytes = ModelLimits.desktop.heldBytes + 1;
+        final (w, _) = await open(t, () async => offered(name, bytes), renderers: fake);
+        expect(find.byKey(modelUnitDialogKey), findsNothing);
+        await refused(t, w, fake, 'Too large for this device.');
+      });
+    }
+
     testWidgets('a 3MF in the browser is refused', (t) async {
       final read = <String>[];
       final (w, fake) = await open(t, () async => offered('a.3mf', plainThreeMf(rack), read: read), isBrowser: true);

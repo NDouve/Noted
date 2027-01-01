@@ -59,6 +59,10 @@ String? modelImportRefusal(ModelModule module, String name, int length, [Uint8Li
   return null;
 }
 
+/// Why a model that was read isn't to be kept on this device; null to keep it.
+String? modelHeldRefusal(ModelModule module, ModelDescription description) =>
+    description.heldBytes > module.limits.heldBytes ? '${ModelText.tooLarge}.' : null;
+
 /// Reads [bytes] as a model and makes its picture, none for one too dense to
 /// draw. [unit] is the user's answer for an STL. When [left] completes, the
 /// renderer is ended at once. Throws a [ModelImportRefused].
@@ -76,9 +80,7 @@ Future<ModelImport> readModelImport(
   unawaited(left?.then((_) => renderer.dispose()));
   try {
     final description = await renderer.load(bytes, format, module.limits);
-    if (description.heldBytes > module.limits.heldBytes) {
-      throw const ModelImportRefused('${ModelText.tooLarge}.');
-    }
+    if (modelHeldRefusal(module, description) case final refusal?) throw ModelImportRefused(refusal);
     return (
       format: format,
       unit: (format == ModelFormat.stl ? unit : description.fileUnit) ?? ModelFileUnit.mm,
