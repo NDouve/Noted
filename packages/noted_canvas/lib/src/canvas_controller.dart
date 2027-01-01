@@ -1185,9 +1185,9 @@ class CanvasController extends ChangeNotifier {
   /// Replaces box [id]'s data through its codec, optionally with new
   /// [bounds], and redraws. When [undo] is given, page undo replays it as a
   /// diff (and restores the old bounds) instead of keeping a copy of the
-  /// content. Returns the updated record, or null if the box is gone, sealed
-  /// or saved at a newer data version than its codec reads (nothing changes,
-  /// no undo step).
+  /// content. Returns the updated record, or null if the box is gone, sealed,
+  /// marked encrypted without an encrypted type, or saved at a newer data
+  /// version than its codec reads (nothing changes, no undo step).
   /// A box an outside change removed in this frame is put back, as in [commit].
   /// One it replaced or sealed in this frame is merged with [data] when that was
   /// made from the box as it was, which [undo] shows: the record returned then
@@ -1197,6 +1197,8 @@ class CanvasController extends ChangeNotifier {
     final box = _page.node(id);
     if (box == null) return _commitRemoved(id, data, bounds: bounds, undo: undo);
     if (box is! BoxRecord || _disallowed.contains(box.typeId)) return null;
+    // It stays as it came, with no text in the clear beside it.
+    if (hasEncryptionMark(box) && !hasEncryptedType(box)) return null;
     final base = _madeFrom(box, data, undo);
     if (base != null) return _editOver(id, base, data, bounds: bounds, undo: undo);
     if (box.isSealed) return null;

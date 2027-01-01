@@ -325,6 +325,19 @@ void main() {
   group('editBox with data made from the box as it was before', () {
     BoxRecord? edit(String before, String data) => c.editBox(_id, data, undo: _SetText(before));
 
+    for (final key in ['encrypted', 'cipher']) {
+      testWidgets('a replacement marked $key stays as it came, with nothing beside it', (t) async {
+        await open(t);
+        final theirs = _box('one', 'r2', header: ',"$key":true');
+        replace(theirs);
+        expect(edit('one', 'one typed'), isNull);
+        expect((live().toRaw(), c.page.nodes.length, c.canUndo), (theirs.toRaw(), 1, false));
+        await t.pumpAndSettle();
+        expect(edit('one', 'one typed'), isNull, reason: 'drawn');
+        expect((live().toRaw(), saved.length), (theirs.toRaw(), 0));
+      });
+    }
+
     testWidgets('a replacement of the same frame: both are kept, with one undo step', (t) async {
       await open(t);
       final theirs = _box('theirs', 'r2');

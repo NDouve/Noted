@@ -505,11 +505,18 @@ void main() {
       }
 
       for (final what in _unwritables) {
-        testWidgets('$what the box: it is in the box, and both versions are kept', (t) async {
+        testWidgets('$what the box: what was typed and that version are both kept', (t) async {
           final w = await _typed(t, field);
           final next = _unwritable(w.record!, what);
           w.c.applyExternal(w.c.page.replaceNode(next), save: false);
           await w.settle();
+          if (what.startsWith('a mark')) {
+            // Nothing in the clear goes in it: a new box has it.
+            expect(w.record!.toRaw(), next.toRaw());
+            expect(_kept(w), [field.typed]);
+            expect(t.takeException(), isNull);
+            return;
+          }
           // A sealed box stays as it is, with what was typed as the other version.
           final box = w.record!, other = box.conflicts.single.node!;
           final mine = next.isSealed ? readNode(other, fallbackId: w.id) as BoxRecord : box;
