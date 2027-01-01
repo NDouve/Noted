@@ -1205,9 +1205,9 @@ class RecoveryStore {
   /// Whether the entry [key] ([RecoveryEntry.key]) still brings its edits back: it is
   /// in the index and did not land, and its file, read again now, holds exactly what
   /// the index has, marks included. Synchronous, for the guard of a delete that
-  /// this entry justifies ([guardRetire]).
-  bool holdsNow(String key) {
-    final e = _index.where((x) => x.key == key).firstOrNull;
+  /// this entry justifies ([guardRetire]). [file]: the one in that file.
+  bool holdsNow(String key, [String? file]) {
+    final e = _index.where((x) => x.key == key && (file == null || x.file.path == file)).firstOrNull;
     return e != null && !isLanded(e.gen, e.ai) && !e.isDone && _stillHolds(e.file.path, _envOf(e));
   }
 

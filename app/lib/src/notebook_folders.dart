@@ -1064,7 +1064,7 @@ extension NotebookFolders on Notebook {
       }
       await _binderSeam('find-kept-read', to);
       var kept = recovery.kept;
-      var carried = const <_Rekey>[];
+      var carried = const <Rekey>[];
       if (kept != null && (kept.reserves(from) || kept.reserves(to))) {
         final both = await _carryKept(kept, from, to, files, byUser: chosen != null);
         if (both == null) {
@@ -1173,7 +1173,7 @@ extension NotebookFolders on Notebook {
   // for [to] but the exact copies that a try which was stopped left: those are made again.
   // Null when it waits; then nothing new stays for [to]. The caller checks the returned
   // reservations in the step that lists the binder.
-  Future<({List<_Rekey> keys, FolderReservations kept})?> _carryKept(
+  Future<({List<Rekey> keys, FolderReservations kept})?> _carryKept(
     FolderReservations kept,
     String from,
     String to,
@@ -1200,7 +1200,7 @@ extension NotebookFolders on Notebook {
       if (entries.any((e) => Notebook._key(e.folder) != Notebook._key(from) || _superseded.containsKey(e.key) || _unadoptable.contains(e.key))) {
         return null;
       }
-      if (entries.any((e) => _otherBinderOf(e) != null)) return null; // another binder's, which had the folder before
+      if (entries.any((e) => _otherBinderOf(e) != null) || copies.any((c) => (_keptBinders.idOf(c) ?? id) != id)) return null; // another binder's, which had the folder before
       if (rec.damagedAiWrites.any((d) => FolderReservations.within(d.folder, from) || FolderReservations.within(d.folder, to))) return null;
       if (copies.any((c) => Notebook._key(c.folder) != Notebook._key(to) || !entries.any((e) => _sameEdit(c, e)))) return null;
       // A stopped try's copies: that session had told the folder from a copy.
@@ -1224,12 +1224,12 @@ extension NotebookFolders on Notebook {
         }
         if (Notebook._isKeptCopy(c)) {
           await rec.transaction((tx) => _dropCopies(rec, tx, {c: e})); // [e] is the same: it stands for it
-        } else if (!await _deleteTwin(rec, c, e.key)) {
+        } else if (!await _deleteTwin(rec, c, e.key, e.file.path)) {
           return null;
         }
       }
       if (of(to).isNotEmpty || _disposed) return null;
-      final List<_Rekey> keys;
+      final List<Rekey> keys;
       try {
         keys = await _rekeyBegin([...pages], PageStore(Directory(from)), there, from, to, copies: true);
       } on NotebookException catch (e) {
@@ -1263,7 +1263,7 @@ extension NotebookFolders on Notebook {
   Future<void> _settleCarried(RecoveryStore rec) async {
     for (final c in [..._carriedKept]) {
       final index = rec.indexEntries;
-      final fresh = index.where((e) => e.key == c.key.freshGen).firstOrNull;
+      final fresh = c.key.freshIn(rec);
       final copy = fresh != null;
       // A copy that a listing only couldn't read is still there.
       if (!copy && File(c.file).existsSync() && !index.any((e) => e.file.path == c.file)) continue;
