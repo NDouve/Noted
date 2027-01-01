@@ -16,11 +16,19 @@ import 'package:noted_core/noted_core.dart';
 import 'about_dialog.dart';
 import 'app_commands.dart';
 import 'app_settings.dart';
+import 'binder_zip/binder_zip_flow.dart' show binderZipSupported;
 import 'brand_mark.dart';
+import 'getting_started.dart';
 import 'microsoft_account.dart';
 import 'notebook.dart';
 import 'notebook_search.dart';
+import 'problem_report_dialog.dart';
 import 'shortcuts_dialog.dart';
+import 'update/app_update.dart';
+import 'update/old_copies_ui.dart';
+import 'update/update_ui.dart';
+
+part 'menu_bar_update.dart';
 
 /// The height of the menu bar row (`menu-bar-height`, its bottom rule included)
 /// with text at 100%.
@@ -206,6 +214,7 @@ class AppMenuBar extends StatefulWidget {
     this.settings,
     this.microsoft,
     this.showBrand = true,
+    this.update,
   });
 
   /// Whether the bar starts with the brand mark: false where the title bar
@@ -216,6 +225,9 @@ class AppMenuBar extends StatefulWidget {
   final AppSettings? settings;
   final NotebookSearch search;
   final MicrosoftAccount? microsoft;
+
+  /// The app's own updating (Windows); null: no button and no Help item.
+  final AppUpdate? update;
 
   /// The page tree's actions, or null while the tree is not on screen.
   final PageTreeActions? Function() treeActions;
@@ -342,26 +354,64 @@ class AppMenuBarState extends State<AppMenuBar> {
           icon: Icons.keyboard_rounded,
           invoke: () => showShortcutsDialog(context, _shortcutRegistries(), widget.canvas.value),
         ),
+      )
+      ..register(
+        Command(
+          id: AppCommands.helpReportProblem,
+          label: 'Report a problem…',
+          icon: Icons.bug_report_outlined,
+          invoke: () => showProblemReport(
+            context,
+            notebook: widget.notebook,
+            settings: widget.settings,
+            microsoftSignIn: widget.microsoft != null,
+          ),
+        ),
+      )
+      ..register(
+        Command(
+          id: AppCommands.helpAbout,
+          label: 'About Noted',
+          icon: Icons.info_outline_rounded,
+          invoke: () => showAboutNoted(context),
+        ),
       );
+    if (binderZipSupported) {
+      r.register(
+        Command(
+          id: AppCommands.helpGettingStarted,
+          label: 'Getting started',
+          icon: Icons.menu_book_rounded,
+          invoke: () {
+            unawaited(openGettingStarted(context, widget.notebook));
+            // Chosen here, so the first-start offer of it is answered too.
+            widget.settings?.answerGettingStartedOffer();
+          },
+        ),
+      );
+    }
+    final update = widget.update;
+    if (update != null) {
+      r.register(
+        Command(
+          id: AppCommands.helpCheckUpdates,
+          label: 'Check for updates',
+          icon: Icons.system_update_alt_rounded,
+          invoke: () => showUpdateCheck(context, update),
+        ),
+      );
+      if (update.oldCopies.available) r.register(oldCopiesCommand(context, update.oldCopies));
+    }
     final ms = widget.microsoft;
     if (ms != null) {
-      r
-        ..register(
-          Command(
-            id: AppCommands.helpAccounts,
-            label: 'Accounts…',
-            icon: Icons.account_circle_outlined,
-            invoke: () => showAccounts(context, ms),
-          ),
-        )
-        ..register(
-          Command(
-            id: AppCommands.helpAbout,
-            label: 'About Noted',
-            icon: Icons.info_outline_rounded,
-            invoke: () => showAboutNoted(context),
-          ),
-        );
+      r.register(
+        Command(
+          id: AppCommands.helpAccounts,
+          label: 'Accounts…',
+          icon: Icons.account_circle_outlined,
+          invoke: () => showAccounts(context, ms),
+        ),
+      );
     }
     _appRegistries.add(r);
     // A check mark or label that changes (theme, toolbar, panel) redraws the bar.
@@ -991,14 +1041,6 @@ class AppMenuBarState extends State<AppMenuBar> {
       ]),
   ];
 
-  List<_Entry> _help() => [
-    _appItem(AppCommands.helpShortcuts),
-    if (widget.microsoft != null) ...[
-      _appItem(AppCommands.helpAccounts),
-      _appItem(AppCommands.helpAbout),
-    ],
-  ];
-
   // Choosing an item ---------------------------------------------------------
 
   // The menu closes, the focus goes back to where it was, and the command runs
@@ -1287,14 +1329,14 @@ class AppMenuBarState extends State<AppMenuBar> {
   // The Details toggle at the bar's right end, bound to the same state as
   // View > Details: `surface` when closed, `accent-soft` when open, outlined
   // with `outline-control`.
-  Widget _detailsToggle(BuildContext context) {
+  Widget _detailsToggle(BuildContext context, {double? end}) {
     final scheme = Theme.of(context).colorScheme;
     final colors = NotedColors.of(context);
     final m = NotedMetrics.of(context);
     return ValueListenableBuilder<bool>(
       valueListenable: widget.panelShown,
       builder: (context, open, _) => Padding(
-        padding: EdgeInsets.only(right: m.space4),
+        padding: EdgeInsets.only(right: end ?? m.space4),
         child: Semantics(
           toggled: open,
           child: _FocusRing(
@@ -1370,8 +1412,12 @@ class AppMenuBarState extends State<AppMenuBar> {
                     ] else
                       SizedBox(width: m.space4),
                     for (var i = 0; i < 4; i++) _topMenu(context, i, menus[i]),
-                    const Spacer(),
-                    if (wide) _detailsToggle(context),
+                    if (widget.update case final update?)
+                      Expanded(child: _updateEnd(context, update, wide))
+                    else ...[
+                      const Spacer(),
+                      if (wide) _detailsToggle(context),
+                    ],
                   ],
                 ),
               ),

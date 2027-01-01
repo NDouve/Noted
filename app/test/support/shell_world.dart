@@ -13,6 +13,7 @@ import 'package:noted/src/menu_bar.dart';
 import 'package:noted/src/microsoft_account.dart';
 import 'package:noted/src/notebook.dart';
 import 'package:noted/src/page_attachments.dart' show FilePicker;
+import 'package:noted/src/update/app_update.dart';
 import 'package:noted/src/window_channel.dart';
 import 'package:noted_canvas/noted_canvas.dart';
 import 'package:noted_box_note/noted_box_note.dart';
@@ -46,6 +47,7 @@ class ShellWorld {
     WindowChannel? window,
     MicrosoftAccount? microsoft,
     FilePicker? picker,
+    AppUpdate? Function(Notebook nb, AppSettings settings)? update,
     Duration saveDelay = Duration.zero,
     ModuleRegistry Function()? modules,
   }) async {
@@ -82,9 +84,15 @@ class ShellWorld {
     final settings = AppSettings(
       File('${dir.path}/settings.json'),
       profileMarker: File('${dir.path}/binders.json'),
-    )..toolbar = toolbar;
+    )
+      // Someone with pages: no first-start offer over the canvas.
+      ..answerGettingStartedOffer()
+      ..toolbar = toolbar;
     final world = ShellWorld._(dir, nb, settings, first, second);
-    await t.pumpWidget(NotedApp(notebook: nb, settings: settings, window: window, microsoft: microsoft));
+    final updater = update?.call(nb, settings);
+    await t.pumpWidget(
+      NotedApp(notebook: nb, settings: settings, window: window, microsoft: microsoft, update: updater),
+    );
     await world.settle(t);
     return world;
   }

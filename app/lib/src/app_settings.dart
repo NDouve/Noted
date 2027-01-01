@@ -160,6 +160,47 @@ class AppSettings extends ChangeNotifier {
     _write();
   }
 
+  /// Whether Noted looks for a newer version by itself (`"checkForUpdates"`):
+  /// on unless switched off, and off while the settings couldn't be read, which
+  /// may have it off. Throws a [SettingsSaveException], with the switch as it
+  /// was, if it couldn't be saved.
+  bool get checkForUpdates => !_readFailed && _raw['checkForUpdates'] != false;
+
+  set checkForUpdates(bool value) {
+    if (checkForUpdates == value) return;
+    if (_keep({..._raw, 'checkForUpdates': value})) return;
+    throw SettingsSaveException(
+      "Noted couldn't save this, so it still ${value ? "doesn't check" : 'checks'} automatically. Try again.",
+    );
+  }
+
+  /// The build of an update that didn't start here (`"notStartedUpdateBuild"`),
+  /// which the automatic check no longer offers. Throws a
+  /// [SettingsSaveException] if it is known only until Noted closes.
+  int? get notStartedUpdateBuild {
+    final v = _raw['notStartedUpdateBuild'];
+    return v is int ? v : null;
+  }
+
+  set notStartedUpdateBuild(int? value) {
+    if (value == null || value == notStartedUpdateBuild) return;
+    _raw = {..._raw, 'notStartedUpdateBuild': value};
+    notifyListeners();
+    if (_readFailed || !_write()) throw const SettingsSaveException('Noted may offer it again.');
+  }
+
+  /// Whether the old copies of Noted were asked about (`"oldCopiesAsked"`):
+  /// the band isn't shown again. Throws a [SettingsSaveException], with nothing
+  /// changed, if it couldn't be saved.
+  bool get oldCopiesAsked => _raw['oldCopiesAsked'] == true;
+
+  set oldCopiesAsked(bool value) {
+    if (oldCopiesAsked == value) return;
+    if (_readFailed || !_keep({..._raw, 'oldCopiesAsked': value})) {
+      throw const SettingsSaveException("Noted couldn't save your answer, so it may ask about the other copies again.");
+    }
+  }
+
   /// The folder new top-level pages are created in, as chosen on this device
   /// (`"defaultPageFolder"`), or null for the built-in default.
   String? get defaultPageFolder => _folder('defaultPageFolder');
@@ -176,6 +217,28 @@ class AppSettings extends ChangeNotifier {
   /// value of older versions) has been shown on this device
   /// (`"aiAccessNoteShown"`).
   bool get aiAccessNoteShown => _raw['aiAccessNoteShown'] == true;
+
+  /// Whether the first-start offer of the sample binder is still waiting for an
+  /// answer ("gettingStartedOffer"). Set on a new profile only.
+  bool get gettingStartedOfferPending => _raw['gettingStartedOffer'] == true;
+
+  /// The offer was answered: it is not made again. False, with the offer still
+  /// waiting, if that couldn't be saved.
+  bool answerGettingStartedOffer() =>
+      !gettingStartedOfferPending || _keep({..._raw}..remove('gettingStartedOffer'));
+
+  // Saves [next] as the settings and then tells the listeners; false, with
+  // everything as it was, if it couldn't be written.
+  bool _keep(Map<String, Object?> next) {
+    final before = _raw;
+    _raw = next;
+    if (!_write()) {
+      _raw = before;
+      return false;
+    }
+    notifyListeners();
+    return true;
+  }
 
   /// The page last opened on this device (`"lastPage"`, its id), shown at the
   /// next start if it is still there; null when none was. Like the notes, never
@@ -194,8 +257,8 @@ class AppSettings extends ChangeNotifier {
   }
 
   /// The file existed but couldn't be read, so what is in memory is only the
-  /// defaults. Nothing the app does by itself may save over it; only a
-  /// setting the user changes does.
+  /// defaults. Nothing the app does by itself may save over it; a setting the
+  /// user changes is saved on top of what the file holds ([_readAgain]).
   bool _readFailed = false;
 
   /// Whether a note can be remembered here without replacing a file that
@@ -276,6 +339,7 @@ class AppSettings extends ChangeNotifier {
   set theme(ThemeSetting value) {
     if (value == _theme && _raw['theme'] == value.value) return;
     _theme = value;
+    _raw = {..._raw, 'theme': value.value};
     notifyListeners();
     _write();
   }
@@ -320,6 +384,7 @@ class AppSettings extends ChangeNotifier {
         final marker = _profileMarker;
         if (marker != null && !marker.existsSync() && !_profileHasData()) {
           _theme = ThemeSetting.light;
+          _raw = {'gettingStartedOffer': true};
           _write();
         } else {
           _theme = ThemeSetting.system;
@@ -334,13 +399,7 @@ class AppSettings extends ChangeNotifier {
         return;
       }
 
-      _raw = Map<String, Object?>.of(json);
-      _theme = ThemeSetting.parse(json['theme']) ?? ThemeSetting.system;
-      _toolbar = ToolbarStyle.parse(json['toolbar']) ?? ToolbarStyle.tabs;
-      _contextMenu = switch (json['contextMenu']) {
-        'radial' => ContextMenuStyle.radial,
-        _ => ContextMenuStyle.list,
-      };
+      _take(Map<String, Object?>.of(json));
     } on Object {
       // Damaged: use the defaults; the file stays as it is.
       _readFailed = true;
@@ -351,34 +410,77 @@ class AppSettings extends ChangeNotifier {
     }
   }
 
+  void _take(Map<String, Object?> json) {
+    _raw = json;
+    _theme = ThemeSetting.parse(json['theme']) ?? ThemeSetting.system;
+    _toolbar = ToolbarStyle.parse(json['toolbar']) ?? ToolbarStyle.tabs;
+    _contextMenu = switch (json['contextMenu']) {
+      'radial' => ContextMenuStyle.radial,
+      _ => ContextMenuStyle.list,
+    };
+  }
+
+  // What a file that couldn't be read holds now, to save the changes made since
+  // on top of; null if it still can't be read, and nothing may be saved over it.
+  // A damaged or missing one has nothing to keep, but it may have had the
+  // automatic check off, so that stays off until it is switched on.
+  static Map<String, Object?>? _readAgain(File f) {
+    final List<int> bytes;
+    try {
+      bytes = f.readAsBytesSync();
+    } on PathNotFoundException {
+      return {'checkForUpdates': false};
+    } on FileSystemException {
+      return null;
+    }
+    try {
+      if (jsonDecode(utf8.decode(bytes)) case final Map<String, dynamic> json) return json;
+    } on FormatException {
+      // Damaged.
+    }
+    return {'checkForUpdates': false};
+  }
+
   // Returns false if the file couldn't be written. Fields this build doesn't
   // use are written back as they were read, except the old "aiConnections",
   // which nothing reads any more and which is dropped on a save.
   bool _write() {
     final f = file;
     if (f == null) return true;
-    final format = _raw['format'];
-    _raw = {
-      ..._raw,
-      'format': format is int ? format : settingsFormatVersion,
-      'theme': _theme.value,
-    }..remove('aiConnections');
+    final unread = _readFailed;
+    final kept = unread ? _readAgain(f) : const <String, Object?>{};
+    if (kept == null) {
+      debugPrint('Noted: could not save settings: the file still cannot be read');
+      return false;
+    }
+    final next = {...kept, ..._raw};
+    final format = next['format'];
+    next['format'] = format is int ? format : settingsFormatVersion;
+    if (!unread || next['theme'] == null) next['theme'] = _theme.value;
+    next.remove('aiConnections');
     // The folders are saved in the stored form (an old absolute one is converted
     // here, at the first save after the change).
     for (final k in const ['defaultPageFolder', 'defaultBinderFolder']) {
-      final v = _raw[k];
-      if (v is String && v.isNotEmpty) _raw[k] = storedPath(resolveStoredPath(v));
+      final v = next[k];
+      if (v is String && v.isNotEmpty) next[k] = storedPath(resolveStoredPath(v));
     }
     try {
       f.parent.createSync(recursive: true);
       final tmp = File('${f.path}.tmp');
-      tmp.writeAsStringSync(jsonEncode(_raw), flush: true);
+      tmp.writeAsStringSync(jsonEncode(next), flush: true);
       tmp.renameSync(f.path);
-      return true;
     } on Object catch (e) {
       debugPrint('Noted: could not save settings: $e');
       return false;
     }
+    if (!unread) {
+      _raw = next;
+      return true;
+    }
+    _readFailed = false;
+    _take(next);
+    notifyListeners();
+    return true;
   }
 }
 
