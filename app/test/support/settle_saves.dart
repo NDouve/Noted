@@ -29,8 +29,8 @@ Future<void> settleSaves(
 const Duration _turn = Duration(milliseconds: 5);
 
 /// Moves the test clock [turns] times by [step], with a short real turn after
-/// each, then pumps until none of [notebooks] has work in flight for three
-/// turns in a row. Fails after [limit] (scaled by [realIoScale]) naming the
+/// each, then pumps until none of [notebooks] has work in flight after three
+/// turns in a row, the last one included. Fails after [limit] (scaled by [realIoScale]) naming the
 /// work. It does not see work the notebook does not report (a new page or
 /// binder folder, a template, the inbox, a search, a dialog's own reads): use
 /// [pumpUntil] with what the test needs for those, and [settleLong] before a
@@ -48,13 +48,13 @@ Future<void> settleIdle(
   }
   final clock = Stopwatch()..start();
   for (var quiet = 0; quiet < 3;) {
+    await tester.pump(const Duration(milliseconds: 10));
+    await tester.runAsync(() => Future<void>.delayed(_turn));
     final busy = inFlightOf(notebooks);
     quiet = busy == null ? quiet + 1 : 0;
     if (busy != null && clock.elapsed > limit * realIoScale) {
       fail('Notebook work did not finish within ${limit * realIoScale}: $busy.');
     }
-    await tester.pump(const Duration(milliseconds: 10));
-    await tester.runAsync(() => Future<void>.delayed(_turn));
   }
 }
 

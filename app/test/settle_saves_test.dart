@@ -153,6 +153,28 @@ void main() {
     await cleanUp(t);
   });
 
+  testWidgets('settleIdle does not return with a save its last pump started', (t) async {
+    late FailStore slow;
+    await t.runAsync(() async {
+      root = await Directory.systemTemp.createTemp('noted_settle_saves');
+      store = slow = FailStore(await Directory('${root.path}/pages').create());
+      nb = Notebook(store, buildModules(), saveDelay: Duration.zero, bindersFile: File('${root.path}/binders.json'));
+      await nb.load();
+      id = nb.currentId!;
+    });
+    await settleIdle(t, [nb]);
+    final landed = slow.stall = Completer<void>();
+    // The third pump of 10 ms reaches it.
+    Timer(const Duration(milliseconds: 25), () {
+      nb.current!.createBoxAt(const Bounds(40, 40, 0, 0));
+      Zone.root.run(() => Timer(const Duration(milliseconds: 300), landed.complete));
+    });
+    await settleIdle(t, [nb], turns: 0);
+    expect(nb.inFlightForTest, isNull);
+    expect(await boxesOnDisk(t), 1);
+    await cleanUp(t);
+  });
+
   testWidgets('pumpUntil ends as soon as the condition holds, and fails naming one that never does', (t) async {
     var turns = 0;
     await pumpUntil(t, () => ++turns > 3, 'the turns');
