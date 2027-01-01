@@ -38,7 +38,7 @@ Future<List<OfferedFile>> pickAttachments({required bool imagesOnly}) async {
         ),
     ],
   );
-  return [for (final f in files) ImportSource.fromFile(f)];
+  return [for (final f in files) ImportSource(f.name, length: f.length, read: f.readAsBytes)];
 }
 
 /// Opens [file] with the system's default app. Throws when the system could not

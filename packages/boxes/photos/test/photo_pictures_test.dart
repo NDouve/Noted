@@ -515,6 +515,20 @@ void main() {
         expect((stateOf(photo), sizeOf(photo)), (_damagedState, null));
       });
 
+      test('a file that is there and can\'t be read now hides no picture, and is looked at again', () async {
+        final bytes = pngOf(3000, 100);
+        final photo = inFolder('a', bytes);
+        await load([photo]);
+        store.fails = true;
+        await load([photo], 1000);
+        expect((stateOf(photo), sizeOf(photo)?.$1), (_shown, 256));
+        store
+          ..fails = false
+          ..tell();
+        await pictures.settled();
+        expect((stateOf(photo), sizeOf(photo)?.$1), (_shown, 1600));
+      });
+
       test('a larger picture from before hides it no more than a thumbnail', () async {
         bytes = pngOf(4000, 100);
         photo = inFolder('a', bytes);

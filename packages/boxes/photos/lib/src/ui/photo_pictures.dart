@@ -479,8 +479,11 @@ final class PhotoPictures extends ChangeNotifier {
       if (state == PhotoPictureState.damaged) _damaged.add(hash);
       final isDamaged = state == PhotoPictureState.missing && _damaged.contains(hash);
       entry.failure = isDamaged ? PhotoPictureState.damaged : state;
-      // What the file was before doesn't hide what it is now.
-      if (entry.failure != PhotoPictureState.broken) {
+      // What the file was before doesn't hide what it is now. One that is there
+      // and can't be read (locked, say) isn't known to have changed.
+      final file = entry.photo.file['file'];
+      final isUnread = entry.failure == PhotoPictureState.missing && file is String && (_store?.exists(file) ?? false);
+      if (entry.failure != PhotoPictureState.broken && !isUnread) {
         entry
           ..freeLarge()
           ..freeThumbnail();

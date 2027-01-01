@@ -135,6 +135,11 @@ void main() {
     });
   });
 
+  test('a picked file keeps its whole name', () async {
+    picker().files = [XFile.fromData(Uint8List.fromList([1]), name: r'a\b.png', path: r'a\b.png')];
+    expect((await pickAttachments(imagesOnly: true)).single.name, r'a\b.png');
+  });
+
   testWidgets('Add photos leaves a photo over its limit unread, and names it', (t) async {
     final big = _Chosen('big.png', PhotosLimits.fileBytes + 1), lost = _Chosen('lost.png', 5, fails: true);
     picker().files = [big, lost];
