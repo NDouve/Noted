@@ -1049,6 +1049,112 @@ void main() {
       });
     }
 
+    // The box as the page or the file holds it, without decoding it.
+    String content(CanvasNode? box) => (box! as BoxRecord).data!.text;
+    NotedPage inFile() => readPage(w.file.readAsStringSync());
+    Future<void> disallow({bool off = true}) => w.nb.setBoxType(w.page, aiBoxTypeId, off ? false : null);
+
+    for (final since in ['nothing', 'a Revoke', 'an edit']) {
+      test('AI boxes disallowed while a grant is not saved, after $since: the box goes back to what it was before the grant', () async {
+        final c = w.nb.current!;
+        final first = content(c.page.node(w.box));
+        final before = w.store.begun;
+        final connect = w.told(() => w.service.connect(w.box, role: AiCodeRole.writer, label: 'second'));
+        await saving(before + 1);
+        if (since == 'a Revoke') unawaited(w.told(() => w.service.revoke(w.writerId)));
+        if (since == 'an edit') {
+          final live = w.modules.codecs.resolve(c.page.node(w.box)! as BoxRecord) as LiveBox;
+          c.commit(w.box, live.codec.decode(jsonDecode(content(c.page.node(w.box)).replaceFirst('"insert":"x"', '"insert":"typed since"')), live.codec.dataVersion));
+          expect(content(c.page.node(w.box)), contains('typed since'));
+        }
+        await disallow();
+        end(fail: true);
+        expect(await connect, _notSaved);
+        if (since == 'nothing') expect(content(c.page.node(w.box)), first);
+        w.store.failing = false;
+        await w.nb.retrySave();
+        expect(content(inFile().node(w.box)), content(c.page.node(w.box)));
+        await w.restart();
+        await disallow(off: false);
+        for (final s in [w.shown(w.box), w.saved(w.box)]) {
+          final access = w.accessIn(s);
+          expect(access.codes.map((c) => c.label), ['first chat']);
+          expect(access.revoked, since == 'a Revoke' ? {w.writerId} : isEmpty);
+        }
+        if (since == 'an edit') expect(content(w.nb.current!.page.node(w.box)), contains('typed since'));
+        expect(await w.write(), since != 'a Revoke');
+      });
+    }
+
+    for (final hangs in [true, false]) {
+      test('AI boxes disallowed while a grant is not saved, and the page left while the save ${hangs ? 'hangs' : 'fails'}: the settings are kept, without the grant', () async {
+        final first = content(w.nb.current!.page.node(w.box));
+        final connect = w.told(() => w.service.connect(w.box, role: AiCodeRole.writer, label: 'second'));
+        await disallow();
+        if (hangs) {
+          await w.nb.createPage();
+          end(fail: true);
+        } else {
+          final left = w.nb.createPage();
+          end(fail: true);
+          await left;
+        }
+        expect(w.nb.currentId, isNot(w.page));
+        expect(await connect, hangs ? contains("can't tell") : _notSaved);
+        w.store.failing = false;
+        await w.restart();
+        expect(content(w.nb.current!.page.node(w.box)), first);
+        expect(content(inFile().node(w.box)), first);
+        await disallow(off: false);
+        expect(await w.write(), isTrue);
+      });
+    }
+
+    test('AI boxes disallowed while the page is being left: the settings are kept, without the grant', () async {
+      end(fail: false);
+      final folder = Directory('${w.root.path}/Work')..createSync();
+      final binder = (await w.nb.addBinder(folder.path)).path;
+      w.page = await w.nb.createPage(binderPath: binder);
+      await w.nb.open(w.page);
+      final box = createBox(w.modules.codecs.codecFor(aiBoxTypeId)!, const Bounds(40, 40, 300, 200));
+      final c = w.nb.current!..insertBox(box);
+      w.box = box.id;
+      w.writer = await w.service.connect(w.box, role: AiCodeRole.writer, label: 'first chat');
+      expect(await w.write(), isTrue);
+      await w.nb.flush();
+      final first = content(c.page.node(w.box));
+      w.binderStore.hanging = hang = Completer<void>();
+      final connect = w.told(() => w.service.connect(w.box, role: AiCodeRole.writer, label: 'second'));
+      final left = w.nb.createPage();
+      await realIoUntil(() => c.readOnly, 'the page to be left');
+      final off = w.nb.setBinderBoxType(binder, aiBoxTypeId, false);
+      expect((c.disallowedTypes.single, identical(w.nb.current, c)), (aiBoxTypeId, true));
+      w.binderStore
+        ..failing = true
+        ..hanging = null;
+      hang.complete();
+      await left;
+      await off;
+      expect(await connect, _notSaved);
+      w.binderStore.failing = false;
+      await w.restart();
+      expect(content(w.nb.current!.page.node(w.box)), first);
+      await w.nb.setBinderBoxType(binder, aiBoxTypeId, null);
+      expect(await w.write(), isTrue);
+    });
+
+    test('AI boxes disallowed while a grant is being saved, which lands: it stays', () async {
+      final before = w.store.begun;
+      final on = w.told(() => w.service.setClosedWrites(w.box, true));
+      await saving(before + 1);
+      await disallow();
+      end(fail: false);
+      expect(await on, isNull);
+      await w.nb.flush();
+      await disallow(off: false);
+      expect(w.accessIn(w.shown(w.box)).closedWritesSwitch, isTrue);
+    });
+
     for (final inFile in [true, false]) {
       test('the box deleted ${inFile ? 'while' : 'before'} the save of a grant ${inFile ? 'lands' : 'begins'}: a code only if the file held it', () async {
         final before = w.store.begun;

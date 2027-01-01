@@ -138,6 +138,7 @@ class CanvasController extends ChangeNotifier {
       }
       if (_disposed) return;
     }
+    beforeDisallow?.call(next.difference(_disallowed));
     _disallowed = Set.unmodifiable(next);
     _blockedCache = null;
     _pruneMulti();
@@ -145,6 +146,10 @@ class CanvasController extends ChangeNotifier {
   }
 
   Set<String>? _disallowedNext;
+
+  /// Called with the types that are about to be disallowed, with what was typed
+  /// in them in the page: the last moment their boxes may be decoded. Host only.
+  void Function(Set<String> types)? beforeDisallow;
 
   Set<String> _fileDisallowed = const {};
 
@@ -1318,19 +1323,6 @@ class CanvasController extends ChangeNotifier {
     _noteReplaced(_page, page);
     _set(page);
     return next;
-  }
-
-  /// The settings of box [id], which was deleted here, become [change] of what
-  /// they are when an undo brings it back. Not an undo step, and the page stays
-  /// as it is. Host only (see [commitBoxSettings]).
-  void changeRemovedBoxSettings(String id, Object? Function(Object? settings) change) {
-    _history.changeRemoved(id, (box) {
-      if (box.isSealed) return null;
-      final live = modules.codecs.resolve(box);
-      if (live is! LiveBox) return null;
-      final data = live.codec.withBoxSettings(live.data, change(live.codec.boxSettings(live.data)));
-      return data == null ? null : commitBox(box, live.codec, data, device: deviceName, at: _stampTime);
-    });
   }
 
   /// The decoded settings of box [id] as stored (null: none), or null when the

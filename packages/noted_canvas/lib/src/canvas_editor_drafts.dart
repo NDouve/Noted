@@ -49,6 +49,42 @@ extension HostEditorDrafts on CanvasController {
   }
 }
 
+/// The settings of a box that are taken back when the page can't be saved
+/// (host-only, not the Box API; see [CanvasController.commitBoxSettings]).
+extension HostBoxTakeBack on CanvasController {
+  /// The settings of box [id], which was deleted here, become [change] of what
+  /// they are when an undo brings it back. Not an undo step, and the page stays
+  /// as it is.
+  void changeRemovedBoxSettings(String id, Object? Function(Object? settings) change) {
+    _history.changeRemoved(id, (box) {
+      if (box.isSealed) return null;
+      final live = modules.codecs.resolve(box);
+      if (live is! LiveBox) return null;
+      final data = live.codec.withBoxSettings(live.data, change(live.codec.boxSettings(live.data)));
+      return data == null ? null : commitBox(box, live.codec, data, device: deviceName, at: _stampTime);
+    });
+  }
+
+  /// Box [id] on the page, or what an undo brings back of it when it was deleted
+  /// here, becomes the record [change] makes of it (null: as it is). Nothing is
+  /// decoded, and it is no undo step. False when the page can't be changed.
+  bool changeBoxRecord(String id, BoxRecord? Function(BoxRecord box) change) {
+    final box = _page.node(id);
+    if (box is! BoxRecord) {
+      _history.changeRemoved(id, change);
+      return true;
+    }
+    final next = change(box);
+    if (_readOnly || _disposed) return false;
+    if (next == null) return true;
+    final page = _page.replaceNode(next);
+    _history.changedElsewhere(_page, page);
+    _noteReplaced(_page, page);
+    _set(page);
+    return true;
+  }
+}
+
 /// The drafts of open editors, when a page from elsewhere replaces theirs.
 extension _EditorDrafts on CanvasController {
   // What to run before [page] is taken in, in the order of registration: the

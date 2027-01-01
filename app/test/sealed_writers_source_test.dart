@@ -118,8 +118,12 @@ const Map<String, (int, String)> _callers = {
   ),
   // --- noted_canvas --------------------------------------------------------
   'packages/noted_canvas/lib/src/canvas_controller.dart|commitBox': (
-    10,
-    'commit, editBox, replaceBoxData, commitBoxSettings and changeRemovedBoxSettings return before it for a sealed record; so does _commitRemoved (two calls), for a box an outside change removed; _editOver makes the edit from the version before the seal, which commitOver only records in the sealed box; _madeFrom makes that version, which is put on no page, from a record that isn\'t sealed; _shownAs keeps a sealed record as it is',
+    9,
+    'commit, editBox, replaceBoxData and commitBoxSettings return before it for a sealed record; so does _commitRemoved (two calls), for a box an outside change removed; _editOver makes the edit from the version before the seal, which commitOver only records in the sealed box; _madeFrom makes that version, which is put on no page, from a record that isn\'t sealed; _shownAs keeps a sealed record as it is',
+  ),
+  'packages/noted_canvas/lib/src/canvas_editor_drafts.dart|commitBox': (
+    1,
+    'changeRemovedBoxSettings returns null before it for a sealed record',
   ),
   'packages/noted_canvas/lib/src/canvas_controller.dart|withLabel': (
     1,
@@ -273,6 +277,14 @@ const Map<String, (int, String)> _callers = {
   'app/lib/src/notebook_steward.dart|commitBox': (
     2,
     'orphan reassign skips a sealed box (_stewardOrphanSkip, sealedBoxText) and _stewardPublishBox returns null for one',
+  ),
+  'app/lib/src/ai/settings_grant.dart|commitBox': (
+    1,
+    'beforeDisallow: passes a sealed version over; what it makes is put on no page as it is',
+  ),
+  'app/lib/src/ai/settings_grant.dart|withContent': (
+    1,
+    'withoutIn: null for a sealed record',
   ),
   'app/lib/src/notebook.dart|commitBox': (
     9,
