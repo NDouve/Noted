@@ -38,15 +38,26 @@ Directory Function() gettingStartedTempRoot = () => Directory.systemTemp;
 // The notebooks an open is running for: a second call meanwhile does nothing.
 final Set<Notebook> _opening = {};
 
+// Answers the first-start offer, if it waits for one; says so if that couldn't
+// be saved.
+void _answerOffer(ScaffoldMessengerState? messenger, AppSettings? settings) {
+  if (settings == null || settings.answerGettingStartedOffer()) return;
+  messenger?..hideCurrentSnackBar()..showSnackBar(
+    const SnackBar(content: Text("Noted couldn't save your answer. Try again."), showCloseIcon: true),
+  );
+}
+
 /// Shows the "Getting started" binder: its cover if it is listed; else the
 /// folder of an earlier copy in the default binder folder, added back as it is;
 /// else a new one opened from the app's own `.zip` into that folder. A failure
 /// is said in a snack bar. Nothing is made while the binder file in the folder
-/// of the sample's name can't be read.
+/// of the sample's name can't be read. Asking for it answers the first-start offer.
 Future<void> openGettingStarted(BuildContext context, Notebook notebook) async {
-  if (!binderZipSupported || !_opening.add(notebook)) return;
+  if (!binderZipSupported) return;
   // Taken before the first await: the caller's widget may be gone after it.
   final messenger = ScaffoldMessenger.maybeOf(context);
+  _answerOffer(messenger, notebook.settings);
+  if (!_opening.add(notebook)) return;
   final bundle = DefaultAssetBundle.of(context);
   String? message;
   try {
@@ -212,15 +223,12 @@ class GettingStartedOffer extends StatelessWidget {
                       children: [
                         OutlinedButton(
                           key: const ValueKey('getting-started-open'),
-                          onPressed: () {
-                            unawaited(openGettingStarted(context, notebook));
-                            settings.answerGettingStartedOffer();
-                          },
+                          onPressed: () => unawaited(openGettingStarted(context, notebook)),
                           child: const Text('Open the sample'),
                         ),
                         TextButton(
                           key: const ValueKey('getting-started-decline'),
-                          onPressed: settings.answerGettingStartedOffer,
+                          onPressed: () => _answerOffer(ScaffoldMessenger.maybeOf(context), settings),
                           child: const Text('No thanks'),
                         ),
                       ],

@@ -217,12 +217,22 @@ class AppSettings extends ChangeNotifier {
   /// answer ("gettingStartedOffer"). Set on a new profile only.
   bool get gettingStartedOfferPending => _raw['gettingStartedOffer'] == true;
 
-  /// The offer was answered: it is not made again.
-  void answerGettingStartedOffer() {
-    if (!gettingStartedOfferPending) return;
-    _raw = {..._raw}..remove('gettingStartedOffer');
+  /// The offer was answered: it is not made again. False, with the offer still
+  /// waiting, if that couldn't be saved.
+  bool answerGettingStartedOffer() =>
+      !gettingStartedOfferPending || _keep({..._raw}..remove('gettingStartedOffer'));
+
+  // Saves [next] as the settings and then tells the listeners; false, with
+  // everything as it was, if it couldn't be written.
+  bool _keep(Map<String, Object?> next) {
+    final before = _raw;
+    _raw = next;
+    if (!_write()) {
+      _raw = before;
+      return false;
+    }
     notifyListeners();
-    _write();
+    return true;
   }
 
   /// The page last opened on this device (`"lastPage"`, its id), shown at the

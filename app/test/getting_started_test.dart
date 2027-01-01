@@ -140,6 +140,20 @@ void main() {
       expect(device.settings().gettingStartedOfferPending, isFalse);
     });
 
+    test('an answer that can\'t be saved isn\'t taken as given, and can be given again', () {
+      final s = device.settings();
+      var told = 0;
+      s.addListener(() => told++);
+      final blocker = Directory('${device.settingsFile.path}.tmp')..createSync();
+      s.answerGettingStartedOffer();
+      expect(s.gettingStartedOfferPending, isTrue);
+      expect(told, 0);
+      blocker.deleteSync();
+      s.answerGettingStartedOffer();
+      expect(s.gettingStartedOfferPending, isFalse);
+      expect(device.settings().gettingStartedOfferPending, isFalse);
+    });
+
     test('not an existing profile', () {
       device.bindersFile.writeAsStringSync('{}');
       expect(device.settings().gettingStartedOfferPending, isFalse);
@@ -236,6 +250,43 @@ void main() {
     expect(nb.binders, isEmpty);
     await close(t);
   });
+
+  const notSaved = "Noted couldn't save your answer. Try again.";
+
+  testWidgets('No thanks that can\'t be saved says so, and the offer stays to be answered again', (t) async {
+    await start(t);
+    final blocker = Directory('${device.settingsFile.path}.tmp')..createSync();
+    await t.tap(find.byKey(const ValueKey('getting-started-decline')));
+    await t.pump();
+    expect(find.text(notSaved), findsOneWidget);
+    expect(offer, findsOneWidget);
+    blocker.deleteSync();
+    await t.tap(find.byKey(const ValueKey('getting-started-decline')));
+    await t.pump();
+    expect(offer, findsNothing);
+    expect(device.settings().gettingStartedOfferPending, isFalse);
+    await close(t);
+  });
+
+  for (final help in [false, true]) {
+    testWidgets('the sample opened from ${help ? 'Help' : 'the offer'} says so when the answer can\'t be saved', (t) async {
+      await start(t);
+      Directory('${device.settingsFile.path}.tmp').createSync();
+      if (help) {
+        await t.tap(find.byKey(const ValueKey('menu-top-Help')));
+        await t.pumpAndSettle();
+        await t.tap(find.byKey(const ValueKey('menu-app.help.gettingStarted')));
+      } else {
+        await t.tap(openButton);
+      }
+      await until(t, () => find.text(notSaved).evaluate().isNotEmpty, notSaved);
+      expect(offer, findsOneWidget);
+      await until(t, () => find.textContaining('Opened "Getting started"').evaluate().isNotEmpty, 'the notice');
+      expect(find.text(notSaved), findsNothing, reason: 'said once');
+      expect(nb.binders, hasLength(1));
+      await close(t);
+    });
+  }
 
   testWidgets('the offer takes no focus, covers no canvas and fits a narrow window at 200% text', (t) async {
     t.platformDispatcher.textScaleFactorTestValue = 2;
