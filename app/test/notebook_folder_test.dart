@@ -187,6 +187,7 @@ void main() {
     other.dispose();
 
     expect(notebooksIn(root), contains(other));
+    expect('save of page $id'.allMatches(inFlightOf([other])!), hasLength(1));
     await expectLater(
       settleNotebooks(notebooks: [other], limit: const Duration(milliseconds: 300)),
       throwsA(isA<TestFailure>().having((e) => e.message, 'message', contains('save of page $id'))),
