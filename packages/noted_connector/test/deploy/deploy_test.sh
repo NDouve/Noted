@@ -459,6 +459,13 @@ things_of_others() {
     noted $command
     refuses "Docker has a volume named \"$(setting volume)\" that isn't of this installation."
   done
+  # The tunnel's volume too, with its token kept and no tunnel there.
+  installed others-tunnel-volume
+  rm "$FAKE/containers/noted-tunnel"
+  echo another > "$FAKE/volumes/noted-tunnel-$(setting id).label"
+  noted install
+  refuses "Docker has a volume named \"noted-tunnel-$(setting id)\" that isn't of this installation."
+  must 'no tunnel was started on it' is_gone "$FAKE/containers/noted-tunnel"
   installed others-network
   echo another > "$FAKE/networks/noted-$(setting id)"
   noted install
@@ -472,6 +479,13 @@ volume_elsewhere() {
   echo 'nfs 2' > "$FAKE/volumes/$(setting volume).driver"
   noted install
   refuses "isn't on a plain disk of this computer. It was left as it is."
+  # The tunnel's volume too, before a tunnel is made on it again.
+  installed elsewhere-tunnel
+  rm "$FAKE/containers/noted-tunnel"
+  echo 'nfs 2' > "$FAKE/volumes/noted-tunnel-$(setting id).driver"
+  noted install
+  refuses "The volume \"noted-tunnel-$(setting id)\" isn't on a plain disk of this computer."
+  must 'no tunnel was started on it' is_gone "$FAKE/containers/noted-tunnel"
 }
 server_that_says_nothing() {
   fresh silent

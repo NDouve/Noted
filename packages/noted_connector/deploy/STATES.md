@@ -53,6 +53,7 @@ A look at Docker has three answers: there, not there, and none. "Not there" is o
 | `--change` | Makes the server or the tunnel anew | The same data | `Changed.` | changes_a_value, a_new_token |
 | Another token for the tunnel, stopped while it is written | The next `install` asks for the token again and makes the tunnel anew | The token file before or the new one | `The last … was stopped. Putting the connector right.` | token_changed_before_a_stop |
 | `--change`, not installed | Refused | Nothing | `Nothing is installed. Run: deploy/noted install` | a_new_token |
+| The tunnel's volume, its token kept, is without our label or not on a plain disk | Refused; no tunnel is made on it | The volume, untouched | `Docker has a … named "…" that isn't of this installation.` `The volume "…" isn't on a plain disk of this computer.` | things_of_others, volume_elsewhere |
 | Port taken, first time | Refused | The volume and the key; `--change --port` goes on | `Port … is used by another program. Choose another: deploy/noted install --change --port PORT` | port_is_taken, real_port |
 | Port taken, `--change --port` | Refused | The server on its old port | `Port … is used by another program. Choose another: deploy/noted install --change --port PORT` | port_is_taken |
 | Port taken, `--change --port`, server stopped before | Refused | The data and the settings before; no server runs until `install` | `Port … is used by another program. Choose another: deploy/noted install --change --port PORT` | starts_only_what_it_stopped |

@@ -537,6 +537,8 @@ put_tunnel() {
     return
   fi
   _with="$TUNNEL_IMAGE $TOKEN $(cksum < "$HERE/options.sh")"
+  # Its token's volume must still be ours, on a plain disk, before a tunnel is put on it.
+  make_volume "$TUNNEL_VOLUME"
   claim container "$TUNNEL"
   if [ "$WHOSE" = ours ] && ! made_with "$TUNNEL" "$_with"; then
     drop_container "$TUNNEL"
