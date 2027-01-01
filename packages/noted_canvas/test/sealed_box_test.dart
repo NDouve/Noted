@@ -348,14 +348,13 @@ void main() {
       });
     }
 
-    test('Redo that typing ended, and that "it was no edit" would give back, goes with the rest', () {
+    test('Redo that "it was no edit" would give back goes with the rest', () {
       for (final ended in [false, true]) {
         final c = controller([_plain()]);
         c.replaceBoxData({_id: 'replaced'});
         c.undo();
-        c.commit(_id, 'typed');
+        c.commit(_id, 'wrapped', endContentHistory: ended);
         expect(c.canRedo, isFalse);
-        if (ended) c.commit(_id, 'wrapped', endContentHistory: true);
         c.committedView(_id);
         expect(c.canRedo, !ended);
         c.dispose();
