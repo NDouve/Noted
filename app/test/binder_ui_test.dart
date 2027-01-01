@@ -161,7 +161,9 @@ void main() {
     await tester.tap(find.byKey(ValueKey('cover-color-${binderPalette[4]}')));
     await settle(tester);
 
-    final saved = await tester.runAsync(() => BinderStore(folder).read());
+    // The folder follows the title, so it may have another name now.
+    final now = Directory(nb.binders.single.path);
+    final saved = await tester.runAsync(() => BinderStore(now).read());
     final got = (saved! as BinderFound).binder;
     expect([got.title, got.owner, got.description, got.color], [
       'Projects',
