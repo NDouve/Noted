@@ -1234,6 +1234,104 @@ Row '20 neither folder complete: refused, both left' {
   Assert-Same $old $previous 'the old version'
 }
 
+# ---- A folder that Noted's setup didn't make ----
+
+# Files by name and text in $Folder.
+function Add-File([string]$Folder, [hashtable]$Files) {
+  foreach ($name in $Files.Keys) {
+    $path = Join-Path $Folder $name
+    [void](New-Item -ItemType Directory -Force (Split-Path -Parent $path))
+    [IO.File]::WriteAllText($path, $Files[$name])
+  }
+}
+
+# The folder that held $Before is kept whole as the one folder beside A, and
+# the log names it.
+function Assert-KeptWhole($Before, [string]$Text) {
+  $beside = @(Get-Beside)
+  $there = @($(foreach ($name in @('Noted') + $beside) { (Get-Tree (Join-Path $programs $name)).Values }))
+  $lost = @($Before.Keys | Where-Object { $there -notcontains $Before[$_] } | Sort-Object)
+  Assert ($lost.Count -eq 0) "none of its files was deleted $($lost -join ', ')"
+  Assert ($beside.Count -eq 1 -and $beside[0] -like 'Noted.kept-*') "one kept folder ($($beside -join ', '))"
+  $kept = Join-Path $programs $beside[0]
+  Assert-Same $Before $kept 'the folder that was kept'
+  Assert ($Text -match ("wasn't put there by Noted's setup\. It was kept as it was:\s+" + [regex]::Escape($kept))) 'it says so and where'
+}
+
+$foreignList = "holiday.txt`r`nphotos\one.txt`r`n"
+$foreignFiles = @{ 'holiday.txt' = 'the user''s holiday'; 'photos\one.txt' = 'the user''s photo'; 'other.txt' = 'the user''s other file' }
+foreach ($case in @(
+    @{ Name = '22 with an unrelated installed-files.txt'; More = @{ 'installed-files.txt' = $foreignList } },
+    @{ Name = '22b with a list, .setup-complete and unins000.dat of its own'; More = @{ 'installed-files.txt' = $foreignList; '.setup-complete' = 'the user''s mark'; 'unins000.dat' = 'the user''s data' } },
+    @{ Name = '22c with a list and .update-trial of its own'; More = @{ 'installed-files.txt' = $foreignList; '.update-trial' = 'the user''s trial' } },
+    @{ Name = '22d with a list whose first line is only nearly Noted''s'; More = @{ 'installed-files.txt' = "# Noted 1.0.0`r`n$foreignList" } },
+    @{ Name = '22e with .setup-complete and unins000.dat and no list'; More = @{ '.setup-complete' = 'the user''s mark'; 'unins000.dat' = 'the user''s data' } },
+    @{ Name = '22f with no list'; More = @{} })) {
+  Row "$($case.Name): a folder Noted didn't make is kept whole" {
+    Add-File $installed $foreignFiles
+    Add-File $installed $case.More
+    $before = Get-Tree $installed
+    $r = Invoke-Setup $Newer
+    Assert ($r.Code -eq 0) 'it installs'
+    Assert-Installed $newerName
+    Assert-KeptWhole $before $r.Text
+  }
+}
+
+Row '22g a Noted unpacked from the zip into the installed folder is kept whole' {
+  [void](New-Item -ItemType Directory -Force $installed)
+  Copy-Item (Join-Path $StagedFolder '*') $installed -Recurse
+  Add-File $installed @{ 'mine.txt' = 'the user''s' }
+  $before = Get-Tree $installed
+  Assert (-not $before.ContainsKey('installed-files.txt')) 'it has no list'
+  $r = Invoke-Setup $Newer
+  Assert ($r.Code -eq 0) 'it installs'
+  Assert-Installed $newerName
+  Assert-KeptWhole $before $r.Text
+}
+
+Row '23 a Noted.previous without a list: removed when empty, else kept whole' {
+  Install $Shipped
+  [void](New-Item -ItemType Directory -Force $previous)
+  Install $Shipped
+  Assert-NothingBeside
+  Add-File $previous $foreignFiles
+  $before = Get-Tree $previous
+  $r = Invoke-Setup $Newer
+  Assert ($r.Code -eq 0) 'it installs'
+  Assert-Installed $newerName
+  Assert-KeptWhole $before $r.Text
+}
+
+Row '23b the same while a file in it is open: refused and named, kept by the next setup' {
+  Install $Shipped
+  Add-File $previous $foreignFiles
+  $state = Get-State
+  $before = Get-Tree $previous
+  $open = [IO.File]::Open((Join-Path $previous 'holiday.txt'), 'Open', 'Read', 'Read')
+  try { $r = Invoke-Setup $Newer } finally { $open.Dispose() }
+  Assert-Refused $r "Another program is using $previous. Close it and run this again."
+  Assert-Same $before $previous 'the folder that couldn''t be renamed'
+  Assert ($r.Text -match ("It was kept as it was:\s+" + [regex]::Escape($previous))) 'it says where it is'
+  Assert-State $state
+  $r = Invoke-Setup $Newer
+  Assert ($r.Code -eq 0) 'it installs'
+  Assert-Installed $newerName
+  Assert-KeptWhole $before $r.Text
+}
+
+Row '24 an unfinished version whose list isn''t Noted''s is kept whole when the old one goes back' {
+  Install $Shipped
+  Stop-SetupAt 'pause-last'
+  Add-File $installed $foreignFiles
+  Add-File $installed @{ 'installed-files.txt' = $foreignList }
+  $before = Get-Tree $installed
+  $r = Invoke-Setup $Newer
+  Assert ($r.Code -eq 0) 'it installs'
+  Assert-Installed $newerName
+  Assert-KeptWhole $before $r.Text
+}
+
 # ---- Update mode, installer only ----
 
 foreach ($case in @(
