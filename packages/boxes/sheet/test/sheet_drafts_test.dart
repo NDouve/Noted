@@ -330,14 +330,16 @@ void main() {
       expect((w.saved.sheets.single.name, theirs(w)), ('Costs', (99, RawJson.encode(newer))));
     });
 
-    // Such a name has no cell to go to: a notice has it.
+    // Such a name goes to a box below; a notice has it once the sheet is gone.
     for (final (name, what) in [('a/b', 'with a sign it can\'t have'), ('n' * 40, 'that is too long')]) {
-      for (final (how, end) in <(String, Future<void> Function(WidgetTester, SheetWorld))>[
-        ('a newer version', (t, w) async => outside(w, 99, newer)),
-        ('a page switch', (t, w) async => w.c.commitOpenEditors()),
-        ('the box taken away', (t, w) => t.pumpWidget(const MaterialApp(debugShowCheckedModeBanner: false, home: Scaffold()))),
+      for (final (how, isGone, end) in <(String, bool, Future<void> Function(WidgetTester, SheetWorld))>[
+        ('a newer version', false, (t, w) async => outside(w, 99, newer)),
+        ('a page switch', false, (t, w) async => w.c.commitOpenEditors()),
+        ('the box taken away', true, (t, w) => t.pumpWidget(
+          const MaterialApp(debugShowCheckedModeBanner: false, home: Scaffold()),
+        )),
       ]) {
-        testWidgets('$how, and a sheet name $what: a notice has it', (t) async {
+        testWidgets('$how, and a sheet name $what: ${isGone ? 'a notice' : 'a new box'} has it', (t) async {
           final w = SheetWorld(t, start);
           await w.pump();
           await w.click('B2');
@@ -346,6 +348,13 @@ void main() {
           await end(t, w);
           await t.pump(const Duration(minutes: 5));
           await t.pump(const Duration(seconds: 1));
+          if (!isGone) {
+            final added = w.c.page.nodes.last as BoxRecord;
+            expect(w.c.page.nodes, hasLength(2));
+            final kept = const SheetCodec().decode(added.data!.decode(), added.dataVersion);
+            expect(contentAt(kept, 'A1'), 'TextValue($name)');
+            return;
+          }
           expect(find.byKey(const ValueKey('typed-text-notice')), findsOneWidget);
           expect(find.textContaining('What you typed isn\'t saved.'), findsOneWidget);
           expect(find.text(name), findsOneWidget);

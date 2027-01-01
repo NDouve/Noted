@@ -13,7 +13,7 @@ import 'package:flutter/scheduler.dart';
 import 'package:flutter/semantics.dart';
 import 'package:flutter/services.dart';
 import 'package:noted_canvas/noted_canvas.dart';
-import 'package:noted_core/noted_core.dart' show BoxRecord, Bounds, RawJson, newId;
+import 'package:noted_core/noted_core.dart' show BoxRecord, Bounds, RawJson, hasEncryptionMark, newId;
 
 import '../../sheet_model.dart';
 import 'live_record.dart';

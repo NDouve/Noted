@@ -150,7 +150,11 @@ final class _SheetNameDraft {
     if (incoming == null) return _force;
     if (_untouched) return null;
     final theirs = _view._live.read(incoming);
-    // The box stays as sync brought it, and the text goes below it.
+    // A newer version becomes the box's other version, with the name in the box.
+    final codec = _view.widget.module.codec;
+    final isNewer = incoming.typeId == codec.typeId && incoming.dataVersion > codec.dataVersion;
+    if (isNewer && !incoming.isSealed && !hasEncryptionMark(incoming)) return _force;
+    // Otherwise the box stays as sync brought it, and the text goes below it.
     if (theirs == null) return _aside;
     final at = theirs.indexOf(id);
     if (at < 0) return _force;
