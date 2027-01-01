@@ -455,18 +455,25 @@ final class PhotoPictures extends ChangeNotifier {
     final loaded = await _load(photo, _store, step, isWanted: isWanted);
     _running--;
     final isUsed = loaded != null && isWanted();
-    if (isUsed) {
-      _place(entry, loaded, step);
+    // Damage is the file's, whatever size is wanted by now, and the file may be
+    // set aside already: nothing finds it again.
+    final isDamage = loaded?.state == PhotoPictureState.damaged && !_isDisposed;
+    if (isDamage) _damaged.add(photo.hash);
+    final isSaid = isUsed || isDamage && isCurrent();
+    if (isSaid) {
+      // It wasn't for what is wanted now: what failed is still to be looked at.
+      final isRetried = !isUsed && entry.failure != null;
+      _place(entry, loaded!, step);
+      if (isRetried) entry.isRetried = true;
     } else {
       loaded?.image?.dispose();
-      // It wasn't for what is wanted now: what failed is still to be looked at.
       if (identical(entry.load, load) && entry.failure != null) entry.isRetried = true;
     }
     if (identical(entry.load, load)) entry.load = null;
     if (!_isDisposed) {
       _tidy();
       _begin();
-      if (isUsed) notifyListeners();
+      if (isSaid) notifyListeners();
     }
     _ended?.complete();
     _ended = null;

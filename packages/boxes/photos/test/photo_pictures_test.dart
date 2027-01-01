@@ -529,6 +529,32 @@ void main() {
         expect((stateOf(photo), sizeOf(photo)?.$1), (_shown, 1600));
       });
 
+      for (final (name, size) in [('smaller', 100), ('gone from the screen', 0)]) {
+        test('damage found for a picture that is $name by then is said too', () async {
+          store = CheckingStore();
+          final bytes = pngOf(3000, 100);
+          final photo = inFolder('a', bytes);
+          await load([photo]);
+          store.folder[fileNameOf(bytes)] = pngOf(3000, 100, shade: 5);
+          store.readGate = Completer();
+          final reads = store.reads;
+          show([photo], 1000);
+          await until(() => store.reads > reads);
+          size == 0 ? show([]) : show([photo], size);
+          final before = told;
+          store.readGate!.complete();
+          store.readGate = null;
+          await pictures.settled();
+          expect((sizeOf(photo), told), (null, before + 1));
+          if (size > 0) expect(stateOf(photo), _damagedState);
+          await load([photo], 1000);
+          expect((stateOf(photo), sizeOf(photo)), (_damagedState, null));
+          store.arrive(bytes);
+          await pictures.settled();
+          expect((stateOf(photo), sizeOf(photo)?.$1), (_shown, 1600));
+        });
+      }
+
       test('a larger picture from before hides it no more than a thumbnail', () async {
         bytes = pngOf(4000, 100);
         photo = inFolder('a', bytes);
