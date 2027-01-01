@@ -171,7 +171,7 @@ PageMerge mergePage(
     _sameButOrder(meta.fields, theirs.meta.fields) ? theirs.meta : meta,
     out,
   );
-  return PageMerge(settleDerivedTexts(merged, [mine, theirs], codecs), conflicted);
+  return PageMerge(settleDerivedTexts(merged, [mine, theirs], codecs, base: base), conflicted);
 }
 
 /// The order of the nodes (their stacking) is a change too: when only theirs

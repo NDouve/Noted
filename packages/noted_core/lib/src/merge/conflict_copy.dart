@@ -181,8 +181,9 @@ PageMerge mergeConflictCopy(
 // Whether [a] and [b], a box of the pages [x] and [y], differ only in a saved
 // text nobody edited: [codecs] has their type switched on, says its text is
 // derived and reads both data versions, both pages allow the type, neither box
-// is encrypted, and see [differOnlyInSavedText]. Never decodes. False without
-// [codecs].
+// is encrypted, no version of the box in either page shows an edit from outside
+// ([isEditedOutside]), and see [differOnlyInSavedText]. Never decodes. False
+// without [codecs].
 bool _onlyDerivedText(
   BoxRecord a,
   BoxRecord b,
@@ -200,7 +201,8 @@ bool _onlyDerivedText(
       y.meta.boxTypeChoice(a.typeId) != false &&
       !isEncryptedBox(a) &&
       !isEncryptedBox(b) &&
-      differOnlyInSavedText(a, b, asVersion: asVersion);
+      differOnlyInSavedText(a, b, asVersion: asVersion) &&
+      !isEditedOutside([a, b, x.node(b.id), y.node(b.id)]);
 }
 
 /// The form in which [c] is recorded in the `conflicts` of [within]: without its

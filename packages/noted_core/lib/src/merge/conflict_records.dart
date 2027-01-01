@@ -4,7 +4,7 @@
 
 import '../json/raw_json.dart';
 import '../model/page.dart';
-import 'conflict_copy.dart' show sameBoxVersion;
+import 'conflict_copy.dart' show sameBoxContent, sameBoxVersion;
 
 // A box's `conflicts` are one flat list: a recorded version has no `conflicts`
 // of its own. Files written before that nest them, and are read as they are; a
@@ -140,3 +140,16 @@ BoxRecord? _boxIn(BoxConflict entry) {
 // The same version with the same label: nothing the user would miss.
 bool _sameRecorded(BoxRecord a, BoxRecord b) =>
     sameBoxVersion(a, b) && a.rawLabel?.text == b.rawLabel?.text;
+
+/// Whether two of [versions] of one box, or of the versions they record, have
+/// the same `rev` with other content: another program changed the box and kept
+/// its `rev` (0199), so no text of it may be taken for a derived one.
+bool isEditedOutside(Iterable<CanvasNode?> versions) {
+  final byRev = <String, BoxRecord>{};
+  for (final box in versions.whereType<BoxRecord>()) {
+    for (final x in [box, for (final c in box.conflicts) ?_boxIn(c)]) {
+      if (x.rev case final rev? when !sameBoxContent(byRev.putIfAbsent(rev, () => x), x)) return true;
+    }
+  }
+  return false;
+}

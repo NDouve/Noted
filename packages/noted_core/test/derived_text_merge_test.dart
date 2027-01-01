@@ -122,6 +122,14 @@ String? _held(NotedPage disk, NotedPage copy) =>
 
 String? _recordedData(BoxConflict c) => BoxRecord.tryRead(RawObject.parse(c.node!.text), c.node!)?.data?.text;
 
+String? _recordedText(BoxConflict c) => BoxRecord.tryRead(RawObject.parse(c.node!.text), c.node!)?.snapshotText;
+
+/// [box] with another text and the same `rev`, as another program writes it.
+BoxRecord _outside(BoxRecord box, String text) {
+  final fields = box.fields.set('text', RawJson.encode(text));
+  return BoxRecord.tryRead(fields, fields.toRaw())!;
+}
+
 void main() {
   // The source and the filter have no base to go by in a folder copy: each is the
   // newer one by its `baseRev`.
@@ -337,6 +345,84 @@ void main() {
           expect(_held(merge.page, y), isNull);
         }
       }
+    });
+  });
+
+  // Another program changed the text and kept the `rev` (0199).
+  group('a text changed outside Noted', () {
+    final outside = _outside(_chart, 'written by hand');
+    final source = _wrote(_source, 'sb', data: '{"n":2}');
+    final filter = _wrote(_filter, 'fb', data: '{"n":2}');
+    final written = _wrote(_chart, 'vb', text: 'rows of B', at: 9);
+    final only = _base.replaceNode(outside);
+    final withFilter = only.replaceNode(filter);
+    final other = _base.replaceNode(source);
+
+    Set<String> texts(NotedPage page) {
+      final box = _chartOf(page);
+      return {box.snapshotText, for (final c in box.conflicts) ?_recordedText(c)};
+    }
+
+    for (final (name, mine) in [('a Sheet changed', only), ('a Sheet and a filter changed', withFilter)]) {
+      for (final (order, x, y) in [('outside first', mine, other), ('outside second', other, mine)]) {
+        test('$name: a folder copy keeps both texts, $order', () {
+          final disk = readPage(writePage(_copy(x, y).page));
+          expect(_verify(disk, x, y), isNull);
+          expect(_held(disk, y), isNull);
+          expect(texts(disk), {'written by hand', 'rows of base'});
+          expect(_chartOf(disk).snapshotText, _chartOf(x).snapshotText);
+          final again = _copy(disk, y).page;
+          expect(again.nodes.map((n) => n.toRaw()), disk.nodes.map((n) => n.toRaw()));
+        });
+      }
+
+      final changed = other.replaceNode(written);
+      for (final (order, x, y) in [('outside first', mine, changed), ('outside second', changed, mine)]) {
+        test('$name: a three-way merge keeps both texts, $order', () {
+          final disk = readPage(writePage(_three(x, y).page));
+          expect(_verify(disk, x, y), isNull);
+          expect(_held(disk, y), isNull);
+          expect(texts(disk), {'written by hand', 'rows of B'});
+        });
+      }
+
+      for (final (order, x, y) in [('outside first', mine, other), ('outside second', other, mine)]) {
+        test('$name: a three-way merge keeps the text when the other side has the chart of the base, $order', () {
+          final merge = _three(x, y);
+          expect(merge.conflictedIds, isEmpty);
+          expect(_chartOf(readPage(writePage(merge.page))).toRaw(), outside.toRaw());
+        });
+      }
+    }
+
+    test('both texts stay when a page that has them is merged again', () {
+      final both = _copy(only, _base).page;
+      for (final (x, y) in [(both.replaceNode(source), both.replaceNode(filter)), (both.replaceNode(filter), both.replaceNode(source))]) {
+        final copy = readPage(writePage(_copy(x, y).page));
+        expect(_verify(copy, x, y), isNull);
+        expect(_held(copy, y), isNull);
+        expect(texts(copy), {'written by hand', 'rows of base'});
+        expect(texts(mergePage(both, x, y, _codecs(), theirsTime: 9).page), {'written by hand', 'rows of base'});
+      }
+    });
+
+    test('the check of a merge refuses a page without it', () {
+      // As a merge that took the text for a derived one would write it.
+      for (final (x, y) in [(only, other), (other, only)]) {
+        final lost = _copy(x, y).page.replaceNode(
+          _wrote(_chart, 'w', text: 'Chart').withConflict(BoxConflict.other(node: _chart.toRaw(), at: 9)),
+        );
+        expect(_verify(lost, x, y), isNotNull);
+      }
+    });
+
+    test('a later check refuses a page without it, and the copy is merged again', () {
+      final later = _wrote(_wrote(_chart, 'vk'), 'w', text: 'Chart');
+      final lost = other.replaceNode(later.withConflict(BoxConflict.other(node: _chart.toRaw(), at: 9)));
+      expect(_held(lost, only), isNotNull);
+      final again = _copy(lost, only).page;
+      expect(texts(again), contains('written by hand'));
+      expect(_held(again, only), isNull);
     });
   });
 

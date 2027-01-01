@@ -8,6 +8,7 @@ import '../box_api/codec_registry.dart';
 import '../model/box_types.dart';
 import '../model/ids.dart';
 import '../model/page.dart';
+import 'conflict_records.dart';
 import 'merge_rules.dart';
 
 /// [merged], a merge of [sides], without a derived saved text
@@ -24,12 +25,15 @@ import 'merge_rules.dart';
 /// Left as it is: a sealed or encrypted box, one without a `rev`, one this
 /// device doesn't read, one of a type that any of the pages disallows (0166), and
 /// one that took a new id, which a second merge of the same copy finds by its
-/// version (under another revision it would add the box again).
+/// version (under another revision it would add the box again). Nor is a box
+/// touched that another program edited ([isEditedOutside]): its text can be that
+/// edit. A three-way merge shows one against its [base] too.
 NotedPage settleDerivedTexts(
   NotedPage merged,
   List<NotedPage> sides,
-  CodecRegistry codecs,
-) {
+  CodecRegistry codecs, {
+  NotedPage? base,
+}) {
   final pages = [merged, ...sides];
   var out = merged;
   for (final box in merged.nodes) {
@@ -44,6 +48,7 @@ NotedPage settleDerivedTexts(
       continue;
     }
     if (sides.every((side) => side.node(box.id) is! BoxRecord)) continue;
+    if (isEditedOutside([for (final page in [...pages, ?base]) page.node(box.id)])) continue;
     final live = codecs.resolve(box);
     if (live is! LiveBox) continue;
     final BoxRecord? next;
