@@ -127,6 +127,46 @@ try {
     $env:NOTED_UPDATE_TEST = $asked
   }
 
+  # After a test build, -SkipBuild finds that build where a shipped one would be.
+  # These run a copy of the scripts in a folder without the server's package, so
+  # a build that is let through stops at the server's version: nothing starts.
+  $copy = Join-Path $root 'repo\app\scripts'
+  $built = Join-Path $root 'repo\app\build\windows\x64\runner\Release'
+  foreach ($d in $copy, (Join-Path $built 'data')) { [void](New-Item -ItemType Directory -Force $d) }
+  foreach ($n in 'package-windows.ps1', 'mcp-install.ps1') { [IO.File]::Copy((Join-Path $scripts $n), (Join-Path $copy $n)) }
+  [IO.File]::WriteAllBytes((Join-Path $built 'noted.exe'), (New-Image 0x8664 0x22))
+  $appSo = Join-Path $built 'data\app.so'
+  function Get-SkipBuildRefusal([string]$Strings) {
+    $nul = [string][char]0
+    [IO.File]::WriteAllBytes($appSo, [Text.Encoding]::ASCII.GetBytes("${nul}ELF$nul$Strings$nul"))
+    Get-Refusal { & (Join-Path $copy 'package-windows.ps1') -SkipBuild -LocalAppData $root }
+  }
+  $asked = $env:NOTED_UPDATE_TEST
+  try {
+    $env:NOTED_UPDATE_TEST = $null
+    foreach ($marker in 'NOTED_UPDATE_TEST_DIR', 'noted-update-test-hook') {
+      $why = Get-SkipBuildRefusal "noted-binder.json`0$marker"
+      Expect ($why -match 'holds the update test hook.*without -SkipBuild') "-SkipBuild refuses a build that holds $marker ($why)"
+    }
+    $why = Get-SkipBuildRefusal 'something else'
+    Expect ($why -match "can't be checked.*without -SkipBuild") "-SkipBuild refuses an app.so without Noted's own strings ($why)"
+    $why = Get-SkipBuildRefusal 'noted-binder.json'
+    Expect ($why -match 'no server version is known') "-SkipBuild goes on with an ordinary build ($why)"
+    [IO.File]::Delete($appSo)
+    $why = Get-Refusal { & (Join-Path $copy 'package-windows.ps1') -SkipBuild -LocalAppData $root }
+    Expect ($why -match "can't be checked.*without -SkipBuild") "-SkipBuild refuses a build without an app.so ($why)"
+    Expect (-not (Test-Path -LiteralPath (Join-Path $root 'repo\app\build\package'))) 'a refused build is not staged'
+  } finally {
+    $env:NOTED_UPDATE_TEST = $asked
+  }
+  # The markers are strings only the hook has, and the control is in every build.
+  $lib = Join-Path (Split-Path -Parent $scripts) 'lib'
+  $hook = [IO.File]::ReadAllText((Join-Path $lib 'src\update\update_test_hook.dart'))
+  Expect ($hook.Contains("environment['NOTED_UPDATE_TEST_DIR']") -and $hook.Contains("'noted-update-test-hook'")) 'the update test hook has both markers'
+  $others = @(Get-ChildItem -LiteralPath $lib -Recurse -Filter *.dart | Where-Object { $_.Name -ne 'update_test_hook.dart' } |
+      Where-Object { [IO.File]::ReadAllText($_.FullName) -match 'NOTED_UPDATE_TEST_DIR|noted-update-test-hook' } | ForEach-Object { $_.Name })
+  Expect ($others.Count -eq 0) "no other file of the app has one $($others -join ', ')"
+
   # The names noted.iss, the build script and the runner test share.
   $iss = [IO.File]::ReadAllText((Join-Path (Split-Path -Parent $scripts) 'windows\installer\noted.iss'))
   $runner = [IO.File]::ReadAllText((Join-Path $PSScriptRoot 'installer.runner.ps1'))

@@ -41,7 +41,8 @@
   (<base64 public key>|http://127.0.0.1:<port>) is built in, the folder is staged
   in app\build\package-test\Noted, and no zip or MCP copy is made. Never for a
   build that is given to anyone; without this switch the script refuses to run
-  while NOTED_UPDATE_TEST is set.
+  while NOTED_UPDATE_TEST is set, and to package a build that has the hook (one
+  this switch left in the build output, with -SkipBuild).
 .EXAMPLE
   powershell -ExecutionPolicy Bypass -File app\scripts\package-windows.ps1
 #>
@@ -74,6 +75,26 @@ $zip = Join-Path $app 'build\Noted-windows-x64.zip'
 # with no sharing fails then.
 function Test-FileHeld([string]$Path) {
   try { [IO.File]::Open($Path, 'Open', 'Write', 'None').Dispose(); return $false } catch { return $true }
+}
+
+# Throws unless the build in $Release is one that may ship. A -UpdateTest build
+# lands in the same folder, where -SkipBuild would find it. Its hook is known by
+# two strings only update_test_hook.dart has. The binder's file name is in every
+# build: an app.so without it was not read as it should be, and proves nothing.
+function Assert-NoUpdateTestHook([string]$Release) {
+  $so = Join-Path $Release 'data\app.so'
+  $again = 'Run package-windows.ps1 without -SkipBuild, which builds it again.'
+  # Latin-1: a character for each byte.
+  try { $text = [Text.Encoding]::GetEncoding(28591).GetString([IO.File]::ReadAllBytes($so)) }
+  catch { throw "$so can't be checked for the update test hook ($($_.Exception.GetBaseException().Message)). $again" }
+  foreach ($marker in 'NOTED_UPDATE_TEST_DIR', 'noted-update-test-hook') {
+    if ($text.IndexOf($marker, [StringComparison]::Ordinal) -ge 0) {
+      throw "The build in $Release holds the update test hook, which trusts a test key: it must not ship. $again"
+    }
+  }
+  if ($text.IndexOf('noted-binder.json', [StringComparison]::Ordinal) -lt 0) {
+    throw "$so can't be checked for the update test hook: it has none of the app's own strings. $again"
+  }
 }
 
 # The version the MCP server must report (V): the version: line of its
@@ -166,6 +187,7 @@ if (-not $SkipBuild) {
 if (-not (Test-Path (Join-Path $release 'noted.exe'))) {
   throw "No release build at $release"
 }
+if (-not $UpdateTest) { Assert-NoUpdateTestHook $release }
 
 # The MCP server (invariant 4): a separate executable next to
 # noted.exe, so a registration made from the release folder keeps working.
