@@ -37,7 +37,7 @@ void main() {
   }
 
   Future<void> put(ModelWorld w, ModelData data) async {
-    expect(w.c.editBox(w.id, data), isNotNull);
+    expect(w.c.editBox(w.id, data, undo: ModelSwap(before: w.saved, after: data)), isNotNull);
     await w.settle();
     expect(w.control.hasModel, isTrue);
   }
