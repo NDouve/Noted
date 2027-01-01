@@ -47,9 +47,12 @@ Future<void> settleIdle(
     await tester.runAsync(() => Future<void>.delayed(_turn));
   }
   final clock = Stopwatch()..start();
-  for (var quiet = 0; quiet < 3;) {
+  var quiet = 0;
+  while (true) {
     final busy = inFlightOf(notebooks);
     quiet = busy == null ? quiet + 1 : 0;
+    // Not pumped again: a timer could start work that nobody then looks at.
+    if (quiet == 3) return;
     if (busy != null && clock.elapsed > limit * realIoScale) {
       fail('Notebook work did not finish within ${limit * realIoScale}: $busy.');
     }

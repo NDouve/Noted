@@ -153,6 +153,32 @@ void main() {
     await cleanUp(t);
   });
 
+  // The third idle turn ends it: nothing is pumped after what was looked at.
+  testWidgets('settleIdle does not return on work that its own last pump started', (t) async {
+    late FailStore slow;
+    await t.runAsync(() async {
+      root = await Directory.systemTemp.createTemp('noted_settle_saves');
+      store = slow = FailStore(await Directory('${root.path}/pages').create());
+      nb = Notebook(store, buildModules(), saveDelay: Duration.zero, bindersFile: File('${root.path}/binders.json'));
+      await nb.load();
+    });
+    // Whatever the load left running is over before the count starts.
+    await settleSaves(t, nb);
+    final held = slow.stall = Completer<void>();
+    // Idle at 0, 10 and 20 ms of test time; the edit comes at 25.
+    Timer(const Duration(milliseconds: 25), () => nb.current!.createBoxAt(const Bounds(40, 40, 0, 0)));
+
+    await settleIdle(t, [nb], turns: 0);
+    expect(nb.inFlightForTest, isNull);
+
+    await t.pump(const Duration(milliseconds: 10));
+    expect(nb.inFlightForTest, isNotNull, reason: 'the edit and its held save');
+    held.complete();
+    slow.stall = null;
+    await settleSaves(t, nb);
+    await cleanUp(t);
+  });
+
   testWidgets('pumpUntil ends as soon as the condition holds, and fails naming one that never does', (t) async {
     var turns = 0;
     await pumpUntil(t, () => ++turns > 3, 'the turns');
