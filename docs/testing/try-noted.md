@@ -62,4 +62,10 @@ If Noted doesn't start, open an [issue](https://github.com/NDouve/Noted/issues) 
 1. Close Noted.
 2. Open **Settings > Apps > Installed apps** (on Windows 10, **Apps & features**), find **Noted**, and choose **Uninstall**.
 
-Your notes stay on your computer. To delete them too, first check that you don't need them, then delete the folders under "Where your notes are".
+Your notes stay on your computer. To delete them too, first check that you don't need them. Then:
+
+- Delete the folders `%APPDATA%\Noted`, `%LOCALAPPDATA%\Noted` and `%APPDATA%\org.noted`. They are Noted's own.
+- Don't delete a folder you chose yourself if it holds anything else. Delete only what Noted put there:
+  - files ending in `.canvas` and folders ending in `.assets`, when the name starts with 16 digits and letters from a to f: your pages, and their pictures and files
+  - files whose name starts with `noted-binder` and ends in `.json`: the binder
+  - `Inbox.md`, if you used the binder's inbox
