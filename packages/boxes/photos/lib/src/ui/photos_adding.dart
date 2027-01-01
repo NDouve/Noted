@@ -110,16 +110,23 @@ final class PhotosAdding {
     final goal = _goal, store = goal.store;
     if (store == null || _dataFor(goal) == null) return _say(goal, photosStoppedNotice);
     _isPicking = true;
-    final List<IncomingFile> files;
+    final FileBatch batch;
     try {
-      files = await store.pick(imagesOnly: true);
+      batch = store is LimitedPickStore
+          ? await store.pickWithin(
+              imagesOnly: true,
+              maxFileBytes: taker.maxFileBytes,
+              maxBatchBytes: taker.maxBatchBytes,
+            )
+          : FileBatch(await store.pick(imagesOnly: true));
     } on Object catch (e) {
       debugPrint('Noted: picking photos failed: ${e.runtimeType}');
       return _say(goal, 'The photos can\'t be read.');
     } finally {
       _isPicking = false;
     }
-    if (files.isNotEmpty) await _add(FileBatch(files), goal);
+    final FileBatch(:files, :tooLarge, :overTotal, :unreadable) = batch;
+    if ([files, tooLarge, overTotal, unreadable].any((some) => some.isNotEmpty)) await _add(batch, goal);
   }
 
   /// Adds the photos of [batch], after the batches before it. It never throws.

@@ -84,6 +84,23 @@ final class _World {
       canvas.applyExternal(canvas.page.replaceNode(commitBox(record, codec, data, device: 'other')), save: false);
 }
 
+/// A [CheckingStore] that checks the sizes of what is picked.
+final class _LimitedStore extends CheckingStore implements LimitedPickStore {
+  FileBatch batch = const FileBatch([]);
+  (int, int)? limits;
+
+  @override
+  Future<FileBatch> pickWithin({
+    required bool imagesOnly,
+    required int maxFileBytes,
+    required int maxBatchBytes,
+  }) async {
+    expect(imagesOnly, isTrue);
+    limits = (maxFileBytes, maxBatchBytes);
+    return batch;
+  }
+}
+
 IncomingFile _png(String name, {int shade = 0, int padding = 0, String? taken}) =>
     IncomingFile(name, pngOf(40, 30, shade: shade, padding: padding, taken: taken));
 
@@ -534,6 +551,33 @@ void main() {
       await w.adding.pick();
       expect(w.names, ['a.png']);
       expect(w.notices.single, startsWith('Not added: "b.txt".'));
+    });
+
+    test('gives a store that checks sizes its limits, and names what was left out', () async {
+      final store = _LimitedStore(), w = _World()..current = store;
+      await w.adding.pick();
+      expect((store.limits, store.picks, w.notices.length), ((50 * _mb, 500 * _mb), 0, 0));
+      store.batch = FileBatch(
+        [_png('a.png')],
+        tooLarge: const [(name: 'big.png', bytes: 51 * _mb)],
+        overTotal: const [(name: 'rest.png', bytes: 5)],
+        unreadable: const ['lost.png'],
+      );
+      await w.adding.pick();
+      expect(w.names, ['a.png']);
+      for (final name in ['big', 'rest', 'lost']) {
+        expect(w.notices.single, contains('"$name.png"'));
+      }
+      for (final (name, batch) in [
+        ('big', const FileBatch([], tooLarge: [(name: 'big.png', bytes: 51 * _mb)])),
+        ('rest', const FileBatch([], overTotal: [(name: 'rest.png', bytes: 5)])),
+        ('lost', const FileBatch([], unreadable: ['lost.png'])),
+      ]) {
+        w.notices.clear();
+        store.batch = batch;
+        await w.adding.pick();
+        expect(w.notices.single, startsWith('Not added: "$name.png".'));
+      }
     });
 
     test('asks once at a time, and not for a box that can\'t take any', () async {

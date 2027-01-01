@@ -43,7 +43,7 @@ class _World {
   _World(this.w, this.picks);
 
   final ShellWorld w;
-  final List<Completer<List<IncomingFile>>> picks;
+  final List<Completer<List<OfferedFile>>> picks;
   final List<String> notices = [];
 
   CanvasController get c => w.nb.current!;
@@ -64,7 +64,7 @@ class _World {
     void watch() => _came.addAll({for (final n in page.page.nodes) n.id}.difference(before));
     _came.clear();
     page.addListener(watch);
-    picks.removeAt(0).complete(files);
+    picks.removeAt(0).complete([for (final f in files) offered(f)]);
     await pumpFrames(t);
     if (added ?? files.isNotEmpty) {
       await _until(
@@ -94,7 +94,7 @@ class _World {
 }
 
 Future<_World> _open(WidgetTester t, {bool note = true}) async {
-  final picks = <Completer<List<IncomingFile>>>[];
+  final picks = <Completer<List<OfferedFile>>>[];
   final w = await ShellWorld.open(
     t,
     picker: ({required imagesOnly}) {

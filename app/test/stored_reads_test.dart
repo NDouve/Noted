@@ -113,7 +113,6 @@ const Map<String, _Allowed> _allowed = {
   'app/lib/src/attachment_copy.dart::_createExclusive::openRead': (count: 2, reason: _ownTemp),
 
   // A source the user or the OS picked (the OS downloads it first).
-  'app/lib/src/attachment_platform.dart::pickAttachments::readAsBytes': (count: 1, reason: _picked),
   'app/lib/src/attachment_platform.dart::readClipboardFiles::readAsBytes': (count: 1, reason: _picked),
   'app/lib/src/open_files.dart::openExistingFile::readAsBytes': (count: 1, reason: _picked),
 
