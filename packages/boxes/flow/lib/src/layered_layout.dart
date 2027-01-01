@@ -582,7 +582,7 @@ LayeredResult layeredLayout({
 
   return LayeredResult(
     nodes: rects,
-    frames: _frames(rects, groups, layer, tb),
+    frames: _frames(rects, groups, layer),
     direction: resolved,
     layers: layerCount,
     widest: widest,
@@ -594,7 +594,7 @@ LayeredResult layeredLayout({
 
 // One frame per group around its members, or one per layer when that frame
 // would enclose an item that is not a member.
-List<LayeredFrame> _frames(Map<String, Rect> rects, Map<String, String> groups, Map<String, int> layer, bool tb) {
+List<LayeredFrame> _frames(Map<String, Rect> rects, Map<String, String> groups, Map<String, int> layer) {
   final members = <String, List<String>>{};
   for (final e in rects.entries) {
     final g = groups[e.key];

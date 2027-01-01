@@ -679,7 +679,7 @@ final class _Grid {
   /// no route leaves it: every vertex it reaches is seen within [_pocketMax].
   bool walledIn(Offset from, int ea, int eb, Rect ra, Rect rb) {
     final s = _find(ys, from.dy) * w + _find(xs, from.dx);
-    if (_vertexBlocked(s, ea, eb, ra, rb)) return true;
+    if (_vertexBlocked(s, ea, eb)) return true;
     final seen = <int>{s}, todo = <int>[s];
     while (todo.isNotEmpty) {
       final v = todo.removeLast();
@@ -693,7 +693,7 @@ final class _Grid {
         final horizontal = d == 1 || d == 3;
         if (_segmentOwnBlocked(ra, rb, xs[i], ys[j], xs[ni], ys[nj])) continue;
         if (_covered(horizontal ? hFirst : vFirst, horizontal ? 1 : 2, d == 1 || d == 2 ? v : nv, ea, eb)) continue;
-        if (_vertexBlocked(nv, ea, eb, ra, rb)) continue;
+        if (_vertexBlocked(nv, ea, eb)) continue;
         seen.add(nv);
         todo.add(nv);
         expansions++;
@@ -722,8 +722,8 @@ final class _Grid {
     final gi = _find(xs, goal.dx), gj = _find(ys, goal.dy);
     final startV = sj * w + si, goalV = gj * w + gi;
     if (startV == goalV) return [start];
-    if (!soft && _vertexBlocked(startV, ea, eb, ra, rb)) return null;
-    if (!soft && _vertexBlocked(goalV, ea, eb, ra, rb)) return null;
+    if (!soft && _vertexBlocked(startV, ea, eb)) return null;
+    if (!soft && _vertexBlocked(goalV, ea, eb)) return null;
     if (_ownBlocked(ra, rb, xs[si], ys[sj]) || _ownBlocked(ra, rb, xs[gi], ys[gj])) return null;
     final gen = ++_generation;
     searches++;
@@ -762,7 +762,7 @@ final class _Grid {
         var step = (horizontal ? (xs[ni] - xs[i]).abs() : (ys[nj] - ys[j]).abs());
         if (_segmentOwnBlocked(ra, rb, xs[i], ys[j], xs[ni], ys[nj])) continue;
         final blockedEdge = _covered(horizontal ? hFirst : vFirst, horizontal ? 1 : 2, edgeIdx, ea, eb);
-        final blockedVertex = _vertexBlocked(nv, ea, eb, ra, rb);
+        final blockedVertex = _vertexBlocked(nv, ea, eb);
         if (blockedEdge || blockedVertex) {
           if (!soft) continue;
           step += _crossCost;
@@ -807,7 +807,7 @@ final class _Grid {
     return dist + bends * _bendCost;
   }
 
-  bool _vertexBlocked(int v, int ea, int eb, Rect ra, Rect rb) => _covered(first, 0, v, ea, eb);
+  bool _vertexBlocked(int v, int ea, int eb) => _covered(first, 0, v, ea, eb);
 
   // A point strictly inside either end box.
   bool _ownBlocked(Rect ra, Rect rb, double x, double y) =>
