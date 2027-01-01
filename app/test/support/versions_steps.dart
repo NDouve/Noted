@@ -7,6 +7,8 @@
 
 import 'dart:math';
 
+import 'versions_device.dart';
+
 /// How a file reaches a device.
 enum Delivery { current, late, twice, older }
 
@@ -44,7 +46,8 @@ final class Step {
   final int device;
   final StepKind kind;
 
-  /// Which box, which answer, how much and so on: taken modulo what there is then.
+  /// Which box, which answer, how much and so on: taken modulo what there is then,
+  /// so -1 is the last.
   final int a, b, c;
 
   /// How the file comes: for a delivery, and for one while the device is off
@@ -119,14 +122,16 @@ final class Plan {
     const off = [0, -7, 20, -240, 600, -3600, 3600];
     final clocks = isAlone || r.nextBool() ? [for (var d = 0; d < devices; d++) off[r.nextInt(off.length)]] : const <int>[];
     if (isAlone) {
+      final hasQuestion = r.nextBool();
+      final steps = _alone(r, devices, hasQuestion: hasQuestion);
       return Plan(
         devices: devices,
         isAlone: true,
         hasSecondPage: r.nextInt(10) < 3,
-        hasQuestion: r.nextBool(),
+        hasQuestion: hasQuestion,
         boxes: r.nextInt(2),
         clocks: clocks,
-        steps: _alone(r, devices),
+        steps: steps,
       );
     }
     final hasBinder = r.nextInt(10) < 4;
@@ -174,30 +179,29 @@ final class Plan {
             StepKind.save: 1,
             StepKind.wait: 2,
             StepKind.restart: 3,
-            StepKind.undo: 1,
+            StepKind.undo: 2,
             StepKind.deliver: 6,
           }
         : <StepKind, int>{
             StepKind.type: 14,
             StepKind.typeOver: isQuarrel ? 24 : 9,
-            StepKind.insert: isQuarrel ? 1 : 4,
+            StepKind.insert: isQuarrel ? 1 : 6,
             StepKind.delete: 3,
             StepKind.move: 4,
-            StepKind.settle: isQuarrel ? 22 : 15,
-            StepKind.undo: 6,
-            StepKind.redo: 3,
-            StepKind.encrypt: 1,
-            StepKind.seal: 2,
+            StepKind.settle: isQuarrel ? 8 : 2,
+            StepKind.undo: 7,
+            StepKind.encrypt: 4,
+            StepKind.seal: 3,
             StepKind.open: 4,
             StepKind.leave: 4,
-            if (hasBinder) StepKind.movePage: 3,
+            if (hasBinder) StepKind.movePage: 5,
             StepKind.rename: 2,
             StepKind.outside: 1,
             StepKind.save: 3,
             StepKind.wait: 3,
-            StepKind.block: 1,
+            StepKind.block: 4,
             StepKind.restart: 5,
-            StepKind.crash: 4,
+            StepKind.crash: 12,
             StepKind.deliver: isQuarrel ? 34 : 26,
           };
     Delivery delivery() => switch (r.nextInt(10)) {
@@ -206,9 +210,9 @@ final class Plan {
       7 => Delivery.twice,
       _ => hasOlder ? Delivery.older : Delivery.current,
     };
-    Step one() {
+    List<Step> one() {
       final k = _pick(r, weights);
-      return Step(
+      final step = Step(
         r.nextInt(devices),
         k,
         a: k == StepKind.settle || k.index >= StepKind.open.index ? r.nextInt(64) : r.nextInt(boxes),
@@ -221,16 +225,24 @@ final class Plan {
         },
         isQuiet: r.nextInt(5) != 0,
       );
+      return [
+        // Undo mostly comes soon after a change, and Redo is for what was undone.
+        if (k == StepKind.undo && r.nextInt(4) != 0)
+          Step(step.device, StepKind.type, a: r.nextInt(boxes), b: r.nextInt(64), c: r.nextInt(64)),
+        step,
+        if (k == StepKind.undo && r.nextBool()) Step(step.device, StepKind.redo, isQuiet: r.nextInt(5) != 0),
+        if (_makesEncrypted(step)) ..._inNewBox(r, step),
+      ];
     }
 
     if (isFight) {
       final first = r.nextInt(2);
       return [
         for (var i = 0, n = 1 + r.nextInt(2); i < n; i++) ...[
-          for (var k = r.nextInt(3); k > 0; k--) one(),
+          for (var k = r.nextInt(3); k > 0; k--) ...one(),
           ..._fight(r, devices, (first + i) % 2),
         ],
-        for (var k = r.nextInt(4); k > 0; k--) one(),
+        for (var k = r.nextInt(4); k > 0; k--) ...one(),
       ];
     }
     final steps = <Step>[];
@@ -238,13 +250,34 @@ final class Plan {
       final n = r.nextInt(100);
       if (n < 8) {
         steps.addAll(_burst(r, r.nextInt(devices)));
-      } else if (hasOlder && n < 18) {
+      } else if (n < (isQuarrel ? 24 : 16)) {
+        steps.addAll(_clash(r, devices, deletes: false));
+      } else if (n < (isQuarrel ? 32 : 24)) {
+        steps.addAll(_clash(r, devices, deletes: true));
+      } else if (hasOlder && n < (isQuarrel ? 42 : 34)) {
         steps.addAll(_older(r, r.nextInt(devices), hasBinder: hasBinder));
       } else {
-        steps.add(one());
+        steps.addAll(one());
       }
     }
     return steps;
+  }
+
+  static bool _makesEncrypted(Step s) =>
+      s.kind == StepKind.encrypt || (s.kind == StepKind.insert && s.a % BoxKind.values.length == BoxKind.encrypted.index);
+
+  // What a person may do with the box [made] makes, which is the last one: type in
+  // it, and take back the making (encrypting is two steps).
+  static List<Step> _inNewBox(Random r, Step made) {
+    final d = made.device;
+    return [
+      if (r.nextInt(4) != 0) Step(d, StepKind.type, a: -1, b: r.nextInt(64)),
+      if (r.nextBool()) ...[
+        Step(d, StepKind.undo),
+        if (made.kind == StepKind.encrypt && r.nextInt(4) != 0) Step(d, StepKind.undo),
+        if (r.nextInt(3) == 0) Step(d, StepKind.redo),
+      ],
+    ];
   }
 
   // Several saves of one box before the drive comes.
@@ -254,6 +287,30 @@ final class Plan {
       for (var i = 0, n = 2 + r.nextInt(3); i < n; i++)
         Step(d, r.nextInt(3) == 0 ? StepKind.typeOver : StepKind.type, a: box, b: r.nextInt(64)),
       Step(d, StepKind.deliver, delivery: Delivery.current),
+    ];
+  }
+
+  // Two devices change one box apart, or one of them [deletes] it; each answers what
+  // it is then asked.
+  static List<Step> _clash(Random r, int devices, {required bool deletes}) {
+    final x = r.nextInt(devices), box = r.nextInt(3);
+    final y = (x + 1 + r.nextInt(devices - 1)) % devices;
+    Step deliver(int d) => Step(d, StepKind.deliver, delivery: Delivery.current);
+    Step settle(int d) => Step(d, StepKind.settle, a: r.nextInt(64), b: r.nextInt(64), isQuiet: r.nextInt(5) != 0);
+    final change = r.nextInt(3) == 0 ? StepKind.type : StepKind.typeOver;
+    return [
+      for (final d in [x, y, x]) deliver(d),
+      Step(x, deletes ? StepKind.delete : StepKind.typeOver, a: box, b: r.nextInt(64)),
+      if (deletes) deliver(x),
+      // A file without the box that comes before this is saved asks at once.
+      Step(y, change, a: box, b: r.nextInt(64), isQuiet: !deletes),
+      if (!deletes) deliver(x),
+      deliver(y),
+      deliver(y),
+      if (r.nextInt(3) != 0) deliver(x),
+      settle(y),
+      if (r.nextBool()) deliver(y),
+      if (r.nextInt(3) != 0) settle(x),
     ];
   }
 
@@ -320,7 +377,7 @@ final class Plan {
 
   // A few things on one device, then on another. The world waits for the drive in
   // between ([Plan.isAlone]).
-  static List<Step> _alone(Random r, int devices) {
+  static List<Step> _alone(Random r, int devices, {required bool hasQuestion}) {
     const weights = <StepKind, int>{
       StepKind.type: 14,
       StepKind.typeOver: 10,
@@ -329,8 +386,7 @@ final class Plan {
       StepKind.move: 3,
       StepKind.settle: 6,
       StepKind.undo: 10,
-      StepKind.redo: 4,
-      StepKind.encrypt: 3,
+      StepKind.encrypt: 4,
       StepKind.open: 3,
       StepKind.leave: 3,
       StepKind.save: 2,
@@ -338,15 +394,22 @@ final class Plan {
       StepKind.restart: 3,
     };
     final steps = <Step>[];
+    // Whether a question may still be there to answer.
+    var isOpen = hasQuestion;
     var d = r.nextInt(devices);
     Step one(StepKind k) => Step(d, k, a: r.nextInt(64), b: r.nextInt(64), c: r.nextInt(64), isQuiet: r.nextInt(5) != 0);
     for (final most = 12 + r.nextInt(24); steps.length < most;) {
       for (var i = 0, n = 1 + r.nextInt(5); i < n; i++) {
         final k = _pick(r, weights);
+        if (k == StepKind.settle && !isOpen) continue;
         steps.add(one(k));
-        if ((k == StepKind.settle || k == StepKind.delete) && r.nextBool()) {
-          steps.add(one(StepKind.undo));
-          if (r.nextInt(3) == 0) steps.add(one(StepKind.redo));
+        if (_makesEncrypted(steps.last)) steps.addAll(_inNewBox(r, steps.last));
+        final isTakenBack = (k == StepKind.settle || k == StepKind.delete) && r.nextBool();
+        if (k == StepKind.settle) isOpen = isTakenBack;
+        if (isTakenBack) steps.add(one(StepKind.undo));
+        if ((isTakenBack || k == StepKind.undo) && r.nextInt(3) == 0) {
+          steps.add(one(StepKind.redo));
+          if (k == StepKind.settle) isOpen = false;
         }
       }
       d = (d + 1 + (devices > 2 ? r.nextInt(devices - 1) : 0)) % devices;

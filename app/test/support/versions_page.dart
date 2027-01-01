@@ -37,7 +37,7 @@ final class VersionView {
 }
 
 final class BoxView {
-  BoxView(this.id, this.type, this.words, this.versions, {required this.isSealed});
+  BoxView(this.id, this.type, this.words, this.versions, {required this.isSealed, this.time});
 
   final String id;
   final String type;
@@ -46,6 +46,9 @@ final class BoxView {
   final List<String> words;
   final List<VersionView> versions;
   final bool isSealed;
+
+  /// When its text was written, by the clock of the device that did.
+  final DateTime? time;
 
   /// Every word the box shows or offers.
   late final Set<String> all = {...words, for (final v in versions) ...v.all};
@@ -93,6 +96,7 @@ final class PageView {
             if (c is Map) _version(c, open),
       ],
       isSealed: seal is Map && (seal['box'] ?? id) == id,
+      time: head['at'] is int ? DateTime.fromMillisecondsSinceEpoch(head['at'] as int) : null,
     );
   }
 

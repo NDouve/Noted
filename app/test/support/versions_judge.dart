@@ -35,6 +35,16 @@
 //    another ([VersionsJudge.copied]). Each is judged apart, so deleting one
 //    doesn't excuse losing the other. But the word is lost only when it shows
 //    nowhere: while one is there, the loss of another isn't seen.
+//
+// Three things are counted apart, and a run doesn't fail for them:
+//  - [Kind.goneUnseen]: a file that came out of turn took the word, and nobody
+//    could tell that it was made without it (versions_taken.dart).
+//  - [Kind.goneWithBox]: the word was typed into a box after that was made
+//    encrypted, and the Undo of that making took it. Redo brings it back.
+//  - [Kind.askedDeletion] ([kindOfQuestion]).
+//
+// What a device received counts from when Noted read the file into the page; a
+// second file of the page that it only lists isn't read.
 
 /// What one person did at one moment, on one device.
 final class Act {
@@ -71,6 +81,9 @@ final class _Home {
 
   // Removals that Undo took back, with the Undo.
   final Map<Act, Act> undone = {};
+
+  // The Undo that took the whole box, with this in it ([VersionsJudge.undid]).
+  Act? wentWithBox;
 
   void takeBack(bool Function(Act removal) which, Act by) {
     for (final r in removers.where(which).toList()) {
@@ -109,6 +122,7 @@ final class Seen {
     this.offered = const {},
     this.kept = const {},
     this.listed = const {},
+    this.shownThere = const {},
     this.turnedDown = const [],
   });
 
@@ -125,34 +139,46 @@ final class Seen {
   /// and leaves as it is. For the drive: of a file every device lists so.
   final Set<String> listed;
 
+  /// The words of such a file that can be read: the page says that there is one
+  /// with text it hasn't, and *Show* opens it. For the drive: on every device.
+  final Set<String> shownThere;
+
   /// The own words of each offered version, to tell a question asked again.
   final List<Set<String>> turnedDown;
 
-  bool shows(String word) => live.containsKey(word) || offered.contains(word);
+  bool shows(String word) => live.containsKey(word) || offered.contains(word) || shownThere.contains(word);
 }
 
-/// What the end of a run can show. Only [gone] and [goneOnOne] break the rule;
-/// a run also fails when it can't be judged, or asked for nothing.
+/// What the end of a run can show. Only [gone] and [goneOnOne] break the rule; a
+/// run fails for more, and some things are only counted.
 enum Kind {
   /// Owed, and nowhere, or nowhere but in a second file of the page that the app
-  /// lists as a duplicate.
+  /// lists as a duplicate and doesn't show.
   gone(breaksRule: true),
 
   /// Owed, and missing in one place while another has it.
   goneOnOne(breaksRule: true),
 
+  /// Owed and nowhere: a file took it that came out of turn, whose writer never
+  /// had it and wrote after it was saved.
+  goneUnseen,
+
+  /// Owed and nowhere: typed into an encrypted box since that was made, and gone
+  /// with the box by the Undo of its making.
+  goneWithBox,
+
   /// Nowhere but in the list of kept edits.
-  onlyKept,
+  onlyKept(failsRun: true),
 
   /// On this device only in a second file of the page that the app lists as a
-  /// duplicate, while another place shows it.
-  onlyListed,
+  /// duplicate and doesn't show, while another place shows it.
+  onlyListed(failsRun: true),
 
   /// A title somebody gave the page that nobody replaced, and it is nowhere.
   goneTitle,
 
   /// Typed once and twice on the page, though nobody placed both or copied it.
-  doubled,
+  doubled(failsRun: true),
 
   /// The devices never came to rest.
   neverRests(failsRun: true),
@@ -162,6 +188,9 @@ enum Kind {
 
   /// A question where one person used one device after the other.
   asked(failsRun: true),
+
+  /// There too, whether to keep a box that was deleted ([kindOfQuestion]).
+  askedDeletion,
 
   /// Not a fault: a version somebody turned down is offered again.
   askedAgain;
@@ -185,6 +214,25 @@ final class Finding {
   @override
   String toString() => [kind.name, ?word, if (place != null) 'on $place', if (note.isNotEmpty) '($note)'].join(' ');
 }
+
+/// What a question is where one person used one device after the other, and none
+/// was needed: [Kind.asked], but for *Keep the box* or *Delete it* about the
+/// deleted box itself ([isDeletion]) when the files that came without the box
+/// look old: each was on this device before, or has a file time earlier than
+/// the time of the box ([boxTime]).
+Kind kindOfQuestion({
+  required bool isDeletion,
+  required DateTime? boxTime,
+  required Iterable<({bool wasHere, DateTime? time})> without,
+}) {
+  bool looksOld(({bool wasHere, DateTime? time}) f) =>
+      f.wasHere || (f.time != null && boxTime != null && f.time!.isBefore(boxTime));
+  return isDeletion && without.isNotEmpty && without.every(looksOld) ? Kind.askedDeletion : Kind.asked;
+}
+
+/// The note of a word of [Kind.goneUnseen] that only a drive took on which the
+/// last upload wins.
+const byOverwriting = 'by an overwriting drive';
 
 /// The note of a lost word that a listed second file still holds.
 const onlyInListed = 'only in a listed second file';
@@ -245,6 +293,8 @@ final class VersionsJudge {
   /// shows nor offers now, and what the step itself had put there: the person took
   /// it away. [moved] came into the box from another one, where the step had put
   /// it: this device's taking it out of here is undone, but nobody chose it.
+  /// [withBox] went with the whole box, and no step had put it there
+  /// ([Kind.goneWithBox]): nobody took it away.
   /// Neither did they choose what they took away and brought back before any other
   /// device heard of it: the page is as it was, and nobody could ever tell.
   Act undid(
@@ -253,6 +303,7 @@ final class VersionsJudge {
     required Iterable<String> back,
     required Iterable<String> gone,
     Iterable<String> moved = const [],
+    Iterable<String> withBox = const [],
     String box = '',
   }) {
     for (final w in away) {
@@ -263,6 +314,11 @@ final class VersionsJudge {
     // A removal of its own that no other device has heard of never was.
     bool isSecret(Act r) => r.device == device && !_knows.entries.any((e) => e.key != device && (e.value[device] ?? 0) >= r.n);
     final by = act(device, removed: gone, box: box);
+    for (final w in withBox) {
+      for (final h in _at(w, box)) {
+        h.wentWithBox = by;
+      }
+    }
     for (final w in moved) {
       for (final h in _at(w, box)) {
         h.takeBack((r) => r.device == device, by);
@@ -295,6 +351,13 @@ final class VersionsJudge {
     }
   }
 
+  /// Whether [word] was moved to [box], and no Undo brought it back to where it was.
+  bool isStillMovedTo(String word, String box) {
+    final homes = _words[word]?.homes;
+    final by = homes?[box]?.madeBy;
+    return by != null && homes!.values.any((h) => h.removers.contains(by));
+  }
+
   /// The version vector of [device] now, for a file it wrote.
   Map<String, int> vectorOf(String device) => Map.of(_knows[device] ?? const {});
 
@@ -317,10 +380,17 @@ final class VersionsJudge {
     }
   }
 
-  /// [words] are on the page or offered on some device: they are owed.
-  void shown(Iterable<String> words) {
+  /// [words] are on the page or offered on [device]: they are owed. What went
+  /// with its box and is there again, on a device that heard of that, stayed.
+  void shown(String device, Iterable<String> words) {
+    final knows = _knows[device] ?? const {};
     for (final w in words) {
-      _words[w]?.isOwed = true;
+      final word = _words[w];
+      if (word == null) continue;
+      word.isOwed = true;
+      for (final h in word.homes.values) {
+        if (h.wentWithBox case final by? when (knows[by.device] ?? 0) >= by.n) h.wentWithBox = null;
+      }
     }
   }
 
@@ -328,7 +398,8 @@ final class VersionsJudge {
   /// [offered] is what it shows now, in [boxes]. What was done after the last [quiet] moment
   /// may be lost with it:
   ///  - a word typed then is owed only if it shows;
-  ///  - a choice made then counts only if the word is on the page;
+  ///  - a choice made then counts only if the word is on the page, and what it was
+  ///    chosen against isn't asked about again (but for [hasKept]);
   ///  - a removal made then doesn't count if the word shows again, unless
   ///    [hasKept] edits still wait and may bring the removal back. A version
   ///    turned down in the dialog stays turned down: somebody made that choice;
@@ -347,6 +418,13 @@ final class VersionsJudge {
         if (boxes.contains(box)) lost.remove(h.madeBy);
       });
     }
+    // The choices whose question is open again.
+    final reopened = {
+      if (!hasKept)
+        for (final MapEntry(key: name, value: w) in _words.entries)
+          if (offered.contains(name) && !live.contains(name))
+            for (final h in w.homes.values) ...h.removers.where((r) => r.inDialog && lost.contains(r)),
+    };
     for (final MapEntry(key: name, value: w) in _words.entries) {
       final shows = live.contains(name) || offered.contains(name);
       final unmade = {
@@ -356,6 +434,7 @@ final class VersionsJudge {
       w.homes.removeWhere((box, _) => unmade.containsKey(box));
       for (final h in w.homes.values) {
         h.removers.removeWhere(unmade.values.contains);
+        h.keepers.removeWhere(reopened.contains);
         if (!live.contains(name)) {
           h.keepers.removeWhere(lost.contains);
           h.removers.addAll([for (final e in h.undone.entries) if (lost.contains(e.value)) e.key]);
@@ -366,8 +445,8 @@ final class VersionsJudge {
     for (final a in all) {
       a.isSafe = true;
     }
-    shown(live);
-    shown(offered);
+    shown(device, live);
+    shown(device, offered);
   }
 
   // The last acts of [device], back to the last quiet moment.
@@ -387,12 +466,16 @@ final class VersionsJudge {
     return isOwed(word) && !w!.homes.values.any((h) => h.isOwed && !h.isContested);
   }
 
+  // Whether it went with its box, wherever it is owed.
+  static bool _wentWithBox(_Word w) => w.homes.values.where((h) => h.isOwed).every((h) => h.wentWithBox != null);
+
   /// Whether somebody turned [word] down in the conflict dialog.
   bool wasTurnedDown(String word) => _refusedInDialog.contains(word);
 
   /// What is wrong at the end, when [places] (every device, and `drive`) show
-  /// what they show. Sorted by word, so equal runs give equal lists.
-  List<Finding> verdict(Map<String, Seen> places) {
+  /// what they show. Sorted by word, so equal runs give equal lists. [unseen]:
+  /// what files that came out of turn took ([TakenWords.wayOf]).
+  List<Finding> verdict(Map<String, Seen> places, {bool? Function(String word)? unseen}) {
     final out = <Finding>[];
     for (final w in _words.keys.toList()..sort()) {
       if (isOwed(w)) {
@@ -401,7 +484,15 @@ final class VersionsJudge {
         final listed = [for (final e in places.entries) if (!e.value.shows(w) && e.value.listed.contains(w)) e.key];
         final isTitle = _words[w]!.isTitle;
         if (having.isEmpty && kept.isEmpty) {
-          out.add(Finding(isTitle ? Kind.goneTitle : Kind.gone, word: w, note: listed.isEmpty ? '' : onlyInListed));
+          final way = unseen?.call(w);
+          final (kind, note) = isTitle || listed.isNotEmpty
+              ? (isTitle ? Kind.goneTitle : Kind.gone, listed.isEmpty ? '' : onlyInListed)
+              : _wentWithBox(_words[w]!)
+              ? (Kind.goneWithBox, '')
+              : way != null
+              ? (Kind.goneUnseen, way ? byOverwriting : '')
+              : (Kind.gone, '');
+          out.add(Finding(kind, word: w, note: note));
         } else {
           for (final p in places.keys) {
             if (having.contains(p)) continue;

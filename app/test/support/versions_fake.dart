@@ -29,16 +29,27 @@ enum FakeFault {
   asksForNothing,
   losesTitle,
   undoTakesMore,
+
+  /// Undo of making an encrypted box takes what was typed in it since, and Redo
+  /// brings that back, as Noted does it.
+  undoTakesBox,
+
+  /// The same, and Redo brings back only what the box was made with.
+  redoForgetsTyping,
+
+  /// A box that was deleted elsewhere stays and is asked about.
+  asksAboutDeletion,
 }
 
-/// Numbers for the ids made in a run.
+/// Numbers for the ids made in a run, and its time: a second for each.
 final class FakeIds {
   int _next = 0;
+  DateTime get now => DateTime.utc(2026).add(Duration(seconds: _next));
   String get next => 'v${(_next++).toString().padLeft(5, '0')}';
 }
 
 final class _Version {
-  const _Version(this.id, this.box, this.type, this.words, this.place, {this.isSealed = false, String? rank}) : rank = rank ?? id;
+  const _Version(this.id, this.box, this.type, this.words, this.place, {this.isSealed = false, this.at, String? rank}) : rank = rank ?? id;
 
   factory _Version.read(Map<String, Object?> m) => _Version(
     m['v']! as String,
@@ -47,6 +58,7 @@ final class _Version {
     [for (final w in m['w']! as List<Object?>) '$w'],
     m['p']! as int,
     isSealed: m['s'] == true,
+    at: m['at'] as int?,
     rank: m['r']! as String,
   );
 
@@ -60,20 +72,23 @@ final class _Version {
   final List<String> words;
   final int place;
   final bool isSealed;
+  final int? at;
 
-  Map<String, Object?> get raw => {'v': id, 'r': rank, 'b': box, 't': type, 'w': words, 'p': place, if (isSealed) 's': true};
+  Map<String, Object?> get raw => {'v': id, 'r': rank, 'b': box, 't': type, 'w': words, 'p': place, 'at': ?at, if (isSealed) 's': true};
 
-  Map<String, Object?> node(List<_Version> others) => {
+  Map<String, Object?> node(List<_Version> others, {bool isDeleted = false}) => {
     'id': box,
     'type': 'text',
     'text': words.join(' '),
     'x': place,
     'noted': {
       'type': type,
+      'at': ?at,
       'data': {'text': words.join(' ')},
       if (isSealed) 'seal': {'box': box},
-      if (others.isNotEmpty)
+      if (others.isNotEmpty || isDeleted)
         'conflicts': [
+          if (isDeleted) {'deleted': true},
           for (final o in others) {'node': o.node(const [])},
         ],
     },
@@ -98,7 +113,11 @@ final class _Page {
   /// Every title given at once, for want of a question about titles.
   final Set<String> titles;
 
+  /// The boxes that [FakeFault.asksAboutDeletion] asks about, on this device.
+  final Set<String> deleted = {};
+
   _Page copy() => _Page(Map.of(all), Set.of(ended), Set.of(titles))
+    ..deleted.addAll(deleted)
     .._text = _text
     .._textOf = _textOf;
 
@@ -131,7 +150,7 @@ final class _Page {
 
   String _write() => jsonEncode({
     'noted': {'title': (titles.toList()..sort()).join(' ')},
-    'nodes': [for (final v in boxes.values) v.first.node(v.sublist(1))],
+    'nodes': [for (final v in boxes.values) v.first.node(v.sublist(1), isDeleted: deleted.contains(v.first.box))],
     'fake': {
       'all': [for (final id in all.keys.toList()..sort()) all[id]!.raw],
       'ended': ended.toList()..sort(),
@@ -143,8 +162,8 @@ final class _Page {
 typedef _Change = ({List<_Version> ended, List<String> made});
 
 final class FakeDevice implements VersionsDevice {
-  FakeDevice(this.name, this._ids, Map<String, String> files, {this.fault}) {
-    _files.addAll(files);
+  FakeDevice(this.name, this._ids, Map<String, String> files, {this.fault, this.ahead = Duration.zero}) {
+    files.forEach(put);
   }
 
   @override
@@ -152,7 +171,16 @@ final class FakeDevice implements VersionsDevice {
   final FakeIds _ids;
   final FakeFault? fault;
 
+  /// How far its clock is ahead.
+  final Duration ahead;
+
+  /// Second files of its pages, which it lists, and what *Show* shows of each.
+  Map<String, String> spare = {};
+  @override
+  Map<String, String> shownThere = {};
+
   final Map<String, String> _files = {};
+  final Map<String, DateTime> _times = {};
   // What the disk remembers of each page, and what is in memory.
   final Map<String, _Page> _disk = {};
   final Map<String, _Page> _now = {};
@@ -210,6 +238,11 @@ final class FakeDevice implements VersionsDevice {
     _redo.clear();
   }
 
+  DateTime get _time => _ids.now.add(ahead);
+  int get _at => _time.millisecondsSinceEpoch;
+
+  static String _typeOf(BoxKind kind) => kind == BoxKind.encrypted ? 'noted.encrypted' : kind.name;
+
   // Ends [ended] and makes [made] in their place.
   void _do(List<_Version> ended, List<_Version> made) {
     _page.ended.addAll(ended.map((v) => v.id));
@@ -222,14 +255,34 @@ final class FakeDevice implements VersionsDevice {
 
   _Version _like(_Version v, {List<String>? words, int? place, String? box}) =>
       _Version(_ids.next, box ?? v.box, v.type, words ?? v.words, place ?? v.place,
-          isSealed: v.isSealed && box == null, rank: box == null ? '${v.rank} ${v.id}' : null);
+          at: _at, isSealed: v.isSealed && box == null, rank: box == null ? '${v.rank} ${v.id}' : null);
 
   bool _edit(String box, _Version? Function(_Version shown) next) {
     final v = _page.boxes[box]?.first;
     final n = v == null || v.isSealed ? null : next(v);
     if (n == null) return false;
+    final redo = [..._redo];
     _do([v!], [n]);
+    if (v.type == 'noted.encrypted') {
+      // No step of the page; the steps before know the box as it is now, or can't
+      // be taken back any more.
+      _undo.removeLast();
+      _redo.addAll(redo);
+      if (fault == FakeFault.undoTakesBox || fault == FakeFault.redoForgetsTyping) {
+        _alias(_undo, {v.id: n.id});
+        if (fault == FakeFault.redoForgetsTyping) _madeWith[n.id] = _madeWith[v.id] ?? v.words;
+      }
+    }
     return true;
+  }
+
+  // What an encrypted box was made with.
+  final Map<String, List<String>> _madeWith = {};
+
+  static void _alias(List<_Change> steps, Map<String, String> now) {
+    for (final (i, c) in steps.indexed) {
+      steps[i] = (ended: c.ended, made: [for (final id in c.made) now[id] ?? id]);
+    }
   }
 
   @override
@@ -243,7 +296,7 @@ final class FakeDevice implements VersionsDevice {
 
   @override
   bool insert(String box, BoxKind kind, String word) {
-    _do(const [], [_Version(_ids.next, box, kind.name, [word], 0)]);
+    _do(const [], [_Version(_ids.next, box, _typeOf(kind), [word], 0, at: _at)]);
     return true;
   }
 
@@ -268,7 +321,7 @@ final class FakeDevice implements VersionsDevice {
     final v = _page.boxes[box];
     if (v == null || v.length > 1 || v.first.type != 'note' || v.first.isSealed) return false;
     // Two steps, as a person does it.
-    _do(const [], [_Version(_ids.next, newBox, 'encrypted', v.first.words, v.first.place)]);
+    _do(const [], [_Version(_ids.next, newBox, 'noted.encrypted', v.first.words, v.first.place, at: _at)]);
     _do(v, const []);
     return true;
   }
@@ -279,7 +332,7 @@ final class FakeDevice implements VersionsDevice {
     if (v == null || v.length > 1 || v.first.type != 'note' || v.first.isSealed) return false;
     _do(v, [
       _like(v.first, words: const []),
-      _Version(_ids.next, newBox, 'note', v.first.words, v.first.place, isSealed: true),
+      _Version(_ids.next, newBox, 'note', v.first.words, v.first.place, at: _at, isSealed: true),
     ]);
     _undo.removeLast(); // no step of the person's
     return true;
@@ -293,17 +346,14 @@ final class FakeDevice implements VersionsDevice {
     if (last.made.any(_page.ended.contains)) return false;
     final gone = [for (final id in last.made) _page.all[id]!];
     final again = [
-      for (final v in last.ended) _Version(_ids.next, v.box, v.type, v.words, v.place, isSealed: v.isSealed, rank: '${v.rank} ${v.id}'),
+      for (final v in last.ended) _Version(_ids.next, v.box, v.type, _madeWith[v.id] ?? v.words, v.place, at: v.at, isSealed: v.isSealed, rank: '${v.rank} ${v.id}'),
     ];
     _page.ended.addAll(gone.map((v) => v.id));
     for (final v in again) {
       _page.all[v.id] = v;
     }
     // The steps before it made these.
-    final now = {for (final (i, v) in last.ended.indexed) v.id: again[i].id};
-    for (final (i, c) in from.indexed) {
-      from[i] = (ended: c.ended, made: [for (final id in c.made) now[id] ?? id]);
-    }
+    _alias(from, {for (final (i, v) in last.ended.indexed) v.id: again[i].id});
     to.add((ended: gone, made: [for (final v in again) v.id]));
     return true;
   }
@@ -364,7 +414,7 @@ final class FakeDevice implements VersionsDevice {
     await quiet();
     final from = paths.where((p) => pageOfPath(p) == page).firstOrNull;
     if (from == null) return false;
-    _files['${from.startsWith('p/') ? 'b' : 'p'}/$page.canvas'] = _files.remove(from)!;
+    _write('${from.startsWith('p/') ? 'b' : 'p'}/$page.canvas', _files.remove(from)!);
     return true;
   }
 
@@ -374,17 +424,23 @@ final class FakeDevice implements VersionsDevice {
     for (final MapEntry(key: page, value: now) in _now.entries) {
       _disk[page] = now.copy();
       final at = paths.where((p) => pageOfPath(p) == page).toList();
-      if (at.isEmpty) continue;
-      // One file per page, in the binder when there is one there.
+      if (page == homePage) continue;
+      // One file per page, in the binder when there is one there; a page whose file
+      // went is saved again.
       for (final p in at.skip(1)) {
         _files.remove(p);
       }
-      final path = '${at.first.split('/').first}/$page.canvas';
-      _files
-        ..remove(at.first)
-        ..[path] = now.text();
+      final path = '${at.isEmpty ? 'p' : at.first.split('/').first}/$page.canvas';
+      if (at.isNotEmpty && at.first != path) _files.remove(at.first);
+      _write(path, now.text());
     }
     return null;
+  }
+
+  void _write(String path, String text) {
+    if (_files[path] == text) return;
+    _files[path] = text;
+    _times[path] = _time;
   }
 
   @override
@@ -394,13 +450,16 @@ final class FakeDevice implements VersionsDevice {
   List<String> get paths => _files.keys.toList()..sort();
 
   @override
-  String? read(String path) => _files[path];
+  String? read(String path) => _files[path] ?? spare[path];
 
   @override
-  DateTime? timeOf(String path) => null;
+  DateTime? timeOf(String path) => _times[path];
 
   @override
-  void put(String path, String? text, {DateTime? time}) => text == null ? _files.remove(path) : _files[path] = text;
+  void put(String path, String? text, {DateTime? time}) {
+    _times[path] = time ?? _time;
+    text == null ? _files.remove(path) : _files[path] = text;
+  }
 
   @override
   Future<void> arrived(List<String> paths) async {
@@ -430,6 +489,15 @@ final class FakeDevice implements VersionsDevice {
       } else {
         final before = {for (final e in had.boxes.entries) e.key: e.value.first.id};
         had.add(file);
+        if (fault == FakeFault.asksAboutDeletion) {
+          for (final MapEntry(key: box, value: v) in hadBoxes.entries) {
+            if (had.boxes.containsKey(box)) continue;
+            had
+              ..ended.remove(v.first.id)
+              ..deleted.add(box)
+              .._text = null;
+          }
+        }
         if (fault == FakeFault.losesTitle) had.titles.clear();
         // What a newer version was made from is offered beside it.
         if (fault == FakeFault.asksForNothing) {
@@ -450,7 +518,7 @@ final class FakeDevice implements VersionsDevice {
   Future<List<String>> kept() async => const [];
 
   @override
-  List<String> get listed => const [];
+  List<String> get listed => spare.keys.toList();
 
   @override
   List<String> takeErrors() => const [];
@@ -462,6 +530,6 @@ final class FakeDevice implements VersionsDevice {
   static String file(FakeIds ids, List<StartBox> boxes) => _Page({
     for (final b in boxes)
       for (final words in [b.words, if (b.other.isNotEmpty) b.other])
-        if (_Version(ids.next, b.id, b.type, words, 0, isSealed: b.isSealed) case final v) v.id: v,
+        if (_Version(ids.next, b.id, b.type == 'encrypted' ? 'noted.encrypted' : b.type, words, 0, isSealed: b.isSealed) case final v) v.id: v,
   }, {}, {'Shared'}).text();
 }

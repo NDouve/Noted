@@ -16,7 +16,8 @@
 //   VERSIONS_SHORT     how many broken runs to make shorter, one per group (3)
 //
 // Prints a line for each run that isn't clean, the counts of each kind, and the
-// groups the losses fall into. Fails when a run breaks the rule, can't be judged
+// groups the losses fall into, then how many of the planned steps of each kind did
+// something. Fails when a run breaks the rule, can't be judged
 // (an operation threw, or the devices never came to rest) or asks for nothing.
 
 import 'dart:io';
@@ -44,7 +45,8 @@ void main() {
     Future<RunResult> run(Plan p) => runPlan(p, devices.make, open: keys.open);
 
     final runs = <Kind, int>{}, words = <Kind, int>{}, groups = <String, List<int>>{}, did = <String, int>{};
-    var contested = 0, listed = 0;
+    final acts = <StepKind, (int, int)>{};
+    var contested = 0, listed = 0, overwritten = 0;
     void say(String s) => stdout.writeln('VERSIONS $s');
     for (var seed = _from; seed < _from + _seeds; seed++) {
       final plan = Plan.ofSeed(seed, devices: _devices, overwrites: _profile == 'overwrites', isAlone: _profile == 'alone');
@@ -54,7 +56,12 @@ void main() {
         words[k] = (words[k] ?? 0) + r.findings.where((f) => f.finding.kind == k).length;
       }
       r.did.forEach((k, n) => did[k] = (did[k] ?? 0) + n);
+      r.acts.forEach((k, n) {
+        final (done, planned) = acts[k] ?? (0, 0);
+        acts[k] = (done + n.$1, planned + n.$2);
+      });
       if (r.kinds.isEmpty) continue;
+      if (r.findings.any((f) => f.finding.note == byOverwriting)) overwritten++;
       final first = r.firstFault;
       say('seed $seed: ${r.kinds.map((k) => k.name).join(' ')}${first == null ? '' : ' :: ${first.group}${r.isContested ? ' (contested)' : ''}'}');
       for (final f in r.findings.where((f) => const {Kind.refused, Kind.asked}.contains(f.finding.kind))) {
@@ -77,9 +84,11 @@ void main() {
     }
     say('lost only what one chose while another took it away: $contested runs');
     say('lost what only a listed second file has: $listed runs');
+    say('lost what an overwriting drive took unseen: $overwritten runs');
     for (final e in groups.entries.toList()..sort((a, b) => b.value.length - a.value.length)) {
       say('group ${e.value.length} | ${e.key} | seeds ${e.value.take(12).join(' ')}');
     }
+    acts.forEach((k, n) => say('act ${k.name}: ${n.$1} of ${n.$2}'));
     did.forEach((k, n) => say('did $k: $n'));
     expect(groups.values.expand((s) => s), isEmpty, reason: 'runs that broke the rule, or could not be judged');
   }, skip: _seeds == 0 ? 'asked for with --dart-define=VERSIONS_SEEDS' : false, timeout: Timeout.none);

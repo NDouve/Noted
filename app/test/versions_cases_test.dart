@@ -45,10 +45,10 @@ void main() {
   setUpAll(() async => devices = NotebookDevices(keys = await VersionsKeys.make()));
 
   // Runs [steps] in a new world and ends it as every run ends. It fails for what a
-  // random run fails for, and with [mayNotDouble] for text that is there twice.
+  // random run fails for.
   // [only]: the words the case is about, where its steps lose others for a reason
   // that has a case of its own.
-  Future<void> check(Future<void> Function(VersionsWorld w) steps, Plan plan, {Set<String>? only, bool mayNotDouble = false}) async {
+  Future<void> check(Future<void> Function(VersionsWorld w) steps, Plan plan, {Set<String>? only}) async {
     final w = await VersionsWorld.start(plan, devices.make, open: keys.open);
     addTearDown(w.end);
     await steps(w);
@@ -56,7 +56,7 @@ void main() {
     final wrong = [
       for (final f in r.findings)
         if (only?.contains(f.finding.word) ?? true)
-          if (f.finding.kind.failsRun || mayNotDouble && f.finding.kind == Kind.doubled) '${f.finding}',
+          if (f.finding.kind.failsRun) '${f.finding}',
     ];
     expect(wrong, isEmpty, reason: r.describe());
   }
@@ -65,8 +65,7 @@ void main() {
     String name,
     Future<void> Function(VersionsWorld w) steps, {
     Plan plan = const Plan(steps: []),
-    bool mayNotDouble = false,
-  }) => test(name, () => check(steps, plan, mayNotDouble: mayNotDouble), skip: untilVersionsBuilt);
+  }) => test(name, () => check(steps, plan), skip: untilVersionsBuilt);
 
   void keeps(String name, Future<void> Function(VersionsWorld w) steps, {Plan plan = const Plan(steps: []), Set<String>? only}) =>
       test(name, () => check(steps, plan, only: only));
@@ -260,7 +259,7 @@ void main() {
       await putBack(w, 0, was);
     });
 
-    loses('a paragraph is there twice once the newer file comes again', mayNotDouble: true, (w) async {
+    loses('a paragraph is there twice once the newer file comes again', (w) async {
       final was = w.devices[0].read(_file)!;
       await w.type(1, _note);
       await w.deliver(1);
@@ -529,10 +528,15 @@ void main() {
       await w.wait(0, const Duration(minutes: 2));
     });
 
-    loses('an Undo of an encrypted box takes what was typed in it since', (w) async {
+    // What happens today. Redo brings the text back while the page is open.
+    test('an Undo of an encrypted box takes what was typed in it since, which is counted apart', () async {
+      final w = await VersionsWorld.start(const Plan(steps: []), devices.make, open: keys.open);
+      addTearDown(w.end);
       final box = await w.insert(0, BoxKind.encrypted);
-      expect(await w.type(0, box), isNotNull);
+      final word = await w.type(0, box);
       await w.undo(0);
+      final r = await w.verdict(cameToRest: await w.finish());
+      expect([for (final f in r.findings) (f.finding.kind, f.finding.word)], [(Kind.goneWithBox, word)], reason: r.describe());
     });
 
     // Nothing is lost here, but one person is asked what they answered (the limit
@@ -547,6 +551,40 @@ void main() {
           await w.step(Step(1, StepKind.settle, b: what == Choice.keepThis ? 0 : 2));
         },
       );
+    }
+  });
+
+  // Noted shows one of the two and lists the other, whose text is then nowhere else.
+  group('a second file of the page', () {
+    for (final order in [[0, 1], [1, 0]]) {
+      for (final edits in [false, true]) {
+        loses('moved${edits ? ' and edited' : ''} on one device, edited on the other; the ${order.first == 0 ? 'move' : 'edit'} goes first',
+            plan: const Plan(hasBinder: true, steps: []), (w) async {
+          if (!edits) {
+            await moved(w, 0);
+            for (final d in [0, 1, 0]) {
+              await w.deliver(d);
+            }
+          }
+          if (edits) await w.type(0, _code);
+          await moved(w, 0);
+          await w.typeOver(1, _note);
+          for (final d in [...order, ...order]) {
+            await w.deliver(d);
+          }
+        });
+      }
+    }
+  });
+
+  test('the time of a box and that of its file are of one clock, on a device an hour behind', () async {
+    final w = await VersionsWorld.start(const Plan(clocks: [-3600], steps: []), devices.make, open: keys.open);
+    addTearDown(w.end);
+    for (final box in [_note, await w.insert(0, BoxKind.note)]) {
+      await w.typeOver(0, box);
+      final typed = w.screen(0).box(box)!.time!;
+      final written = w.devices[0].timeOf(_file)!;
+      expect(written.difference(typed).abs(), lessThan(const Duration(seconds: 30)));
     }
   });
 }

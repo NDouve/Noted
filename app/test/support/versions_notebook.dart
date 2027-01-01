@@ -202,6 +202,8 @@ final class NotebookDevices {
     VersionsKeys keys,
     int Function() nextSealed, {
     required double y,
+    String? device,
+    int? at,
   }) {
     final codecs = buildModules().codecs;
     final (type, data) = switch (kind) {
@@ -221,6 +223,8 @@ final class NotebookDevices {
       data: RawJson.encode(data),
       snapshotText: codec.snapshotText(codec.decode(data, codec.dataVersion)),
       rev: newId(),
+      device: device,
+      at: at,
     );
   }
 }
@@ -236,8 +240,9 @@ final class NotebookDevice implements VersionsDevice {
   final HeldClock _clock;
 
   /// How far this device's clock is ahead: for what Noted asks the time of, and
-  /// for the times of the page files it writes. The times it takes from the
-  /// machine itself (`DateTime.now()`) stay right.
+  /// for the times of the page files it writes. What it asks the machine itself
+  /// (`DateTime.now()`) stays right: the times of versions it records in a merge of
+  /// its own, of AI and steward boxes, and in the recovery folder.
   final Duration ahead;
   DateTime get _now => _clock.now.add(ahead);
   final VersionsKeys _keys;
@@ -496,12 +501,16 @@ final class NotebookDevice implements VersionsDevice {
     return [...lines]..[how % lines.length] = word;
   });
 
+  // A box with text typed in it, stamped as Noted stamps typing.
+  BoxRecord _newBox(String id, BoxKind kind, List<String> words, {required double y}) =>
+      NotebookDevices.newBox(id, kind, words, _keys, _nextSealed, y: y, device: 'PC$name', at: _now.millisecondsSinceEpoch);
+
   @override
   bool insert(String box, BoxKind kind, String word) => _p.sync(() {
     final c = notebook.current;
     if (c == null || c.readOnly) return false;
     final bottom = c.page.nodes.map((n) => n.bounds?.bottom ?? 0).fold(0.0, (a, b) => a > b ? a : b);
-    c.insertBox(NotebookDevices.newBox(box, kind, [word], _keys, _nextSealed, y: bottom + 20));
+    c.insertBox(_newBox(box, kind, [word], y: bottom + 20));
     return c.page.node(box) != null;
   });
 
@@ -534,7 +543,7 @@ final class NotebookDevice implements VersionsDevice {
     if (b == null || _c.readOnly || b.typeId != 'noted.note' || b.isSealed || b.isConflicted) return false;
     final words = wordsInside(b.data!.decode());
     if (words.isEmpty) return false;
-    final made = NotebookDevices.newBox(newBox, BoxKind.encrypted, words, _keys, _nextSealed, y: b.bounds.y);
+    final made = _newBox(newBox, BoxKind.encrypted, words, y: b.bounds.y);
     _c
       ..insertBox(made)
       ..delete(box);
@@ -559,7 +568,7 @@ final class NotebookDevice implements VersionsDevice {
       rolloverId: id,
       after: after,
       from: RolloverSettings.ofBox(b).lastAt,
-      to: _clock.now.millisecondsSinceEpoch,
+      to: _now.millisecondsSinceEpoch,
       reason: 'full',
       sourcePage: _c.page.id,
       rev: newId(),
@@ -570,7 +579,7 @@ final class NotebookDevice implements VersionsDevice {
       copy.blocks,
       rolloverId: id,
       after: after,
-      at: _clock.now.millisecondsSinceEpoch,
+      at: _now.millisecondsSinceEpoch,
       mode: RolloverMode.steward,
       newRev: newId(),
       device: 'PC$name',
@@ -765,6 +774,10 @@ final class NotebookDevice implements VersionsDevice {
     };
     return [for (final p in paths) if (all.contains(_abs(p))) p];
   }
+
+  // Noted says nothing of them on the page, and can't open them.
+  @override
+  Map<String, String> get shownThere => const {};
 
   @override
   Future<void> end() async {

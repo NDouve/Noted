@@ -20,6 +20,7 @@ import 'versions_device.dart';
 import 'versions_judge.dart';
 import 'versions_page.dart';
 import 'versions_steps.dart';
+import 'versions_taken.dart';
 
 /// A box a page starts with.
 /// [other]: the words of a version it already asks about; none: it doesn't.
@@ -78,10 +79,13 @@ final class Attributed {
 }
 
 final class RunResult {
-  const RunResult(this.findings, this.log);
+  const RunResult(this.findings, this.log, {this.acts = const {}});
 
   final List<Attributed> findings;
   final List<Happened> log;
+
+  /// How often a step of each kind did something, and how often one was planned.
+  final Map<StepKind, (int, int)> acts;
 
   /// How often each thing was done, for what the runs cover.
   Map<String, int> get did {
@@ -141,6 +145,14 @@ final class VersionsWorld {
   // The time each file was written, by its writer's clock.
   final Map<String, DateTime> _times = {};
 
+  // By page, what files that came out of turn took.
+  late final Map<String, TakenWords> _taken = {for (final page in judges.keys) page: TakenWords()};
+
+  // What came to each device since it last had nothing left to do, and the files
+  // that Noted hasn't read into the page yet.
+  late final List<List<({PageView file, String page, bool wasHere, DateTime? time})>> _came = [for (final _ in devices) []];
+  late final List<Map<String, String>> _unread = [for (final _ in devices) {}];
+
   // The files each device had at some time.
   late final List<Set<String>> _had = [for (final _ in devices) {}];
 
@@ -148,6 +160,9 @@ final class VersionsWorld {
   // knows them.
   late final List<List<_Step>> _undoable = [for (final _ in devices) []];
   late final List<List<_Step>> _redoable = [for (final _ in devices) []];
+
+  // What the person typed in each encrypted box there, which is no such step.
+  late final List<Map<String, Set<String>>> _unstepped = [for (final _ in devices) {}];
 
   // The titles a person gave on each device.
   late final List<Set<String>> _titles = [for (final _ in devices) {}];
@@ -163,6 +178,7 @@ final class VersionsWorld {
   late final List<List<int>> _restarts = [for (final _ in devices) []];
   // The last thing a person did to a box, by step.
   final Map<String, List<(int, String)>> _touched = {};
+  final Map<StepKind, (int, int)> _acts = {};
   int _wordCount = 0;
   int _boxCount = 0;
 
@@ -251,9 +267,15 @@ final class VersionsWorld {
         if (_unanswered[d].contains(q) || !_asked.add(q)) continue;
         log.last.detail += ' ASKED $q';
         final last = _touched[q.split(' ').first]?.last.$2 ?? 'none';
+        final [box, ...what] = q.split(' ');
+        final kind = kindOfQuestion(
+          isDeletion: what.join() == 'deleted',
+          boxTime: _viewsOf(d, page).map((v) => v.box(box)?.time).nonNulls.firstOrNull,
+          without: [for (final f in _came[d]) if (f.page == page && f.file.box(box) == null) (wasHere: f.wasHere, time: f.time)],
+        );
         _faults.add(
           Attributed(
-            Finding(Kind.asked, place: devices[d].name, note: q),
+            Finding(kind, place: devices[d].name, note: q),
             log.length - 1,
             'asked | ${log.last.what} | last act $last',
           ),
@@ -289,7 +311,7 @@ final class VersionsWorld {
       _refused('$what threw $e\n${'$s'.split('\n').take(6).join('\n')}', d);
     }
     if (isQuiet) await quietly(d);
-    await _look(d);
+    await _look(d, isIdle: isQuiet && !_blocked[d]);
   }
 
   void _refused(String why, int d) {
@@ -304,32 +326,61 @@ final class VersionsWorld {
     final left = await devices[d].quiet();
     if (left != null) _refused('never idle: $left', d);
     if (_blocked[d] && !isLeft) return;
+    _credit(d, isIdle: true);
     for (final MapEntry(key: page, value: judge) in judges.entries) {
       judge.quiet(devices[d].name);
       for (final v in _viewsOf(d, page)) {
-        judge.shown(v.all);
+        judge.shown(devices[d].name, v.all);
       }
+    }
+  }
+
+  // What Noted on device [d] read into the page is known there. A file of the page
+  // in the other folder may be one it only lists: that shows once it is idle.
+  void _credit(int d, {required bool isIdle}) {
+    final device = devices[d];
+    if (!device.isRunning || _unread[d].isEmpty) return;
+    final listed = device.listed.toSet();
+    _unread[d].removeWhere((path, text) {
+      final isSecond = device.read(path.startsWith('p/') ? 'b/${path.substring(2)}' : 'p/${path.substring(2)}') != null;
+      if (listed.contains(path) || (!isIdle && isSecond)) return false;
+      if (_vectors[text] case final vector?) judges[pageOfPath(path)]!.received(device.name, vector);
+      return true;
+    });
+  }
+
+  // What device [d] has of each page now: on screen, in its files and its lists.
+  Future<void> _observe(int d, {required bool isIdle}) async {
+    _credit(d, isIdle: isIdle);
+    final kept = [for (final t in await devices[d].kept()) _read(t)];
+    for (final MapEntry(key: page, value: taken) in _taken.entries) {
+      taken.sees(devices[d].name, isIdle: isIdle, {
+        for (final v in [..._viewsOf(d, page), for (final p in _pathsOf(d, page)) _read(devices[d].read(p)!), ...kept]) ...v.all,
+      });
     }
   }
 
   // Notes who knew what when the files of device [d] were written.
   void _noteFiles(int d) {
+    _credit(d, isIdle: false);
     for (final path in devices[d].paths) {
       final judge = judges[pageOfPath(path)];
       if (judge == null) continue;
       final text = devices[d].read(path)!;
       _had[d].add(text);
+      _taken[pageOfPath(path)]!.has(devices[d].name, text, _read(text).all);
       if (devices[d].timeOf(path) case final time?) _times[text] ??= time;
       _vectors[text] ??= judge.vectorOf(devices[d].name);
     }
   }
 
   // Notes what device [d] has now, and each word's last step there.
-  Future<void> _look(int d) async {
+  Future<void> _look(int d, {required bool isIdle}) async {
     final device = devices[d];
     for (final e in device.takeErrors()) {
       _refused(e, d);
     }
+    await _observe(d, isIdle: isIdle);
     _noteFiles(d);
     final now = log.length - 1;
     void saw(PageView v) {
@@ -358,6 +409,7 @@ final class VersionsWorld {
       saw(_read(t));
     }
     if (plan.isAlone) _lookForQuestions(d);
+    if (isIdle) _came[d].clear();
   }
 
   // A step Undo can take back: what it did to each box.
@@ -366,10 +418,18 @@ final class VersionsWorld {
     Map<String, Set<String>> added = const {},
     Map<String, Set<String>> took = const {},
     String? made,
-    bool endsRedo = true,
   }) {
     _undoable[d].add((added: added, took: took, made: made));
-    if (endsRedo) _redoable[d].clear();
+    _redoable[d].clear();
+  }
+
+  // The person typed [word] in [was], over [over].
+  void _typed(int d, BoxView was, String word, [Set<String> over = const {}]) {
+    if (was.type == 'noted.encrypted') {
+      (_unstepped[d][was.id] ??= {}).add(word);
+    } else {
+      _did(d, added: {was.id: {word}}, took: {was.id: over});
+    }
   }
 
   void _touch(String box, String what) => (_touched[box] ??= []).add((log.length - 1, what));
@@ -400,9 +460,6 @@ final class VersionsWorld {
   static String _short(String box) => 'box ${box.replaceFirst(RegExp('0{4,}'), '..')}';
 
   /// Types a new word at the end of [box]; the word, or null when it couldn't.
-  // Typing in an encrypted box is no step of the page's Undo.
-  static bool _hasUndo(BoxView b) => b.type != 'noted.encrypted';
-
   /// [commits]: in how many changes, all within one editing session.
   Future<String?> type(int d, String box, {int how = 0, int commits = 1, bool isQuiet = true}) async {
     final word = _word(d);
@@ -412,7 +469,7 @@ final class VersionsWorld {
       _,
     ) {
       j.act(devices[d].name, typed: [word], box: box);
-      _did(d, added: {box: {word}}, endsRedo: _hasUndo(was!));
+      _typed(d, was!, word);
       log.last.detail += ' +$word';
     });
     return ok ? word : null;
@@ -428,7 +485,7 @@ final class VersionsWorld {
     ) {
       final over = was!.words.toSet().difference({...?now.box(box)?.words});
       j.act(devices[d].name, typed: [word], removed: over, box: box);
-      _did(d, added: {box: {word}}, took: {box: over}, endsRedo: _hasUndo(was));
+      _typed(d, was, word, over);
       log.last.detail += ' +$word -${over.join(' -')}';
     });
     return ok ? word : null;
@@ -543,22 +600,40 @@ final class VersionsWorld {
         // Where a whole box went, the one that made it.
         final whole = from.lastIndexWhere((s) => before.containsKey(s.made) && !after.containsKey(s.made));
         final at = what == 'undo' && whole >= 0 ? whole : from.lastIndexWhere(explains);
+        final isLast = at == from.length - 1;
         final step = at < 0 ? null : from[at];
         if (step != null) {
           from.removeRange(at, from.length);
           to.add(step);
         }
         // Only what that step put there (or takes away): an Undo that takes
-        // anything else with it lost it: so does one that takes an encrypted box
-        // with what was typed in it since, which was no step.
+        // anything else with it lost it.
         final its = (what == 'undo' ? step?.added : step?.took) ?? const {};
+        // What was typed in an encrypted box since it was made goes with the box,
+        // when Redo brings it back.
+        final box = what == 'undo' && whole >= 0 && isLast ? was.box(step!.made!) : null;
+        var withBox = <String>{};
+        if (box != null && box.type == 'noted.encrypted') {
+          withBox = went[box.id]!.difference({...?its[box.id]}).intersection({...?_unstepped[d][box.id]});
+          if (withBox.isNotEmpty) {
+            devices[d].redo();
+            withBox = withBox.intersection({...?screen(d).box(box.id)?.all});
+            devices[d].undo();
+            if (screen(d).box(box.id) != null) _refused('the box stays after Undo, Redo and Undo', d);
+          }
+        }
         for (final b in boxes) {
           _judgeOn(d)!.undid(
             devices[d].name,
             box: b,
             away: live(was, b).difference(live(now, b)),
             back: const {},
-            gone: went[b]!.intersection({...?its[b]}),
+            gone: {
+              for (final w in went[b]!.intersection({...?its[b]}))
+                // What was moved into a box that goes must be back where it was.
+                if (what == 'redo' || b != step?.made || now.all.contains(w) || !_judgeOn(d)!.isStillMovedTo(w, b)) w,
+            },
+            withBox: b == box?.id ? withBox : const {},
           );
         }
         for (final b in boxes) {
@@ -586,7 +661,10 @@ final class VersionsWorld {
     page == homePage ? 'leave' : 'open',
     isQuiet: isQuiet,
     () async {
-      if (devices[d].openPage == page) return;
+      if (devices[d].openPage == page) {
+        log.last.detail = 'nothing';
+        return;
+      }
       await devices[d].open(page);
       _undoable[d].clear();
       _redoable[d].clear();
@@ -666,7 +744,7 @@ final class VersionsWorld {
         for (final MapEntry(key: id, value: judge) in judges.entries) {
           judge.quiet(devices[d].name);
           for (final v in _viewsOf(d, id)) {
-            judge.shown(v.all);
+            judge.shown(devices[d].name, v.all);
           }
         }
         await _comeBack(d, page, whileOff, pick, keepsTime, opens);
@@ -688,6 +766,7 @@ final class VersionsWorld {
     await _comeBack(d, page, whileOff, pick, keepsTime, opens);
     final left = await devices[d].quiet();
     if (left != null) _refused('never idle: $left', d);
+    _credit(d, isIdle: true);
     final kept = await devices[d].kept();
     for (final MapEntry(key: id, value: judge) in judges.entries) {
       final views = _viewsOf(d, id);
@@ -740,6 +819,7 @@ final class VersionsWorld {
         final before = Map.of(_agreed[d]);
         final came = await _sync(d);
         await quietly(d);
+        await _observe(d, isIdle: !_blocked[d] && devices[d].isRunning);
         _noteFiles(d);
         // The client doesn't remember that it brought these.
         for (final path in came) {
@@ -759,7 +839,10 @@ final class VersionsWorld {
           for (final text in _history[pageOfPath(path)]!)
             if (text != devices[d].read(path)) (path, text),
     ];
-    if (all.isEmpty) return;
+    if (all.isEmpty) {
+      log.last.detail = 'nothing';
+      return;
+    }
     final (path, text) = all[pick % all.length];
     await _putBack(d, path, text, keepsTime);
   }
@@ -771,14 +854,19 @@ final class VersionsWorld {
   Future<void> _putBack(int d, String path, String text, bool keepsTime) async {
     if (!_had[d].contains(text)) log.last.isForeign = true;
     log.last.detail += ' older $path${keepsTime ? ', its old time' : ''} (${_read(text).all.join(' ')})';
-    _put(d, path, text, keepsTime ? _times[text] : null);
+    _put(d, path, text, keepsTime ? _times[text] : null, Turn.outOfTurn);
     if (devices[d].isRunning) await devices[d].arrived([path]);
   }
 
-  void _put(int d, String path, String? text, DateTime? time) {
+  void _put(int d, String path, String? text, DateTime? time, Turn turn) {
+    final page = pageOfPath(path);
+    final wasHere = _had[d].contains(text);
     devices[d].put(path, text, time: time);
-    final vector = _vectors[text];
-    if (vector != null) judges[pageOfPath(path)]?.received(devices[d].name, vector);
+    _unread[d].remove(path);
+    if (text == null || !judges.containsKey(page)) return;
+    _unread[d][path] = text;
+    _taken[page]!.came(devices[d].name, text, turn);
+    _came[d].add((file: _read(text), page: page, wasHere: wasHere, time: devices[d].timeOf(path)));
   }
 
   void _upload(int d, String path, String? text) {
@@ -799,8 +887,13 @@ final class VersionsWorld {
     final agreed = _agreed[d];
     final from = asOf ?? drive;
     final came = <String>[];
+    final turn = asOf != null
+        ? Turn.outOfTurn
+        : plan.overwrites
+        ? Turn.overwriting
+        : Turn.ordinary;
     void bring(String path, String? text) {
-      _put(d, path, text, _times[text]);
+      _put(d, path, text, _times[text], turn);
       agreed[path] = text;
       came.add(path);
     }
@@ -825,7 +918,7 @@ final class VersionsWorld {
         agreed[path] = here;
       } else {
         final copy = _copyName(d, path);
-        device.put(copy, here, time: _times[here]);
+        _put(d, copy, here, _times[here], Turn.ordinary);
         _upload(d, copy, here);
         agreed[copy] = here;
         came.add(copy);
@@ -865,6 +958,16 @@ final class VersionsWorld {
   Future<void> step(Step s) async {
     final d = s.device;
     if (plan.isAlone && d != _at) await _goTo(d);
+    final from = log.length;
+    await _step(s);
+    final what = s.kind == StepKind.block ? '' : s.kind.name;
+    final isDone = log.skip(from).any((h) => h.what.startsWith(what) && !h.detail.endsWith('nothing'));
+    final (done, planned) = _acts[s.kind] ?? (0, 0);
+    _acts[s.kind] = (done + (isDone ? 1 : 0), planned + 1);
+  }
+
+  Future<void> _step(Step s) async {
+    final d = s.device;
     final device = devices[d];
     final isQuiet = s.isQuiet;
     // How many changes an editor hands on for what is typed.
@@ -877,6 +980,12 @@ final class VersionsWorld {
     if (edits.contains(s.kind) && !judges.containsKey(device.openPage)) await open(d, page);
     final boxes = [for (final b in screen(d).boxes) if (b.type != 'foreign') b.id];
     final box = boxes.isEmpty ? '' : boxes[s.a % boxes.length];
+    // Encrypting and sealing are for a note with text that asks nothing.
+    final notes = [
+      for (final b in screen(d).boxes)
+        if (b.type.endsWith('note') && !b.isSealed && b.words.isNotEmpty && b.versions.isEmpty) b.id,
+    ];
+    final note = notes.isEmpty ? box : notes[s.a % notes.length];
     switch (s.kind) {
       case StepKind.type:
         await type(d, box, how: s.b, commits: commits, isQuiet: isQuiet);
@@ -899,9 +1008,9 @@ final class VersionsWorld {
       case StepKind.redo:
         await redo(d, isQuiet: isQuiet);
       case StepKind.encrypt:
-        await encrypt(d, box, isQuiet: isQuiet);
+        await encrypt(d, note, isQuiet: isQuiet);
       case StepKind.seal:
-        await seal(d, box, isQuiet: isQuiet);
+        await seal(d, note, isQuiet: isQuiet);
       case StepKind.open:
         await open(d, page, isQuiet: isQuiet);
       case StepKind.leave:
@@ -992,22 +1101,28 @@ final class VersionsWorld {
         if (views.isEmpty) views = [PageView.empty];
         final kept = [for (final t in await device.kept()) _read(t)];
         listed[d] = {for (final p in device.listed) if (pageOfPath(p) == page) p};
-        places[device.name] = _seen(views, kept, [for (final p in listed[d]) _read(device.read(p)!)]);
+        places[device.name] = _seen(
+          views,
+          kept,
+          [for (final p in listed[d]) _read(device.read(p)!)],
+          {for (final e in device.shownThere.entries) if (listed[d].contains(e.key)) ..._read(e.value).all},
+        );
       }
       final spare = listed.reduce((a, b) => a.intersection(b));
       List<PageView> ofDrive({required bool isListed}) => [
         for (final e in drive.entries)
           if (pageOfPath(e.key) == page && spare.contains(e.key) == isListed) _read(e.value),
       ];
-      places['drive'] = _seen(ofDrive(isListed: false), const [], ofDrive(isListed: true));
-      for (final f in judge.verdict(places)) {
+      final there = [for (final device in devices) places[device.name]!.shownThere].reduce((a, b) => a.intersection(b));
+      places['drive'] = _seen(ofDrive(isListed: false), const [], ofDrive(isListed: true), there);
+      for (final f in judge.verdict(places, unseen: _taken[page]!.wayOf)) {
         out.add(_attribute(f, judge));
       }
     }
-    return RunResult([..._faults, ...out], log);
+    return RunResult([..._faults, ...out], log, acts: _acts);
   }
 
-  static Seen _seen(List<PageView> views, List<PageView> kept, [List<PageView> listed = const []]) {
+  static Seen _seen(List<PageView> views, List<PageView> kept, List<PageView> listed, Set<String> shownThere) {
     final live = <String, int>{};
     for (final v in views) {
       v.live.forEach((w, n) => live[w] = n > (live[w] ?? 0) ? n : live[w]!);
@@ -1017,6 +1132,7 @@ final class VersionsWorld {
       offered: {for (final v in views) ...v.offered},
       kept: {for (final v in kept) ...v.all},
       listed: {for (final v in listed) ...v.all},
+      shownThere: shownThere,
       turnedDown: [
         for (final v in views)
           for (final o in v.versions)

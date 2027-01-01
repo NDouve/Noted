@@ -8,9 +8,11 @@
 
 import 'package:flutter_test/flutter_test.dart';
 
+import 'support/versions_device.dart';
 import 'support/versions_fake.dart';
 import 'support/versions_judge.dart';
 import 'support/versions_steps.dart';
+import 'support/versions_taken.dart';
 import 'support/versions_world.dart';
 
 const _nothing = Seen();
@@ -226,7 +228,7 @@ void main() {
     test('or arrives on another device', () {
       s.judge.act('A', typed: ['one']);
       s.judge.crashed('A', live: {}, offered: {});
-      s.judge.shown(['one']);
+      s.judge.shown('B', ['one']);
       expect(s.all(_nothing), ['gone one']);
     });
 
@@ -241,7 +243,7 @@ void main() {
       s.judge.act('A', removed: ['one']);
       s.judge.crashed('A', live: {'one'}, offered: {}, hasKept: true);
       expect(s.all(_nothing), isEmpty);
-      s.judge.shown(['one']);
+      s.judge.shown('A', ['one']);
       s.typed('A', 'two');
       s.judge.act('A', removed: ['two']);
       s.judge.crashed('A', live: {'two'}, offered: {});
@@ -266,6 +268,20 @@ void main() {
       expect(s.all(_on(['one'])), isEmpty);
       expect(s.all(_on(['two'])), ['gone one']);
     });
+  });
+
+  test('a choice that a crash undid, so that the question is open again, protects nothing', () {
+    for (final isOpen in [true, false]) {
+      s = _Story();
+      s.typed('A', 'one');
+      s.typed('B', 'two');
+      s.sync('A', 'B');
+      s.sync('B', 'A');
+      s.judge.act('A', chosen: ['one'], removed: ['two'], inDialog: true);
+      s.judge.crashed('A', live: {'one'}, offered: {if (isOpen) 'two'});
+      s.did('B', chosen: 'two', removed: 'one', inDialog: true);
+      expect(s.all(_on(['two'])), isOpen ? isEmpty : ['gone one']);
+    }
   });
 
   test('a choice to keep that the same person took back later protects nothing', () {
@@ -365,12 +381,22 @@ void main() {
     test('only in the list of kept edits', () {
       s.typed('A', 'one');
       expect(s.verdict({'A': _on([], kept: ['one']), 'B': _on(['one'])}), ['onlyKept one on A']);
-      expect(s.judge.verdict({'A': _on([], kept: ['one'])}).single.kind.breaksRule, isFalse);
+    });
+
+    test('in a second file that the page speaks of, and Show shows the text', () {
+      s.typed('A', 'one');
+      Seen there(Set<String> shown) => Seen(listed: const {'one'}, shownThere: shown);
+      expect(s.all(there({'one'})), isEmpty);
+      expect(s.all(there({'two'})), ['gone one ($onlyInListed)'], reason: 'Show has other text');
+      expect(s.verdict({'A': there({'one'}), 'B': there(const {}), 'drive': there(const {})}), [
+        'onlyListed one on B', 'onlyListed one on drive', //
+      ]);
+      expect(s.verdict({'A': there({'one'}), 'B': _nothing}), ['goneOnOne one on B']);
     });
 
     test('a run also fails for what cannot be judged, not for what is only counted', () {
-      expect(Kind.values.where((k) => k.failsRun), [
-        Kind.gone, Kind.goneOnOne, Kind.neverRests, Kind.refused, Kind.asked, //
+      expect(Kind.values.where((k) => !k.failsRun), [
+        Kind.goneUnseen, Kind.goneWithBox, Kind.goneTitle, Kind.askedDeletion, Kind.askedAgain, //
       ]);
     });
 
@@ -407,11 +433,218 @@ void main() {
     });
   });
 
+  group('text that a file took out of turn', () {
+    // A has "old", then saves "new" beside it. B never has "new".
+    late TakenWords t;
+    void sees(String device, Set<String> words, {bool isIdle = true}) => t.sees(device, words, isIdle: isIdle);
+    void saves(String device, String text, Set<String> words) {
+      sees(device, words);
+      t.has(device, text, words);
+    }
+
+    void comes(String device, String text, Set<String> words, [Turn turn = Turn.outOfTurn]) {
+      t
+        ..came(device, text, turn)
+        ..has(device, text, words);
+      sees(device, words);
+    }
+
+    setUp(() {
+      t = TakenWords();
+      for (final d in ['A', 'B']) {
+        saves(d, 'start', {'old'});
+      }
+    });
+
+    test('its writer never had it and wrote later', () {
+      saves('A', 'a1', {'old', 'new'});
+      saves('B', 'b1', {'old', 'b'});
+      comes('A', 'b1', {'old', 'b'});
+      expect(t.wayOf('new'), isFalse);
+      expect(t.wayOf('old'), isNull);
+    });
+
+    test('its writer had it in a file', () {
+      saves('A', 'a1', {'old', 'new'});
+      comes('B', 'a1', {'old', 'new'}, Turn.ordinary);
+      saves('B', 'b1', {'old', 'b'});
+      comes('A', 'b1', {'old', 'b'});
+      expect(t.wayOf('new'), isNull);
+    });
+
+    test('it was written before the word was saved', () {
+      saves('B', 'b1', {'old', 'b'});
+      saves('A', 'a1', {'old', 'new'});
+      comes('A', 'b1', {'old', 'b'});
+      expect(t.wayOf('new'), isNull);
+    });
+
+    test('an older file of its own', () {
+      saves('A', 'a1', {'old', 'new'});
+      comes('A', 'start', {'old'});
+      expect(t.wayOf('new'), isNull);
+    });
+
+    test('by ordinary delivery: no, and from an overwriting drive told apart', () {
+      saves('A', 'a1', {'old', 'new'});
+      saves('B', 'b1', {'old', 'b'});
+      comes('A', 'b1', {'old', 'b'}, Turn.ordinary);
+      expect(t.wayOf('new'), isNull);
+      saves('A', 'a2', {'old', 'b', 'next'});
+      saves('B', 'b2', {'old', 'b', 'c'});
+      comes('A', 'b2', {'old', 'b', 'c'}, Turn.overwriting);
+      expect(t.wayOf('next'), isTrue);
+    });
+
+    test('a file nobody is known to have written', () {
+      saves('A', 'a1', {'old', 'new'});
+      comes('A', 'made up', {'old'});
+      expect(t.wayOf('new'), isNull);
+    });
+
+    test('with another file that has it, or an ordinary one without it', () {
+      saves('A', 'a1', {'old', 'new'});
+      saves('B', 'b1', {'old', 'b'});
+      t.came('A', 'a1', Turn.ordinary);
+      comes('A', 'b1', {'old', 'b'});
+      expect(t.wayOf('new'), isNull);
+      saves('A', 'a2', {'old', 'next'});
+      saves('B', 'b2', {'old', 'c'});
+      t.came('A', 'start', Turn.ordinary);
+      comes('A', 'b2', {'old', 'c'});
+      expect(t.wayOf('next'), isNull);
+    });
+
+    test('it was still there once the file was taken in: what lost it came later', () {
+      saves('A', 'a1', {'old', 'new'});
+      saves('B', 'b1', {'old', 'b'});
+      t.came('A', 'b1', Turn.outOfTurn);
+      sees('A', {'old', 'new'}, isIdle: false);
+      sees('A', {'old', 'new'});
+      sees('A', {'old', 'b'});
+      expect(t.wayOf('new'), isNull);
+    });
+
+    test('while there is work left the file may still take it', () {
+      saves('A', 'a1', {'old', 'new'});
+      saves('B', 'b1', {'old', 'b'});
+      t.came('A', 'b1', Turn.outOfTurn);
+      sees('A', {'old', 'new'}, isIdle: false);
+      sees('A', {'old', 'b'});
+      expect(t.wayOf('new'), isFalse);
+    });
+
+    test('from there to a device that had it, and not when that one lost it by itself', () {
+      for (final losesIt in [false, true]) {
+        t = TakenWords();
+        saves('A', 'a1', {'new'});
+        saves('B', 'b1', {'b'});
+        comes('C', 'a1', {'new'}, Turn.ordinary);
+        if (losesIt) sees('C', const {});
+        comes('A', 'b1', {'b'});
+        saves('A', 'a2', {'b', 'more'});
+        comes('C', 'a2', {'b', 'more'}, Turn.ordinary);
+        expect(t.wayOf('new'), losesIt ? isNull : isFalse);
+      }
+    });
+
+    test('back again, and then lost another way', () {
+      saves('A', 'a1', {'old', 'new'});
+      saves('B', 'b1', {'old', 'b'});
+      comes('A', 'b1', {'old', 'b'});
+      sees('A', {'old', 'new'});
+      sees('A', {'old'});
+      expect(t.wayOf('new'), isNull);
+    });
+
+    test('the judge counts it apart, but not what only a listed file has', () {
+      s.typed('A', 'one');
+      List<String> verdict(Map<String, Seen> places, bool? way) =>
+          [for (final f in s.judge.verdict(places, unseen: (_) => way)) '$f'];
+      expect(verdict({'A': _nothing}, false), ['goneUnseen one']);
+      expect(verdict({'A': _nothing}, true), ['goneUnseen one ($byOverwriting)']);
+      expect(verdict({'A': _nothing}, null), ['gone one']);
+      expect(verdict({'A': const Seen(listed: {'one'})}, false), ['gone one ($onlyInListed)']);
+      expect(verdict({'A': _nothing, 'B': _on(['one'])}, false), ['goneOnOne one on A']);
+    });
+  });
+
+  group('text typed in an encrypted box, and the Undo of making it', () {
+    // "one" is what the box was made with, "two" was typed in it since.
+    void undo({String withBox = 'two', String gone = 'one'}) => s.judge.undid('A',
+        box: 'X', away: ['one', 'two'], back: const [], gone: _Story._split(gone), withBox: _Story._split(withBox));
+    setUp(() {
+      s.judge
+        ..act('A', typed: ['one'], box: 'X')
+        ..act('A', typed: ['two'], box: 'X')
+        ..quiet('A');
+      s.sync('A', 'B');
+    });
+
+    test('goes with the box', () {
+      undo();
+      expect(s.all(_nothing), ['goneWithBox two']);
+    });
+
+    test('went, and not with the box', () {
+      undo(withBox: '');
+      expect(s.all(_nothing), ['gone two']);
+    });
+
+    test('what was moved into the box is moved there until an Undo brings it back', () {
+      final by = s.judge.act('A');
+      s.judge.copied(['one'], from: 'X', to: 'Y', by: by, leaves: true);
+      expect(s.judge.isStillMovedTo('one', 'Y'), isTrue);
+      s.judge.undid('A', box: 'X', away: const [], back: const [], gone: const [], moved: ['one']);
+      expect(s.judge.isStillMovedTo('one', 'Y'), isFalse);
+      expect(s.judge.isStillMovedTo('two', 'X'), isFalse);
+    });
+
+    test('what the box held before must be back', () {
+      undo(gone: '');
+      expect(s.all(_nothing), ['gone one', 'goneWithBox two']);
+    });
+
+    test('there again after Redo, or on a device that heard of the Undo, and lost then', () {
+      undo();
+      s.judge.undid('A', box: 'X', away: const [], back: ['one', 'two'], gone: const []);
+      s.judge.shown('A', ['one', 'two']);
+      expect(s.all(_nothing), ['gone one', 'gone two']);
+      undo();
+      s.judge.shown('B', ['two']);
+      expect(s.all(_nothing), ['goneWithBox two'], reason: 'B has not heard of it yet');
+      s.sync('A', 'B');
+      s.judge.shown('B', ['two']);
+      expect(s.all(_nothing), ['gone two']);
+    });
+  });
+
+  group('a question after a deletion', () {
+    final time = DateTime.utc(2026);
+    final before = time.subtract(const Duration(seconds: 1)), after = time.add(const Duration(seconds: 1));
+    Kind kind(List<({bool wasHere, DateTime? time})> without, {bool isDeletion = true, bool hasTime = true}) =>
+        kindOfQuestion(isDeletion: isDeletion, boxTime: hasTime ? time : null, without: without);
+
+    test('a file had here before, or one older than the box by its time', () {
+      expect(kind([(wasHere: true, time: after)]), Kind.askedDeletion);
+      expect(kind([(wasHere: false, time: before)]), Kind.askedDeletion);
+    });
+
+    test('every other question should not be', () {
+      expect(kind([(wasHere: false, time: after)]), Kind.asked, reason: 'a new and later file');
+      expect(kind([(wasHere: false, time: time)]), Kind.asked, reason: 'as old as the box');
+      expect(kind([(wasHere: true, time: before)], isDeletion: false), Kind.asked, reason: 'not about a deletion');
+      expect(kind(const []), Kind.asked, reason: 'no file came without the box');
+      expect(kind([(wasHere: false, time: before)], hasTime: false), Kind.asked, reason: 'the box has no time');
+      expect(kind([(wasHere: true, time: null), (wasHere: false, time: after)]), Kind.asked, reason: 'another file');
+    });
+  });
+
   group('the whole model against a stand-in for a device', () {
     MakeDevices fakes([FakeFault? fault]) => (plan, pages) async {
       final ids = FakeIds();
       final files = {for (final e in pages.entries) e.key: FakeDevice.file(ids, e.value)};
-      return [for (var d = 0; d < plan.devices; d++) FakeDevice('ABC'[d], ids, files, fault: fault)];
+      return [for (var d = 0; d < plan.devices; d++) FakeDevice('ABC'[d], ids, files, fault: fault, ahead: Duration(seconds: plan.clocks.elementAtOrNull(d) ?? 0))];
     };
 
     for (final (devices, profile) in [(2, 'copies'), (3, 'copies'), (2, 'overwrites'), (3, 'overwrites'), (2, 'alone')]) {
@@ -432,11 +665,13 @@ void main() {
         final devices = fault == FakeFault.settlesNestedUnseen ? 3 : 2;
         var found = 0;
         for (var seed = 1; seed <= 100 && found == 0; seed++) {
-          final plan = Plan.ofSeed(seed, devices: devices, isAlone: fault == FakeFault.asksForNothing);
+          final plan = Plan.ofSeed(seed, devices: devices, isAlone: const {FakeFault.asksForNothing, FakeFault.asksAboutDeletion}.contains(fault));
           final r = await runPlan(plan, fakes(fault));
           final isFound = switch (fault) {
             FakeFault.asksForNothing => r.has(Kind.asked),
             FakeFault.losesTitle => r.has(Kind.goneTitle),
+            FakeFault.undoTakesBox => r.has(Kind.goneWithBox),
+            FakeFault.asksAboutDeletion => r.has(Kind.askedDeletion),
             _ => r.breaksRule,
           };
           if (isFound) found = seed;
@@ -455,6 +690,61 @@ void main() {
         final r = await w.verdict(cameToRest: await w.finish());
         // The step before is ended with what it was made from.
         expect(r.findings.map((f) => f.finding.word), fault == null ? isEmpty : contains(word), reason: r.describe());
+      }
+    });
+
+    test('an Undo of an encrypted box is counted apart only when Redo brings back what was typed in it', () async {
+      for (final (fault, kind) in [(FakeFault.undoTakesBox, Kind.goneWithBox), (FakeFault.redoForgetsTyping, Kind.gone)]) {
+        final w = await VersionsWorld.start(const Plan(steps: []), fakes(fault));
+        final box = await w.insert(0, BoxKind.encrypted);
+        final word = await w.type(0, box);
+        await w.undo(0);
+        final r = await w.verdict(cameToRest: await w.finish());
+        expect([for (final f in r.findings) (f.finding.kind, f.finding.word)], [(kind, word)], reason: r.describe());
+      }
+    });
+
+    test('a deletion is asked about: counted apart only from a device whose clock is behind', () async {
+      for (final (clocks, kind) in [([0, -3600], Kind.askedDeletion), ([-3600, -3600], Kind.asked), ([0, 0], Kind.asked)]) {
+        final w = await VersionsWorld.start(Plan(isAlone: true, clocks: clocks, steps: const []), fakes(FakeFault.asksAboutDeletion));
+        await w.step(const Step(0, StepKind.type));
+        await w.step(const Step(1, StepKind.delete));
+        await w.step(const Step(0, StepKind.save));
+        final r = await w.verdict(cameToRest: true);
+        expect([for (final f in r.findings) f.finding.kind], [kind], reason: r.describe());
+      }
+    });
+
+    test('a second file counts only when the page speaks of it and Show has the text, for every device', () async {
+      for (final (shown, kinds) in [
+        ((int d) => 'wA90x', isEmpty),
+        ((int d) => 'wA91x', [Kind.gone]),
+        ((int d) => d == 0 ? 'wA90x' : 'wA91x', [Kind.onlyListed, Kind.onlyListed]),
+        ((int d) => null, [Kind.gone]),
+      ]) {
+        final w = await VersionsWorld.start(const Plan(steps: []), fakes());
+        String file(String word) => FakeDevice.file(FakeIds(), [(id: 'x', type: 'note', words: [word], isSealed: false, other: const [])]);
+        const path = 'b/$firstPage.canvas';
+        for (final (d, device) in w.devices.cast<FakeDevice>().indexed) {
+          device.spare = {path: w.drive[path] = file('wA90x')};
+          if (shown(d) case final word?) device.shownThere = {path: file(word)};
+        }
+        w.judges[firstPage]!
+          ..act('A', typed: ['wA90x'])
+          ..quiet('A');
+        final r = await w.verdict(cameToRest: true);
+        expect([for (final f in r.findings) f.finding.kind], kinds, reason: r.describe());
+      }
+    });
+
+    test('a file that is only listed tells its device nothing', () async {
+      for (final isListed in [false, true]) {
+        final w = await VersionsWorld.start(const Plan(steps: []), fakes());
+        await w.type(0, VersionsWorld.noteBox);
+        final text = w.devices[0].read('p/$firstPage.canvas')!;
+        if (isListed) (w.devices[1] as FakeDevice).spare = {'b/$firstPage.canvas': ''};
+        await w.older(1, isListed ? 'b/$firstPage.canvas' : 'p/$firstPage.canvas', text);
+        expect(w.judges[firstPage]!.vectorOf('B')['A'], isListed ? 1 : 2);
       }
     });
 
