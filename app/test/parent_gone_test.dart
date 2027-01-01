@@ -12,6 +12,7 @@ import 'dart:math';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:noted/main.dart';
 import 'package:noted/src/notebook.dart';
+import 'package:noted/src/page_files.dart';
 import 'package:noted_core/noted_core.dart';
 
 import 'support/binder_seams.dart';
@@ -34,6 +35,22 @@ void main() {
     expect(readable, isNot(contains(w.child)), reason: reason);
     expect(readable, isNot(contains(w.grandchild)), reason: reason);
   }
+
+  test('a forgotten page keeps none of its file\'s text, and its wait only while it is held', () {
+    final unread = UnreadPages()..block(w.parent);
+    PageMeta header() => unread.headerIn(w.parent, w.openText)!;
+    final read = header();
+    expect(header(), same(read), reason: 'kept for the same text');
+
+    unread.forget(w.parent, hold: true);
+    expect(unread.blocked(w.parent), isTrue);
+    final again = header();
+    expect(again, isNot(same(read)), reason: 'the text went');
+
+    unread.forget(w.parent, hold: false);
+    expect(unread.has(w.parent), isFalse);
+    expect(header(), isNot(same(again)));
+  });
 
   group('the parent\'s file can\'t be read, then reads:', () {
     for (final stand in Stand.values) {
