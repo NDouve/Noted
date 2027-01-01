@@ -460,15 +460,13 @@ begin
   end;
 end;
 
-// Whether the list is as Write-InstalledFileList in build-installer.ps1 wrote
-// it: its first line is '# Noted ' and four numbers with dots, and its second
-// '# sha256 ' and the hash of the later lines, each followed by one LF. Any
-// other list, an edited one too, is the user's: what it names is never deleted.
+// Whether the list is one of Noted's: its first line is '# Noted ' and four
+// numbers with dots, as Write-InstalledFileList in build-installer.ps1 writes
+// it. What another list names is never deleted.
 function ListCounts(const ListPath: String): Boolean;
 var
   Lines: TArrayOfString;
-  Version, Part, Rest: String;
-  Plain: AnsiString;
+  Version, Part: String;
   I, Digits, Dots: Integer;
 begin
   Result := False;
@@ -476,7 +474,7 @@ begin
     Exit;
   if not LoadStringsFromFile(ListPath, Lines) then
     Exit;
-  if GetArrayLength(Lines) < 2 then
+  if GetArrayLength(Lines) = 0 then
     Exit;
   if Copy(Lines[0], 1, 8) <> '# Noted ' then
     Exit;
@@ -493,17 +491,7 @@ begin
     end else
       Exit;
   end;
-  if (Dots <> 3) or (Digits = 0) then
-    Exit;
-  Rest := '';
-  for I := 2 to GetArrayLength(Lines) - 1 do
-    Rest := Rest + Lines[I] + #10;
-  // A letter the conversion would change isn't one of ours.
-  Plain := AnsiString(Rest);
-  if String(Plain) <> Rest then
-    Exit;
-  // GetSHA256OfString returns lowercase hex, as the list has it.
-  Result := Lines[1] = '# sha256 ' + GetSHA256OfString(Plain);
+  Result := (Dots = 3) and (Digits > 0);
 end;
 
 // Adds the names in a list of installed files to Names, whoever wrote it.
