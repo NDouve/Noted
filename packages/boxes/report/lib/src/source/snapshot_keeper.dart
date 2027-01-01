@@ -13,7 +13,8 @@ import 'visual_state.dart';
 
 /// Decides when a Visual or a Slicer is written without the user having edited
 /// it: its snapshot follows what it shows, but no device writes because it opened
-/// a page or took in a change (0035).
+/// a page or took in a change (0035), but once over a snapshot that says its
+/// values aren't worked out.
 ///
 /// Call it when the box's reader has told of a change or [VisualData] is another
 /// object, never while a widget is built.
@@ -101,8 +102,9 @@ final class SnapshotKeeper {
 enum SnapshotRows { shown, none, keep }
 
 /// Whether the snapshot [stored] in the page is replaced by [next]: when they
-/// differ, and the user changed what the Visual shows since, or [stored] has rows that every
-/// device agrees are gone. Of an encrypted source its name goes too (0275).
+/// differ, and the user changed what the Visual shows since, [stored] says that its
+/// values aren't worked out ([next] never does, so this ends), or it has rows that
+/// every device agrees are gone. Of an encrypted source its name goes too (0275).
 bool isSnapshotDue({
   required String next,
   required String stored,
@@ -111,6 +113,6 @@ bool isSnapshotDue({
   required bool isEncrypted,
 }) {
   if (rows == SnapshotRows.keep || next == stored) return false;
-  if (isEdited) return true;
+  if (isEdited || snapshotIsPending(stored)) return true;
   return rows == SnapshotRows.none && (snapshotHasRows(stored) || (isEncrypted && snapshotNamesSource(stored)));
 }

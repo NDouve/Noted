@@ -48,7 +48,7 @@ final class BoxApiVersion {
 /// frame style; 0.6 added Find on page (`BoxFind`); 0.7 added images and files;
 /// 0.8 added `aspectRatioExtraHeight`; 0.9 added AI writes (`AiWrite`,
 /// `BoxCodec.aiOwner` and `BoxCodec.aiWrite`); 0.10 added
-/// `AiWriteMode.replaceAiText`; 0.11 added `CanvasTool.stylusRole`; 0.12 added `VerifyingAttachmentStore`; 0.13 added `PageFolderAttachmentStore`; 0.14 added `BoxCodec.folderFiles`; 0.15 added `BoxModule.linkAt`; 0.17 added `DownloadingAttachmentStore`; 0.18 added box export (`ExportFormat`, `BoxModule.exportFormats` and `export`, `BoxContext.offscreen`); 0.19 added box settings (`BoxCodec.boxSettings`, `withBoxSettings` and `hasBoxSettings`) and steward writes (`StewardWrite`, `BoxCodec.stewardWrite`); 0.20 added `ExportFormat.csv`, `ExportFormat.json` and `StewardWrite.ops`. 0.21 added `CanvasController.addEditorCommit`, `removeEditorCommit` and `commitOpenEditors`; 0.22 added the page and box link host (`NotedLinkHost`, noted_canvas); 0.23 added `BoxModule.templateSize` and `fitTemplateBoxes` (noted_canvas); 0.24 added `CanvasController.recordContentStep` and `hasOpenEditorCommits`; 0.25 added `CanvasController.resolveDelete({conflict})`; 0.26 added `WorkingCopyStore`; 0.27 added Focus view (`BoxModule.focusLayout`, `BoxModule.buildFocusEditor`, `CanvasController.focusViewId`, `canFocusView`, `enterFocusView` and `leaveFocusView`); 0.28 added `ExportFormat.xlsx`, `ExportedFile.notice` and `CanvasController.addEditorCommit({boxId})`; 0.29 added `NotedLinkResult.cancelled`; 0.30 added `BoxBinding.hidden`; 0.31 added `CanvasController.addEditorCommit({beforeExternal})`; 0.32 added `BoxCodec.mergeFrame` and `fitsFrame`; 0.33 added `CanvasController.editorHistory`, `recordContentStep({undone})` and `showArea`; 0.34 added `PageBoxes` (`CanvasController.boxes`, `ExportContext.page`); 0.35 added `BoxCodec.savedTextIsDerived`. See `BOX_API_CHANGELOG.md` in this package.
+/// `AiWriteMode.replaceAiText`; 0.11 added `CanvasTool.stylusRole`; 0.12 added `VerifyingAttachmentStore`; 0.13 added `PageFolderAttachmentStore`; 0.14 added `BoxCodec.folderFiles`; 0.15 added `BoxModule.linkAt`; 0.17 added `DownloadingAttachmentStore`; 0.18 added box export (`ExportFormat`, `BoxModule.exportFormats` and `export`, `BoxContext.offscreen`); 0.19 added box settings (`BoxCodec.boxSettings`, `withBoxSettings` and `hasBoxSettings`) and steward writes (`StewardWrite`, `BoxCodec.stewardWrite`); 0.20 added `ExportFormat.csv`, `ExportFormat.json` and `StewardWrite.ops`. 0.21 added `CanvasController.addEditorCommit`, `removeEditorCommit` and `commitOpenEditors`; 0.22 added the page and box link host (`NotedLinkHost`, noted_canvas); 0.23 added `BoxModule.templateSize` and `fitTemplateBoxes` (noted_canvas); 0.24 added `CanvasController.recordContentStep` and `hasOpenEditorCommits`; 0.25 added `CanvasController.resolveDelete({conflict})`; 0.26 added `WorkingCopyStore`; 0.27 added Focus view (`BoxModule.focusLayout`, `BoxModule.buildFocusEditor`, `CanvasController.focusViewId`, `canFocusView`, `enterFocusView` and `leaveFocusView`); 0.28 added `ExportFormat.xlsx`, `ExportedFile.notice` and `CanvasController.addEditorCommit({boxId})`; 0.29 added `NotedLinkResult.cancelled`; 0.30 added `BoxBinding.hidden`; 0.31 added `CanvasController.addEditorCommit({beforeExternal})`; 0.32 added `BoxCodec.mergeFrame` and `fitsFrame`; 0.33 added `CanvasController.editorHistory`, `recordContentStep({undone})` and `showArea`; 0.34 added `PageBoxes` (`CanvasController.boxes`, `ExportContext.page`); 0.35 added `BoxCodec.savedTextIsDerived`, `savedTextReads` and `withBoxIds`. See `BOX_API_CHANGELOG.md` in this package.
 const BoxApiVersion boxApiVersion = BoxApiVersion(0, 35);
 
 /// How a box's size relates to its content.
@@ -157,6 +157,19 @@ abstract class BoxCodec<D> {
   /// text and records no conflict (`mergeConflictCopy`). False (the default)
   /// records every difference.
   bool get savedTextIsDerived => false;
+
+  /// Whether the saved text of [data] is worked out from the box [boxId] of its
+  /// page too, a box of the type [typeId]. Asked only of a type with
+  /// [savedTextIsDerived]: a merge that changed such a box keeps no text that was
+  /// worked out from another version of it, and stores what [snapshotText] gives
+  /// for the data alone.
+  bool savedTextReads(D data, {required String boxId, required String typeId}) => false;
+
+  /// [data] with the ids of boxes of its page replaced: [ids] gives the new id
+  /// by the old one. Null (the default) when it names none of them. Nothing else
+  /// changes, also not a key this version doesn't know. The host asks it of each
+  /// box of a page whose boxes it gives new ids ([withBoxIds]).
+  D? withBoxIds(D data, Map<String, String> ids) => null;
 
   /// Whether the box holds nothing worth keeping. An empty box is removed
   /// when it loses focus, so a stray click doesn't leave clutter.

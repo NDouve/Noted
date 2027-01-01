@@ -5,6 +5,8 @@
 import 'package:noted_core/noted_core.dart';
 
 import 'report_box.dart';
+import 'report_source.dart';
+import 'slicer_codec.dart';
 import 'visual_data.dart';
 import 'visual_snapshot.dart';
 
@@ -80,6 +82,14 @@ final class VisualCodec extends BoxCodec<VisualData> {
   @override
   bool get savedTextIsDerived => true;
 
+  /// The Sheet it names, whatever became of that box, and every filter.
+  @override
+  bool savedTextReads(VisualData data, {required String boxId, required String typeId}) =>
+      typeId == SlicerCodec.id || switch (data.source) {
+        SheetRef(:final box) => box == boxId,
+        _ => false,
+      };
+
   /// The folder file of a Visual this version can't use too: what the page
   /// needs is copied and moved with it.
   @override
@@ -91,6 +101,12 @@ final class VisualCodec extends BoxCodec<VisualData> {
   /// Reads and writes the page's assets folder.
   @override
   Set<BoxPermission> get permissions => {const BoxPermission('attachments')};
+
+  @override
+  VisualData? withBoxIds(VisualData data, Map<String, String> ids) => switch (jsonWithBoxIds(data, data.source, ids)) {
+    null => null,
+    final json => VisualData.ofJson(json),
+  };
 
   @override
   MergeResult<VisualData> merge(VisualData base, VisualData mine, VisualData theirs) =>

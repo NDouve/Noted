@@ -42,6 +42,28 @@ void main() {
         });
     final stored = visual('v', sumJson(), text: shownRows);
 
+    // Once, over a text that says it isn't worked out.
+    const pending = 'Column chart\nValues not worked out yet';
+    final unsettled = visual('v', sumJson(), text: pending);
+    opens(
+      'puts the rows where a merge left none',
+      [sheet(regions), unsettled],
+      text: 'Column chart\nSource: Main\n\nRegion\tSum of Amount\nNorth\t4\nSouth\t2',
+    );
+    opens('takes the line out when the Sheet is gone', [unsettled], text: _noRows);
+    reportTest('leaves it to a device that can write', [sheet(regions), unsettled], isReadOnly: true, (rig) async {
+      rig.watch('v');
+      await rig.wait(1000);
+      expect(rig.commits, isEmpty);
+      expect(rig.snapshot('v'), pending);
+    });
+    reportTest('leaves it while the module is off', [sheet(regions), unsettled], (rig) async {
+      rig.modules.setEnabled('noted.sheet', false);
+      rig.watch('v');
+      await rig.wait(1000);
+      expect(rig.commits, isEmpty);
+      expect(rig.snapshot('v'), pending);
+    });
     opens('takes the rows out when the Sheet is gone', [stored], text: _noRows);
     opens('takes them out when the Sheet is encrypted', [
       boxOf('s', 'noted.sheet', _sealedSheet, isEncrypted: true),

@@ -5,6 +5,7 @@
 import 'package:noted_core/noted_core.dart';
 
 import 'json_value.dart';
+import 'report_source.dart';
 
 /// The most UTF-8 bytes of a Visual's or a Slicer's encoded data, without the
 /// embedded file.
@@ -113,6 +114,17 @@ MergeResult<D> mergeReports<D extends ReportData>(D base, D mine, D theirs) {
   return Conflicted();
 }
 
+/// The json of a box that reads [source] with the new id of its Sheet box in
+/// [ids]; null when it reads no Sheet of these. Also of data a newer version
+/// made, as long as its source reads here.
+Map<String, Object?>? jsonWithBoxIds(ReportData data, ReportSource? source, Map<String, String> ids) {
+  final box = source is SheetRef ? ids[source.box] : null;
+  if (box == null) return null;
+  return changedJson(data.json, {
+    'source': changedJson(source!.json, {'box': box}),
+  });
+}
+
 /// What a snapshot takes from a source: its name, and the first rows of the
 /// result as shown.
 final class KeptResult {
@@ -127,13 +139,17 @@ final class KeptResult {
   final String? note;
 }
 
-final Expando<KeptResult> _kept = Expando();
+final Expando<({KeptResult? result})> _kept = Expando();
 
 /// Keeps [result] beside [data], never in it, so that its snapshot has the rows.
-void keepResult(ReportData data, KeptResult? result) => _kept[data] = result;
+/// Null is a result too: worked out, and there are no rows.
+void keepResult(ReportData data, KeptResult? result) => _kept[data] = (result: result);
 
 /// The result kept beside [data].
-KeptResult? keptResult(ReportData data) => _kept[data];
+KeptResult? keptResult(ReportData data) => _kept[data]?.result;
+
+/// Whether a result of [data] was worked out, rows or none.
+bool isWorkedOut(ReportData data) => _kept[data] != null;
 
 /// Hands the result of [from] on to [to], when it is a result of [to] too.
 void carryResult(ReportData from, ReportData to) {

@@ -929,7 +929,8 @@ extension NotebookUnfinishedSaves on Notebook {
   ) async {
     final id = saved.id;
     final st = _storeOf(loc);
-    final copy =
+    final ids = <String, String>{};
+    final made =
         NotedTemplate.forPage(
           name: saved.meta.title,
           page: withoutCopiedSettings(
@@ -944,10 +945,8 @@ extension NotebookUnfinishedSaves on Notebook {
             skipTypes: disallowedBoxTypesFor(id),
             dropTypes: const {stewardBoxTypeId, stewardInboxTypeId},
           ),
-        ).instantiatePage(
-          parentId: now.meta.parentId,
-          order: _treeOf(loc).nextOrder(now.meta.parentId),
-        );
+        ).instantiatePage(parentId: now.meta.parentId, order: _treeOf(loc).nextOrder(now.meta.parentId), boxIds: ids);
+    final copy = withBoxIds(made, ids, modules.codecs, skipTypes: _typesOffUnder(id, [saved.meta]));
     // Its files first: they are in the page's folder.
     final files = AttachmentCopy();
     final from = {_assetsDir(loc, id).path, _assetsDir(savedIn, id).path};

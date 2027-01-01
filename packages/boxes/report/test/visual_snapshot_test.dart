@@ -108,7 +108,7 @@ void main() {
 
   test('without a result there are no rows and no name of a sheet; a file has its name', () {
     final data = VisualCommands.setTitle(picked({'A': number}), 'Source: mine');
-    expect(_codec.snapshotText(data), 'Source: mine\nNumber');
+    expect(_codec.snapshotText(data), 'Source: mine\nNumber\nValues not worked out yet');
     expect((snapshotHasRows('Source: mine\nNumber'), snapshotNamesSource('Source: mine\nNumber')), (false, false));
     expect(_codec.snapshotText(_codec.create()), 'Visual');
     final file = VisualCommands.pickSource(
@@ -117,7 +117,20 @@ void main() {
       const [TableColumn('A')],
       const [number],
     );
-    expect(_codec.snapshotText(file), 'Number\nSource: a b.csv');
+    expect(_codec.snapshotText(file), 'Number\nSource: a b.csv\nValues not worked out yet');
+    expect(snapshotNamesSource(_codec.snapshotText(file)), isTrue);
+  });
+
+  test('a result of no rows is worked out; a title and a cell are not taken for the line that says it is not', () {
+    const line = 'Values not worked out yet';
+    final data = VisualCommands.setTitle(picked({'A': number}), line);
+    expect(snapshotIsPending(_codec.snapshotText(data)), isTrue);
+    keepResult(data, null);
+    expect(_codec.snapshotText(data), '$line\nNumber');
+    for (final text in ['$line\nNumber', line, 'Number', 'Number\n\nRegion\n$line', 'Number\nSource: $line']) {
+      expect(snapshotIsPending(text), isFalse, reason: text);
+    }
+    expect(snapshotHasRows('Number\n$line'), isFalse);
   });
 
   test('a cell stays on its line and in its column', () async {

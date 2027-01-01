@@ -15,6 +15,7 @@ import '../model/ids.dart';
 import '../model/managed_layout.dart';
 import '../model/page.dart';
 import 'conflict_records.dart';
+import 'derived_text.dart';
 import 'merge_rules.dart';
 import 'page_issues.dart';
 import 'page_merge.dart';
@@ -87,8 +88,9 @@ final Random _nameRandom = Random.secure();
 /// ([stricterAiAccess]; [topOfChain]: the page is in no binder and has no
 /// parent). A node that isn't a JSON object can't take an id, so when
 /// it differs from the other side's at the same place both are kept as they
-/// are. [codecs] says which types' saved text is derived; no box data is decoded
-/// here. The checks of a merged page take the same ones.
+/// are. [codecs] says which types' saved text is derived; only boxes of those are
+/// decoded, for a text that fits neither side ([settleDerivedTexts]). The checks
+/// of a merged page take the same ones.
 ///
 /// [forRecovery] is the replay of a kept version (0120: the recovery merge never
 /// marks): no new landed marker is set, while one already on either side is
@@ -173,7 +175,7 @@ PageMerge mergeConflictCopy(
 
   final meta = stricterAiAccess(original.meta, copy.meta, topOfChain: topOfChain);
   final merged = NotedPage.fromParts(original.top, meta, out);
-  return PageMerge(merged, conflicted);
+  return PageMerge(settleDerivedTexts(merged, [original, copy], codecs), conflicted);
 }
 
 // Whether [a] and [b], a box of the pages [x] and [y], differ only in a saved
@@ -615,10 +617,10 @@ bool sameBoxContent(BoxRecord x, BoxRecord y) =>
 /// Checks, on the page read back from disk, that the merge of [copy] into
 /// [original] lost nothing: every node of both sides is there, each matched to
 /// its own node on disk, and for each box both sides have, the saved content is
-/// one side's version and the other is either its ancestor (by revision),
-/// different only in a derived saved text (with [codecs], see
-/// [_onlyDerivedText]) or recorded in the box's `conflicts`. A box that is the
-/// same on both sides, or that only the original has, is there in that version,
+/// one side's version (or differs from it only in a derived saved text: with
+/// [codecs], see [_onlyDerivedText]) and the other is either its ancestor (by
+/// revision), different only in such a text or recorded in the box's
+/// `conflicts`. A box that is the same on both sides, or that only the original has, is there in that version,
 /// recorded, edited from it, or different only in a derived saved text. The box
 /// that holds a version also holds its recorded `conflicts`, as written
 /// ([holdsConflictRecords]).
@@ -629,7 +631,8 @@ bool sameBoxContent(BoxRecord x, BoxRecord y) =>
 /// recorded in the `conflicts` of the box that has its id. A box only the copy
 /// has (or one the original has as a foreign node) is the one with its id, or
 /// one with an id neither side has, matched by revision or content, as it may
-/// have taken a new id. A box of either side never stands for another one.
+/// have taken a new id; one with its id may differ in a derived saved text. A box
+/// of either side never stands for another one.
 ///
 /// [forRecovery] is the flag the merge had. Both forms record a version alike, so
 /// the check is the same.
@@ -654,6 +657,7 @@ String? verifyConflictCopyMerge(
   final copyById = {for (final n in copy.nodes) n.id: n};
   final originalById = {for (final n in original.nodes) n.id: n};
   final held = _heldCopyNodes(original, copy); // need no node of their own
+  bool isDerivedOf(BoxRecord d, BoxRecord x) => _onlyDerivedText(d, x, codecs, original, copy, asVersion: true);
   final disk = onDisk.nodes;
   final used = <int>{};
   // Claims the first disk node not yet claimed that passes [test].
@@ -720,7 +724,7 @@ String? verifyConflictCopyMerge(
       return false; // another box
     }
     return d is BoxRecord &&
-        (sameBoxVersion(d, c) || _records(d, c)) &&
+        (sameBoxVersion(d, c) || _records(d, c) || isDerivedOf(d, c)) &&
         holdsConflictRecords(d, c);
   });
   for (var i = 0; i < boxes.length; i++) {
@@ -737,7 +741,7 @@ String? verifyConflictCopyMerge(
           d is BoxRecord &&
           !sameBoxContent(d, o) &&
           !_holdsVersion(d, o) &&
-          !_onlyDerivedText(d, o, codecs, original, copy, asVersion: true)) {
+          !isDerivedOf(d, o)) {
         return 'the version of box ${o.id} was lost';
       }
       continue;
@@ -746,9 +750,8 @@ String? verifyConflictCopyMerge(
     final d = onDisk.node(o.id);
     if (d is! BoxRecord) return 'box ${o.id} is no longer a box';
     // A box on disk without a rev can only be matched by its content.
-    bool isVersion(BoxRecord x) => sameBoxVersion(d, x);
-    bool covered(BoxRecord x) =>
-        _holdsVersion(d, x) || _onlyDerivedText(d, x, codecs, original, copy, asVersion: true);
+    bool isVersion(BoxRecord x) => sameBoxVersion(d, x) || isDerivedOf(d, x);
+    bool covered(BoxRecord x) => _holdsVersion(d, x) || isDerivedOf(d, x);
     // A hold the copy has (held or pinned) must still be a hold in the result
     // (N5): otherwise the copy is kept.
     if ((c.layout == null || c.layout!.pinned) && d.layout != null && !d.layout!.pinned) {
