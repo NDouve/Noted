@@ -5,10 +5,12 @@
 import 'dart:async';
 
 import 'package:flutter/foundation.dart';
+import 'package:noted_canvas/noted_canvas.dart' show AttachmentState, VerifiedAttachment;
 import 'package:noted_core/noted_core.dart';
 
 import '../../map_model.dart';
 import '../model/json_value.dart';
+import 'map_file_check.dart';
 import 'map_off_ui.dart';
 
 /// The page's folder, as far as a map needs it. The view connects it to the
@@ -23,6 +25,19 @@ abstract interface class MapFileStore {
 
   /// Notifies when files arrive in or leave the folder.
   Listenable get changes;
+}
+
+/// A folder that checks a file against the hash in its name, sets a damaged one
+/// aside and puts a kept copy back. Its files are read through that check.
+abstract interface class MapCheckedFiles implements MapFileStore {
+  Future<VerifiedAttachment> verify(String fileName, {required int size});
+  Future<VerifiedAttachment> readVerified(String fileName, {required int size});
+
+  /// What was found in this folder so far.
+  MapFilesFound get found;
+
+  /// Tells the user.
+  void notify(String message);
 }
 
 /// Runs the reading of a layer away from the screen.
@@ -99,7 +114,8 @@ final class _Entry {
   Map<String, int>? lengths;
 
   /// A folder file didn't hold what the map saved. The right one can be as long,
-  /// so every change in the folder reads the layer again, once.
+  /// or come back under any name the folder's check knows, so every change in
+  /// the folder reads the layer again, once.
   bool isOtherBytes = false;
 
   /// It waits to be read again for such bytes, so others are read first.
@@ -400,26 +416,51 @@ final class MapLayerLoader extends ChangeNotifier {
       ..lengths = null
       ..isOtherBytes = false;
     final inFolder = <String, int>{};
+    final checked = store is MapCheckedFiles ? store : null;
     try {
-      // Every length before any byte.
       final keys = _keysOf(layer);
+      for (final key in keys) {
+        final ref = layer.files[key]!;
+        if (ref['data'] is String) continue;
+        final file = ref['file']! as String, name = ref['name']! as String;
+        // No change in the folder makes it a name, or the name of this file.
+        entry.lengths = const {};
+        if (!isAttachmentFileName(file)) {
+          return const MapLayerDamaged('This layer names a file that can\'t be in the page\'s folder.');
+        }
+        if (file.split('.').first != ref['hash']) {
+          if (checked != null && checked.found.isNew(file)) checked.notify(otherFileNotice(shownFileName(name)));
+          throw MapFileException.damaged(name, 'points to a file with other content, so it isn’t read.');
+        }
+      }
+      entry.lengths = null;
+
+      // Every length before any byte.
       final lengths = <String, int>{};
       for (final key in keys) {
         final ref = layer.files[key]!;
         final int length;
-        if (ref['data'] case final String data) {
-          length = data.length ~/ 4 * 3 - (data.endsWith('==') ? 2 : (data.endsWith('=') ? 1 : 0));
+        if (ref['data'] is String) {
+          length = _savedLength(ref);
         } else {
           final file = ref['file']! as String;
-          if (!isAttachmentFileName(file)) {
-            // No change in the folder makes it a name.
-            entry.lengths = const {};
-            return const MapLayerDamaged('This layer names a file that can\'t be in the page\'s folder.');
-          }
-          final size = await store?.length(file);
+          var size = await store?.length(file);
           if (!_isWanted(entry)) return const MapLayerWaiting();
+          if (size == null && checked != null) {
+            // The check reads a kept copy whole: not one over a cap. What was
+            // saved doesn't change with the folder.
+            entry.lengths = const {};
+            _checkLengths(layer, {for (final key in keys) key: _savedLength(layer.files[key]!)});
+            entry.lengths = null;
+            final found = await checked.verify(file, size: ref['size']! as int);
+            _tell(checked, ref, found);
+            if (!_isWanted(entry)) return const MapLayerWaiting();
+            if (found.state == AttachmentState.damaged) return _damaged(entry, ref);
+            size = await checked.length(file);
+            if (!_isWanted(entry)) return const MapLayerWaiting();
+          }
           // Shorter than it was saved: still arriving.
-          if (size == null || size < (ref['size']! as int)) return const MapLayerMissing();
+          if (size == null || size < (ref['size']! as int)) return _notHere(entry, ref, checked);
           length = size;
           inFolder[file] = size;
         }
@@ -434,9 +475,18 @@ final class MapLayerLoader extends ChangeNotifier {
         final data = ref['data'];
         Uint8List? bytes;
         if (data is! String) {
-          bytes = await store!.read(ref['file']! as String);
+          final file = ref['file']! as String;
+          if (checked == null) {
+            bytes = await store!.read(file);
+          } else {
+            final found = await checked.readVerified(file, size: ref['size']! as int);
+            // Said though the layer is gone: the file was renamed all the same.
+            _tell(checked, ref, found);
+            if (found.state == AttachmentState.damaged) return _damaged(entry, ref);
+            bytes = found.bytes;
+          }
           if (!_isWanted(entry)) return const MapLayerWaiting();
-          if (bytes == null) return const MapLayerMissing();
+          if (bytes == null) return _notHere(entry, ref, checked);
           filesRead++;
           // It can have grown since.
           checkFileLength(ref['name']! as String, bytes.length, _capOf(key));
@@ -473,6 +523,28 @@ final class MapLayerLoader extends ChangeNotifier {
       return const MapLayerDamaged('This layer\'s files can\'t be read.');
     }
   }
+
+  static void _tell(MapCheckedFiles files, Map<String, Object?> ref, VerifiedAttachment found) {
+    final notice = files.found.take(shownFileName(ref['name']! as String), ref['file']! as String, found);
+    if (notice != null) files.notify(notice);
+  }
+
+  static MapLayerState _damaged(_Entry entry, Map<String, Object?> ref) {
+    entry.isOtherBytes = true;
+    return MapLayerDamaged(otherBytes(ref['name']! as String).message);
+  }
+
+  // One that was set aside is gone, but nothing is on its way.
+  static MapLayerState _notHere(_Entry entry, Map<String, Object?> ref, MapCheckedFiles? checked) =>
+      checked != null && checked.found.isAside(ref['file']! as String)
+      ? _damaged(entry, ref)
+      : const MapLayerMissing();
+
+  /// How long a file is as the page has it: embedded, or as it was saved.
+  static int _savedLength(Map<String, Object?> ref) => switch (ref['data']) {
+    final String data => data.length ~/ 4 * 3 - (data.endsWith('==') ? 2 : (data.endsWith('=') ? 1 : 0)),
+    _ => ref['size']! as int,
+  };
 
   /// The files that are read: those this version knows.
   static List<String> _keysOf(MapLayer layer) {

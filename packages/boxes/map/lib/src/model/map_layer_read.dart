@@ -77,6 +77,10 @@ final class _NeedsNewer implements Exception {
   const _NeedsNewer();
 }
 
+/// What is said of a file that isn't the one the map saved.
+MapFileException otherBytes(String name) =>
+    MapFileException.damaged(name, 'doesn’t hold what the map saved: it is damaged.');
+
 final class _OtherBytes implements Exception {
   const _OtherBytes(this.failure);
   final MapFileException failure;
@@ -97,7 +101,7 @@ MapFeatures _features(MapLayerRequest request) {
       }
     }
     if (contentHash(bytes) != part.hash) {
-      throw _OtherBytes(MapFileException.damaged(name, 'doesn’t hold what the map saved: it is damaged.'));
+      throw _OtherBytes(otherBytes(name));
     }
     return (name: name, bytes: bytes);
   }

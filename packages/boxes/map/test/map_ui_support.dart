@@ -97,6 +97,56 @@ class MapFolder extends ChangeNotifier implements SizedAttachmentStore {
   Directory get cacheDirectory => throw UnimplementedError();
 }
 
+/// A folder that checks its files as the app's store does: a damaged one is set
+/// aside, and a kept copy is put back where the file is gone.
+final class CheckedMapFolder extends MapFolder implements VerifyingAttachmentStore {
+  /// A page that can't be changed: nothing is renamed or put back.
+  bool isReadOnly = false;
+
+  /// Files that change while they are checked.
+  final Set<String> moving = {};
+
+  /// Files whose damaged copy can't be set aside; a kept copy is used for them.
+  final Set<String> stuck = {};
+
+  @override
+  Future<VerifiedAttachment> verify(String fileName, {required int size}) {
+    asked.add('verify $fileName');
+    return _check(fileName, size);
+  }
+
+  @override
+  Future<VerifiedAttachment> readVerified(String fileName, {required int size}) {
+    asked.add('readVerified $fileName');
+    return _check(fileName, size);
+  }
+
+  Future<VerifiedAttachment> _check(String file, int size) async {
+    bool isGood(Uint8List bytes) => contentHash(bytes) == file.substring(0, 64);
+    final kept = '$file.kept-1';
+    if (!files.containsKey(file) && !isReadOnly && files.containsKey(kept)) {
+      files[file] = files.remove(kept)!;
+      notifyListeners();
+    }
+    final bytes = files[file];
+    if (bytes == null || bytes.length < size || moving.contains(file)) {
+      return const VerifiedAttachment(AttachmentState.syncing);
+    }
+    if (isGood(bytes)) return VerifiedAttachment(AttachmentState.ok, bytes: bytes);
+    if (isReadOnly) return const VerifiedAttachment(AttachmentState.damaged);
+    if (stuck.contains(file)) {
+      final good = files[kept];
+      return good == null
+          ? VerifiedAttachment(AttachmentState.damaged, leftAt: file)
+          : VerifiedAttachment(AttachmentState.ok, bytes: good, keptAs: kept, leftAt: file);
+    }
+    final aside = '$file.damaged-${contentHash(bytes).substring(0, 12)}';
+    files[aside] = files.remove(file)!;
+    notifyListeners();
+    return VerifiedAttachment(AttachmentState.damaged, keptAs: aside, leftAt: aside);
+  }
+}
+
 // The places: a few hundred meters of open sea.
 const double seaLon = -40;
 const double seaLat = 40;
