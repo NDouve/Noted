@@ -61,10 +61,11 @@ void main() {
     return (await t.runAsync(() => decodeToRgba(made!.png, 'x')))!;
   }
 
-  // Pixels of a colour, as RGB.
-  int count(ExportRgba picture, int rgb) {
+  // Pixels of a colour, as RGB, from column [fromX] on.
+  int count(ExportRgba picture, int rgb, {int fromX = 0}) {
     var n = 0;
     for (var i = 0; i < picture.rgba.length; i += 4) {
+      if (i ~/ 4 % picture.width < fromX) continue;
       if ((picture.rgba[i] << 16 | picture.rgba[i + 1] << 8 | picture.rgba[i + 2]) == rgb) n++;
     }
     return n;
@@ -95,7 +96,10 @@ void main() {
       expect(count(picture, 0xFFFFFF), greaterThan(all ~/ 2));
       expect(count(picture, DesignColors.light.surface.toARGB32() & 0xFFFFFF), 0);
       if (typeId == 'noted.flow') {
-        expect(count(picture, DesignColors.light.surfaceHover.toARGB32() & 0xFFFFFF), greaterThan(0), reason: 'the axis keeps its fill');
+        // The axis runs along the top to the right edge; the list, whose headings
+        // have the same fill, is at the left.
+        final fill = DesignColors.light.surfaceHover.toARGB32() & 0xFFFFFF;
+        expect(count(picture, fill, fromX: picture.width - 20), greaterThan(0), reason: 'the axis keeps its fill');
       }
       expect(t.takeException(), isNull);
     });
