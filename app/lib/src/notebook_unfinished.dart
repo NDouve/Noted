@@ -875,7 +875,8 @@ extension NotebookUnfinishedSaves on Notebook {
   // the page file that takes its place, which another writer may have put there
   // since Keep both looked: a title, a line or a page field of [e] that it has
   // not is on a page beside it first, made here if none is. An entry with a base
-  // was merged with those; an AI write has only boxes.
+  // was merged with those; an AI write has only boxes; a merged copy's own are
+  // settled by its merge, also while its mark is still being set.
   Future<_PageCheck> _heldWithBeside(
     RecoveryEntry e,
     String loc,
@@ -883,7 +884,7 @@ extension NotebookUnfinishedSaves on Notebook {
     String label,
     _PageCheck held,
   ) async {
-    if (e.baseText != null || e.ai != null || !hasMoreThanBoxes(e.page, now)) return held;
+    if (e.baseText != null || e.ai != null || e.consumed != null || !hasMoreThanBoxes(e.page, now)) return held;
     var beside = _besidePages[e.key];
     if (beside == null || !beside()) {
       try {
