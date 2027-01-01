@@ -45,6 +45,26 @@ final class SheetRef extends ReportSource {
   final String sheet;
   final SheetArea? range;
   final bool header;
+
+  /// The same sheet, read in another way. Keys this version doesn't know stay,
+  /// those of the range for as long as there is one.
+  SheetRef having({required SheetArea? range, required bool header}) => SheetRef._(
+    changedJson(json, {
+      'range': range == null
+          ? null
+          : changedJson(mapAt(json, 'range') ?? const {}, {
+              'top': range.top,
+              'left': range.left,
+              'bottom': range.bottom,
+              'right': range.right,
+            }),
+      'header': header,
+    }),
+    box,
+    sheet,
+    range,
+    header,
+  );
 }
 
 /// A CSV or JSON file the box owns.
@@ -79,6 +99,22 @@ final class FileRef extends ReportSource {
 
   /// The name the user sees.
   String get name => file['name'] as String? ?? '';
+
+  /// The same file, read in another way. Keys this version doesn't know stay.
+  FileRef having({String? delimiter, bool? header}) => FileRef._(
+    changedJson(json, {'delimiter': ?delimiter, 'header': ?header}),
+    isCsv,
+    delimiter ?? this.delimiter,
+    header ?? this.header,
+    file,
+  );
+
+  /// The same file where [place] has it, under the name it has there. [place] is
+  /// as `AttachmentRef.toJson` gives it. Keys this version doesn't know stay.
+  FileRef keptAs(Map<String, Object?> place) {
+    final next = changedJson(file, {'file': null, 'data': null, ...freezeJsonMap(place)});
+    return FileRef._(changedJson(json, {'file': next}), isCsv, delimiter, header, next);
+  }
 }
 
 /// A file by its content only: a Slicer reads it through a Visual that has it.

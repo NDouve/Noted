@@ -108,9 +108,7 @@ abstract class SourceReader<D extends ReportData, S extends Object> extends Chan
       if (types == null || run.isCancelled) return null;
       final years = await yearColumns(table, types, token: run);
       if (years == null || run.isCancelled) return null;
-      final stored = ref is FileRef && ref.isCsv
-          ? FileRef(file: ref.file, isCsv: true, delimiter: source.delimiter ?? ref.delimiter, header: ref.header)
-          : ref;
+      final stored = ref is FileRef && ref.isCsv ? ref.having(delimiter: source.delimiter) : ref;
       return SourceFields(stored, table.columns, types, years);
     } on ReportRefusal catch (refusal) {
       return SourceFields.failed(ref, stateOfRefusal(refusal));

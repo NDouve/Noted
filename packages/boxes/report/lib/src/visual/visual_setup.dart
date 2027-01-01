@@ -209,7 +209,7 @@ class _VisualSetupPanelState extends State<VisualSetupPanel> {
   Future<bool> _setHeader(bool header) => _edits.pickOption(
     (now) => switch (now) {
       final SheetRef ref => ref.having(range: ref.range, header: header),
-      final FileRef ref => FileRef(file: ref.file, isCsv: ref.isCsv, delimiter: ref.delimiter, header: header),
+      final FileRef ref => ref.having(header: header),
       _ => now,
     },
   );
@@ -261,11 +261,7 @@ class _VisualSetupPanelState extends State<VisualSetupPanel> {
       label: 'Separator',
       value: ref.delimiter,
       choices: _delimiters,
-      onChosen: (value) => _edits.pickOption(
-        (now) => now is FileRef
-            ? FileRef(file: now.file, isCsv: now.isCsv, delimiter: value, header: now.header)
-            : now,
-      ),
+      onChosen: (value) => _edits.pickOption((now) => now is FileRef ? now.having(delimiter: value) : now),
     ),
     SetupSwitch(
       key: setupKey('header'),

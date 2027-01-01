@@ -434,6 +434,119 @@ void main() {
     expect((source.range, source.header), (range, false));
   });
 
+  // What a newer version wrote ------------------------------------------------
+
+  /// A chart of a file with keys that this version doesn't know.
+  (PageFiles, Map<String, Object?>) newerFile(String text, {Map<String, Object?> options = const {}}) {
+    final file = fileJson(text, name: 'a.csv');
+    final files = PageFiles()..folder[file['file']! as String] = bytesOf(text);
+    return (
+      files,
+      {
+        ...sumJson(
+          source: {
+            'kind': 'file',
+            'format': 'csv',
+            'encoding': 'utf-16',
+            ...options,
+            'file': {
+              ...file,
+              'origin': {'url': 'x'},
+            },
+          },
+        ),
+      },
+    );
+  }
+
+  void keepsFileKeys(VisualWorld w, String when) {
+    final source = w.saved.source!.json;
+    expect(source['encoding'], 'utf-16', reason: when);
+    expect((source['file']! as Map)['origin'], {'url': 'x'}, reason: when);
+  }
+
+  testWidgets('a title typed in the setup keeps what this version doesn\'t know of a file', (t) async {
+    final (files, data) = newerFile('Region;Amount\nNorth;1\nSouth;2\n', options: {'header': true});
+    final w = await open(t, data: data, files: files);
+    await w.type('title', 'Mine');
+    await t.testTextInput.receiveAction(TextInputAction.done);
+    await w.settle();
+    expect((w.saved.title, w.saved.file!.delimiter), ('Mine', ';'));
+    keepsFileKeys(w, 'title');
+  });
+
+  testWidgets('so do its separator, its header row and the same file chosen again, but not another file', (t) async {
+    const text = 'Region;Amount\nNorth;1\nSouth;2\n';
+    final (files, data) = newerFile(text, options: {'delimiter': ';', 'header': true});
+    final w = await open(t, data: data, files: files);
+    await w.choose('separator', 'Comma');
+    expect(w.saved.file!.delimiter, ',');
+    keepsFileKeys(w, 'separator');
+    await w.press(w.control('header'));
+    expect(w.saved.file!.header, isFalse);
+    keepsFileKeys(w, 'header');
+
+    files.picksText('renamed.csv', text);
+    for (final storage in [AttachmentStorage.embedded, AttachmentStorage.folder]) {
+      files.storage = storage;
+      await w.press(w.control('replace'));
+      await w.press(find.byKey(chooseFileKey));
+      final file = w.saved.file!;
+      expect((file.name, file.delimiter, file.header), ('renamed.csv', ',', false));
+      final isEmbedded = storage == AttachmentStorage.embedded;
+      expect((file.file.containsKey('data'), file.file.containsKey('file')), (isEmbedded, !isEmbedded));
+      keepsFileKeys(w, 'the same file, $storage');
+    }
+
+    files.picksText('b.csv', 'Region;Amount\nEast;1\n');
+    await w.press(w.control('replace'));
+    await w.press(find.byKey(chooseFileKey));
+    expect(w.saved.source!.json.keys, unorderedEquals(['kind', 'format', 'delimiter', 'header', 'file']));
+    expect(w.saved.file!.file.keys, unorderedEquals(['name', 'size', 'hash', 'file']));
+  });
+
+  testWidgets('a range, a header row and the same sheet picked again keep what this version doesn\'t know', (t) async {
+    final w = await open(
+      t,
+      data: {
+        ..._json(),
+        'source': {
+          ...mainSheet,
+          'hidden': 'skip',
+          'range': {'top': 0, 'left': 0, 'bottom': 2, 'right': 3, 'grows': true},
+        },
+      },
+    );
+    void keeps(String when) {
+      final source = w.saved.source!.json;
+      expect(source['hidden'], 'skip', reason: when);
+      expect((source['range']! as Map)['grows'], isTrue, reason: when);
+    }
+
+    setHeader(w, false);
+    await w.settle();
+    expect((w.saved.source! as SheetRef).header, isFalse);
+    keeps('header');
+    await w.type('range', 'A1:C3');
+    await t.testTextInput.receiveAction(TextInputAction.done);
+    await w.settle();
+    expect((w.saved.source! as SheetRef).range!.right, 2);
+    keeps('range');
+    await w.type('range', 'A1:D2');
+    w.c.commitOpenEditors();
+    expect((w.saved.source! as SheetRef).range!.bottom, 1);
+    keeps('range, unread');
+    await w.settle();
+    keeps('range, read');
+    await w.press(w.control('replace'));
+    await w.press(find.byKey(sheetOfferKey('s', 'id-Main')));
+    keeps('the same sheet');
+    await w.type('range', '');
+    await t.testTextInput.receiveAction(TextInputAction.done);
+    await w.settle();
+    expect((w.saved.source!.json['hidden'], w.saved.source!.json.containsKey('range')), ('skip', false));
+  });
+
   testWidgets('text that isn\'t taken isn\'t spoken of once its chart is gone', (t) async {
     final files = PageFiles();
     final w = await open(t, files: files);

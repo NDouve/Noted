@@ -21,12 +21,6 @@ import '../model/visual_data.dart';
 import '../source/source_reader.dart' show SourceFields;
 import '../source/visual_reader.dart';
 
-extension SheetRefOptions on SheetRef {
-  /// The same sheet, read in another way.
-  SheetRef having({required SheetArea? range, required bool header}) =>
-      SheetRef(box: box, sheet: sheet, range: range, header: header);
-}
-
 /// What the user does to one Visual. Each change is made to what the page holds
 /// at that moment, and is one undo step.
 ///
@@ -189,12 +183,8 @@ final class VisualEdits extends ChangeNotifier {
     // The file it is already keeps how it is read.
     final now = asked;
     final same = now is FileRef && now.hash == read.hash && now.isCsv == isCsv ? now : null;
-    final ref = FileRef(
-      file: {...read.toJson(), 'data': base64Encode(file.bytes)},
-      isCsv: isCsv,
-      delimiter: same?.delimiter,
-      header: same?.header ?? true,
-    );
+    final place = {...read.toJson(), 'data': base64Encode(file.bytes)};
+    final ref = same?.keptAs(place) ?? FileRef(file: place, isCsv: isCsv);
     try {
       return await _pick(ref, () async {
         final kept = await storeIncomingOrNotify(file, store);
@@ -242,12 +232,7 @@ final class VisualEdits extends ChangeNotifier {
     }
     if (kept == null || _isDisposed || asked != _asked || _reading == null) return false;
     final source = switch ((kept, fields.source)) {
-      (final FileRef kept, final FileRef read) => FileRef(
-        file: kept.file,
-        isCsv: read.isCsv,
-        delimiter: read.delimiter,
-        header: read.header,
-      ),
+      (final FileRef kept, final FileRef read) => read.keptAs(kept.file),
       (_, final read) => read,
     };
     return change((now) => VisualCommands.pickSource(now, source, fields!.columns, fields.types, years: fields.years));
