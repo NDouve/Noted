@@ -812,7 +812,7 @@ void main() {
       };
       addTearDown(() => nb.syncHook = null);
       await nb.checkFile('${pages.path}/$a.canvas');
-      await until(() => live(a, 2).existsSync(), what: 'the put-back');
+      await until(() => live(a, 2).existsSync() && !nb.isBusy(a), what: 'the put-back to end');
       expect(errors, hasLength(2));
       for (final e in errors) {
         expect(e, isA<NotebookException>().having((e) => e.message, 'message', contains('being put back')));
