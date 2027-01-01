@@ -10920,12 +10920,11 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     await _flushSaves();
     // A template carries no grants: codes, owners and auto-commit are left out
     // of every box's settings (0239).
-    final page = withoutCopiedSettings(
-      await _loadPage(_storeOf(loc), pageId),
-      modules.codecs,
-      skipTypes: disallowedBoxTypesFor(pageId),
-      dropTypes: const {stewardBoxTypeId, stewardInboxTypeId},
-    );
+    final read = await _loadPage(_storeOf(loc), pageId);
+    // The pages above and the binder file count as they are now, before a box is decoded.
+    bool off(String t) => modules.isSwitchable(t) && !_typeAllowedOnDisk(read.meta, t);
+    final skip = {..._typesOffUnder(pageId, [read.meta]), ...{for (final b in read.nodes) if (b is BoxRecord) b.typeId}.where(off)};
+    final page = withoutCopiedSettings(read, modules.codecs, skipTypes: skip, dropTypes: const {stewardBoxTypeId, stewardInboxTypeId});
     final title = page.meta.title.trim();
     final template = NotedTemplate.forPage(
       name: name.trim().isNotEmpty ? name.trim() : (title.isEmpty ? 'Untitled page' : title),
@@ -11152,7 +11151,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
         withoutCopiedSettings(
           p,
           modules.codecs,
-          skipTypes: {...disallowedBoxTypesFor(p.id), ...boxTypesOffAbove(p, loaded)},
+          skipTypes: {..._typesOffUnder(p.id, [p.meta]), ...boxTypesOffAbove(p, loaded)},
           dropTypes: const {stewardBoxTypeId, stewardInboxTypeId},
         ),
     ];
