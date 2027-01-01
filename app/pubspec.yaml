@@ -72,6 +72,9 @@ dev_dependencies:
     sdk: flutter
   flutter_lints: ^6.0.0
   test_api: 0.7.12
+  # Parses the sources for core_size_source_test.dart (BSD-3-Clause, Dart
+  # team), pinned.
+  analyzer: 14.8.0
   noted_mcp:
     path: ../packages/noted_mcp
 

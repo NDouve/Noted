@@ -45,8 +45,8 @@ const String _testSeam =
     'a test seam: the marker beside a gate file a test made';
 const String _followCreateFill =
     'followUp: _createExclusive, the no-hard-link fallback of attachment publishing, creates the target name in the binder folder and fills it in place (a reader can see a partial file); it never replaces and rolls back with deleteFileIfMatches, but is not a publish of a finished temp';
-const String _followLanding =
-    'followUp: the landing temp <target>.landing.tmp is a fixed name in the binder folder written by a copy (not a unique temp published exclusively), so a file another writer puts at that name is not protected';
+const String _landingOut =
+    'the landing temp of a kept file (.noted-land-<sha256>-RANDOM.landing.tmp), created exclusively inside the coordinated write of its folder, then published by replaceIfUnchanged';
 
 const List<Site> writeSites = [
   (
@@ -261,6 +261,12 @@ const List<Site> writeSites = [
     _exportOut,
   ),
   (
+    'app/lib/src/export/exclusive_create.dart',
+    ': _write = k32.lookupFunction<_WriteFileC, _WriteFileD>(\'WriteFile\', isLeaf: true),',
+    1,
+    _landingOut,
+  ),
+  (
     'app/lib/src/export/export_write.dart',
     'final out = await tmp.open(mode: FileMode.writeOnly);',
     1,
@@ -345,7 +351,6 @@ const List<Site> writeSites = [
     1,
     _private,
   ),
-  ('app/lib/src/notebook.dart', '() => e.copy(tmp.path),', 1, _followLanding),
   (
     'app/lib/src/onedrive_sync.dart',
     'await tmp.writeAsString(jsonEncode(root.toJson()), flush: true);',
@@ -379,6 +384,12 @@ const List<Site> writeSites = [
     'raf = file.openSync(mode: FileMode.append);',
     1,
     _private,
+  ),
+  (
+    'app/lib/src/steward_history.dart',
+    'await tmp.writeAsBytes(bytes, flush: true);',
+    1,
+    _ownTemp,
   ),
   (
     'app/lib/src/recovery_store.dart',
@@ -416,6 +427,8 @@ const List<Site> writeSites = [
     1,
     _private,
   ),
+  ('packages/noted_core/lib/src/ai/local_grant_store.dart', 'tmp.createSync(exclusive: true);', 1, _private),
+  ('packages/noted_core/lib/src/ai/local_grant_store.dart', 'tmp.writeAsBytesSync(bytes, flush: true);', 1, _private),
   (
     'packages/noted_core/lib/src/ai/ai_alias_store.dart',
     'tmp.createSync(exclusive: true);',
@@ -518,6 +531,43 @@ const List<Site> writeSites = [
     1,
     _ownTemp,
   ),
+  // The remote server's own data folder, whose lock one process holds; serving
+  // refuses one inside the binder folder. First its lock file, never written.
+  (
+    'packages/noted_connector/lib/src/data_folder.dart',
+    "file = File('\$real/\$lockName').openSync(mode: FileMode.append);",
+    1,
+    _private,
+  ),
+  // The same file, opened to see whether its lock is refused, never written.
+  (
+    'packages/noted_connector/lib/src/data_folder.dart',
+    "file = File('\$path/\$lockName').openSync(mode: FileMode.append);",
+    1,
+    _private,
+  ),
+  // A new file of its journal; fails when the name is there.
+  (
+    'packages/noted_connector/lib/src/data_folder.dart',
+    'folder.file(name).createSync(exclusive: true);',
+    1,
+    _private,
+  ),
+  // Its journal and access log, only added to; the journal checks the length and
+  // the last line of both its files just before a row.
+  (
+    'packages/noted_connector/lib/src/data_folder.dart',
+    'final f = folder.file(name).openSync(mode: FileMode.append);',
+    1,
+    _private,
+  ),
+  // The bytes of that append, flushed before it returns.
+  (
+    'packages/noted_connector/lib/src/data_folder.dart',
+    'f.writeFromSync(bytes);',
+    1,
+    _private,
+  ),
   (
     'packages/noted_mcp/lib/src/closed_writer.dart',
     'final raf = await _log.open(mode: FileMode.append);',
@@ -526,25 +576,25 @@ const List<Site> writeSites = [
   ),
   (
     'packages/noted_mcp/lib/src/closed_writer.dart',
-    'await raf.writeString(\'\$lead\$line\\n\');',
+    '_raf.writeStringSync(\'\$lead\$line\\n\');',
     1,
     _private,
   ),
   (
     'packages/noted_mcp/lib/src/closed_writer.dart',
-    'await made.create(exclusive: true);',
-    2,
-    _ownTemp,
-  ),
-  (
-    'packages/noted_mcp/lib/src/closed_writer.dart',
-    'await tmp.writeAsBytes(text, flush: true);',
+    'file.createSync(exclusive: true);',
     1,
     _ownTemp,
   ),
   (
     'packages/noted_mcp/lib/src/closed_writer.dart',
-    'await made.writeAsBytes(text, flush: true);',
+    'final raf = file.openSync(mode: FileMode.writeOnlyAppend);',
+    1,
+    _ownTemp,
+  ),
+  (
+    'packages/noted_mcp/lib/src/closed_writer.dart',
+    'raf.writeFromSync(text);',
     1,
     _ownTemp,
   ),
@@ -618,19 +668,19 @@ const List<Site> uncoordinatedCallers = [
   ),
   (
     'packages/noted_core/lib/src/storage/replace_if_unchanged.dart',
-    'return _retry(() => publishExclusiveUncoordinated(tmp, target, beforeOsCall: beforePublish));',
+    '() => publishExclusiveUncoordinated(tmp, target, beforeOsCall: beforePublish, retainLink: retainLink),',
     1,
     '_publishAllowed: $_inCoordinated',
   ),
   (
     'packages/noted_core/lib/src/storage/replace_if_unchanged.dart',
-    'return await publishExclusiveUncoordinated(',
+    '() => publishExclusiveUncoordinated(',
     1,
     '_publishAllowed: $_inCoordinated',
   ),
   (
     'packages/noted_core/lib/src/storage/replace_if_unchanged.dart',
-    '? await publishExclusiveUncoordinated(tmp, target, beforeOsCall: beforePublish)',
+    '? await publishExclusiveUncoordinated(tmp, target, beforeOsCall: beforePublish, retainLink: retainLink)',
     1,
     '_replaceIfUnchanged: $_inCoordinated',
   ),
@@ -660,8 +710,9 @@ const List<Site> uncoordinatedCallers = [
   ),
   (
     'packages/noted_mcp/lib/src/closed_writer.dart',
-    'await dropVerified(',
-    1,
+    'final dropped = await dropVerified(',
+    // The aside, and the temporary file.
+    2,
     'the MCP server registers no coordinator (invariant 4), so its call is direct',
   ),
 ];
@@ -894,6 +945,7 @@ void main() {
       _zipLocal,
       _zipStaging,
       _exportOut,
+      _landingOut,
       _primitive,
       _notFile,
       _testSeam,

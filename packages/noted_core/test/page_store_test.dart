@@ -2,12 +2,14 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
+import 'dart:convert';
 import 'dart:ffi' show Abi;
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:noted_core/noted_core.dart';
 import 'package:noted_core/src/storage/dataless.dart' show debugDatalessAbi, debugDatalessPaths, debugMarkDataless, debugResetDataless;
+import 'package:noted_core/src/storage/exclusive_publish.dart' show debugPublishAsAndroid, nonLinkPublisher;
 import 'support/coordination_support.dart';
 import 'support/page_save.dart';
 
@@ -655,6 +657,27 @@ void main() {
       expect(c.calls.every((w) => w.intents.any((i) => i.kind == CoordinationKind.write)), isTrue);
     });
 
+    for (final (name, code, sure) in [
+      ('disk full', Platform.isWindows ? 112 : 28, true),
+      ('an input/output error', Platform.isWindows ? 1117 : 5, false),
+    ]) {
+      test('saveNew whose publish meets $name: ${sure ? 'known not to be installed' : 'the error as it was'}, no file', () async {
+        made.createSync();
+        addTearDown(() {
+          debugPublishAsAndroid = null;
+          nonLinkPublisher = null;
+        });
+        debugPublishAsAndroid = true;
+        nonLinkPublisher = (from, to, hook, {retainLink = false}) => throw FileSystemException(name, to, OSError('', code));
+        final page = NotedPage.create(PageMeta.create(id: 'p1', title: 'One', order: 0));
+        await expectLater(
+          PageStore(made).saveNew(page),
+          throwsA(isA<FileSystemException>().having((e) => e is PublishNotInstalled, 'not installed', sure).having((e) => e.osError?.errorCode, 'code', code)),
+        );
+        expect(made.listSync(), isEmpty);
+      });
+    }
+
     group('saveNew with a guard (R-1, 0229, 0239)', () {
       NotedPage fresh() => NotedPage.create(PageMeta.create(id: 'p1', title: 'One', order: 0));
       List<String> tmps() => made.listSync().map((e) => e.path).where((p) => p.endsWith('.tmp')).toList();
@@ -846,6 +869,26 @@ void main() {
       expect(original.readAsStringSync(), writePage(renamed));
       expect(store.pathFor('p1'), copy.path);
       expect(dir.listSync().where((f) => f.path.endsWith('.tmp')), isEmpty);
+    });
+
+    test('a file with a byte order mark is read exactly, replaced with one mark, and deleted', () async {
+      final page = NotedPage.create(PageMeta.create(id: 'p1', title: 'One', order: 0));
+      final f = File('${dir.path}${Platform.pathSeparator}p1.canvas')..writeAsStringSync('\uFEFF${writePage(page)}');
+      final store = PageStore(dir);
+      for (final (i, save) in [
+        (NotedPage p, String t) => store.saveIfUnchanged(p, t),
+        (NotedPage p, String t) => store.publishAtIfUnchanged(f.path, p, t),
+      ].indexed) {
+        final text = await store.readText('p1');
+        expect(text, startsWith('\uFEFF{'));
+        final next = page.withMeta(page.meta.withTitle('Edit $i'));
+        expect((await save(next, text)).replaced, isTrue);
+        expect(f.readAsBytesSync(), [0xEF, 0xBB, 0xBF, ...utf8.encode(writePage(next))]);
+        // The text without the mark is not this file.
+        expect((await save(page, writePage(next))).replaced, isFalse);
+      }
+      expect((await store.scan()).single, isA<ReadablePage>());
+      expect((await store.deleteIfUnchanged('p1', await store.readText('p1'))).deleted, isTrue);
     });
 
     test('saveIfUnchanged still points the store at the file it wrote', () async {

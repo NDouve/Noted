@@ -165,6 +165,35 @@ Future<List<IncomingFile>> readClipboardFiles({
   }
 }
 
+/// The clipboard's HTML, for a paste into a note; null if there is none or it
+/// can't be read. The plugin reads it on Windows and Android only; elsewhere it
+/// is always null and a note gets the plain text.
+Future<String?> readClipboardHtml({Future<String?> Function()? reader}) async {
+  try {
+    return await (reader ?? () => Pasteboard.html)();
+  } on Object catch (e) {
+    // The type only: a decoding error's message holds the clipboard's text.
+    debugPrint('Reading the clipboard as HTML failed: ${e.runtimeType}');
+    return null;
+  }
+}
+
+/// [clipboardChangeCount], or null where the platform has no such number (a
+/// browser, Linux).
+Future<int?> Function()? get clipboardChangeCounter =>
+    kIsWeb || defaultTargetPlatform == TargetPlatform.linux ? null : clipboardChangeCount;
+
+/// The number of the clipboard's last change, which every copy by any program
+/// changes; null if it can't be read, and on Windows while what is on the
+/// clipboard is another program's.
+Future<int?> clipboardChangeCount() async {
+  try {
+    return await const MethodChannel('noted/secure_clipboard').invokeMethod<int>('changeCount');
+  } on Object {
+    return null;
+  }
+}
+
 const MethodChannel _contentChannel = MethodChannel('noted/content');
 
 /// Reads a `content://` URI through the Android content resolver. Null when

@@ -1396,20 +1396,20 @@ void main() {
 
     test('a guard that holds: deleted', () async {
       final (s, e) = await one();
-      s.guardRetire(e.gen, () => true);
+      s.guardRetire(e.key, () => true);
       await s.delete(e);
-      expect(s.takeRetire(e.gen), RetireOutcome.deleted);
+      expect(s.takeRetire(e.key), RetireOutcome.deleted);
       expect(files('.entry'), isEmpty);
     });
 
     test('a guard that refuses: the file stays, kept; and the guard outlives a delete', () async {
       final (s, e) = await one();
-      s.guardRetire(e.gen, () => false);
+      s.guardRetire(e.key, () => false);
       await s.delete(e);
       await s.delete(e); // the delete only reads the guard: it is still there
       expect(files('.entry'), hasLength(1));
-      expect(s.takeRetire(e.gen), RetireOutcome.kept);
-      expect(s.takeRetire(e.gen), isNull, reason: 'taking ends the outcome and the guards');
+      expect(s.takeRetire(e.key), RetireOutcome.kept);
+      expect(s.takeRetire(e.key), isNull, reason: 'taking ends the outcome and the guards');
       await s.delete(e);
       expect(files('.entry'), isEmpty, reason: 'an unguarded delete after the take');
     });
@@ -1417,21 +1417,21 @@ void main() {
     test('a second guard composes with the first: both must pass', () async {
       final (s, e) = await one();
       var second = false;
-      s.guardRetire(e.gen, () => true);
-      s.guardRetire(e.gen, () => second);
+      s.guardRetire(e.key, () => true);
+      s.guardRetire(e.key, () => second);
       await s.delete(e);
-      expect(s.takeRetire(e.gen), RetireOutcome.kept);
-      s.guardRetire(e.gen, () => true);
-      s.guardRetire(e.gen, () => second = true);
+      expect(s.takeRetire(e.key), RetireOutcome.kept);
+      s.guardRetire(e.key, () => true);
+      s.guardRetire(e.key, () => second = true);
       await s.delete(e);
-      expect(s.takeRetire(e.gen), RetireOutcome.deleted);
+      expect(s.takeRetire(e.key), RetireOutcome.deleted);
     });
 
     test('a guard that throws refuses; the delete itself is not tried', () async {
       final (s, e) = await one();
-      s.guardRetire(e.gen, () => throw const FileSystemException('read failed'));
+      s.guardRetire(e.key, () => throw const FileSystemException('read failed'));
       await s.delete(e);
-      expect(s.takeRetire(e.gen), RetireOutcome.kept);
+      expect(s.takeRetire(e.key), RetireOutcome.kept);
       expect(files('.entry'), hasLength(1));
     });
 
@@ -1440,28 +1440,35 @@ void main() {
       final s = store(hook: (p) async => calls.add('hook:$p'));
       await s.write(folder: '/Notes', page: _page('p1', 'kept'), baseText: null, time: t);
       final e = (await s.list()).entries.single;
-      s.guardRetire(e.gen, () {
+      s.guardRetire(e.key, () {
         calls.add('guard');
         return true;
       });
       await s.delete(e);
       expect(calls.indexOf('guard'), greaterThan(calls.indexOf('hook:delete')));
-      s.takeRetire(e.gen);
+      s.takeRetire(e.key);
     });
 
     test('an entry file that can not be read is kept, not gone', () async {
       final (s, e) = await one();
       File(files('.entry').single).writeAsStringSync('{ not an entry');
-      s.guardRetire(e.gen, () => true);
-      await s.delete(e);
-      expect(s.takeRetire(e.gen), RetireOutcome.kept);
+      s.guardRetire(e.key, () => true);
+      await s.delete(e, guarded: true);
+      expect(s.takeRetire(e.key), RetireOutcome.kept);
       expect(files('.entry'), hasLength(1));
+    });
+
+    test('an unguarded delete of an entry file that can not be read fails, and the file stays (R-5 of 2026-12-23)', () async {
+      final (s, e) = await one();
+      File(files('.entry').single).writeAsStringSync('{ not an entry');
+      await expectLater(s.delete(e), throwsA(isA<FileSystemException>()));
+      expect(File(files('.entry').single).readAsStringSync(), '{ not an entry');
     });
 
     test('an unguarded delete leaves no outcome, and a new guard drops an old one', () async {
       final (s, e) = await one();
       await s.delete(e);
-      expect(s.takeRetire(e.gen), isNull);
+      expect(s.takeRetire(e.key), isNull);
       final (s2, e2) = await one();
       s2.guardRetire(e2.gen, () => false);
       await s2.delete(e2);
@@ -1472,17 +1479,17 @@ void main() {
     test('no file: gone', () async {
       final (s, e) = await one();
       File(files('.entry').single).deleteSync();
-      s.guardRetire(e.gen, () => true);
+      s.guardRetire(e.key, () => true);
       await s.delete(e);
-      expect(s.takeRetire(e.gen), RetireOutcome.gone);
+      expect(s.takeRetire(e.key), RetireOutcome.gone);
     });
 
     test('a newer generation in the slot stays (regression)', () async {
       final (s, e) = await one();
       await s.write(folder: '/Notes', page: _page('p1', 'newer'), baseText: null, time: later);
-      s.guardRetire(e.gen, () => true);
+      s.guardRetire(e.key, () => true);
       await s.delete(e);
-      expect(s.takeRetire(e.gen), RetireOutcome.newer);
+      expect(s.takeRetire(e.key), RetireOutcome.newer);
       expect((await s.list()).entries.single.page.meta.title, 'newer');
     });
   });
@@ -1647,9 +1654,9 @@ void main() {
         return (out, l.entries.single.isDone);
       }, limit: const Duration(seconds: 5));
       expect(r, (LandedMarkOutcome.published, true));
-      s.guardRetire(e.gen, () => true);
+      s.guardRetire(e.key, () => true);
       await s.transaction((tx) => tx.delete(e), limit: const Duration(seconds: 5));
-      expect(s.takeRetire(e.gen), RetireOutcome.deleted);
+      expect(s.takeRetire(e.key), RetireOutcome.deleted);
       expect(files('.entry'), isEmpty);
     });
 
@@ -1734,16 +1741,88 @@ void main() {
       expect(e.gen, s.generationFor('/Notes', t, null, writePage(_page('p1', 'a'))));
     });
 
-    test('a missing or unreadable value is no origin', () async {
+    test('a missing key is no origin', () async {
       final s = store();
       await s.write(folder: '/Notes', page: _page('p1', 'a'), baseText: null, time: t);
       expect((await s.list()).entries.single.ai, isNull);
-      final f = files('.entry').single;
-      for (final bad in <Object?>['x', 3, {'code': 'c1'}, {'code': 1, 'hash': 'h', 'box': 'b', 'mode': 'm'}]) {
-        final j = jsonDecode(File(f).readAsStringSync()) as Map<String, dynamic>;
-        File(f).writeAsStringSync(jsonEncode({...j, 'ai': bad}));
-        expect((await s.list()).entries.single.ai, isNull, reason: '$bad');
-      }
+      expect(s.damagedAiWrites, isEmpty);
+    });
+
+    // 2026-12-30 verification R-8: two entries of one generation, one of them an AI write.
+    Future<({RecoveryEntry ai, RecoveryEntry ordinary})> twins(RecoveryStore s) async {
+      final ai = await s.write(folder: '/Notes', page: _page('p1', 'a'), baseText: null, time: t, freshSlot: true, ai: origin);
+      final ordinary = await s.write(folder: '/Notes', page: _page('p1', 'a'), baseText: null, time: t);
+      expect(ordinary.gen, ai.gen);
+      expect(ordinary.file.path, isNot(ai.file.path));
+      return (ai: ai, ordinary: ordinary);
+    }
+
+    void giveTo(File f, RecoveryAiOrigin? ai) {
+      final json = (jsonDecode(f.readAsStringSync()) as Map<String, dynamic>)..remove('ai');
+      f.writeAsStringSync(jsonEncode({...json, if (ai != null) 'ai': ai.toJson()}));
+    }
+
+    test('an entry whose file holds another authority since does not verify', () async {
+      final s = store();
+      final w = await s.write(folder: '/Notes', page: _page('p1', 'a'), baseText: null, time: t, freshSlot: true, ai: origin);
+      expect(await s.verify(w), isTrue);
+      giveTo(w.file, const RecoveryAiOrigin(code: 'c2', hash: 'h2', box: 'b1', mode: 'replace'));
+      expect(await s.verify(w), isFalse);
+      giveTo(w.file, null);
+      expect(await s.verify(w), isFalse);
+    });
+
+    test('whether an entry still holds is asked of its own file, not of one of the same generation', () async {
+      final s = store();
+      final e = await twins(s);
+      e.ordinary.file.deleteSync();
+      expect(s.holdsNow(e.ordinary.key), isFalse);
+      expect(s.holdsNow(e.ai.key), isTrue);
+    });
+
+    test('a page check for the delete of one entry does not hold for one of the same generation', () async {
+      final s = store();
+      final e = await twins(s);
+      s.guardRetire(e.ordinary.key, () => false);
+      await s.delete(e.ai);
+      expect(e.ai.file.existsSync(), isFalse);
+      await s.delete(e.ordinary, guarded: true);
+      expect(s.takeRetire(e.ordinary.key), RetireOutcome.kept);
+      expect(e.ordinary.file.existsSync(), isTrue);
+    });
+
+    test('a slot that turned into an AI write of the same generation while its entry was replaced: it is left alone', () async {
+      File? slot;
+      final s = store(
+        hook: (p) async {
+          if (p == 'tmp-written' && slot != null) giveTo(slot, origin);
+        },
+      );
+      final w = await s.write(folder: '/Notes', page: _page('p1', 'a'), baseText: null, time: t);
+      slot = w.file;
+      await expectLater(
+        s.write(folder: '/Notes', page: _page('p1', 'b'), baseText: null, time: later, replaceable: {w.key}),
+        throwsA(isA<RecoveryRefused>()),
+      );
+      expect(jsonDecode(w.file.readAsStringSync())['ai'], origin.toJson());
+      expect(files('.entry'), hasLength(1));
+    });
+
+    test('a write passes over an AI write by its own name and replaces the ordinary entry of the same generation', () async {
+      final s = store();
+      final e = await twins(s);
+      final bytes = e.ai.file.readAsBytesSync();
+      final w = await s.write(
+        folder: '/Notes',
+        page: _page('p1', 'b'),
+        baseText: null,
+        time: later,
+        replaceable: {e.ordinary.key},
+        passOver: {e.ai.key},
+      );
+      expect(w.file.path, e.ordinary.file.path);
+      expect(e.ai.file.readAsBytesSync(), bytes);
+      expect(files('.entry'), hasLength(2));
     });
 
     test('a write that is not an AI write never replaces the slot of one', () async {
@@ -1797,6 +1876,39 @@ void main() {
       expect(files('.tmp'), isEmpty);
     });
 
+    // 2026-12-23 run-diff R-3: the authority is part of what a delete was asked for.
+    for (final (what, had, now) in [
+      ('another authority', origin, const {'code': 'c2', 'hash': 'h2', 'box': 'b1', 'mode': 'replace'}),
+      ('no authority', origin, null),
+      ('an authority where there was none', null, const {'code': 'c1', 'hash': 'h1', 'box': 'b1', 'mode': 'replace'}),
+    ]) {
+      for (final marks in [false, true]) {
+        test('a delete of an entry whose file now holds $what${marks ? ', put there before the done mark' : ''}: the file stays as it is', () async {
+          late String path;
+          late List<int> bytes;
+          void swap() {
+            final j = jsonDecode(File(path).readAsStringSync()) as Map<String, dynamic>..remove('ai');
+            File(path).writeAsStringSync(jsonEncode({...j, 'ai': ?now}));
+            bytes = File(path).readAsBytesSync();
+          }
+
+          final s = store(hook: (p) async {
+            if (marks && p == 'mark-landed') swap();
+          });
+          final e = await s.write(folder: '/Notes', page: _page('p1', 'a'), baseText: null, time: t, freshSlot: true, ai: had);
+          path = e.file.path;
+          // A legacy page with the same text: the delete writes the done mark instead.
+          if (marks) File('${dir.path}/old.canvas').writeAsStringSync(e.pageText);
+          if (!marks) swap();
+
+          s.guardRetire(e.key, () => true);
+          await s.delete(e, guarded: true);
+
+          expect(s.takeRetire(e.key), RetireOutcome.newer);
+          expect(File(path).readAsBytesSync(), bytes);
+        });
+      }
+    }
     test('mobile: the re-key keeps the origin, and an entry identical but for its origin is not taken for the same generation', () async {
       debugDefaultTargetPlatformOverride = TargetPlatform.iOS;
       addTearDown(() {
@@ -1822,6 +1934,266 @@ void main() {
       for (final f in files('.entry')) {
         expect(File(f).readAsStringSync(), contains('@documents/'), reason: 're-keyed');
       }
+    });
+  });
+
+  // Area 3, R-6: a key that is there but can't be read is an AI write whose
+  // authority nobody can check: held, never an ordinary entry.
+  group('a damaged ai key', () {
+    const origin = RecoveryAiOrigin(code: 'c1', hash: 'h1', box: 'b1', mode: 'replace');
+    const noBox = {'code': 'c1', 'hash': 'h1', 'mode': 'replace'};
+
+    // Sets the `ai` key of the entry file at [path]; its bytes then.
+    List<int> damage(String path, [Object? value = noBox, Map<String, Object?> more = const {}]) {
+      final j = jsonDecode(File(path).readAsStringSync()) as Map<String, dynamic>;
+      File(path).writeAsStringSync(jsonEncode({...j, 'ai': value, ...more}));
+      return File(path).readAsBytesSync();
+    }
+
+    // One AI entry of page p1 in /n, damaged.
+    Future<({String path, List<int> bytes})> one({String title = 'ai', Map<String, Object?> more = const {}}) async {
+      await store().write(folder: '/n', page: _page('p1', title), baseText: null, time: t, freshSlot: true, ai: origin);
+      final path = files('.entry').single;
+      return (path: path, bytes: damage(path, noBox, more));
+    }
+
+    for (final (name, bad) in <(String, Object?)>[
+      ('text', 'x'),
+      ('a number', 3),
+      ('null', null),
+      ('a list', ['c1']),
+      ('an empty object', <String, Object?>{}),
+      ('no code', {'hash': 'h', 'box': 'b', 'mode': 'append'}),
+      ('no hash', {'code': 'c', 'box': 'b', 'mode': 'append'}),
+      ('no box', {'code': 'c', 'hash': 'h', 'mode': 'append'}),
+      ('no mode', {'code': 'c', 'hash': 'h', 'box': 'b'}),
+      ('a code that is no text', {'code': 1, 'hash': 'h', 'box': 'b', 'mode': 'append'}),
+      ('an empty code', {'code': '', 'hash': 'h', 'box': 'b', 'mode': 'append'}),
+      ('an empty hash', {'code': 'c', 'hash': '', 'box': 'b', 'mode': 'append'}),
+      ('an empty box', {'code': 'c', 'hash': 'h', 'box': '', 'mode': 'append'}),
+      ('an unknown mode', {'code': 'c', 'hash': 'h', 'box': 'b', 'mode': 'm'}),
+    ]) {
+      test('$name: held, not an entry and not a problem; the file stays as it is, also after a restart', () async {
+        await store().write(folder: '/n', page: _page('p1', 'ai'), baseText: null, time: t, freshSlot: true, ai: origin);
+        final path = files('.entry').single;
+        final bytes = damage(path, bad);
+        for (var start = 0; start < 2; start++) {
+          final s = store();
+          final l = await s.list();
+          expect(l.entries, isEmpty);
+          expect(s.indexEntries, isEmpty);
+          expect(l.problems, isEmpty);
+          expect(l.damaged, isEmpty);
+          final d = s.damagedAiWrites.single;
+          expect((d.pageId, d.title), ('p1', 'ai'));
+          expect(s.damagedAiOfPage('p1'), [d]);
+          expect(s.damagedAiOfPage('p2'), isEmpty);
+          expect(File(path).readAsBytesSync(), bytes);
+        }
+        final reader = store();
+        await reader.indexReadOnly();
+        expect(reader.indexEntries, isEmpty);
+        expect(reader.damagedAiWrites, hasLength(1), reason: 'a process that only reads knows it too');
+      });
+    }
+
+    test('the modes of an AI write are read as before', () async {
+      for (final mode in ['append', 'replaceAi', 'replace']) {
+        expect(RecoveryAiOrigin.fromJson({'code': 'c', 'hash': 'h', 'box': 'b', 'mode': mode})?.mode, mode);
+      }
+    });
+
+    test('one whose name does not fit its content is reported as any other', () async {
+      final o = await one();
+      File(o.path).renameSync('${dir.path}/other-1.entry');
+      final s = store();
+      final l = await s.list();
+      expect(l.problems, hasLength(1));
+      expect(s.damagedAiWrites, isEmpty);
+      expect(File('${dir.path}/other-1.entry').readAsBytesSync(), o.bytes);
+    });
+
+    test('with a `done` mark it is not landed: it is neither offered for deletion nor removed', () async {
+      final o = await one(more: {'landed': const RecoveryLanded.done().toJson()});
+      final s = store();
+      await s.list();
+      expect(s.landedEntries, isEmpty);
+      expect(s.damagedAiWrites, hasLength(1));
+      expect(File(o.path).readAsBytesSync(), o.bytes);
+    });
+
+    test('a later write of the page takes another slot and supersedes nothing', () async {
+      final o = await one();
+      final s = store();
+      await s.list();
+      await s.write(folder: '/n', page: _page('p1', 'mine'), baseText: null, time: later);
+      await s.write(folder: '/n', page: _page('p1', 'mine again'), baseText: null, time: later.add(const Duration(minutes: 1)));
+      final l = await s.list();
+      expect(l.entries.map((e) => e.page.meta.title), ['mine again']);
+      expect(File(o.path).readAsBytesSync(), o.bytes);
+      expect(s.damagedAiWrites, hasLength(1));
+    });
+
+    test('an unfinished write with one is not promoted: it is kept and reported', () async {
+      await expectLater(
+        store(hook: _failAt('tmp-written')).write(folder: '/n', page: _page('p1', 'ai'), baseText: null, time: t, freshSlot: true, ai: origin),
+        throwsA(isA<FileSystemException>()),
+      );
+      final tmp = files('.tmp').single;
+      final bytes = damage(tmp);
+      final s = store();
+      final l = await s.list();
+      expect(l.entries, isEmpty);
+      expect(files('.entry'), isEmpty);
+      expect(File(tmp).readAsBytesSync(), bytes);
+      expect(l.problems.single, contains("its AI write details can't be read"));
+    });
+
+    test('it holds nothing for others: an unfinished write with the same page is promoted, not dropped', () async {
+      final o = await one(title: 'same');
+      await expectLater(
+        store(hook: _failAt('tmp-written')).write(folder: '/n', page: _page('p1', 'same'), baseText: null, time: t, freshSlot: true),
+        throwsA(isA<FileSystemException>()),
+      );
+      final l = await store().list();
+      expect(l.entries.single.page.meta.title, 'same');
+      expect(l.entries.single.ai, isNull);
+      expect(files('.entry'), hasLength(2), reason: 'the unfinished write has a file of its own');
+      expect(File(o.path).readAsBytesSync(), o.bytes);
+    });
+
+    test('an old pair with the same page is converted, not dropped as held', () async {
+      final o = await one(title: 'same');
+      legacy('/n', _page('p1', 'same'));
+      final l = await store().list();
+      expect(l.entries.single.page.meta.title, 'same');
+      expect(files('.json'), isEmpty);
+      expect(files('.entry'), hasLength(2), reason: 'the old pair has a file of its own');
+      expect(File(o.path).readAsBytesSync(), o.bytes);
+    });
+
+    test('a kept copy (-conflict-) with one is never cleaned up', () async {
+      await store().write(folder: '/n', page: _page('p1', 'mine'), baseText: null, time: t);
+      final entry = files('.entry').single;
+      final copy = '${entry.substring(0, entry.length - '.entry'.length)}-conflict-0a1b2c3d.entry';
+      File(entry).copySync(copy);
+      final bytes = damage(copy);
+      final l = await store().list();
+      expect(l.entries, hasLength(1));
+      expect(File(copy).readAsBytesSync(), bytes);
+      expect(l.problems, hasLength(1));
+    });
+
+    test('mobile: an old-form file with one is not re-keyed, and a landed entry of its page is not deleted meanwhile', () async {
+      debugDefaultTargetPlatformOverride = TargetPlatform.iOS;
+      addTearDown(() {
+        debugDefaultTargetPlatformOverride = null;
+        resetDeviceStorage();
+      });
+      resetDeviceStorage();
+      final docs = Directory('${root.path}/Documents')..createSync(recursive: true);
+      await initDeviceStorage(documents: () async => docs, cache: () async => docs, support: () async => docs);
+      final folder = '${docs.path}/Noted/pages';
+      debugDefaultTargetPlatformOverride = TargetPlatform.windows;
+      await store().write(folder: folder, page: _page('p1', 'same'), baseText: null, time: t, freshSlot: true, ai: origin);
+      final old = files('.entry').single;
+      final bytes = damage(old);
+      debugDefaultTargetPlatformOverride = TargetPlatform.iOS;
+      final twin = await store().write(folder: folder, page: _page('p1', 'same'), baseText: null, time: t, freshSlot: true, ai: origin);
+      expect(await store().writeLandedMark(twin, const RecoveryLanded.done()), LandedMarkOutcome.published);
+
+      final s = store();
+      final l = await s.list();
+      expect(l.entries, hasLength(1));
+      expect(s.damagedAiOfPage('p1'), hasLength(1));
+      await expectLater(s.transaction((tx) => tx.delete(l.entries.single)), throwsA(isA<FileSystemException>()));
+
+      expect(l.entries.single.file.existsSync(), isTrue);
+      expect(File(old).readAsBytesSync(), bytes);
+    });
+
+    test('deleteDamagedAi removes exactly the listed file; one that changed is kept; one that is gone counts as deleted', () async {
+      final o = await one();
+      final s = store();
+      await s.list();
+      final first = s.damagedAiWrites.single;
+      final changed = damage(o.path, 'other');
+      expect(await s.transaction((tx) => tx.deleteDamagedAi(first)), isFalse);
+      expect(File(o.path).readAsBytesSync(), changed);
+      await s.list();
+      final second = s.damagedAiWrites.single;
+      expect(second.key, isNot(first.key));
+      expect(await s.transaction((tx) => tx.deleteDamagedAi(second)), isTrue);
+      expect(dir.listSync(), isEmpty);
+      expect(s.damagedAiWrites, isEmpty);
+      expect(await s.transaction((tx) => tx.deleteDamagedAi(second)), isTrue);
+    });
+
+    test('the recovery folder gone: nothing is listed as held any more', () async {
+      await one();
+      final s = store();
+      await s.list();
+      expect(s.damagedAiWrites, hasLength(1));
+      dir.deleteSync(recursive: true);
+      await s.list();
+      expect(s.damagedAiWrites, isEmpty);
+    });
+
+    group('a delete of an entry removes only the bytes it read:', () {
+      Future<(RecoveryStore, RecoveryEntry)> entry(void Function(String path) meanwhile) async {
+        await store().write(folder: '/n', page: _page('p1', 'ai'), baseText: null, time: t, freshSlot: true, ai: origin);
+        final path = files('.entry').single;
+        final s = store(hook: (p) async {
+          if (p == 'delete') meanwhile(path);
+        });
+        return (s, (await s.list()).entries.single);
+      }
+
+      test('a damaged marker put there meanwhile: kept, and the delete fails', () async {
+        late List<int> bytes;
+        final (s, e) = await entry((p) => bytes = damage(p));
+        await expectLater(s.transaction((tx) => tx.delete(e)), throwsA(isA<FileSystemException>()));
+        expect(e.file.readAsBytesSync(), bytes);
+        await s.list();
+        expect(s.damagedAiWrites, hasLength(1));
+      });
+
+      test('a newer generation put there meanwhile: it stays', () async {
+        late List<int> bytes;
+        final (s, e) = await entry((p) {
+          final j = jsonDecode(File(p).readAsStringSync()) as Map<String, dynamic>;
+          File(p).writeAsStringSync(jsonEncode({...j, 'page': writePage(_page('p1', 'newer')), 'time': later.toIso8601String()}));
+          bytes = File(p).readAsBytesSync();
+        });
+        s.guardRetire(e.key, () => true);
+        await s.transaction((tx) => tx.delete(e, guarded: true));
+        expect(s.takeRetire(e.key), RetireOutcome.newer);
+        expect(e.file.readAsBytesSync(), bytes);
+      });
+
+      test('the page check fails right before the unlink: kept, with the file as it was', () async {
+        final (s, e) = await entry((_) {});
+        final bytes = e.file.readAsBytesSync();
+        var asked = 0;
+        s.guardRetire(e.key, () => ++asked < 2);
+        await s.transaction((tx) => tx.delete(e, guarded: true));
+        expect(s.takeRetire(e.key), RetireOutcome.kept);
+        expect(asked, 2);
+        expect(e.file.readAsBytesSync(), bytes);
+        expect(s.indexEntries, hasLength(1));
+      });
+
+      test('the page check fails at the last look before the aside goes: kept, with the file as it was (R-7 of 2026-12-23)', () async {
+        final (s, e) = await entry((_) {});
+        final bytes = e.file.readAsBytesSync();
+        var asked = 0;
+        s.guardRetire(e.key, () => ++asked < 3);
+        await s.transaction((tx) => tx.delete(e, guarded: true));
+        expect(s.takeRetire(e.key), RetireOutcome.kept);
+        expect(asked, 3);
+        expect(e.file.readAsBytesSync(), bytes);
+        expect(s.indexEntries, hasLength(1));
+      });
     });
   });
 
@@ -2018,6 +2390,205 @@ void main() {
       expect(files('.entry'), hasLength(1));
       expect(files('.tmp'), isEmpty);
     });
+
+    // Two merged copies with the same text, base and location, and a new mark for
+    // both: the first entry has it, the second one's write stopped at its tmp (R-2).
+    Future<({RecoveryEntry a, RecoveryEntry b, RecoveryConsumed newer})> secondMarkInterrupted() async {
+      final newer = RecoveryConsumed(copyTime: mark.copyTime, deleted: {'n1'});
+      final a = await store().write(folder: '/n', page: _page('p1', 'one'), baseText: null, time: t, freshSlot: true, consumed: mark);
+      final b = await store().write(folder: '/n', page: _page('p1', 'one'), baseText: null, time: later, freshSlot: true, consumed: mark);
+      expect(await store().writeConsumedMark(a, newer), LandedMarkOutcome.published);
+      final j = jsonDecode(b.file.readAsStringSync()) as Map<String, dynamic>;
+      final micros = DateTime.now().add(const Duration(seconds: 5)).microsecondsSinceEpoch;
+      File('${b.file.path}.$micros-1.tmp').writeAsStringSync(jsonEncode({...j, 'consumed': newer.toJson()}));
+      return (a: a, b: b, newer: newer);
+    }
+
+    test('two entries of one text, the second mark write interrupted: after a restart both have the new mark', () async {
+      final (:a, :b, :newer) = await secondMarkInterrupted();
+      final l = await store().list();
+      expect({for (final e in l.entries) e.gen: e.consumed}, {a.gen: newer, b.gen: newer}, reason: 'the tmp goes to its own generation');
+      expect(files('.tmp'), isEmpty);
+      expect(l.problems, isEmpty);
+    });
+
+    test('two entries of one text, the interrupted write is the first one\'s: it goes to its own generation too', () async {
+      final newer = RecoveryConsumed(copyTime: mark.copyTime, deleted: {'n1'});
+      final a = await store().write(folder: '/n', page: _page('p1', 'one'), baseText: null, time: t, freshSlot: true);
+      final b = await store().write(folder: '/n', page: _page('p1', 'one'), baseText: null, time: later, freshSlot: true, consumed: newer);
+      final j = jsonDecode(a.file.readAsStringSync()) as Map<String, dynamic>;
+      File('${a.file.path}.1-1.tmp').writeAsStringSync(jsonEncode({...j, 'consumed': newer.toJson()}));
+      final l = await store().list();
+      expect({for (final e in l.entries) e.gen: e.consumed}, {a.gen: newer, b.gen: newer});
+      expect(files('.tmp'), isEmpty);
+    });
+
+    test('a tmp whose own generation has the mark already is still dropped', () async {
+      final (:a, :b, :newer) = await secondMarkInterrupted();
+      expect(await store().writeConsumedMark(b, newer), LandedMarkOutcome.published);
+      final l = await store().list();
+      expect({for (final e in l.entries) e.gen}, {a.gen, b.gen});
+      expect(files('.entry'), hasLength(2));
+      expect(files('.tmp'), isEmpty);
+    });
+
+    test('a tmp kept later than a done entry of the same text is offered, not dropped with it', () async {
+      final a = await store().write(folder: '/n', page: _page('p1', 'one'), baseText: null, time: t, landed: const RecoveryLanded.done());
+      await expectLater(
+        store(hook: _failAt('tmp-written')).write(folder: '/n', page: _page('p1', 'one'), baseText: null, time: later, freshSlot: true),
+        throwsA(isA<FileSystemException>()),
+      );
+      final l = await store().list();
+      expect({for (final e in l.entries) e.gen: e.isDone}, hasLength(2), reason: 'the done mark says nothing of the later edit');
+      expect(l.entries.where((e) => !e.isDone).single.time, later);
+      expect(a.file.existsSync(), isTrue);
+    });
+
+    // A copy a mark write left beside its slot, as `replaceIfUnchanged` names it.
+    File leftover(RecoveryEntry of, String hash, {Map<String, Object?> change = const {}}) {
+      final j = jsonDecode(of.file.readAsStringSync()) as Map<String, dynamic>;
+      return File(of.file.path.replaceFirst(RegExp(r'\.entry$'), '-conflict-$hash.entry'))..writeAsStringSync(jsonEncode({...j, ...change}));
+    }
+
+    test('a leftover copy goes only while its slot still holds the text', () async {
+      final e = await store().write(folder: '/n', page: _page('p1', 'one'), baseText: null, time: t);
+      final first = leftover(e, '00000001', change: {'landed': const RecoveryLanded.done().toJson()});
+      final second = leftover(e, '00000002');
+      var replaced = false;
+      final s = store(hook: (p) async {
+        if (p != 'mark-read' || replaced) return;
+        replaced = true;
+        // The slot is replaced while the first copy's mark is carried to it.
+        final j = jsonDecode(e.file.readAsStringSync()) as Map<String, dynamic>;
+        e.file.writeAsStringSync(jsonEncode({...j, 'page': writePage(_page('p1', 'other'))}));
+      });
+      await s.list();
+      expect(replaced, isTrue);
+      expect([first, second].where((f) => f.existsSync()), isNotEmpty, reason: 'the copies are the only ones with the text');
+      expect(second.readAsStringSync(), contains('one'));
+    });
+
+    // The slot is replaced by the same text once the copy's mark was carried to
+    // it, without what the copy still has.
+    for (final (name, carried, change) in [
+      ('without the merged-copy mark', {'consumed': mark.toJson()}, {'consumed': null}),
+      ('without the landed mark', {'landed': const RecoveryLanded.done().toJson()}, {'landed': null}),
+      ('of another time', {'consumed': mark.toJson()}, {'time': later.toIso8601String()}),
+    ]) {
+      test('a leftover copy stays while its slot is one $name', () async {
+        final e = await store().write(folder: '/n', page: _page('p1', 'one'), baseText: null, time: t);
+        final f = leftover(e, '00000001', change: carried);
+        final before = f.readAsStringSync();
+        var ran = 0;
+        final s = store(hook: (p) async {
+          if (p != 'mark-aside-delete' || ran++ > 0) return;
+          final j = jsonDecode(e.file.readAsStringSync()) as Map<String, dynamic>;
+          expect(j[carried.keys.single], isNotNull, reason: 'the mark was carried');
+          e.file.writeAsStringSync(jsonEncode({...j, ...change}));
+        });
+        await s.list();
+        expect(ran, greaterThan(0));
+        expect(f.existsSync(), isTrue);
+        expect(f.readAsStringSync(), before);
+        await store().list();
+        expect(f.existsSync(), isFalse, reason: 'the next listing carries the mark again');
+        final l = await store().list();
+        expect(l.entries.single.consumed?.toJson(), carried['consumed']);
+        expect(l.entries.single.landed?.toJson(), carried['landed']);
+      });
+    }
+
+    test('a leftover copy kept later than a done entry of the same text stays', () async {
+      await store().write(folder: '/n', page: _page('p1', 'one'), baseText: null, time: t, landed: const RecoveryLanded.done());
+      final slot = files('.entry').single;
+      final j = jsonDecode(File(slot).readAsStringSync()) as Map<String, dynamic>;
+      final f = File(slot.replaceFirst(RegExp(r'\.entry$'), '-conflict-00000001.entry'))
+        ..writeAsStringSync(jsonEncode({...j..remove('landed'), 'time': later.toIso8601String()}));
+      await store().list();
+      expect(f.existsSync(), isTrue, reason: 'its edit is newer than what landed');
+    });
+
+    test('a leftover copy\'s mark goes to its own generation, not to another entry of the same text', () async {
+      final a = await store().write(folder: '/n', page: _page('p1', 'one'), baseText: null, time: t);
+      final b = await store().write(folder: '/n', page: _page('p1', 'one'), baseText: null, time: later, freshSlot: true);
+      final f = leftover(b, '00000001', change: {'consumed': mark.toJson()});
+      final l = await store().list();
+      expect({for (final e in l.entries) e.gen: e.consumed}, {a.gen: null, b.gen: mark});
+      expect(f.existsSync(), isFalse);
+    });
+
+    // Every place a leftover `.tmp` is removed, or put over an entry, because of
+    // what that entry holds: [setUp] leaves the tmp and returns the entry's file.
+    final settled = <String, Future<(File, File)> Function()>{
+      'a mark write put over its entry': () async {
+        final e = await store().write(folder: '/n', page: _page('p1', 'one'), baseText: null, time: t);
+        final j = jsonDecode(e.file.readAsStringSync()) as Map<String, dynamic>;
+        return (File('${e.file.path}.1-1.tmp')..writeAsStringSync(jsonEncode({...j, 'consumed': mark.toJson()})), e.file);
+      },
+      'a write without the mark its entry has': () async {
+        final e = await store().write(folder: '/n', page: _page('p1', 'one'), baseText: null, time: t, consumed: mark);
+        final j = jsonDecode(e.file.readAsStringSync()) as Map<String, dynamic>;
+        return (File('${e.file.path}.1-1.tmp')..writeAsStringSync(jsonEncode(j..remove('consumed'))), e.file);
+      },
+      'an entry that already holds the same': () async {
+        final e = await store().write(folder: '/n', page: _page('p1', 'one'), baseText: null, time: t);
+        return (File('${e.file.path}.1-1.tmp')..writeAsStringSync(e.file.readAsStringSync()), e.file);
+      },
+      'an entry that is strictly later': () async {
+        final e = await store().write(folder: '/n', page: _page('p1', 'two'), baseText: null, time: later);
+        final j = jsonDecode(e.file.readAsStringSync()) as Map<String, dynamic>;
+        final old = {...j, 'page': writePage(_page('p1', 'one')), 'time': t.toIso8601String()};
+        return (File('${e.file.path}.1-1.tmp')..writeAsStringSync(jsonEncode(old)), e.file);
+      },
+      'a later write put over its entry': () async {
+        final e = await store().write(folder: '/n', page: _page('p1', 'two'), baseText: null, time: t);
+        final j = jsonDecode(e.file.readAsStringSync()) as Map<String, dynamic>;
+        final newer = {...j, 'page': writePage(_page('p1', 'one')), 'time': later.toIso8601String()};
+        return (File('${e.file.path}.1-1.tmp')..writeAsStringSync(jsonEncode(newer)), e.file);
+      },
+      'an unfinished page file of the old layout': () async {
+        final e = await store().write(folder: '/n', page: _page('p1', 'one'), baseText: null, time: t);
+        return (File('${dir.path}/old.canvas.tmp')..writeAsStringSync(writePage(_page('p1', 'one'))), e.file);
+      },
+    };
+    for (final MapEntry(key: name, value: setUp) in settled.entries) {
+      test('a leftover tmp, $name: the entry is replaced at the last check, both files stay', () async {
+        final (tmp, entry) = await setUp();
+        final left = tmp.readAsStringSync();
+        final j = jsonDecode(entry.readAsStringSync()) as Map<String, dynamic>;
+        final other = jsonEncode({...j, 'page': writePage(_page('p1', 'other'))});
+        var ran = false;
+        await store(
+          hook: (p) async {
+            if (p != 'tmp-settle' || ran) return;
+            ran = true;
+            entry.writeAsStringSync(other);
+          },
+        ).list();
+        expect(ran, isTrue);
+        expect(entry.readAsStringSync(), other, reason: 'written meanwhile, never replaced');
+        expect(tmp.existsSync() ? tmp.readAsStringSync() : null, left, reason: 'nothing else holds it');
+      });
+
+      test('a leftover tmp, $name: the tmp is replaced at the last check, both files stay', () async {
+        final (tmp, entry) = await setUp();
+        final before = entry.readAsStringSync();
+        final page = writePage(_page('p1', 'other'));
+        final left = tmp.readAsStringSync();
+        final other = left.startsWith('{"format"') ? jsonEncode({...jsonDecode(left) as Map<String, dynamic>, 'page': page}) : page;
+        var ran = false;
+        await store(
+          hook: (p) async {
+            if (p != 'tmp-settle' || ran) return;
+            ran = true;
+            tmp.writeAsStringSync(other);
+          },
+        ).list();
+        expect(ran, isTrue);
+        expect(entry.readAsStringSync(), before);
+        expect(tmp.existsSync() ? tmp.readAsStringSync() : null, other, reason: 'nothing else holds it');
+      });
+    }
 
     test('a tmp without the mark the slot has is dropped', () async {
       final s = store();

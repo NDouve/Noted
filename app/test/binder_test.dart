@@ -52,6 +52,21 @@ class DestStore extends PageStore {
   }
 }
 
+/// A binder page store whose scan is followed by [afterScan], before the
+/// notebook looks at what it listed.
+class ScanThenStore extends PageStore {
+  ScanThenStore(super.directory, this.afterScan);
+
+  final void Function() afterScan;
+
+  @override
+  Future<List<PageEntry>> scan({bool createFolder = true, bool sweep = true, bool stamps = false, void Function(String path)? afterFileRead, Map<String, String> registered = const {}, CoordinationCheck? expect, bool Function()? stillAllowed}) async {
+    final entries = await super.scan(createFolder: createFolder, sweep: sweep, stamps: stamps, afterFileRead: afterFileRead, registered: registered, expect: expect, stillAllowed: stillAllowed);
+    afterScan();
+    return entries;
+  }
+}
+
 void main() {
   late Directory root;
   late Directory pages; // standalone pages
@@ -511,6 +526,36 @@ void main() {
     expect(fromDisk, newest);
   });
 
+  test('a page moved aside between the scan and its modification time: the binder still opens', () async {
+    final first = make();
+    await first.load();
+    final s = await first.addBinder(folder.path);
+    final kept = await first.createPage(binderPath: s.path);
+    final moved = await first.createPage(binderPath: s.path);
+    await first.flush();
+    first.dispose();
+    opened.remove(first);
+    final latest = DateTime(2026, 6, 1);
+    File('${folder.path}/$binderFileName').setLastModifiedSync(DateTime(2026, 1, 1));
+    for (final f in folder.listSync().whereType<File>()) {
+      if (f.path.endsWith('.canvas')) f.setLastModifiedSync(DateTime(2026, 2, 1));
+    }
+    File('${folder.path}/$kept.canvas').setLastModifiedSync(latest);
+    final page = File('${folder.path}/$moved.canvas')..setLastModifiedSync(DateTime(2026, 12, 1));
+    final aside = '${root.path}/aside.bin';
+    final nb = make(factory: (d) => ScanThenStore(d, () {
+      if (page.existsSync()) page.renameSync(aside);
+    }));
+    await nb.load();
+    final opening = nb.binders.single;
+    expect(File(aside).existsSync(), isTrue, reason: 'moved after the scan');
+    expect(opening.available, isTrue, reason: opening.reason);
+    expect(nb.binderOfPage(kept), s.path);
+    expect(opening.lastEdited, latest);
+    File(aside).renameSync(page.path);
+    await nb.open(moved);
+    expect(nb.current!.page.id, moved);
+  });
   test('removing a binder only unlists it', () async {
     final nb = make();
     await nb.load();

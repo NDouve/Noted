@@ -46,7 +46,7 @@ final class ExportFormat {
   /// Box API 0.28.
   static const ExportFormat xlsx = ExportFormat('xlsx', 'Excel workbook (.xlsx)', 'xlsx');
 
-  /// Box API 0.29.
+  /// Box API 0.34.
   static const ExportFormat kml = ExportFormat('kml', 'Google Earth (.kml)', 'kml');
 
   /// Host-derived from the PNG (see the class comment).

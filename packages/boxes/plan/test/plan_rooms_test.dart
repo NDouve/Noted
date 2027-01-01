@@ -177,11 +177,19 @@ void main() {
       expect(data.analysis.faces.map((face) => (face.area, face.ambiguous)), [(12, false), (12, false)]);
     });
 
-    test('ends a step apart are joined, two steps apart they are not', () {
+    test('ends 0.000001 m apart are joined, ends further apart are not', () {
       PlanData gap(double width) => planOf(walls: [...rectangle(0, 0, 4, 3).take(3), wall('w', 0, 3, width, 0)]);
-      expect(gap(0.000001).analysis.faces, hasLength(1));
-      expect(gap(0.0000011).analysis.faces, hasLength(1), reason: 'the end is on the other wall');
-      expect(gap(-0.000002).analysis.faces, isEmpty);
+      for (final width in [0.000001, 0.000000999, -0.000000999, -0.000001]) {
+        final graph = gap(width).analysis.walls;
+        expect((graph.faces.length, graph.joints.length, graph.crossingCount), (1, 4, 0), reason: '$width');
+      }
+      for (final width in [0.000001001, 0.0000011]) {
+        final graph = gap(width).analysis.walls;
+        expect((graph.faces.length, graph.joints.length), (1, 5), reason: '$width: the end is on the other wall');
+      }
+      for (final width in [-0.000001001, -0.000002]) {
+        expect(gap(width).analysis.faces, isEmpty, reason: '$width');
+      }
     });
 
     test('three walls through one point cross once', () {
@@ -403,21 +411,25 @@ void main() {
     });
 
     test('isn\'t lost by rounding when its walls turn together', () {
-      // i1, i3 and i10 cross in one place, or nearly: turned by this angle i4
-      // cuts the corner off the room.
-      final data = planOf(
+      // i1, i3 and i10 cross in one place, or nearly: a hair further to the
+      // left i4 cuts the corner off the room, and turning can be that hair.
+      PlanData crossing(double i4) => planOf(
         walls: [
-          wall('i1', 2, 1, 4, 4), wall('i3', 5, 2, 1, 3), wall('i4', 5, 5, 1, 0), wall('i10', 0, 1, 5, 4), //
+          wall('i1', 2, 1, 4, 4), wall('i3', 5, 2, 1, 3), wall('i4', 5 + i4, 5, 1 + i4, 0), wall('i10', 0, 1, 5, 4), //
         ],
         rooms: [
           room('r', 'Kitchen', ['i1', 'i10', 'i3']),
         ],
       );
       const walls = ['i1', 'i3', 'i4', 'i10'];
+      final data = crossing(0), edge = crossing(-0.000000535);
+      expect(edge.analysis.faceOfRoom, hasLength(1));
+      expectRefused(edge, PlanRefusalReason.roomLost, (c) => c.rotate(walls, 64.3));
       expect(data.analysis.faceOfRoom, hasLength(1));
-      expectRefused(data, PlanRefusalReason.roomLost, (c) => c.rotate(walls, 115.69765349538925));
       for (final run in <PlanOutcome Function(PlanCommands c)>[
         (c) => c.rotate(walls, 115),
+        // Refused when a wall was turned to the nearest 0.000001 m.
+        (c) => c.rotate(walls, 115.69765349538925),
         (c) => c.move(walls, 0.1, 0.7),
         (c) => c.mirror(walls, PlanFlip.topToBottom),
       ]) {

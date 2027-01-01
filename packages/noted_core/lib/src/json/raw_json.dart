@@ -28,6 +28,10 @@ final class RawJson {
 
   final String text;
 
+  /// The length of [text] in UTF-16 code units, to check a size before
+  /// decoding.
+  int get length => text.length;
+
   /// Decodes the value. Each call returns a fresh object.
   Object? decode() => jsonDecode(text);
 
@@ -127,6 +131,10 @@ final class JsonSpanReader {
   JsonSpanReader._(this._s);
 
   static const int _maxDepth = 512;
+
+  /// The message of the [FormatException] for a value nested deeper than this
+  /// reader goes.
+  static const String tooDeep = 'Nesting too deep';
 
   final String _s;
   int _i = 0;
@@ -287,7 +295,7 @@ final class JsonSpanReader {
   }
 
   void _skipValue(int depth) {
-    if (depth > _maxDepth) _fail('Nesting too deep');
+    if (depth > _maxDepth) _fail(tooDeep);
     switch (_peek()) {
       case 0x7B: // {
         _i++;

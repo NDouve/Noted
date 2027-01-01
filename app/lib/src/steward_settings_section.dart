@@ -64,6 +64,19 @@ class _StewardSettingsSectionState extends State<StewardSettingsSection> {
     nb.aiAccess?.addListener(_missedChanged);
   }
 
+  @override
+  void didUpdateWidget(StewardSettingsSection old) {
+    super.didUpdateWidget(old);
+    if (old.binderPath == path) return;
+    // The binder's folder got another name: its steward is read there.
+    unawaited(
+      nb.prepareStewardSettings(path).catchError((Object e) {
+        debugPrint('Reading the steward of $path failed: $e');
+        return null;
+      }),
+    );
+  }
+
   // A question was missed or dismissed (task 6).
   void _missedChanged() {
     if (mounted) setState(() {});
@@ -378,7 +391,13 @@ class _StewardSettingsSectionState extends State<StewardSettingsSection> {
         ),
       );
     }
-    if (inBinder != null && inBinder.mirrorPending) {
+    if (inBinder != null && inBinder.boxUnreadable) {
+      notice(
+        'steward-box-unreadable',
+        "The steward box holds another version that can't be read here.",
+      );
+    }
+    if (inBinder != null && inBinder.olderStillAccept) {
       notice(
         'steward-mirror-pending',
         'Older versions of Noted still accept this code.',
@@ -856,9 +875,10 @@ class StewardEntryCard extends StatelessWidget {
 
   Future<({String page, String box})?> _pickBox(
     BuildContext context,
-    String title,
-  ) async {
-    final targets = await notebook.stewardFileTargets(binderPath);
+    String title, {
+    bool route = false,
+  }) async {
+    final targets = await notebook.stewardFileTargets(binderPath, route: route);
     if (!context.mounted) return null;
     return showDialog<({String page, String box})>(
       context: context,
@@ -900,7 +920,7 @@ class StewardEntryCard extends StatelessWidget {
   }
 
   Future<void> _route(BuildContext context) async {
-    final t = await _pickBox(context, 'Route to');
+    final t = await _pickBox(context, 'Route to', route: true);
     if (t == null) return;
     await run(
       () =>

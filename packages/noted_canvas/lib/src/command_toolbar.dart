@@ -4,6 +4,7 @@
 
 import 'package:flutter/material.dart';
 
+import 'canvas_commands.dart';
 import 'commands.dart';
 import 'design_tokens.g.dart';
 import 'noted_menu.dart';
@@ -61,11 +62,17 @@ class CommandToolbar extends StatefulWidget {
     required this.registry,
     this.layout = contextualToolbarLayout,
     this.readOnly = false,
+    this.activeTool,
   });
 
   final CommandRegistry registry;
   final ToolbarArrangement layout;
   final bool readOnly;
+
+  /// The id of the active canvas tool, or null for Select and type. While the
+  /// commands shown don't include it (another tab is chosen), a button at the
+  /// right end names it and puts it away.
+  final String? activeTool;
 
   /// The height of one bar: the whole [ContextualToolbarLayout] toolbar, or
   /// the command bar under a [TabbedToolbarLayout]'s tabs.
@@ -87,6 +94,9 @@ class CommandToolbar extends StatefulWidget {
   /// The key of the shaded middle section with [id] of a contextual
   /// toolbar.
   static Key sectionKey(String id) => ValueKey('toolbar-section-$id');
+
+  /// The key of the button that shows [activeTool].
+  static const Key activeToolKey = ValueKey('toolbar-active-tool');
 
   @override
   State<CommandToolbar> createState() => _CommandToolbarState();
@@ -165,6 +175,35 @@ class _CommandToolbarState extends State<CommandToolbar> {
       _row(g),
     ],
   ];
+
+  /// The button for the active tool while [shown] doesn't include it: the
+  /// tool's icon (and label, unless [compact]), checked. Pressing it goes back
+  /// to Select and type.
+  List<Widget> _activeTool(Iterable<List<Command>> shown, {required bool compact}) {
+    final id = widget.activeTool;
+    final tool = id == null ? null : widget.registry[id];
+    if (tool == null || shown.any((g) => g.contains(tool))) return const [];
+    final m = NotedMetrics.of(context);
+    final scheme = Theme.of(context).colorScheme;
+    return [
+      Tooltip(
+        message: '${tool.label} is on. Click to go back to Select and type (Esc)',
+        child: TextButton.icon(
+          key: CommandToolbar.activeToolKey,
+          onPressed: () => widget.registry.invoke(CanvasCommands.select),
+          style: TextButton.styleFrom(
+            minimumSize: Size(m.controlSize, m.controlSize),
+            padding: const EdgeInsets.symmetric(horizontal: 10),
+            textStyle: NotedTypography.of(context).body,
+            backgroundColor: scheme.primaryContainer,
+            foregroundColor: scheme.primary,
+          ),
+          icon: compact ? null : Icon(tool.icon, size: m.icon),
+          label: compact ? Icon(tool.icon, size: m.icon) : Text(tool.label),
+        ),
+      ),
+    ];
+  }
 
   /// The units of [groups] for a row that can overflow into More: each
   /// command with its spacing, a separator before the first of a later group.
@@ -389,7 +428,10 @@ class _CommandToolbarState extends State<CommandToolbar> {
         ),
         child: child,
       ),
-      trailing: _groups(_resolve(l.trailing)),
+      trailing: [
+        ..._activeTool([..._resolve(l.leading), ...groups, ..._resolve(l.trailing)], compact: false),
+        ..._groups(_resolve(l.trailing)),
+      ],
     );
   }
 
@@ -478,6 +520,7 @@ class _CommandToolbarState extends State<CommandToolbar> {
                     ),
                   ),
                 ),
+                ..._activeTool(current == null ? const [] : _resolve(current.groups), compact: compact),
                 if (!compact) ..._groups(_resolve(l.trailing)),
               ],
             ),
@@ -586,6 +629,7 @@ class ToolbarEntry extends StatelessWidget {
       itemBuilder: (_) => [
         for (final item in items)
           NotedMenuItem.forCommand(item, showCheck: true),
+        if (c.whileEditing) const NotedMenuEscape(),
       ],
     );
   }

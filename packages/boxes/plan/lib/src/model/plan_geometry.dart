@@ -4,17 +4,22 @@
 
 import 'dart:math' as math;
 
-/// Coordinates, offsets, sizes and angles are kept to this step.
-const double planStep = 0.000001;
+/// Coordinates, offsets and sizes are saved to this step, in meters. 1/64 in is
+/// a whole number of them, so every length of a tape measure is exact.
+const double planStep = 0.000000001;
 
-/// Points this close are one: a step, and the noise of a double at the edge of
-/// the plan.
-const double joinDistance = planStep * 1.0001;
+/// What counts as touching, in meters. It is no step of what is saved: a plan
+/// can hold points that are nearer to each other.
+const double touchDistance = 0.000001;
+
+/// Points this close are one: [touchDistance], and the noise of a double at the
+/// edge of the plan.
+const double joinDistance = touchDistance * 1.0001;
 
 /// How far an opening's end may be past what it touches (its wall's end, a wall
-/// joint, the next opening). Turning a plan moves each wall end by up to a
-/// step, and its openings keep their offsets.
-const double openingSlack = planStep * 10;
+/// joint, the next opening). A wall that is turned gets a hair longer or shorter,
+/// and its openings keep their offsets.
+const double openingSlack = touchDistance * 10;
 
 /// A point of the plan in meters: x to the right, y up.
 final class PlanPoint {
@@ -49,17 +54,25 @@ final class PlanPoint {
   String toString() => '($x, $y)';
 }
 
-/// [value] at the nearest [planStep], half away from zero, and never -0.
-double normalize(double value) {
-  // Past this a double has no steps left to round to.
-  if (!(value.abs() < 1e9)) return value;
-  final rounded = (value * 1000000).roundToDouble() / 1000000;
+/// [value] in meters at the nearest [planStep], half away from zero, and never
+/// -0.
+double normalize(double value) => _rounded(value, 1000000000);
+
+/// An angle in degrees, or a share such as an opacity, at the nearest 0.000001.
+double normalizeNumber(double value) => _rounded(value, 1000000);
+
+/// [value] at the nearest of [parts] steps in 1.
+double _rounded(double value, double parts) {
+  final steps = value * parts;
+  // From about here on a double has no such step left to round to.
+  if (!(steps.abs() < 1e15)) return value;
+  final rounded = steps.roundToDouble() / parts;
   return rounded == 0 ? 0 : rounded;
 }
 
-/// [degrees] from 0 up to 360, at the nearest [planStep].
+/// [degrees] from 0 up to 360, at the nearest 0.000001.
 double normalizeAngle(double degrees) {
-  final turned = normalize(degrees % 360);
+  final turned = normalizeNumber(degrees % 360);
   return turned >= 360 ? 0 : turned;
 }
 

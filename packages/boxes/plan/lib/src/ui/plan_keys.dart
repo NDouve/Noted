@@ -2,11 +2,14 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
+import 'dart:async';
+
 import 'package:flutter/foundation.dart' show TargetPlatform, defaultTargetPlatform;
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 
 import 'active_plan.dart';
+import 'plan_controls.dart';
 import 'plan_machine.dart';
 
 /// The letters that pick a tool.
@@ -81,6 +84,210 @@ KeyEventResult planKeyBeside(
   return KeyEventResult.handled;
 }
 
+/// A key pressed after a field opened and before it has the keyboard, which it
+/// gets a frame later. The key does what it does in the field.
+final class PlanFieldKey {
+  PlanFieldKey(KeyEvent event) : this._(event, HardwareKeyboard.instance);
+
+  PlanFieldKey._(this._event, HardwareKeyboard keys)
+    : key = _event.logicalKey,
+      isRepeat = _event is KeyRepeatEvent,
+      isShift = keys.isShiftPressed,
+      _isCommand = _hasCommandKey(keys),
+      _isPlain = !keys.isControlPressed && !keys.isMetaPressed && !keys.isAltPressed,
+      _typed = _characterOf(_event, keys);
+
+  final KeyEvent _event;
+  final LogicalKeyboardKey key;
+  final bool isRepeat;
+  final bool isShift;
+  final bool _isCommand;
+  final bool _isPlain;
+  final String? _typed;
+
+  bool get isEnter => key == LogicalKeyboardKey.enter || key == LogicalKeyboardKey.numpadEnter;
+
+  /// Whether the field uses it. Another one is the app's, and none of the
+  /// drawing's.
+  bool get isForField =>
+      isEnter ||
+      key == LogicalKeyboardKey.escape ||
+      key == LogicalKeyboardKey.tab ||
+      _typed != null ||
+      _editing.contains(key) ||
+      (_isCommand && _commands.contains(key));
+
+  static final Set<LogicalKeyboardKey> _editing = {
+    LogicalKeyboardKey.backspace,
+    LogicalKeyboardKey.delete,
+    LogicalKeyboardKey.arrowLeft,
+    LogicalKeyboardKey.arrowRight,
+    LogicalKeyboardKey.arrowUp,
+    LogicalKeyboardKey.arrowDown,
+    LogicalKeyboardKey.home,
+    LogicalKeyboardKey.end,
+    LogicalKeyboardKey.pageUp,
+    LogicalKeyboardKey.pageDown,
+  };
+
+  // Of a text, and of the drawing.
+  static final Set<LogicalKeyboardKey> _commands = {
+    LogicalKeyboardKey.keyA,
+    LogicalKeyboardKey.keyC,
+    LogicalKeyboardKey.keyD,
+    LogicalKeyboardKey.keyV,
+    LogicalKeyboardKey.keyX,
+    LogicalKeyboardKey.keyY,
+    LogicalKeyboardKey.keyZ,
+  };
+
+  // The character [event] types, if it types one.
+  static String? _characterOf(KeyEvent event, HardwareKeyboard keys) {
+    final typed = event.character;
+    final isApple = defaultTargetPlatform == TargetPlatform.macOS || defaultTargetPlatform == TargetPlatform.iOS;
+    // AltGr is Ctrl and Alt on Windows.
+    final plain = keys.isControlPressed == keys.isAltPressed || (isApple && !keys.isControlPressed);
+    if (typed == null || typed.isEmpty || !plain || keys.isMetaPressed || typed.codeUnitAt(0) < 32 || typed == '\x7f') {
+      return null;
+    }
+    return typed;
+  }
+
+  /// Does it on the drawing, after the field it waited for is gone.
+  void press(ActivePlan plan) {
+    if (_isCommand) {
+      _command(plan, key, shift: isShift, isRepeat: isRepeat);
+    } else if (_isPlain) {
+      _plain(plan, _event, shift: isShift);
+      // Its release came before.
+      if (_arrows.containsKey(key) && !HardwareKeyboard.instance.isLogicalKeyPressed(key)) plan.input.arrowUp(key);
+    }
+  }
+
+  /// Types it in [field], which began with the text [start], moves the caret
+  /// there, or does the field's command. What ends the field is for the caller.
+  /// A paste or a cut is done with the future, unless the field isn't [isOpen]
+  /// by then; the keys after it wait for that.
+  Future<void>? edit(TextEditingController field, {required String start, required bool Function() isOpen}) {
+    if (_isCommand && key == LogicalKeyboardKey.keyX && !isShift) {
+      final value = field.value, selection = _selectionOf(field);
+      if (selection.isCollapsed) return null;
+      return _copied(selection.textInside(value.text)).then((isCopied) {
+        if (isCopied && isOpen() && field.value == value) _replace(field, selection, '');
+      });
+    }
+    if (_isCommand && key == LogicalKeyboardKey.keyV && !isShift) {
+      return _pasted().then((pasted) {
+        if (pasted.isNotEmpty && isOpen()) _replace(field, _selectionOf(field), pasted);
+      });
+    }
+    _edit(field, start);
+    return null;
+  }
+
+  static Future<String> _pasted() async {
+    try {
+      return (await Clipboard.getData(Clipboard.kTextPlain))?.text ?? '';
+    } on Exception {
+      // Another program holds it: as in a field, nothing is pasted.
+      return '';
+    }
+  }
+
+  // Whether the clipboard took [text]: not while another program holds it.
+  static Future<bool> _copied(String text) async {
+    try {
+      await Clipboard.setData(ClipboardData(text: text));
+    } on Exception {
+      return false;
+    }
+    // Flutter's macOS side says that it wrote also when it couldn't.
+    return defaultTargetPlatform != TargetPlatform.macOS || await _pasted() == text;
+  }
+
+  static TextSelection _selectionOf(TextEditingController field) =>
+      field.selection.isValid ? field.selection : TextSelection.collapsed(offset: field.text.length);
+
+  static void _replace(TextEditingController field, TextRange range, String by) =>
+      field.value = const PlanOneLine().formatEditUpdate(
+        field.value,
+        TextEditingValue(
+          text: field.text.replaceRange(range.start, range.end, by),
+          selection: TextSelection.collapsed(offset: range.start + by.length),
+        ),
+      );
+
+  void _edit(TextEditingController field, String began) {
+    final text = field.text, selection = _selectionOf(field);
+    final at = selection.extentOffset;
+    void replace(int start, int end, String by) => _replace(field, TextRange(start: start, end: end), by);
+    void moveTo(int to) =>
+        field.selection = TextSelection(baseOffset: isShift ? selection.baseOffset : to, extentOffset: to);
+    int before() => at == 0 ? 0 : at - text.substring(0, at).characters.last.length;
+    int after() => at == text.length ? at : at + text.substring(at).characters.first.length;
+    if (_typed case final typed?) return replace(selection.start, selection.end, typed);
+    switch (key) {
+      case LogicalKeyboardKey.backspace:
+        replace(selection.isCollapsed ? before() : selection.start, selection.end, '');
+      case LogicalKeyboardKey.delete:
+        replace(selection.start, selection.isCollapsed ? after() : selection.end, '');
+      case LogicalKeyboardKey.arrowLeft:
+        moveTo(isShift || selection.isCollapsed ? before() : selection.start);
+      case LogicalKeyboardKey.arrowRight:
+        moveTo(isShift || selection.isCollapsed ? after() : selection.end);
+      case LogicalKeyboardKey.arrowUp || LogicalKeyboardKey.home:
+        moveTo(0);
+      case LogicalKeyboardKey.arrowDown || LogicalKeyboardKey.end:
+        moveTo(text.length);
+      case LogicalKeyboardKey.keyA when _isCommand:
+        field.selection = TextSelection(baseOffset: 0, extentOffset: text.length);
+      case LogicalKeyboardKey.keyC when _isCommand && !isShift && !selection.isCollapsed:
+        unawaited(_copied(selection.textInside(text)));
+      // All that was typed is one step, and there is none to redo after it.
+      case LogicalKeyboardKey.keyZ when _isCommand && !isShift && text != began:
+        field.value = TextEditingValue(
+          text: began,
+          selection: TextSelection(baseOffset: 0, extentOffset: began.length),
+        );
+      default:
+        break;
+    }
+  }
+}
+
+/// Does keys one after another: those after one that takes time wait for it.
+final class PlanKeyQueue {
+  PlanKeyQueue(this._run);
+
+  final Future<void>? Function(PlanFieldKey key) _run;
+  final List<PlanFieldKey> _keys = [];
+  Future<void>? _wait;
+
+  bool get isWaiting => _wait != null;
+
+  void add(PlanFieldKey key) {
+    _keys.add(key);
+    _next();
+  }
+
+  /// Drops the keys that wait.
+  void clear() {
+    _keys.clear();
+    _wait = null;
+  }
+
+  void _next() {
+    while (_wait == null && _keys.isNotEmpty) {
+      final wait = _wait = _run(_keys.removeAt(0));
+      wait?.then((_) {
+        if (!identical(wait, _wait)) return;
+        _wait = null;
+        _next();
+      });
+    }
+  }
+}
+
 bool _hasCommandKey(HardwareKeyboard keys) =>
     defaultTargetPlatform == TargetPlatform.macOS || defaultTargetPlatform == TargetPlatform.iOS
     ? keys.isMetaPressed
@@ -90,7 +297,8 @@ KeyEventResult _command(ActivePlan plan, LogicalKeyboardKey key, {required bool 
   final VoidCallback? run = switch (key) {
     LogicalKeyboardKey.keyZ => shift ? plan.redo : plan.undo,
     LogicalKeyboardKey.keyY when !shift => plan.redo,
-    LogicalKeyboardKey.keyA when !shift => plan.selectAll,
+    // While a number is typed, it is that number's "select all".
+    LogicalKeyboardKey.keyA when !shift => plan.input.isTyping ? plan.input.markTyped : plan.selectAll,
     LogicalKeyboardKey.keyD when !shift => isRepeat ? () {} : plan.duplicate,
     _ => null,
   };

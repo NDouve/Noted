@@ -441,6 +441,12 @@ Future<void> Function(String target)? attachmentBeforePublishHook;
 
 const _chunk = 64 * 1024;
 
+/// Whether [name], in an attachments folder, is a temp of landing kept files:
+/// `.noted-land-<sha256>-<16 hex>.landing.tmp`, or the `<name>.landing.tmp` of
+/// earlier versions. Such a file is no attachment, and the name says nothing
+/// about who wrote it: it is left alone, never deleted for its name.
+bool isLandingTempName(String name) => name.endsWith('.landing.tmp');
+
 /// The name a file of an attachments folder is copied or landed under, or
 /// null when it is not an attachment to take along. The writer's temporary
 /// name is `<attachment name>.tmp`. `<hash>.tmp` is also a real attachment (a
@@ -456,7 +462,7 @@ Future<String?> attachmentNameToTake(File f, String raw, [AttachmentCopy? r]) as
   // attachment to take along; the sweep puts it back (sweepAttachmentLeftovers).
   if (raw.endsWith(asideSuffix) || raw.endsWith(verifiedSuffix)) return null;
   if (!raw.endsWith('.tmp')) return raw;
-  if (raw.endsWith('.landing.tmp')) return null; // the landing code's own temp file
+  if (isLandingTempName(raw)) return null;
   final stripped = raw.substring(0, raw.length - '.tmp'.length);
   final m = _hashName.firstMatch(stripped);
   if (m != null && m.group(2) != null) {

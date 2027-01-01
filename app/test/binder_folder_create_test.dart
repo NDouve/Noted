@@ -22,9 +22,10 @@ import 'package:noted_core/src/storage/dataless.dart' show debugMarkDataless, de
 
 import 'support/notebook_folder.dart';
 
-// Folder-claim split (i): on a phone or tablet New binder takes no name a
+// New binder takes no name a
 // recovery entry may replay into, and refuses while a recovery file can't be
-// read (verification-3 R-1 and R-6, D-8). Desktop is unchanged.
+// read (verification-3 R-1 and R-6, D-8): on a phone here, on a desktop at the end
+// and in binder_folder_claims_test.dart.
 void main() {
   late Directory root;
   final opened = <Notebook>[];
@@ -141,9 +142,11 @@ void main() {
     };
   }
 
-  final refusal = throwsA(
-    isA<NotebookException>().having((x) => x.message, 'message', "Kept edits can't be checked right now. Try again."),
-  );
+  Matcher refusedWith(String text) => throwsA(isA<NotebookException>().having((x) => x.message, 'message', startsWith(text)));
+  final refusal = refusedWith("Kept edits can't be checked right now. Try again.");
+  final elsewhere = refusedWith('Noted is already open in another window');
+  final updateNoted = refusedWith('Some kept edits are from a newer version of Noted. Update Noted');
+  final noFolder = refusedWith("Noted can't tell which folder some kept edits are for. Restart Noted");
 
   const lockOnly = 'needs a mandatory file lock (Windows)';
 
@@ -317,7 +320,7 @@ void main() {
       await nb.load();
       final absent = inBinders(nb, 'Work');
       await RecoveryStore(Directory(recDir('c'))).write(folder: absent, page: stray(), baseText: null, time: DateTime.now());
-      await expectLater(nb.createBinder(name: 'Work'), refusal);
+      await expectLater(nb.createBinder(name: 'Work'), elsewhere);
       expect(Directory(absent).existsSync(), isFalse);
       expect(nb.binders, isEmpty);
       lock.elsewhere = false;
@@ -335,7 +338,7 @@ void main() {
       final j = jsonDecode(e.file.readAsStringSync()) as Map<String, dynamic>..['folder'] = bad;
       final f = File('${recDir('c')}$sep${_legacyName(bad, pageId)}.entry')..writeAsStringSync(jsonEncode(j));
       e.file.deleteSync();
-      await expectLater(nb.createBinder(name: 'Work'), refusal);
+      await expectLater(nb.createBinder(name: 'Work'), noFolder);
       expect(Directory(inBinders(nb, 'Work')).existsSync(), isFalse);
       // Discarded as "Discard kept changes" does it: deleted in a recovery
       // transaction.
@@ -391,7 +394,7 @@ void main() {
       final placed = await place(nb);
       final before = snapshot(recDir('c'));
       expect(before.keys, containsAll([for (final f in placed) f.path]));
-      await expectLater(nb.createBinder(name: 'Other'), refusal);
+      await expectLater(nb.createBinder(name: 'Other'), updateNoted);
       expect(Directory(inBinders(nb, 'Other')).existsSync(), isFalse);
       expect(nb.binders, isEmpty);
       expect(snapshot(recDir('c')), before, reason: 'left as they are');
@@ -433,6 +436,45 @@ void main() {
       });
     });
 
+    // 2026-12-20 run-diff R-4: the next listing puts a set-aside half back, and
+    // the pair is migrated then.
+    for (final (what, json, canvas, page, base) in [
+      ('page is newer and set aside (.cas-old)', '', '.12-ab-cd.cas-old', true, false),
+      ('page is newer and set aside (.cas-verified)', '', '.12-ab-cd.cas-verified', true, false),
+      ('page is newer and metadata is set aside', '.12-ab-cd.cas-old', '', true, false),
+      ('base is newer and metadata is set aside', '.12-ab-cd.cas-old', '', false, true),
+      ('base is newer and page is set aside', '', '.12-ab-cd.cas-old', false, true),
+      ('page is newer, both halves set aside', '.12-ab-cd.cas-old', '.12-ab-cd.cas-old', true, false),
+    ]) {
+      test('R-4. a legacy pair whose $what refuses New binder and is left', () async {
+        await newerRefuses((nb) async {
+          final work = inBinders(nb, 'Work');
+          final stem = _legacyName(work, pageId);
+          final dir = Directory(recDir('c'))..createSync(recursive: true);
+          final text = writePage(stray());
+          return [
+            File('${dir.path}$sep$stem.canvas$canvas')..writeAsStringSync(page ? newer(text) : text),
+            File('${dir.path}$sep$stem.json$json')..writeAsStringSync(
+              jsonEncode({'format': 1, 'folder': work, 'pageId': pageId, 'time': DateTime.now().toUtc().toIso8601String(), 'base': base ? newer(text) : null}),
+            ),
+          ];
+        });
+      });
+    }
+
+    test('R-4. a legacy pair under a numbered name whose page is set aside reserves its folder', () async {
+      await container('c');
+      final nb = build('c');
+      await nb.load();
+      final work = inBinders(nb, 'Work');
+      final stem = '${_legacyName(work, pageId)}_dup2';
+      final dir = Directory(recDir('c'))..createSync(recursive: true);
+      File('${dir.path}$sep$stem.canvas.12-ab-cd.cas-old').writeAsStringSync(writePage(stray()));
+      File('${dir.path}$sep$stem.json').writeAsStringSync(
+        jsonEncode({'format': 1, 'folder': work, 'pageId': pageId, 'time': DateTime.now().toUtc().toIso8601String(), 'base': null}),
+      );
+      expect(last((await nb.createBinder(name: 'Work')).path), 'Work 2');
+    });
     test('D-2. a dotted legacy pair (<stem>.backup.json and .canvas) reserves nothing, replays nothing and is left', () async {
       await dottedIsForeign((nb) async {
         final work = inBinders(nb, 'Work');
@@ -573,7 +615,10 @@ void main() {
       final nb = await ready();
       late File late;
       coordinator.beforeMake = () async => late = await keep(nb, inBinders(nb, 'Late'));
+      final made = <String>[];
+      nb.binderHook = (point, path) async => point == 'made' ? made.add(path) : null;
       await expectLater(nb.createBinder(name: 'Plain'), refusal);
+      expect(made, isEmpty, reason: 'refused before the make');
       expect(Directory(inBinders(nb, 'Plain')).existsSync(), isFalse);
       expect(late.existsSync(), isTrue);
       expect(last((await nb.createBinder(name: 'Plain')).path), 'Plain');
@@ -626,7 +671,7 @@ void main() {
       late File late;
       var once = true;
       nb.binderHook = (point, path) async {
-        if (point == 'recheck' && once) {
+        if (point == 'made' && once) {
           once = false;
           late = await keep(nb, inBinders(nb, 'Late'));
         }
@@ -661,9 +706,110 @@ void main() {
       expect(Directory(inBinders(again, 'Plain')).existsSync(), isFalse, reason: 'replay put nothing there');
       expect(late.existsSync(), isTrue);
     });
+
+    // 2026-12-20 run-diff R-1: sync puts another binder's file in the folder just made.
+    Future<File> arrives(Notebook nb, String name) async {
+      final dir = Directory(inBinders(nb, name))..createSync();
+      return File('${dir.path}$sep$binderFileName')..writeAsStringSync(Binder.create(title: 'Theirs', color: 'blue').write());
+    }
+
+    test('R-1. another binder\'s file arrives, and a recovery write for the folder lands before this device publishes: refused, the file and the entry stay, nothing is replayed into it', () async {
+      final nb = await ready();
+      late File late, theirs;
+      nb.binderHook = (p, path) async {
+        if (p != 'made') return;
+        theirs = await arrives(nb, 'Plain');
+        late = await keep(nb, inBinders(nb, 'Plain'));
+      };
+      await expectLater(nb.createBinder(name: 'Plain'), refusal);
+      nb.binderHook = null;
+      expect(nb.binders, isEmpty);
+      final bytes = theirs.readAsBytesSync();
+      await nb.recoverNowForTest();
+      expect(files(theirs.parent), [binderFileName], reason: 'the old page is not written into it');
+      expect(late.existsSync(), isTrue);
+      expect(last((await nb.createBinder(name: 'Plain')).path), 'Plain 2');
+      expect(files(theirs.parent), [binderFileName]);
+      expect(theirs.readAsBytesSync(), bytes);
+      expect(late.existsSync(), isTrue);
+      // Discovery, now and after a restart, doesn't list it either.
+      await nb.discoverBinders();
+      expect(nb.keptEditsHolds.map((h) => h.path), [theirs.parent.path]);
+      await close(nb);
+      final again = build('c');
+      await again.load();
+      await again.discoverBinders();
+      await again.recoverNowForTest();
+      expect(again.binders.map((b) => last(b.path)), ['Plain 2']);
+      expect(again.keptEditsHolds.map((h) => h.path), [theirs.parent.path]);
+      expect(files(theirs.parent), [binderFileName]);
+      expect(late.existsSync(), isTrue);
+    });
+
+    test('R-1. another binder\'s file arrives and the recovery files are as they were: refused, and the file is left', () async {
+      final nb = await ready();
+      await keep(nb, inBinders(nb, 'Other'));
+      late File theirs;
+      nb.binderHook = (p, path) async {
+        if (p == 'made') theirs = await arrives(nb, 'Plain');
+      };
+      await expectLater(
+        nb.createBinder(name: 'Plain'),
+        throwsA(isA<NotebookException>().having((x) => x.message, 'message', contains('left in'))),
+      );
+      expect(nb.binders, isEmpty);
+      expect(files(theirs.parent), [binderFileName]);
+    });
   });
 
-  test('desktop is unchanged: a recovery file that can\'t be read refuses nothing', () async {
+  // 0300: files are named the same way on every platform.
+  for (final legacy in [false, true]) {
+    test('desktop: a dotted ${legacy ? 'legacy pair (<stem>.backup.json and .canvas)' : 'entry (<stem>.backup.entry)'} replays nothing, also after a restart, and is left', () async {
+      Notebook desktop() {
+        final nb = Notebook(
+          PageStore(Directory('${root.path}${sep}pages')),
+          buildModules(),
+          saveDelay: Duration.zero,
+          bindersFile: File('${root.path}${sep}app${sep}binders.json'),
+          recoveryDirectory: Directory('${root.path}${sep}rec'),
+          settings: AppSettings(File('${root.path}${sep}app${sep}settings.json')),
+          folderCheckInterval: Duration.zero,
+        );
+        opened.add(nb);
+        settings.add(nb.settings!);
+        return nb;
+      }
+
+      debugDefaultTargetPlatformOverride = TargetPlatform.windows;
+      var nb = desktop();
+      await nb.load();
+      final work = (await nb.addBinder((Directory('${root.path}${sep}Work')..createSync()).path)).path;
+      final rec = Directory('${root.path}${sep}rec')..createSync(recursive: true);
+      final List<File> placed;
+      if (legacy) {
+        final stem = '${_legacyName(work, pageId)}.backup';
+        placed = [
+          File('${rec.path}$sep$stem.canvas')..writeAsStringSync(writePage(stray())),
+          File('${rec.path}$sep$stem.json')..writeAsStringSync(
+            jsonEncode({'format': 1, 'folder': work, 'pageId': pageId, 'time': DateTime.now().toUtc().toIso8601String(), 'base': null}),
+          ),
+        ];
+      } else {
+        final e = await keep(nb, work);
+        placed = [e.renameSync(e.path.replaceFirst(RegExp(r'\.entry$'), '.backup.entry'))];
+      }
+      final bytes = [for (final f in placed) f.readAsBytesSync()];
+      await nb.recoverNowForTest();
+      await close(nb);
+      nb = desktop();
+      await nb.load();
+      await nb.recoverNowForTest();
+      expect(files(Directory(work)), [binderFileName], reason: 'nothing was replayed');
+      expect([for (final f in placed) f.readAsBytesSync()], bytes, reason: 'left as they are');
+    });
+  }
+
+  test('on a desktop a recovery file that can\'t be read refuses New binder too', () async {
     final nb = Notebook(
       PageStore(Directory('${root.path}${sep}pages')),
       buildModules(),
@@ -678,7 +824,8 @@ void main() {
     final e = await keep(nb, inBinders(nb, 'Other'));
     debugMarkDataless(e.path);
     try {
-      expect(last((await nb.createBinder(name: 'Plain')).path), 'Plain');
+      await expectLater(nb.createBinder(name: 'Plain'), refusal);
+      expect(Directory(inBinders(nb, 'Plain')).existsSync(), isFalse);
     } finally {
       debugUnmarkDataless(e.path);
     }

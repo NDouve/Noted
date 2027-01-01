@@ -5,6 +5,7 @@
 // Focus view: one box over the whole canvas area (Box API 0.27). What it
 // leaves unchanged, what ends it, and what the canvas does while it is on.
 
+import 'package:flutter/foundation.dart' show listEquals;
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -100,7 +101,7 @@ class _DrawModule extends BoxModule<String> {
   FocusLayout get focusLayout => FocusLayout.scale;
   @override
   Widget buildEditor(BuildContext context, BoxContext<String> box) =>
-      SizedBox.expand(child: Text(box.data));
+      SizedBox.expand(child: RepaintBoundary(child: Text(box.data)));
   @override
   Widget buildView(BuildContext context, BoxContext<String> box) =>
       Text(box.data);
@@ -661,6 +662,61 @@ void main() {
       expect(stateOf(t, 'a'), same(s));
     });
 
+    testWidgets('a box knows whether another one is shown in its place', (t) async {
+      final growing = tbox('g', 'test.grow', const Bounds(100, 600, 200, 100), 'g');
+      await pump(t, nodes: [draftA, draftB, growing]);
+      expect(grow.last!.hidden, isFalse);
+      await enter(t, 'a');
+      expect(grow.last!.hidden, isTrue);
+      await enter(t, 'g');
+      expect(grow.last!.hidden, isFalse);
+      await enter(t, 'b');
+      expect(grow.last!.hidden, isTrue);
+      c.leaveFocusView();
+      await t.pump();
+      expect(grow.last!.hidden, isFalse);
+    });
+
+    testWidgets('a box shown again is drawn in full', (t) async {
+      await pump(t);
+      c.select('a');
+      await t.pump();
+      Future<List<int>> drawn() async => (await t.runAsync(() async {
+        final image = await captureImage(boxOf('d').evaluate().single);
+        final bytes = await image.toByteData();
+        image.dispose();
+        return bytes!.buffer.asUint8List();
+      }))!;
+      final before = await drawn();
+      expect(before.toSet().length, greaterThan(1), reason: 'the control: something is drawn');
+      await enter(t, 'a');
+      c.leaveFocusView();
+      c.select('a');
+      await t.pump();
+      expect(listEquals(await drawn(), before), isTrue);
+    });
+
+    testWidgets('a click still waiting on a box that is then hidden doesn\'t select it', (t) async {
+      await pump(t);
+      await t.tapAt(t.getCenter(boxOf('d')));
+      await enter(t, 'a');
+      await t.pump();
+      expect(c.focusViewId, 'a');
+      expect(c.selectedId, 'a');
+    });
+
+    testWidgets('a hidden box that gets the focus late isn\'t the one edited', (t) async {
+      await pump(t);
+      expect(c.enterFocusView('a'), isTrue);
+      t.widget<EditableText>(
+        find.descendant(of: fieldOf('b'), matching: find.byType(EditableText, skipOffstage: false), skipOffstage: false),
+      ).focusNode.requestFocus();
+      await t.pump();
+      await t.pump();
+      expect(c.editingId, isNot('b'));
+      expect(c.focusViewId, 'a');
+    });
+
     testWidgets('the hidden boxes take no focus, pointer or semantics', (
       t,
     ) async {
@@ -686,6 +742,9 @@ void main() {
       await t.pump();
       expect(c.editingId, isNot('b'));
       expect(c.focusViewId, 'a');
+      c.leaveFocusView();
+      await t.pump();
+      expect(find.semantics.byValue('bravo'), findsOne, reason: 'read again once shown');
       semantics.dispose();
     });
 
@@ -986,6 +1045,77 @@ void main() {
       await t.tap(entry);
       await t.pumpAndSettle();
       expect(c.focusViewId, 'd');
+    });
+  });
+
+  group('Delete and Backspace', () {
+    for (final id in ['a', 'd']) {
+      testWidgets(
+        'on the canvas never remove the box shown ($id); after Focus view they do',
+        (t) async {
+          await pump(t);
+          for (final k in [
+            LogicalKeyboardKey.delete,
+            LogicalKeyboardKey.backspace,
+          ]) {
+            await enter(t, id);
+            final page = c.page;
+            key.currentState!.focusCanvas();
+            await t.pump();
+            await t.sendKeyDownEvent(k);
+            await t.sendKeyRepeatEvent(k);
+            await t.sendKeyUpEvent(k);
+            await t.pump();
+            expect(identical(c.page, page), isTrue, reason: k.keyLabel);
+            expect(c.canUndo, isFalse, reason: k.keyLabel);
+            expect(c.focusViewId, id);
+            c.leaveFocusView();
+            await t.pump();
+            await t.sendKeyEvent(k);
+            await t.pump();
+            expect(c.page.node(id), isNull, reason: k.keyLabel);
+            c.undo();
+            await t.pump();
+          }
+        },
+      );
+    }
+
+    testWidgets('on a button beside the box don\'t either', (t) async {
+      final button = FocusNode();
+      addTearDown(button.dispose);
+      await pump(
+        t,
+        notices: [
+          TextButton(
+            focusNode: button,
+            onPressed: () {},
+            child: const Text('Try again'),
+          ),
+        ],
+      );
+      await enter(t, 'a');
+      button.requestFocus();
+      await t.pump();
+      expect(button.hasPrimaryFocus, isTrue);
+      await t.sendKeyEvent(LogicalKeyboardKey.delete);
+      await t.sendKeyEvent(LogicalKeyboardKey.backspace);
+      await t.pump();
+      expect(c.page.node('a'), isNotNull);
+      expect(c.canUndo, isFalse);
+    });
+
+    testWidgets('leave the command itself on for the menus and the toolbar', (
+      t,
+    ) async {
+      await pump(t);
+      await enter(t, 'a');
+      final delete = key.currentState!.commands[CanvasCommands.delete]!;
+      expect(delete.enabled, isTrue);
+      expect(await delete.run(), isTrue);
+      await t.pump();
+      expect(c.page.node('a'), isNull);
+      expect(c.focusViewId, isNull);
     });
   });
 }

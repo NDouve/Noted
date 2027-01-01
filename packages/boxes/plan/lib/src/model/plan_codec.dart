@@ -8,10 +8,15 @@ import 'package:noted_core/noted_core.dart';
 
 import 'plan_data.dart';
 import 'plan_snapshot.dart';
+import 'plan_units.dart';
 
 /// The data side of the Plan box (`noted.plan`).
 final class PlanCodec extends BoxCodec<PlanData> {
-  const PlanCodec();
+  const PlanCodec({this.newUnits});
+
+  /// The units a new, empty plan starts with, asked for each one. Null is
+  /// metric. No other plan depends on it.
+  final PlanUnits Function()? newUnits;
 
   static const String id = 'noted.plan';
 
@@ -29,7 +34,7 @@ final class PlanCodec extends BoxCodec<PlanData> {
   BoxSizing get sizing => BoxSizing.fixed;
 
   @override
-  PlanData create() => PlanData.empty();
+  PlanData create() => PlanData.empty(newUnits?.call() ?? PlanUnits.metric);
 
   /// Throws a [FormatException] for data that isn't a version 1 plan, so the
   /// box shows its snapshot and its data isn't touched. An item of a plan that

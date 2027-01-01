@@ -14,6 +14,7 @@ import 'binder_zip/binder_zip_flow.dart';
 import 'icloud_folders.dart' show keepInICloudText;
 import 'inbox_view.dart';
 import 'notebook.dart';
+import 'page_reason.dart';
 import 'settings_panel.dart';
 import 'sidebar_geometry.dart';
 import 'sidebar_palette.dart';
@@ -120,14 +121,14 @@ class PageTreeViewState extends State<PageTreeView> implements PageTreeActions {
   String? _collapsedHost() {
     final id = _nb.coverPath == null ? _nb.currentId : null;
     if (id == null) return null;
-    final tree = _nb.treeOfPage(id);
+    final tree = _treeFor(id);
     final chain = <String>[];
     for (var up = tree.parentIdOf(id); up != null; up = tree.parentIdOf(up)) {
       chain.add(up);
     }
     final binder = _nb.binderOfPage(id);
     if (binder != null && _nb.binders.any((b) => b.path == binder && b.available)) {
-      if (_collapsed.contains('binder:$binder')) return 'binder:$binder';
+      if (_collapsed.contains(_binderKey(binder))) return _binderKey(binder);
     }
     for (final a in chain.reversed) {
       if (_collapsed.contains(a)) return a;
@@ -135,20 +136,26 @@ class PageTreeViewState extends State<PageTreeView> implements PageTreeActions {
     return null;
   }
 
+  // The rows of folders that are away, by folder (null: the default one).
+  Map<String?, PageTree> _away = const {};
+
+  // The tree [id] is listed in: of a folder that is away, or the notebook's.
+  PageTree _treeFor(String id) => _away.values.where((t) => t[id] != null).firstOrNull ?? _nb.treeOfPage(id);
+
   // The nearest of [id]'s ancestors that is on screen.
   String? _visibleAncestor(String id, Set<String> shown) {
     if (id.startsWith('binder:')) return null;
-    final tree = _nb.treeOfPage(id);
+    final tree = _treeFor(id);
     for (var up = tree.parentIdOf(id); up != null; up = tree.parentIdOf(up)) {
       if (shown.contains(up)) return up;
     }
     final binder = _nb.binderOfPage(id);
-    return binder != null && shown.contains('binder:$binder') ? 'binder:$binder' : null;
+    return binder != null && shown.contains(_binderKey(binder)) ? _binderKey(binder) : null;
   }
 
   // Lists the rows the tree shows, in order: the standalone pages, then each
   // binder's header and pages.
-  (List<_Entry>, List<_Entry>, Map<String, List<_Entry>>, Map<String, _Entry>) _collectEntries() {
+  (List<_Entry>, List<_Entry>, Map<String?, List<_Entry>>, Map<String, List<_Entry>>, Map<String, _Entry>) _collectEntries() {
     final all = <_Entry>[];
     final standalone = <_Entry>[];
     final pagesOf = <String, List<_Entry>>{};
@@ -160,8 +167,9 @@ class PageTreeViewState extends State<PageTreeView> implements PageTreeActions {
       int depth,
       String? parentId,
       BinderSection? binder,
-      List<_Step> steps,
-    ) {
+      List<_Step> steps, [
+      String? away,
+    ]) {
       final kids = tree.childrenOf(p.id);
       final expanded = !_collapsed.contains(p.id);
       final e = _Entry(
@@ -173,23 +181,37 @@ class PageTreeViewState extends State<PageTreeView> implements PageTreeActions {
         hasChildren: kids.isNotEmpty,
         expanded: expanded,
         steps: steps,
+        away: away,
       );
       into.add(e);
       all.add(e);
       if (!expanded) return;
       for (var i = 0; i < kids.length; i++) {
-        walk(into, tree, kids[i], depth + 1, p.id, binder, [...steps, _Step(depth, i == kids.length - 1)]);
+        walk(into, tree, kids[i], depth + 1, p.id, binder, [...steps, _Step(depth, i == kids.length - 1)], away);
       }
     }
 
     for (final r in _nb.tree.roots) {
       walk(standalone, _nb.tree, r, 0, null, null, const []);
     }
+    final awayOf = <String?, List<_Entry>>{};
+    _away = {
+      if (!_nb.defaultFolderAvailable) null: _nb.pagesAway(),
+      for (final f in _nb.standaloneFolders)
+        if (!f.available) f.path: _nb.pagesAway(f.path),
+    };
+    for (final MapEntry(key: folder, value: tree) in _away.entries) {
+      final why = _nb.standaloneFolders.where((f) => f.path == folder).firstOrNull?.reason ?? _folderNotFound;
+      final list = awayOf[folder] = <_Entry>[];
+      for (final r in tree.roots) {
+        walk(list, tree, r, 0, null, null, const [], why);
+      }
+    }
     for (final b in _nb.binders) {
-      final collapsed = _collapsed.contains(_binderKey(b));
+      final collapsed = _collapsed.contains(_binderKey(b.path));
       if (b.available) {
         final h = _Entry(
-          id: _binderKey(b),
+          id: _binderKey(b.path),
           binder: b,
           depth: 0,
           inBinder: b,
@@ -204,17 +226,17 @@ class PageTreeViewState extends State<PageTreeView> implements PageTreeActions {
       if (!b.available && !b.readOnly && !b.missing) continue;
       if (collapsed) continue;
       for (final r in b.tree.roots) {
-        walk(list, b.tree, r, 0, b.available ? _binderKey(b) : null, b.available ? b : null, const []);
+        walk(list, b.tree, r, 0, b.available ? _binderKey(b.path) : null, b.available ? b : null, const []);
       }
     }
-    return (all, standalone, pagesOf, headerOf);
+    return (all, standalone, awayOf, pagesOf, headerOf);
   }
 
   Widget _buildTree(BuildContext context, double width) {
     final theme = Theme.of(context);
     final palette = SidebarPalette.of(theme.brightness);
     final header = pagesHeaderCommands(_nb, this);
-    final (entries, standalone, pagesOf, headerOf) = _collectEntries();
+    final (entries, standalone, awayOf, pagesOf, headerOf) = _collectEntries();
     _entries = entries;
     final shown = {for (final e in entries) e.id};
     if (_focusId != null && !shown.contains(_focusId)) {
@@ -245,12 +267,15 @@ class PageTreeViewState extends State<PageTreeView> implements PageTreeActions {
           context,
           const ValueKey('folder-header-default'),
           'Default pages folder',
-          'Folder not found. It may be on another device.',
+          _folderNotFound,
         ),
       );
+      rows.addAll([for (final e in awayOf[null] ?? const <_Entry>[]) _row(context, e, look)]);
     }
     for (final f in _nb.standaloneFolders) {
-      if (!f.available) rows.add(_folderHeader(context, f));
+      if (f.available) continue;
+      rows.add(_folderHeader(context, f));
+      rows.addAll([for (final e in awayOf[f.path] ?? const <_Entry>[]) _row(context, e, look)]);
     }
     if (_nb.binders.isNotEmpty) {
       rows.add(SidebarGroupRule(palette: palette));
@@ -262,6 +287,8 @@ class PageTreeViewState extends State<PageTreeView> implements PageTreeActions {
       ..._nb.discoveryNotes,
     ];
     final held = _nb.heldAiWrites;
+    final keptHolds = _nb.keptEditsHolds;
+    final unfinished = _nb.unfinishedSaves;
     final copies = <(BinderSection, BinderCopyRow)>[];
     var firstBinder = true;
     for (final b in _nb.binders) {
@@ -271,8 +298,10 @@ class PageTreeViewState extends State<PageTreeView> implements PageTreeActions {
       rows.add(_binderHeader(context, b, headerOf[b.path], look));
       if (b.other != null) rows.add(_otherBinderRow(context, b));
       if (b.available && !b.missing && b.other == null) rows.add(_inboxRow(context, b));
-      // A held folder's unsaved edits are kept in recovery: said under its reason.
-      final kept = b.hold == null ? 0 : _nb.heldPagesFor(b.path);
+      // The unsaved edits of a folder that is held, gone or away are kept in
+      // recovery: said under its reason (after a restart a folder that is away has
+      // no hold).
+      final kept = b.hold == null && !b.missing && b.available ? 0 : _nb.heldPagesFor(b.path);
       if (kept > 0) rows.add(_keptRow(context, b, kept));
       copies.addAll([for (final r in _nb.binderCopyRows(b)) (b, r)]);
       // A binder whose folder is away keeps its pages listed, greyed.
@@ -367,12 +396,14 @@ class PageTreeViewState extends State<PageTreeView> implements PageTreeActions {
                         for (final u in cantOpen) _cantOpenRow(context, u),
                       ]),
                     ),
-                  if (copies.isNotEmpty || held.isNotEmpty)
+                  if (copies.isNotEmpty || held.isNotEmpty || keptHolds.isNotEmpty || unfinished.isNotEmpty)
                     SliverList(
                       delegate: SliverChildListDelegate([
                         if (cantOpen.isEmpty) SidebarGroupHeader(title: "Can't open", disabled: true),
+                        for (final h in keptHolds) _keptHoldRow(context, h),
                         for (final (b, r) in copies) _copyRow(context, b, r),
                         for (final h in held) _heldAiRow(context, h),
+                        for (final u in unfinished) _unfinishedRow(context, u),
                       ]),
                     ),
                   // The empty area below the list: dropping here moves a page to
@@ -418,6 +449,12 @@ class PageTreeViewState extends State<PageTreeView> implements PageTreeActions {
   // Opens page [id], as a click on its row does.
   void _openPage(String id) {
     _guard(() async {
+      // A page of a folder that is away can't be read; the open one is still shown.
+      final away = _entries.where((e) => e.id == id).firstOrNull?.away;
+      if (away != null && id != _nb.currentId) {
+        widget.onPageChosen?.call(); // a drawer would hide the reason
+        throw NotebookException(away);
+      }
       await _nb.open(id);
       widget.onPageChosen?.call();
     });
@@ -542,12 +579,13 @@ class PageTreeViewState extends State<PageTreeView> implements PageTreeActions {
     final at = box.localToGlobal(box.size.center(Offset.zero));
     if (e.binder != null) {
       _binderContextMenu(context, e.binder!, at);
-    } else if (!_nb.isReadOnlyPage(e.id)) {
+    } else if (e.away == null && !_nb.isReadOnlyPage(e.id)) {
       _contextMenu(context, e.page!, at);
     }
   }
 
-  String _binderKey(BinderSection b) => 'binder:${b.path}';
+  // The row of the binder in [path], also after its folder is renamed.
+  String _binderKey(String path) => 'binder:${_nb.binderKeyOf(path)}';
 
   /// Runs [action], showing a [NotebookException] in a SnackBar.
   Future<void> _guard(Future<void> Function() action) async {
@@ -700,7 +738,7 @@ class PageTreeViewState extends State<PageTreeView> implements PageTreeActions {
     );
     if (choice == null || !mounted) return;
     final messenger = ScaffoldMessenger.maybeOf(context);
-    final t = await _nb.saveBinderAsTemplate(b.path, name: choice.name);
+    final t = await _nb.saveBinderAsTemplate(_nb.binderNow(b).path, name: choice.name);
     if (!mounted) return;
     messenger?.showSnackBar(SnackBar(content: Text('Saved template "${t.name}"')));
   }
@@ -799,14 +837,15 @@ class PageTreeViewState extends State<PageTreeView> implements PageTreeActions {
     );
   }
 
-  // How many pages of a held binder folder have changes kept in recovery.
+  // How many pages of a binder folder that is held, or gone, have changes kept in recovery.
   Widget _keptRow(BuildContext context, BinderSection b, int pages) {
     final m = NotedMetrics.of(context);
     return Padding(
       key: ValueKey('binder-kept-${b.path}'),
       padding: EdgeInsets.only(left: 36, right: m.space3, top: b.other == null ? m.space2 : m.space1, bottom: m.space1),
       child: Text(
-        'Changes to $pages ${pages == 1 ? 'page' : 'pages'} kept',
+        'Changes to $pages ${pages == 1 ? 'page' : 'pages'} kept'
+        '${b.missing && !_nb.isPullOnlyLocation(b.path) ? '. They are saved when its folder is back where it was, as "${b.path.split(RegExp(r'[\\/]')).last}", or when you open the folder where it is now with Open binder….' : ''}',
         style: Theme.of(context).textTheme.bodySmall?.copyWith(color: Theme.of(context).colorScheme.onSurfaceVariant),
       ),
     );
@@ -817,7 +856,7 @@ class PageTreeViewState extends State<PageTreeView> implements PageTreeActions {
   Widget _cantOpenRow(BuildContext context, UnreadablePage u) {
     final issue = _nb.cloudVersionIssues.where((i) => i.path == u.path && i.text == u.reason).firstOrNull;
     final row = Tooltip(
-      message: u.reason,
+      message: plainPageReason(u.reason),
       child: SidebarRow(
         key: issue == null ? null : ValueKey('cloud-version-${u.path}'),
         title: issue == null ? u.path.split(RegExp(r'[\\/]')).last : issue.text,
@@ -953,6 +992,114 @@ class PageTreeViewState extends State<PageTreeView> implements PageTreeActions {
     );
   }
 
+  // A binder found in a folder recovery keeps edits for: said here, with the two ways out.
+  Widget _keptHoldRow(BuildContext context, KeptEditsHold h) {
+    final m = NotedMetrics.of(context);
+    final pad = EdgeInsets.symmetric(horizontal: m.space2);
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        SidebarRow(
+          key: ValueKey('kept-hold-${h.path}'),
+          titleLines: 2,
+          title: 'Binder not added: "${h.title}"',
+          disabled: true,
+          leading: Icon(Icons.block_rounded, size: m.icon, color: NotedColors.of(context).textDisabled),
+        ),
+        Tooltip(
+          message: h.path,
+          child: Padding(
+            padding: pad,
+            child: Text(
+              h.reason,
+              key: ValueKey('kept-hold-reason-${h.path}'),
+              style: Theme.of(context).textTheme.bodySmall?.copyWith(color: Theme.of(context).colorScheme.onSurfaceVariant),
+            ),
+          ),
+        ),
+        // The actions sit below the text, so two of them fit a narrow sidebar.
+        FocusTraversalGroup(
+          child: Align(
+            alignment: Alignment.centerRight,
+            child: Wrap(
+              alignment: WrapAlignment.end,
+              children: [
+                TextButton(
+                  key: ValueKey('kept-hold-open-${h.path}'),
+                  onPressed: () => _guard(() => _nb.openHeldBinder(h.path)),
+                  child: Text('Open it…', semanticsLabel: 'Open it: "${h.title}"…'),
+                ),
+                if (h.pages > 0)
+                  TextButton(
+                    key: ValueKey('kept-hold-discard-${h.path}'),
+                    onPressed: () => _guard(() => _nb.discardFolderEdits(h.path)),
+                    child: Text('Discard kept edits…', semanticsLabel: 'Discard kept edits: "${h.title}"…'),
+                  ),
+              ],
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+
+  // A page save that was never finished: what it holds is added to the page by
+  // the user, or deleted after asking.
+  Widget _unfinishedRow(BuildContext context, UnfinishedSave u) {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        // Above the text, or over it where there is no room: the buttons are under it.
+        Tooltip(
+          message: u.tooltip,
+          positionDelegate: (at) => positionDependentBox(
+            size: Size(at.overlaySize.width, at.target.dy + at.targetSize.height / 2),
+            childSize: at.tooltipSize,
+            target: at.target,
+            verticalOffset: at.targetSize.height / 2,
+            preferBelow: false,
+          ),
+          child: SidebarRow(
+            key: ValueKey('unfinished-save-${u.path}'),
+            title: 'Unfinished save of',
+            titleLines: 2,
+            subtitle: '"${u.title}"',
+            status: u.when,
+            muted: u.canAct,
+            disabled: !u.canAct,
+            leading: Icon(
+              Icons.block_rounded,
+              size: NotedMetrics.of(context).icon,
+              color: u.canAct
+                  ? Theme.of(context).colorScheme.onSurfaceVariant
+                  : NotedColors.of(context).textDisabled,
+            ),
+          ),
+        ),
+        if (u.canAct)
+          Align(
+            alignment: Alignment.centerRight,
+            child: Wrap(
+              children: [
+                TextButton(
+                  key: ValueKey('unfinished-save-keep-${u.path}'),
+                  onPressed: () => _guard(() => _nb.keepUnfinishedSave(u.path)),
+                  child: const Text('Keep both'),
+                ),
+                TextButton(
+                  key: ValueKey('unfinished-save-delete-${u.path}'),
+                  onPressed: () => _guard(() async {
+                    await _nb.deleteUnfinishedSave(u.path);
+                  }),
+                  child: const Text('Delete'),
+                ),
+              ],
+            ),
+          ),
+      ],
+    );
+  }
+
   Widget _binderHeader(BuildContext context, BinderSection b, _Entry? e, _TreeLook look) {
     if (!b.available) {
       final unreadable = b.status == BinderStatus.unreadable;
@@ -1002,7 +1149,7 @@ class PageTreeViewState extends State<PageTreeView> implements PageTreeActions {
       onAcceptWithDetails: (d) {
         setState(() {
           _hoverHeader = null;
-          _collapsed.remove(_binderKey(b));
+          _collapsed.remove(_binderKey(b.path));
         });
         _guard(() => _nb.moveToLocation(d.data, binderPath: b.path));
       },
@@ -1082,7 +1229,7 @@ class PageTreeViewState extends State<PageTreeView> implements PageTreeActions {
   }
 
   @override
-  Future<void> binderSettings(BinderSection b) => showBinderSettings(context, _nb, b.path);
+  Future<void> binderSettings(BinderSection b) => _guard(() => showBinderSettings(context, _nb, _nb.binderNow(b).path));
 
   @override
   Future<void> pageSettings(PageMeta p) => showPageSettings(context, _nb, p.id);
@@ -1108,23 +1255,23 @@ class PageTreeViewState extends State<PageTreeView> implements PageTreeActions {
 
   @override
   Future<void> binderNewPage(BinderSection b) async {
-    setState(() => _collapsed.remove(_binderKey(b)));
-    await _guard(() => _nb.createPage(binderPath: b.path, focusTitle: true));
+    setState(() => _collapsed.remove(_binderKey(b.path)));
+    await _guard(() => _nb.createPage(binderPath: _nb.binderNow(b).path, focusTitle: true));
   }
 
   @override
   Future<void> binderNewPageFromTemplate(BinderSection b) => _guard(() async {
-    final t = await _pickTemplate(TemplateKind.page, 'New page from template', binderPath: b.path);
+    final t = await _pickTemplate(TemplateKind.page, 'New page from template', binderPath: _nb.binderNow(b).path);
     if (t == null) return;
-    setState(() => _collapsed.remove(_binderKey(b)));
-    await _nb.createPageFromTemplate(t.template, binderPath: b.path, focusTitle: true);
+    setState(() => _collapsed.remove(_binderKey(b.path)));
+    await _nb.createPageFromTemplate(t.template, binderPath: _nb.binderNow(b).path, focusTitle: true);
   });
 
   @override
   Future<void> binderSaveAsTemplate(BinderSection b) => _guard(() => _saveBinderAsTemplate(b));
 
   @override
-  Future<void> binderSaveZip(BinderSection b) => runSaveBinderZip(context, _nb, b);
+  Future<void> binderSaveZip(BinderSection b) => _guard(() => runSaveBinderZip(context, _nb, _nb.binderNow(b)));
 
   @override
   Future<void> openBinderZip() => runOpenBinderZip(context, _nb);
@@ -1144,7 +1291,7 @@ class PageTreeViewState extends State<PageTreeView> implements PageTreeActions {
         ],
       ),
     );
-    if (ok ?? false) await _guard(() => _nb.removeBinder(b.path));
+    if (ok ?? false) await _guard(() => _nb.removeBinder(_nb.binderNow(b).path));
   }
 
   Widget _endTarget(ThemeData theme) {
@@ -1216,9 +1363,9 @@ class PageTreeViewState extends State<PageTreeView> implements PageTreeActions {
     // Pages of a binder whose file can't be read: greyed, to view only. A
     // pull-only page (OneDrive) is just as unchangeable but is not greyed: it
     // is there to be read, so it has no drag or edit menu and no more.
-    final locked = _nb.isReadOnlyPage(p.id);
+    final locked = e.away != null || _nb.isReadOnlyPage(p.id);
     final roles = look.rolesFor(e);
-    final tree = _nb.treeOfPage(p.id);
+    final tree = _treeFor(p.id);
     String? path;
     if (visual < e.depth) {
       final names = <String>[];
@@ -1241,6 +1388,7 @@ class PageTreeViewState extends State<PageTreeView> implements PageTreeActions {
       focused: look.treeFocused && _focusId == e.id,
       highlight: hover == DropZone.into,
       disabled: locked && !_nb.isPullOnlyPage(p.id),
+      unavailable: e.away,
       conflict: _nb.hasConflict(p.id),
       conflictKey: ValueKey('page-conflict-${p.id}'),
       hasChildren: e.hasChildren,
@@ -1265,6 +1413,11 @@ class PageTreeViewState extends State<PageTreeView> implements PageTreeActions {
       },
       onDoubleTap: locked ? null : () => _guard(() => _rename(context, p)),
     );
+
+    // Listed only: nothing can be dragged from it or dropped on it.
+    if (e.away != null) {
+      return KeyedSubtree(key: ValueKey('page-row-${p.id}'), child: KeyedSubtree(key: key, child: content));
+    }
 
     final line = Container(
       height: 2,
@@ -1732,9 +1885,13 @@ class _Step {
   final bool childIsLast;
 }
 
+// Why the rows under an unavailable folder can't be opened.
+const String _folderNotFound = 'Folder not found. It may be on another device.';
+
 /// A row the keyboard can reach: a binder's header or a page.
 class _Entry {
   const _Entry({
+    this.away,
     required this.id,
     this.page,
     this.binder,
@@ -1745,6 +1902,9 @@ class _Entry {
     required this.expanded,
     this.steps = const [],
   });
+
+  /// For a page of a standalone folder that is away: why; the row is only listed.
+  final String? away;
 
   /// The page id, or the binder's key.
   final String id;

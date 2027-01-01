@@ -39,6 +39,21 @@ enum ThemeSetting {
   }
 }
 
+/// The units a new box that measures starts with. A box keeps its own from then
+/// on.
+enum UnitSystem {
+  metric('metric', 'Metric'),
+  imperial('imperial', 'Imperial');
+
+  const UnitSystem(this.value, this.label);
+
+  /// How the setting is written in `settings.json`.
+  final String value;
+  final String label;
+
+  static UnitSystem? parse(Object? value) => values.where((s) => s.value == value).firstOrNull;
+}
+
 /// This device's settings file, `settings.json`: beside `binders.json` on desktop,
 /// in `<support>/Noted` on a device.
 File defaultSettingsFile() {
@@ -135,6 +150,18 @@ class AppSettings extends ChangeNotifier {
     ContextMenuStyle.radial => 'radial',
   };
 
+  /// The units a new, empty box that measures starts with (`"newBoxUnits"`): the
+  /// Plan box's now. Metric unless Imperial was chosen; a missing or unknown
+  /// value reads as Metric. It never changes a box there is.
+  UnitSystem get newBoxUnits => UnitSystem.parse(_raw['newBoxUnits']) ?? UnitSystem.metric;
+
+  set newBoxUnits(UnitSystem value) {
+    if (_raw['newBoxUnits'] == value.value) return;
+    _raw = {..._raw, 'newBoxUnits': value.value};
+    notifyListeners();
+    _write();
+  }
+
   /// The folder new top-level pages are created in, as chosen on this device
   /// (`"defaultPageFolder"`), or null for the built-in default.
   String? get defaultPageFolder => _folder('defaultPageFolder');
@@ -151,6 +178,22 @@ class AppSettings extends ChangeNotifier {
   /// value of older versions) has been shown on this device
   /// (`"aiAccessNoteShown"`).
   bool get aiAccessNoteShown => _raw['aiAccessNoteShown'] == true;
+
+  /// The page last opened on this device (`"lastPage"`, its id), shown at the
+  /// next start if it is still there; null when none was. Like the notes, never
+  /// saved over a file that couldn't be read. Nothing on screen shows it, so
+  /// listeners aren't told.
+  String? get lastPage {
+    final v = _raw['lastPage'];
+    return v is String && v.isNotEmpty ? v : null;
+  }
+
+  set lastPage(String? value) {
+    if (lastPage == value || _readFailed) return;
+    _raw = {..._raw, 'lastPage': ?value};
+    if (value == null) _raw.remove('lastPage');
+    _write();
+  }
 
   /// The file existed but couldn't be read, so what is in memory is only the
   /// defaults. Nothing the app does by itself may save over it; only a

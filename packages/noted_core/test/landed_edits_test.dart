@@ -70,6 +70,56 @@ void main() {
   final a1 = edit(a, 'mine');
   final mineA = pageOf([a1, b, c]);
 
+  group('recordLostEdits: a recorded version this build can not read', () {
+    const newer = '{"at":5,"variant":{"text":"only here"}}';
+    BoxRecord records(BoxRecord x) {
+      final fields = x.fields.set('noted', x.noted.set('conflicts', RawJson.trusted('[$newer]')).toRaw());
+      return BoxRecord.tryRead(fields, fields.toRaw())!;
+    }
+
+    bool lost(NotedPage base, NotedPage mine, NotedPage landed, NotedPage now) =>
+        recordLostEdits(base, mine, landed, now, at: 500).recordsLost;
+
+    test('one of mine that the file read back lost is reported; one it holds is not', () {
+      final mine = pageOf([records(a1), b, c]);
+      expect(lost(base, mine, mine, base), isTrue);
+      expect(lost(base, mine, mine, pageOf([a1, b, c])), isTrue);
+      expect(lost(base, mine, mine, mine), isFalse);
+      // The base had it: another writer settled it.
+      expect(lost(pageOf([records(a), b, c]), mine, mine, pageOf([a1, b, c])), isFalse);
+    });
+
+    test('one of the file is never dropped by recording the landed version unnoticed', () {
+      final now = pageOf([records(edit(a, 'theirs')), b, c]);
+      expect(lost(base, mineA, mineA, now), isTrue);
+    });
+
+    test('a deletion that carries a node is not held by a plain deletion', () {
+      BoxRecord field(BoxRecord x, String f) {
+        final fields = x.fields.set('noted', x.noted.set('conflicts', RawJson.trusted(f)).toRaw());
+        return BoxRecord.tryRead(fields, fields.toRaw())!;
+      }
+
+      final mine = pageOf([field(a1, '[{"deleted":true,"node":${edit(a, 'B').toRaw().text},"at":5}]'), b, c]);
+      final now = pageOf([field(a1, '[{"deleted":true,"at":5}]'), b, c]);
+      // It is recorded beside the plain one, as written.
+      expect(lost(base, mine, mine, now), isFalse);
+      expect(
+        boxOf(fix(base, mine, mine, now), 'a').conflicts.map((k) => k.raw.text),
+        unorderedEquals([
+          boxOf(mine, 'a').conflicts.single.raw.text,
+          boxOf(now, 'a').conflicts.single.raw.text,
+        ]),
+      );
+      expect(lost(base, mine, mine, mine), isFalse);
+    });
+
+    test('nothing unreadable: nothing is reported', () {
+      expect(lost(base, mineA, mineA, base), isFalse);
+      expect(lost(base, mineA, mineA, mineA), isFalse);
+    });
+  });
+
   group('recordLostEdits: boxes', () {
     test('content put back as it was is recorded, the other version displayed', () {
       final r = fix(base, mineA, mineA, base);
@@ -108,6 +158,35 @@ void main() {
       final r = fix(base, mine, mine, now);
       expect(identical(r, now), isFalse);
       final x = boxOf(r, 'a');
+      expect(x.data!.decode(), 'theirs');
+      expect(x.conflicts.single.node!.text, mine.node('a')!.toRaw().text);
+    });
+
+    // Run-diff-2 R-6 and area-3 R-1: neither a box based on its own revision
+    // nor two boxes based on each other is an ancestry.
+    BoxRecord based(String rev, String baseRev, String data) =>
+        BoxRecord.create(
+          id: 'a',
+          typeId: 'test.plain',
+          dataVersion: 1,
+          bounds: const Bounds(0, 0, 100, 50),
+          data: RawJson.encode(data),
+          snapshotText: 'snap:$data',
+          rev: baseRev,
+        ).withContent(data: RawJson.encode(data), dataVersion: 1, snapshotText: 'snap:$data', newRev: rev);
+
+    test('a box whose base revision is its own is not derived from the landed one: it is recorded', () {
+      final mine = pageOf([based('r1', 'r0', 'mine'), b, c]);
+      final now = pageOf([based('r1', 'r1', 'theirs'), b, c]);
+      final x = boxOf(fix(base, mine, mine, now), 'a');
+      expect(x.data!.decode(), 'theirs');
+      expect(x.conflicts.single.node!.text, mine.node('a')!.toRaw().text);
+    });
+
+    test('a box and the landed one that name each other as base: the landed one is recorded', () {
+      final mine = pageOf([based('r1', 'r2', 'mine'), b, c]);
+      final now = pageOf([based('r2', 'r1', 'theirs'), b, c]);
+      final x = boxOf(fix(base, mine, mine, now), 'a');
       expect(x.data!.decode(), 'theirs');
       expect(x.conflicts.single.node!.text, mine.node('a')!.toRaw().text);
     });
@@ -331,6 +410,39 @@ void main() {
       final again = recordLostEdits(empty, mine, landed, r, at: 9, structure: false).page;
       expect(identical(again, r), isTrue);
     });
+
+    test('a sibling of the file does not stand for the box the merge moved to a new id', () {
+      final f = ForeignNode.read(
+        const RawJson.trusted('{"id":"a","type":"group","x":0,"y":0,"width":10,"height":10,"label":"f"}'),
+        fallbackId: 'a',
+      );
+      final empty = NotedPage.create(base.meta);
+      final kept = a1.withConflict(BoxConflict.other(node: edit(a, 'other').toRaw(), at: 3));
+      final mine = pageOf([kept]);
+      final file = pageOf([a1.withId('y'), f]);
+      final landed = mergeConflictCopy(file, mine, CodecRegistry()..register(_plain), copyTime: 1, topOfChain: false, forRecovery: true).page;
+      expect(landed.nodes, hasLength(3));
+      final r = recordLostEdits(empty, mine, landed, file, at: 9, structure: false).page;
+      expect(
+        r.nodes.whereType<BoxRecord>().where((x) => x.conflicts.any((c) => c.node == kept.conflicts.single.node)),
+        hasLength(1),
+        reason: 'the box is back with its recorded version',
+      );
+    });
+
+    test('a page that would be nested deeper than the reader goes is reported as lost', () {
+      BoxRecord deep(int depth, String rev) => a.withContent(
+        data: RawJson.trusted('${'[' * depth}1${']' * depth}'),
+        dataVersion: 1,
+        snapshotText: rev,
+        newRev: rev,
+      );
+      final mine = pageOf([deep(506, 'm1'), b, c]);
+      final now = pageOf([deep(1, 't1'), b, c]);
+      final r = recordLostEdits(base, mine, mine, now, at: 9);
+      expect(() => readPage(text(r.page)), throwsA(isA<PageFormatException>()));
+      expect(r.recordsLost, isTrue);
+    });
   });
 
   group('recordLostEdits: position, order and header', () {
@@ -399,6 +511,102 @@ void main() {
       expect(ids(r), ['a', 'b', 'c']);
       expect(boxOf(r, 'b').bounds, b.bounds);
       expect(r.meta.title, 'T');
+    });
+  });
+
+  group('recordLostEdits: a version recorded inside another', () {
+    // A version of box 'a' as stored.
+    BoxRecord rec(String data, {required String rev}) =>
+        readNode(
+              RawJson.trusted(
+                '{"id":"a","type":"text","x":0,"y":0,"width":100,"height":50,"text":"snap:$data",'
+                '"noted":{"type":"test.plain","v":1,"rev":"$rev","data":"$data"}}',
+              ),
+              fallbackId: 'a',
+            )
+            as BoxRecord;
+
+    // Codex 2026-12-17 design-review-3 R-2: A records B, which records others,
+    // and the file shows B without them. What B records goes on the file's box
+    // itself, as settling B would put it (0320); a second pass, over the saved
+    // page, adds nothing.
+    ({BoxRecord first, BoxRecord second}) shownBare(BoxRecord nested, BoxRecord shown) {
+      final mine = pageOf([a1.withConflict(BoxConflict.other(node: nested.toRaw(), at: 3))]);
+      final first = readPage(writePage(fix(base, mine, mine, pageOf([shown]))));
+      return (first: boxOf(first, 'a'), second: boxOf(readPage(writePage(fix(base, mine, mine, first))), 'a'));
+    }
+
+    test('a recorded version that records another: shown bare in the file, the nested record survives', () {
+      final c = rec('C', rev: 'rC');
+      final b = rec('B', rev: 'rB');
+      final r = shownBare(b.withConflict(BoxConflict.other(node: c.toRaw(), at: 2)), b);
+      expect(r.first.conflicts.map((k) => k.node), [a1.toRaw(), c.toRaw()]);
+      expect(r.second.toRaw(), r.first.toRaw());
+    });
+
+    test('two levels down, and the file shows the second version: the third is recorded once', () {
+      final d = rec('D', rev: 'rD');
+      final c = rec('C', rev: 'rC');
+      final withD = c.withConflict(BoxConflict.other(node: d.toRaw(), at: 1));
+      final b = rec('B', rev: 'rB').withConflicts([
+        BoxConflict.other(node: withD.toRaw(), at: 2),
+        BoxConflict.other(node: d.toRaw(), at: 1),
+      ]);
+      final r = shownBare(b, rec('B', rev: 'rB').withConflict(BoxConflict.other(node: c.toRaw(), at: 2)));
+      expect(r.first.conflicts.map((k) => k.node).where((n) => n == d.toRaw()), hasLength(1));
+      expect(r.first.noted['conflicts']!.text, contains(d.toRaw().text));
+      expect(r.second.toRaw(), r.first.toRaw());
+    });
+
+    test('run-diff-7 R-3: an entry this build can\'t read inside the shown version is kept by its bytes', () {
+      const future = '{"future":true}';
+      final b = rec('B', rev: 'rB');
+      final opaque = readNode(
+        RawJson.trusted(b.toRaw().text.replaceFirst('"noted":{', '"noted":{"conflicts":[$future],')),
+        fallbackId: 'a',
+      ) as BoxRecord;
+      final r = shownBare(opaque, b);
+      expect(r.first.conflicts.map((k) => k.node), contains(opaque.toRaw()), reason: 'B is recorded whole');
+      expect(r.second.toRaw(), r.first.toRaw());
+    });
+
+    test('a merge that shows the recorded version without what it records is a loss', () {
+      final c = rec('C', rev: 'rC');
+      final b = rec('B', rev: 'rB');
+      final nested = b.withConflict(BoxConflict.other(node: c.toRaw(), at: 2));
+      final mine = pageOf([a1.withConflict(BoxConflict.other(node: nested.toRaw(), at: 3))]);
+      final theirs = pageOf([a]);
+      String? lost(BoxRecord merged) => mergeLosesRecord(base: null, mine: mine, theirs: theirs, merged: pageOf([merged]));
+      expect(lost(b), isNotNull);
+      expect(lost(b.withConflict(BoxConflict.other(node: c.toRaw(), at: 2))), isNull);
+      expect(lost(b.withConflict(BoxConflict.other(node: c.toRaw(), at: 9))), isNull, reason: 'an equal record');
+    });
+
+    // Codex 2026-12-29 discovery-2 R-5: settling B drops a plain deletion it
+    // records (0320), so the check of the merge doesn't ask for it either.
+    test('the shown version recorded a plain deletion: the merge that leaves it out loses nothing', () {
+      final b = rec('B', rev: 'rB');
+      final nested = b.withConflict(BoxConflict.deleted(at: 2));
+      final mine = pageOf([a1.withConflict(BoxConflict.other(node: nested.toRaw(), at: 3))]);
+      final theirs = pageOf([b.withConflict(BoxConflict.other(node: a1.toRaw(), at: 4))]);
+      final settled = settledInFile(base, mine, theirs);
+      expect(boxOf(settled, 'a').snapshotText, 'snap:B');
+      expect(mergeLosesRecord(base: base, mine: mine, theirs: theirs, merged: settled), isNull);
+    });
+
+    test('a deletion recorded on the box itself, or what the shown version records unreadably, is still a loss', () {
+      final b = rec('B', rev: 'rB');
+      String? lost(BoxRecord mine, BoxRecord merged) =>
+          mergeLosesRecord(base: null, mine: pageOf([mine]), theirs: pageOf([a]), merged: pageOf([merged]));
+      expect(lost(a1.withConflict(BoxConflict.deleted(at: 2)), a1), isNotNull);
+      final c = rec('C', rev: 'rC');
+      final both = b.withConflicts([BoxConflict.deleted(at: 2), BoxConflict.other(node: c.toRaw(), at: 1)]);
+      expect(lost(a1.withConflict(BoxConflict.other(node: both.toRaw(), at: 3)), b), isNotNull, reason: 'C is lost');
+      final opaque = readNode(
+        RawJson.trusted(b.toRaw().text.replaceFirst('"noted":{', '"noted":{"conflicts":[{"future":true}],')),
+        fallbackId: 'a',
+      ) as BoxRecord;
+      expect(lost(a1.withConflict(BoxConflict.other(node: opaque.toRaw(), at: 3)), b), isNotNull, reason: 'unreadable');
     });
   });
 

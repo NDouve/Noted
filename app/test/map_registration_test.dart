@@ -469,7 +469,7 @@ void main() {
     final w = await ShellWorld.open(
       t,
       size: const Size(1440, 900),
-      modules: (settings) => buildModules(imagery: SettingsImageryPermission(settings)),
+      modulesFor: (settings) => buildModules(imagery: SettingsImageryPermission(settings)),
     );
     // As a sync brings it: imagery on, over an area of the United States.
     const codec = MapCodec();

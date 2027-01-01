@@ -124,13 +124,158 @@ void main() {
     // Without the box's codec the change can't apply and is skipped.
     expect(h.undo(page, CodecRegistry()).page, isNull);
   });
+
+  group('discardEmpty', () {
+    const codec = _SetCodec();
+    final registry = CodecRegistry()..register(codec);
+    final blank = BoxRecord.create(
+      id: 's',
+      typeId: 'test.set',
+      dataVersion: 1,
+      bounds: const Bounds(0, 0, 10, 10),
+      data: RawJson.encode(const <String>[]),
+      snapshotText: '',
+      rev: 'r0',
+    );
+    bool blankBox(BoxRecord b) => b.data!.text == '[]';
+
+    test('a box the last step emptied is one removal, undone whole', () {
+      final h = PageHistory()..record(const PageChange.content('s', _SetEdit(add: ['a'])));
+      var page = h.discardEmpty('s', empty.insertNode(blank), registry, isEmpty: blankBox);
+      expect(page.nodes, isEmpty);
+      page = h.undo(page, registry).page!;
+      expect((page.node('s')! as BoxRecord).data!.decode(), ['a']);
+      expect(h.canUndo, isFalse, reason: 'emptying and removing are one step');
+      page = h.redo(page, registry).page!;
+      expect(page.nodes, isEmpty);
+    });
+
+    // The steps on top of the one that emptied the box, and what they need.
+    final moved = blank.withBounds(const Bounds(50, 0, 10, 10));
+    for (final (name, later, now) in [
+      ('a move of the box', PageChange.bounds('s', blank.bounds), moved),
+      ('the page background', const PageChange.background(null), blank),
+    ]) {
+      test('emptied beneath $name: the removal holds the content', () {
+        final h = PageHistory()
+          ..record(const PageChange.content('s', _SetEdit(add: ['a'])))
+          ..record(later);
+        var page = h.discardEmpty('s', empty.insertNode(now), registry, isEmpty: blankBox);
+        expect(page.nodes, isEmpty);
+        for (var round = 0; round < 2; round++) {
+          page = h.undo(page, registry).page!;
+          final box = page.node('s')! as BoxRecord;
+          expect(box.data!.decode(), ['a']);
+          expect(box.bounds, now.bounds);
+          page = h.undo(page, registry).page!;
+          expect((page.node('s')! as BoxRecord).bounds, blank.bounds);
+          expect(h.canUndo, isFalse, reason: 'the emptying is part of the removal');
+          page = h.redo(page, registry).page!;
+          page = h.redo(page, registry).page!;
+          expect(page.nodes, isEmpty);
+        }
+      });
+    }
+
+    test('added, filled, emptied and moved: undone back to the add', () {
+      final h = PageHistory()
+        ..record(const PageChange.added('s'))
+        ..record(const PageChange.content('s', _SetEdit(remove: ['a'])))
+        ..record(const PageChange.content('s', _SetEdit(add: ['a'])))
+        ..record(PageChange.bounds('s', blank.bounds));
+      var page = h.discardEmpty('s', empty.insertNode(moved), registry, isEmpty: blankBox);
+      page = h.undo(page, registry).page!;
+      expect((page.node('s')! as BoxRecord).data!.decode(), ['a']);
+      page = h.undo(page, registry).page!;
+      page = h.undo(page, registry).page!;
+      expect((page.node('s')! as BoxRecord).data!.decode(), isEmpty);
+      page = h.undo(page, registry).page!;
+      expect(page.nodes, isEmpty);
+      expect(h.canUndo, isFalse);
+    });
+
+    test('emptied with another box in one step: the other keeps its undo', () {
+      final other = commitBox(blank, codec, const <String>[]).withId('o');
+      final h = PageHistory()
+        ..record(
+          const PageChange.group([
+            PageChange.content('o', _SetEdit(add: ['b'])),
+            PageChange.content('s', _SetEdit(add: ['a'])),
+          ]),
+        )
+        ..record(const PageChange.background(null));
+      var page = h.discardEmpty('s', empty.insertNode(other).insertNode(blank), registry, isEmpty: blankBox);
+      page = h.undo(page, registry).page!;
+      expect((page.node('s')! as BoxRecord).data!.decode(), ['a']);
+      page = h.undo(page, registry).page!;
+      page = h.undo(page, registry).page!;
+      expect((page.node('o')! as BoxRecord).data!.decode(), ['b']);
+      expect((page.node('s')! as BoxRecord).data!.decode(), ['a']);
+    });
+
+    test('an encrypted box gets no such removal', () {
+      final sealed = CodecRegistry()..register(const _SetCodec('noted.encrypted'));
+      final box = BoxRecord.create(
+        id: 's',
+        typeId: 'noted.encrypted',
+        dataVersion: 1,
+        bounds: blank.bounds,
+        data: blank.data!,
+        snapshotText: '',
+        rev: 'r0',
+      );
+      final h = PageHistory()
+        ..record(const PageChange.added('s'))
+        ..record(const PageChange.content('s', _SetEdit(add: ['a'])));
+      expect(h.discardEmpty('s', empty.insertNode(box), sealed, isEmpty: blankBox).nodes, isEmpty);
+      expect((h.canUndo, h.canRedo), (false, false));
+    });
+
+    test('a box that was never filled is forgotten', () {
+      final h = PageHistory()..record(const PageChange.added('s'));
+      expect(h.discardEmpty('s', empty.insertNode(blank), registry, isEmpty: blankBox).nodes, isEmpty);
+      expect((h.canUndo, h.canRedo), (false, false));
+    });
+
+    test('a box whose content redo would bring back comes back with it (N-15)', () {
+      final h = PageHistory()
+        ..record(const PageChange.added('s'))
+        ..recordUndone(const PageChange.content('s', _SetEdit(add: ['a'])));
+      var page = h.discardEmpty('s', empty.insertNode(blank), registry, isEmpty: blankBox);
+      expect(page.nodes, isEmpty);
+      expect(h.canUndo, isFalse);
+      page = h.redo(page, registry).page!;
+      page = h.redo(page, registry).page!;
+      expect((page.node('s')! as BoxRecord).data!.decode(), ['a']);
+      page = h.undo(page, registry).page!;
+      page = h.undo(page, registry).page!;
+      expect(page.nodes, isEmpty);
+    });
+
+    test('recordUndone drops what could be redone before', () {
+      final h = PageHistory()..record(const PageChange.background(null));
+      final page = h.undo(empty.insertNode(blank), registry).page!;
+      expect(h.canRedo, isTrue);
+      h.recordUndone(const PageChange.content('s', _SetEdit(add: ['a'])));
+      expect((h.redo(page, registry).page!.node('s')! as BoxRecord).data!.decode(), ['a']);
+      expect(h.canRedo, isFalse);
+    });
+
+    test('a stale step does not bring its box back', () {
+      final page = empty.insertNode(blank);
+      final h = PageHistory()..record(const PageChange.content('s', _SetEdit(add: ['a'])));
+      h.changedElsewhere(page, page.replaceNode(commitBox(blank, codec, ['theirs'])));
+      final after = h.discardEmpty('s', page, registry, isEmpty: blankBox);
+      expect(h.undo(after, registry).page, isNull);
+    });
+  });
 }
 
 /// Data is a sorted list of strings; edits add or remove items.
 class _SetCodec extends BoxCodec<List<String>> {
-  const _SetCodec();
+  const _SetCodec([this.typeId = 'test.set']);
   @override
-  String get typeId => 'test.set';
+  final String typeId;
   @override
   int get dataVersion => 1;
   @override

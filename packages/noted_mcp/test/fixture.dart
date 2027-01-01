@@ -6,6 +6,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:noted_core/noted_core_read.dart';
+import 'package:noted_mcp/noted_mcp.dart';
 
 /// Page ids of the fixture, by name.
 abstract final class Ids {
@@ -33,6 +34,22 @@ abstract final class Ids {
   static const aiOpen = 'f000000000000001'; // Open: a note, two AI boxes
   static const aiGuarded = 'f000000000000002'; // Guarded: an AI box
   static const aiLocked = 'f000000000000003'; // in the locked binder: an AI box
+}
+
+/// A recorded version of a newer format: kept as written, never read here.
+const String newerRecord = '{"at":5,"variant":{"text":"only here"}}';
+
+/// Returns [b] with [newerRecord] as its only recorded version.
+BoxRecord withNewerRecord(BoxRecord b) {
+  final fields = b.fields.set('noted', b.noted.set('conflicts', const RawJson.trusted('[$newerRecord]')).toRaw());
+  return BoxRecord.tryRead(fields, fields.toRaw())!;
+}
+
+/// Gives box [id] of the page file [path] a recorded version this build can't
+/// read ([withNewerRecord]).
+void recordNewerVersion(String path, String id) {
+  final p = readPage(File(path).readAsStringSync());
+  File(path).writeAsStringSync(writePage(p.replaceNode(withNewerRecord(p.node(id)! as BoxRecord))));
 }
 
 /// Text that must never reach AI.
@@ -356,3 +373,18 @@ const Set<String> guardedTitles = {
   'Vault page',
   'Vault AI',
 };
+
+/// Searches refused for their query, each with its answer.
+final List<(String query, String text)> refusedSearches = [
+  ([for (var i = 0; i < 33; i++) 'okapi$i'].join(' '), 'A search takes at most 32 words and phrases, and 1,000 characters.'),
+  ('okapi'.padRight(1001), 'A search takes at most 32 words and phrases, and 1,000 characters.'),
+  (' "" ', 'Give one or more words to search for.'),
+];
+
+extension SearchEntries on NotedTools {
+  /// The results of a search for [query], or null when it is refused.
+  List<Map<String, Object?>>? searchEntries(String query) => switch (NotedTools.parseSearch(query)) {
+    (final parsed?, _) => searchResults(parsed),
+    _ => null,
+  };
+}

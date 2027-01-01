@@ -130,6 +130,8 @@ class MainFlutterWindow: NSWindow {
         } else {
           result(FlutterError(code: "clipboard_unreadable", message: "The pasteboard text could not be read.", details: nil))
         }
+      case "changeCount":
+        result(board.changeCount)
       default:
         result(FlutterMethodNotImplemented)
       }

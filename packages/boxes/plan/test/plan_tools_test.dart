@@ -264,9 +264,10 @@ void main() {
     await _run(w, PlanCommandIds.selectSeveral);
     expect(w.plan.adds, isTrue);
     await _run(w, PlanCommandIds.unitsOf(PlanUnits.imperial));
+    expect((w.saved.units, w.saved.labels.feetInches), (PlanUnits.imperial, true));
     await _run(w, PlanCommandIds.feetInches);
     await _run(w, PlanCommandIds.decimals(1));
-    expect((w.saved.units, w.saved.labels.feetInches, w.saved.labels.decimals), (PlanUnits.imperial, true, 1));
+    expect((w.saved.units, w.saved.labels.feetInches, w.saved.labels.decimals), (PlanUnits.imperial, false, 1));
     await _run(w, PlanCommandIds.lockLayer(PlanLayer.plumbing));
     await _run(w, PlanCommandIds.showLayer(PlanLayer.plumbing));
     expect((w.saved.layer(PlanLayer.plumbing).locked, w.saved.layer(PlanLayer.plumbing).visible), (true, false));

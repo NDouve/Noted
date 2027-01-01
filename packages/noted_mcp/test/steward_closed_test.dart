@@ -9,7 +9,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:noted_core/noted_core_read.dart';
 import 'package:noted_mcp/noted_mcp.dart';
 
-import 'closed_test.dart' show readLog, token;
+import 'closed_test.dart' show askLater, blockLog, readLog, token;
 import 'fixture.dart';
 
 // The steward's tools while Noted is closed (0239, 0241): the server checks an
@@ -147,6 +147,21 @@ void main() {
     expect((await call('list_binder')).text, startsWith('The code or alias is not valid'));
     install(codes: [code(_id, binder: 'other0000000000')]);
     expect((await call('list_binder')).text, startsWith('The code or alias is not valid'));
+  });
+
+  // Area-2 2026-12-21, R-4.
+  test('a page file with a field twice is not renamed, edited or added to', () async {
+    install();
+    approve();
+    final file = File(pagePath(Ids.binderPriv));
+    final text = file.readAsStringSync().trimRight();
+    final twice = '${text.substring(0, text.length - 1)},"nodes":[]}';
+    file.writeAsStringSync(twice);
+    for (final op in ['rename_page', 'create_box', 'edit_box']) {
+      final out = await call(op, {'page_id': Ids.binderPriv, 'title': 'X', 'box_id': 'n11', 'content': 'x', 'mode': 'append'});
+      expect(out.isError, isTrue, reason: op);
+      expect(file.readAsStringSync(), twice, reason: op);
+    }
   });
 
   test('a v2 steward box says Noted needs updating, and the file is unchanged', () async {
@@ -293,6 +308,37 @@ void main() {
     expect(jsonEncode(children), jsonEncode([...before, ...markdownToNoteBlocks('more')]));
   });
 
+  test('a closed append after a paragraph that holds only a formula keeps the formula (steward R-9)', () async {
+    install();
+    approve();
+    final boxId = json(await call('create_box', {'page_id': Ids.binderPriv, 'content': '# Plan'}))['box']! as String;
+    final page = readPage(File(pagePath(Ids.binderPriv)).readAsStringSync());
+    final box = page.node(boxId)! as BoxRecord;
+    final d = (box.data!.decode()! as Map).cast<String, Object?>();
+    final doc = Map<String, Object?>.from(d['document']! as Map);
+    final formula = {
+      'type': 'paragraph',
+      'data': {
+        'delta': [
+          {
+            'insert': '',
+            'attributes': {'formula': 'x+1'},
+          },
+        ],
+      },
+    };
+    final before = [...(doc['children']! as List), formula];
+    doc['children'] = before;
+    File(pagePath(Ids.binderPriv)).writeAsStringSync(
+      writePage(page.replaceNode(box.withContent(data: RawJson.encode({...d, 'document': doc}), dataVersion: 1, snapshotText: box.snapshotText, newRev: 'r-formula'))),
+    );
+    final out = await call('edit_box', {'page_id': Ids.binderPriv, 'box_id': boxId, 'content': 'more', 'mode': 'append'});
+    expect(out.isError, isFalse, reason: out.text);
+    final after = readPage(File(pagePath(Ids.binderPriv)).readAsStringSync()).node(boxId)! as BoxRecord;
+    final children = ((after.data!.decode()! as Map)['document']! as Map)['children']! as List;
+    expect(jsonEncode(children), jsonEncode([...before, ...markdownToNoteBlocks('more')]));
+  });
+
   for (final shape in ['children is not a list', 'document is not an object']) {
   test('a closed append to a note whose $shape is refused and the file is unchanged (R-3)', () async {
     install();
@@ -368,6 +414,47 @@ void main() {
     final out = await call('create_box', {'page_id': Ids.binderPage, 'content': 'x'});
     expect(out.isError, isTrue);
     expect(readLog(data).last.result, aiMcpResultPendingApproval);
+  });
+
+  group('a request for approval that cannot be recorded is busy:', () {
+    test('never approved here', () async {
+      install();
+      File('${data.path}/ai-access.json').writeAsStringSync(jsonEncode({'format': 1, 'codes': <Object?>[]}));
+      blockLog(data);
+      expect((await call('list_binder')).text, startsWith(askLater));
+    });
+
+    test('closed writes turned on since the approval', () async {
+      install();
+      approve(grantedClosedWrites: false);
+      blockLog(data);
+      expect((await call('create_box', {'page_id': Ids.binderPage, 'content': 'x'})).text, startsWith(askLater));
+    });
+
+    test('closed writes turned on while the write waited for its hold', () async {
+      install();
+      for (final blocked in [false, true]) {
+        approve();
+        if (blocked) blockLog(data);
+        final t = NotedToolbox(
+          data,
+          session: 's',
+          app: 'Test App',
+          greetingTimeout: const Duration(milliseconds: 500),
+          responseTimeout: const Duration(seconds: 5),
+          beforeClosedHold: (_) async => approve(grantedClosedWrites: false),
+        );
+        final out = await t.steward('create_box', code: token(_id), args: {'page_id': Ids.binderPage, 'content': 'x'});
+        expect(out.isError, isTrue);
+        if (blocked) {
+          expect(out.text, startsWith(askLater));
+        } else {
+          // The row is what makes Noted ask, so "it will ask you" is true.
+          expect(out.text, approveInNotedFirst);
+          expect(readLog(data).last.result, aiMcpResultPendingApproval);
+        }
+      }
+    });
   });
 
   test('inbox: add, read only its own, file; another code sees none of it', () async {
@@ -546,6 +633,87 @@ void main() {
     expect(away.readAsBytesSync(), awayBefore);
   });
 
+  // Discovery 2026-12-22, R-3: the restrictions of a parent refused for a field
+  // that is there twice still reach the pages under it.
+  group('under a page with a field twice', () {
+    const parent = 'a300000000000001';
+
+    // Puts [id] under the refused page, which turns [off] off.
+    void under(String id, String off) {
+      final p = page(parent, 'Parent', ai: 'open');
+      final text = writePage(p.withMeta(p.meta.withBoxType(off, false))).trimRight();
+      File(pagePath(parent)).writeAsStringSync('${text.substring(0, text.length - 1)},"nodes":[]}');
+      final f = File(pagePath(id));
+      final under = readPage(f.readAsStringSync());
+      f.writeAsStringSync(writePage(under.withMeta(under.meta.withPlacement(parentId: parent, order: 1))));
+    }
+
+    test('that turns steward boxes off: the code is not found', () async {
+      install();
+      approve();
+      under(Ids.binderPage, stewardBoxTypeId);
+      expect((await call('steward_info')).text, startsWith('The code or alias is not valid'));
+    });
+
+    test('that turns inboxes off: the steward under it is off', () async {
+      install();
+      approve();
+      under(Ids.binderPage, stewardInboxTypeId);
+      expect((await call('steward_info')).text, stewardTypeOffText);
+    });
+
+    test('that turns inboxes off: an inbox on a page of its own is neither read nor added to', () async {
+      install(entries: [entry('e1', 'open')]);
+      approve();
+      final home = readPage(File(pagePath(Ids.binderPage)).readAsStringSync());
+      final away = File(pagePath(Ids.binderPriv));
+      away.writeAsStringSync(writePage(readPage(away.readAsStringSync()).insertNode(home.node('inb')!)));
+      File(pagePath(Ids.binderPage)).writeAsStringSync(writePage(home.removeNode('inb')));
+      under(Ids.binderPriv, stewardInboxTypeId);
+      final before = away.readAsStringSync();
+      for (final (op, args) in [
+        ('add_inbox_entry', {'text': 'x', 'type': 'finding'}),
+        ('update_inbox_entry', {'entry_id': 'e1', 'status': 'dismissed'}),
+        ('read_inbox', <String, Object?>{}),
+      ]) {
+        expect((await call(op, args)).text, stewardTypeOffText, reason: op);
+      }
+      expect(away.readAsStringSync(), before);
+    });
+
+    test('no page tool reaches a page under it, whatever types it turns off', () async {
+      install();
+      approve();
+      under(Ids.binderPriv, 'noted.note');
+      final before = File(pagePath(Ids.binderPriv)).readAsStringSync();
+      for (final (op, args) in [
+        ('create_box', {'content': 'x'}),
+        ('create_ai_box', <String, Object?>{}),
+        ('create_flow_box', {'ops': <Object?>[]}),
+        ('edit_box', {'box_id': 'n11', 'content': 'x', 'mode': 'append'}),
+        ('move_box', {'box_id': 'n11', 'x': 1, 'y': 1}),
+        ('set_page_layout', {'layout': 'managed'}),
+        ('rollover_box', {'box_id': 'n11', 'archive_page': Ids.binderPage, 'reason': 'x'}),
+      ]) {
+        final out = await call(op, {'page_id': Ids.binderPriv, ...args});
+        expect(out.text, stewardNotReachableText, reason: op);
+      }
+      expect(File(pagePath(Ids.binderPriv)).readAsStringSync(), before);
+    });
+  });
+
+  test('a page that gets a second byte order mark under the hold is not written (discovery R-9)', () async {
+    install();
+    approve();
+    final file = File(pagePath(Ids.binderPriv));
+    const mark = [0xEF, 0xBB, 0xBF];
+    final two = [...mark, ...mark, ...file.readAsBytesSync()];
+    final out = await toolbox(beforeRead: (_) async => file.writeAsBytesSync(two))
+        .steward('create_box', code: token(_id), args: {'page_id': Ids.binderPriv, 'content': 'x'});
+    expect(out.isError, isTrue);
+    expect(file.readAsBytesSync(), two);
+  });
+
   test('the cap counts open entries only: filed and dismissed entries keep their history and free no space', () async {
     install(entries: [
       entry('done1', 'dismissed', size: stewardInboxMaxBytes ~/ 2),
@@ -642,6 +810,12 @@ void main() {
       });
     }
 
+    test('add_inbox_entry: the inbox gets an unreadable recorded version mid-write (area 2 R-6)', () async {
+      final path = pagePath(Ids.binderPage);
+      await raceWrite('add_inbox_entry', {'text': 'must not land', 'type': 'finding'}, Ids.binderPage, () => recordNewerVersion(path, 'inb'));
+      expect(File(path).readAsStringSync(), allOf(isNot(contains('must not land')), contains(newerRecord)));
+    });
+
     // Note box n11 gives this steward Organize (0244), confirmed here, so only
     // the header can refuse the box tools below.
     void organizeN11() {
@@ -663,6 +837,28 @@ void main() {
       expect((await call('edit_box', {'page_id': Ids.binderPriv, 'box_id': 'n11', 'content': 'x', 'mode': 'append'})).isError, isFalse);
       expect((await call('move_box', {'page_id': Ids.binderPriv, 'box_id': 'n11', 'x': 10, 'y': 10})).isError, isFalse);
     });
+
+    for (final op in ['edit_box', 'move_box']) {
+      for (final late in [false, true]) {
+        test('$op: a box with an unreadable recorded version${late ? ', there mid-write' : ''} is refused (area 2 R-6)', () async {
+          install();
+          organizeN11();
+          approve(levels: organized);
+          final path = pagePath(Ids.binderPriv);
+          if (!late) recordNewerVersion(path, 'n11');
+          var recorded = !late;
+          final out = await toolbox(beforeRead: (_) async {
+            if (recorded) return;
+            recorded = true;
+            recordNewerVersion(path, 'n11');
+          }).steward(op, code: token(_id), args: {'page_id': Ids.binderPriv, 'box_id': 'n11', 'content': 'must not land', 'mode': 'append', 'x': 10, 'y': 10});
+          expect(out.text, linkErrorOutput(AiLinkError(AiLinkCode.conflict, unreadableVersionText)).text);
+          final page = readPage(File(path).readAsStringSync());
+          expect(File(path).readAsStringSync(), allOf(isNot(contains('must not land')), contains(newerRecord)));
+          expect(page.node('n11')!.bounds!.x, isNot(10));
+        });
+      }
+    }
 
     // The page's header restricts the note type between the library load and
     // the read: the box tools check the header just read (3j).
@@ -856,6 +1052,18 @@ void main() {
       expect(File(pagePath(Ids.binderPriv)).readAsBytesSync(), before);
     });
 
+    for (final id in ['stw', 'inb']) {
+      test('an unreadable recorded version on box $id refuses the steward\'s writes (area 2 R-6)', () async {
+        install();
+        approve();
+        recordNewerVersion(pagePath(Ids.binderPage), id);
+        final before = File(pagePath(Ids.binderPage)).readAsBytesSync();
+        final out = await call('add_inbox_entry', {'text': 'x', 'type': 'finding'});
+        expect(out.text, linkErrorOutput(AiLinkError(AiLinkCode.conflict, unreadableVersionText)).text);
+        expect(File(pagePath(Ids.binderPage)).readAsBytesSync(), before);
+      });
+    }
+
     test('edit_box on a steward-made AI box is not_writable on the wire, the file untouched', () async {
       install();
       approve();
@@ -943,7 +1151,7 @@ void main() {
         put('mineAi', owned({_id: 'write'}));
         expect(await listed(), isNot(contains('mineAi')));
         final move = await call('move_box', {'page_id': Ids.binderPriv, 'box_id': 'mineAi', 'x': 5, 'y': 6});
-        expect(move.text, contains('needs Organize; this box gives this steward Read'));
+        expect(move.text, allOf(contains('needs Organize'), isNot(contains('Read'))));
         final edit = await call('edit_box', {'page_id': Ids.binderPriv, 'box_id': 'mineAi', 'content': 'x', 'mode': 'append'});
         expect(edit.text, linkErrorOutput(AiLinkError(AiLinkCode.notWritable)).text);
       });
@@ -960,7 +1168,7 @@ void main() {
         });
         final out = await call('move_box', {'page_id': Ids.binderPriv, 'box_id': 'theirs', 'x': 5, 'y': 6});
         expect(out.isError, isTrue);
-        expect(out.text, contains('needs Organize; this box gives this steward Read'));
+        expect(out.text, allOf(contains('needs Organize'), isNot(contains('Read'))));
         expect(await listed(), isNot(contains('theirs')));
       });
 

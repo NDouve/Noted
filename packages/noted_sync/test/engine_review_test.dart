@@ -369,6 +369,35 @@ void _cases(RemoteKind kind) {
       },
     );
 
+    // Discovery R-8: a publication that can't be confirmed may have landed, so
+    // the open page hears of it in that round, and the later adoption is quiet.
+    test('R-8: an unconfirmed publication reports the page changed in its own round', () async {
+      seedMany(3);
+      await h.round();
+      h.remote.replaceFile('Noted/p0.canvas', Harness.b('v2'));
+      h.engine = h.newEngine(
+        onStep: (s) {
+          // The publication's identity can't be read during the final check.
+          if (s == 'replaceBeforeFinalCheck') stampDoubtForTest = true;
+          if (s == 'published') stampDoubtForTest = false;
+        },
+      );
+      final RoundResult first;
+      try {
+        first = await h.round();
+      } finally {
+        stampDoubtForTest = false;
+      }
+      expect(h.read('p0.canvas'), 'v2');
+      expect(changedRel(h, first), contains('p0.canvas'), reason: 'the open page hears of it now');
+      expect(h.engine.issues, hasIssue('p0.canvas'));
+      // The next round recognises the download and adopts it; nothing more.
+      h.engine = h.newEngine();
+      await h.round();
+      expect(h.read('p0.canvas'), 'v2');
+      expect(h.engine.issues, isNot(hasIssue('p0.canvas')));
+    });
+
     test('13. a verified aside that could not be deleted is left to the sweep, not reported as a kept copy', () async {
       seedMany(3);
       await h.round();

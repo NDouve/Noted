@@ -3,6 +3,7 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:noted_core/noted_core.dart';
@@ -38,6 +39,49 @@ void suite() {
       expect(tmp.existsSync(), isFalse);
     },
   );
+
+  for (final allowed in [null, () => true]) {
+    test('retainLink keeps the temp where the publish is a link, never where it moves '
+        '(${allowed == null ? 'unchecked' : 'checked'})', () async {
+      final tmp = File(p('a.tmp'))..writeAsBytesSync([1, 2, 3]);
+      final r = await replaceIfUnchanged(tmp, p('a.bin'), null, stillAllowed: allowed, retainLink: true);
+      expect(r.replaced, isTrue);
+      expect(File(p('a.bin')).readAsBytesSync(), [1, 2, 3]);
+      expect(tmp.existsSync(), !Platform.isWindows);
+    });
+
+    // Off POSIX the publish above moves either way; this one shows on every
+    // platform that the publisher is told.
+    test('retainLink reaches the publisher (${allowed == null ? 'unchecked' : 'checked'})', () async {
+      final told = <bool>[];
+      debugPublishAsAndroid = true;
+      nonLinkPublisher = (from, to, before, {retainLink = false}) {
+        before?.call();
+        told.add(retainLink);
+        File(to).writeAsBytesSync(File(from).readAsBytesSync());
+        if (!retainLink) File(from).deleteSync();
+        return true;
+      };
+      addTearDown(() {
+        debugPublishAsAndroid = null;
+        nonLinkPublisher = null;
+      });
+      for (final retain in [true, false]) {
+        final tmp = File(p('a-$retain.tmp'))..writeAsBytesSync([1, 2, 3]);
+        final target = p('a-$retain.bin');
+        final r = await replaceIfUnchanged(tmp, target, null, stillAllowed: allowed, retainLink: retain);
+        expect(r.replaced, isTrue);
+        expect(tmp.existsSync(), retain);
+        File(target).writeAsBytesSync([1]);
+        final over = File(p('b-$retain.tmp'))..writeAsBytesSync([4, 5]);
+        final again = await replaceIfUnchanged(over, target, Uint8List.fromList([1]), stillAllowed: allowed, retainLink: retain);
+        expect(again.replaced, isTrue);
+        expect(File(target).readAsBytesSync(), [4, 5]);
+        expect(over.existsSync(), retain);
+      }
+      expect(told, [true, true, false, false]);
+    });
+  }
 
   test('fails on an existing name and leaves it and the temp alone', () async {
     File(p('a.bin')).writeAsBytesSync([9, 9]);
@@ -221,6 +265,14 @@ void suite() {
       expect(File(p('a.bin')).readAsBytesSync(), [1, 2, 3]);
       expect(tmp.existsSync(), isFalse);
       expect(debugLinkCalls, 1);
+    }, skip: Platform.isWindows);
+
+    test('retainLink leaves the temp as a second link', () async {
+      final tmp = File(p('a.tmp'))..writeAsBytesSync([1, 2, 3]);
+      final r = await replaceIfUnchanged(tmp, p('a.bin'), null, retainLink: true);
+      expect(r.replaced, isTrue);
+      expect(File(p('a.bin')).readAsBytesSync(), [1, 2, 3]);
+      expect(tmp.readAsBytesSync(), [1, 2, 3]);
     }, skip: Platform.isWindows);
 
     final strategies = <MoveStrategy>[

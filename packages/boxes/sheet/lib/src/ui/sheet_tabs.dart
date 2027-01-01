@@ -3,6 +3,7 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart' show ScrollCacheExtent;
 import 'package:flutter/services.dart';
 import 'package:noted_canvas/noted_canvas.dart';
 
@@ -26,9 +27,11 @@ class SheetTabs extends StatelessWidget {
     required this.shown,
     required this.onShow,
     required this.name,
+    required this.nameRegion,
     this.renaming,
     this.onRename,
     this.onRenamed,
+    this.onNameFocused,
     this.onMove,
     this.onAdd,
   });
@@ -45,11 +48,19 @@ class SheetTabs extends StatelessWidget {
   /// The text typed for that name.
   final TextEditingController name;
 
+  /// The tap region of the grid: a press there ends the renaming itself, and
+  /// mustn't take the keyboard from the field on its way to the grid.
+  final Object nameRegion;
+
   /// A sheet's name is to be changed. This and the next ones are null in a view.
   final ValueChanged<int>? onRename;
 
-  /// The renaming ended, with [name] to be written or not.
-  final void Function({required bool write})? onRenamed;
+  /// The renaming is to end, with [name] to be written or not. It returns false
+  /// when the field stays: `entered` with Enter, and the name isn't taken.
+  final bool Function({required bool write, bool entered})? onRenamed;
+
+  /// The field of the name got the keyboard.
+  final VoidCallback? onNameFocused;
   final void Function(int sheet, int to)? onMove;
   final VoidCallback? onAdd;
 
@@ -72,11 +83,25 @@ class SheetTabs extends StatelessWidget {
           Expanded(
             child: ListView.builder(
               scrollDirection: Axis.horizontal,
+              // All tabs are built while one is renamed: its field has to be
+              // there to get the keyboard and be scrolled to.
+              scrollCacheExtent: renaming == null ? null : const ScrollCacheExtent.pixels(1e9),
               itemCount: sheets.length,
+              // The field stays the same one when its sheet is moved.
+              findChildIndexCallback: (key) {
+                final at = sheets.indexWhere((sheet) => ValueKey(sheet.id) == key);
+                return at < 0 ? null : at;
+              },
               itemBuilder: (context, i) {
                 final sheet = sheets[i];
                 if (renaming == sheet.id && onRenamed != null) {
-                  return _NameField(key: ValueKey(sheet.id), text: name, onDone: onRenamed!);
+                  return _NameField(
+                    key: ValueKey(sheet.id),
+                    text: name,
+                    region: nameRegion,
+                    onFocused: onNameFocused,
+                    onDone: onRenamed!,
+                  );
                 }
                 Widget tab = Semantics(
                   button: true,
@@ -163,10 +188,18 @@ class SheetTabs extends StatelessWidget {
 }
 
 class _NameField extends StatefulWidget {
-  const _NameField({super.key, required this.text, required this.onDone});
+  const _NameField({
+    super.key,
+    required this.text,
+    required this.region,
+    required this.onFocused,
+    required this.onDone,
+  });
 
   final TextEditingController text;
-  final void Function({required bool write}) onDone;
+  final Object region;
+  final VoidCallback? onFocused;
+  final bool Function({required bool write, bool entered}) onDone;
 
   @override
   State<_NameField> createState() => _NameFieldState();
@@ -181,7 +214,12 @@ class _NameFieldState extends State<_NameField> {
     super.initState();
     _focus.addListener(_focusChanged);
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (mounted) _focus.requestFocus();
+      if (!mounted) return;
+      _focus.requestFocus();
+      // Only the tabs scroll to it.
+      final tabs = Scrollable.of(context).position, field = context.findRenderObject()!;
+      tabs.ensureVisible(field, alignmentPolicy: ScrollPositionAlignmentPolicy.keepVisibleAtEnd);
+      tabs.ensureVisible(field, alignmentPolicy: ScrollPositionAlignmentPolicy.keepVisibleAtStart);
     });
   }
 
@@ -190,15 +228,16 @@ class _NameFieldState extends State<_NameField> {
   void _focusChanged() {
     if (_focus.hasFocus) {
       _had = true;
+      widget.onFocused?.call();
     } else if (_had) {
       _end(write: true);
     }
   }
 
-  void _end({required bool write}) {
+  void _end({required bool write, bool entered = false}) {
     if (_done) return;
     _done = true;
-    widget.onDone(write: write);
+    _done = widget.onDone(write: write, entered: entered);
   }
 
   @override
@@ -222,9 +261,12 @@ class _NameFieldState extends State<_NameField> {
         key: sheetNameFieldKey,
         controller: widget.text,
         focusNode: _focus,
+        groupId: widget.region,
+        // What was typed before it had the keyboard stays unselected.
+        selectAllOnFocus: false,
         style: NotedTypography.of(context).small.copyWith(color: Theme.of(context).colorScheme.onSurface),
         decoration: const InputDecoration(isCollapsed: true, contentPadding: EdgeInsets.all(6)),
-        onEditingComplete: () => _end(write: true),
+        onEditingComplete: () => _end(write: true, entered: true),
       ),
     ),
   );

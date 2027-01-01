@@ -17,6 +17,7 @@ import 'package:noted_core/noted_core.dart';
 
 import 'support/armed_module.dart';
 import 'support/notebook_folder.dart';
+import 'support/raw_fields.dart';
 import 'support/page_save.dart';
 
 Map<String, Object?> doc(String text) => {
@@ -421,6 +422,48 @@ void main() {
         isNotEmpty,
         reason: 'both sides changed the box',
       );
+    });
+
+    // Discovery 2026-12-22, R-2 and RV-1.
+    Future<({String id, BoxRecord box, NotedPage disk})> savedBox() async {
+      await start();
+      final id = nb.currentId!;
+      final codec = modules.codecs.codecFor('noted.note')!;
+      final box = commitBox(createBox(codec, const Bounds(10, 10, 200, 40)), codec, codec.decode(doc('base'), 1));
+      nb.current!.insertBox(box);
+      await nb.flush();
+      return (id: id, box: box, disk: await other.load(id));
+    }
+
+    test('a file whose only change is a recorded version this build can not read: taken, and the next save keeps it', () async {
+      final w = await savedBox();
+      final path = pathOf(w.id);
+      await other.save(w.disk.replaceNode(withRawRecords(w.disk.node(w.box.id)! as BoxRecord, '[$newerRecord]')));
+      await nb.checkFile(path);
+      expect(rawRecordsOf(nb.current!.page, w.box.id), '[$newerRecord]');
+      final added = nb.current!.createBoxAt(const Bounds(400, 10, 0, 0));
+      await nb.flush();
+      expect(rawRecords(File(path), w.box.id), '[$newerRecord]');
+      expect(readPage(File(path).readAsStringSync()).node(added.id), isNotNull);
+    });
+
+    test('a merge that would drop a recorded version: the screen keeps the edit, no save goes over the file, the edit is kept', () async {
+      final w = await savedBox();
+      final path = pathOf(w.id);
+      final codec = modules.codecs.codecFor('noted.note')!;
+      await other.save(w.disk.replaceNode(withRawRecords(w.disk.node(w.box.id)! as BoxRecord, '[$newerRecord]')));
+      final theirsText = File(path).readAsStringSync();
+      nb.current!.commit(w.box.id, codec.decode(doc('mine'), 1));
+      final screen = nb.current!.page;
+
+      await nb.checkFile(path);
+      expect(identical(nb.current!.page, screen), isTrue);
+      for (var i = 0; i < 2; i++) {
+        await nb.flush();
+        expect(File(path).readAsStringSync(), theirsText, reason: 'save $i');
+      }
+      final kept = (await nb.pendingRecovery()).entries.where((e) => e.pageId == w.id);
+      expect((kept.last.page.node(w.box.id)! as BoxRecord).snapshotText, 'mine');
     });
 
     // The armed page both sides changed: the notebook's file is the other side's.

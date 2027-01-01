@@ -329,11 +329,12 @@ class PageAttachments extends ChangeNotifier
     for (final p in walk.notDownloaded) {
       final base = p.substring(p.lastIndexOf(_sep) + 1);
       if (stubTargets.contains(p) && !_isOurName(base)) continue; // N8
+      if (isLandingTempName(base) && !walk.folders.contains(p)) continue;
       found[rel(p)] = p;
     }
     _seen
       ..clear()
-      ..addAll(walk.files.map(rel));
+      ..addAll([for (final p in walk.files) if (!isLandingTempName(p)) rel(p)]);
     var changed = false;
     // Each scan replaces what was known: a name that is gone is dropped.
     for (final k in _downloads.keys.toList()) {
@@ -727,12 +728,16 @@ class PageAttachments extends ChangeNotifier
               // kept copy (a `.kept-<n>` beside it) is served, said once per open.
               final k = await _verifiedKept(d, fileName, hash, size, keepBytes);
               if (k != null) {
-                final first = _damagedReported.add(f.path);
+                // Recovery's copy used after a damaged file in the page's folder: that
+                // one is reported, as below for a good recovery file. Moved aside, it
+                // is new, and the file here is said at the next check.
+                final met = first?.leftAt == null ? null : first;
+                final say = (met != null && met.leftAt != fileName) || _damagedReported.add(f.path);
                 return VerifiedAttachment(
                   AttachmentState.ok,
                   bytes: k.bytes,
-                  keptAs: first ? k.name : null,
-                  leftAt: first ? fileName : null,
+                  keptAs: !say ? null : (met == null ? k.name : met.keptAs),
+                  leftAt: !say ? null : (met == null ? fileName : met.leftAt),
                 );
               }
             }

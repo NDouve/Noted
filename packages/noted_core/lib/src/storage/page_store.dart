@@ -10,6 +10,7 @@ import '../merge/conflict_copy.dart';
 import '../model/page.dart';
 import 'coordination.dart';
 import 'dataless.dart';
+import 'drop_verified.dart' show definitelyRefused;
 import 'exclusive_move.dart';
 import 'exclusive_publish.dart';
 import 'file_stamp.dart';
@@ -51,9 +52,14 @@ final class ConflictCopyPage extends PageEntry {
 
 /// A file that couldn't be read. The store never overwrites it.
 final class UnreadablePage extends PageEntry {
-  const UnreadablePage(super.path, this.reason);
+  const UnreadablePage(super.path, this.reason, {this.refused});
 
   final String reason;
+
+  /// The headers of a page refused for a field that is there twice
+  /// ([DuplicatePageFieldException.headers], maybe none); null for a file that
+  /// can't be read for another reason. The pages under it are held by them.
+  final List<PageMeta>? refused;
 }
 
 /// Page files in one local folder, one `<pageId>.canvas` file per page.
@@ -184,7 +190,7 @@ class PageStore {
           continue;
         }
         if (r is StoredFailed) throw r.error;
-        final page = readPage((r as StoredBytes).text);
+        final page = readPage((r as StoredBytes).pageText);
         read[_name(f.path)] = (f.path, page);
         if (stamps) {
           afterFileRead?.call(f.path);
@@ -193,7 +199,7 @@ class PageStore {
           if (before != null && before == after && rawFileInfo(f.path)?.isLink == false) stamped[f.path] = before;
         }
       } on PageFormatException catch (e) {
-        entries.add(UnreadablePage(f.path, e.message));
+        entries.add(UnreadablePage(f.path, e.message, refused: e is DuplicatePageFieldException ? e.headers : null));
       } on FileSystemException catch (e) {
         entries.add(UnreadablePage(f.path, e.message));
       }
@@ -345,7 +351,7 @@ class PageStore {
           case StoredNotDownloaded():
             doubt = OriginalUncertain(other.path, FileSystemException('not downloaded', other.path));
           case StoredBytes():
-            if (readPage(r.text).id != copy.id) continue;
+            if (readPage(r.pageText).id != copy.id) continue;
         }
       } on PageFormatException catch (e) {
         doubt = OriginalUncertain(other.path, e);
@@ -413,15 +419,16 @@ class PageStore {
     return page;
   }
 
-  /// The text of the page's file, as stored.
+  /// The exact text of the page's file, a byte order mark included
+  /// ([decodePageBytes]).
   ///
   /// Throws [StorageBusy] (`dataless`), reading nothing, when the file is not
   /// downloaded.
   Future<String> readText(String pageId) async {
     final path = _pathFor(pageId);
     switch (await readStored(path)) {
-      case StoredBytes(:final text):
-        return text;
+      case StoredBytes(:final pageText):
+        return pageText;
       case StoredNotDownloaded():
         throw StorageBusy(StorageBusyReason.dataless, [path]);
       case StoredMissing():
@@ -473,7 +480,9 @@ class PageStore {
   );
 
   /// As [saveNew], but writes [text] (the page's file text, for putting back a
-  /// file byte for byte); [page] is the page [text] holds.
+  /// file byte for byte); [page] is the page [text] holds. Both throw a
+  /// [PublishNotInstalled] when the system refused the file for certain and
+  /// nothing is at its path.
   Future<bool> saveNewText(
     NotedPage page,
     String text, {
@@ -496,8 +505,11 @@ class PageStore {
       published = stillAllowed == null
           ? await publishExclusive(tmp, path, expect: expect)
           : await publishExclusiveIf(tmp, path, stillAllowed: stillAllowed, expect: expect) == ExclusivePublish.published;
-    } catch (_) {
+    } catch (e) {
       if (await tmp.exists()) await tmp.delete();
+      if (e is FileSystemException && definitelyRefused(e) && FileSystemEntity.typeSync(path, followLinks: false) == FileSystemEntityType.notFound) {
+        throw PublishNotInstalled(e.message, e.path, e.osError);
+      }
       rethrow;
     }
     if (!published) {
@@ -509,14 +521,18 @@ class PageStore {
     return true;
   }
 
-  /// Writes [page] over the page's file only if the file still holds exactly
+  /// Writes [page] over the page's file ([pageFileText]: a byte order mark in
+  /// [expectedText] is kept) only if the file still holds exactly
   /// [expectedText] (null: no file expected) at the moment of replacing; see
   /// [replaceIfUnchanged]. On [ReplaceOutcome.changed] and the `Kept` outcomes
   /// the file on disk is not what the caller merged against: reread, merge
   /// again and retry. The temporary file is always removed. On
   /// [ReplaceOutcome.supersededKept] the replaced version stays as a conflict
   /// copy at [ReplaceResult.keptPath]; it is never deleted here, even when it
-  /// equals [expectedText], because it may be the only durable copy.
+  /// equals [expectedText], because it may be the only durable copy. On
+  /// [ReplaceOutcome.publishedUnconfirmed] the page may or may not hold [page]:
+  /// the store's path for the page is not changed and no stamp is reported; the
+  /// caller reads the file again before deciding anything.
   ///
   /// Callers must serialise this with [scan] on the same folder (see [scan]).
   ///
@@ -623,7 +639,7 @@ class PageStore {
     final tmp = File('$path.${DateTime.now().microsecondsSinceEpoch}-${_tmpCounter++}.tmp');
     FileStamp? stamp;
     try {
-      final written = writePage(page);
+      final written = pageFileText(page, expectedText);
       await tmp.writeAsString(written, flush: true);
       final expected = expectedText == null ? null : utf8.encode(expectedText);
       final result = await replaceIfUnchanged(
@@ -650,7 +666,14 @@ class PageStore {
       if (result.replaced) onPublishStamp?.call(stamp);
       return result;
     } finally {
-      if (await tmp.exists()) await tmp.delete();
+      // A failed cleanup never hides the result: a publication that may have
+      // landed ([ReplaceOutcome.publishedUnconfirmed]) or did must reach the
+      // caller.
+      try {
+        if (await tmp.exists()) await tmp.delete();
+      } on FileSystemException {
+        // Left behind; it is never read as a page.
+      }
     }
   }
 

@@ -20,7 +20,7 @@ final class IncomingFile {
   String get extension => normalizedExtension(name);
 }
 
-/// A file the user picked or dropped that hasn't been read (Box API 0.29), so
+/// A file the user picked or dropped that hasn't been read (Box API 0.34), so
 /// its size can be checked before it takes memory.
 @immutable
 final class OfferedFile {
@@ -37,7 +37,7 @@ final class OfferedFile {
   final Future<Uint8List> Function() read;
 }
 
-/// Takes files the user dropped (Box API 0.29).
+/// Takes files the user dropped (Box API 0.34).
 typedef FileTaker = Future<void> Function(List<OfferedFile> files);
 
 /// What [AttachmentStore.put] did with a file.
@@ -193,7 +193,7 @@ abstract interface class PageFolderAttachmentStore implements VerifyingAttachmen
 }
 
 /// An [AttachmentStore] that knows a folder file's size without reading it (Box
-/// API 0.29). Optional: a module that must check a size before it reads treats
+/// API 0.34). Optional: a module that must check a size before it reads treats
 /// the files of a store without it as unavailable.
 abstract interface class SizedAttachmentStore implements AttachmentStore {
   /// The size in bytes of the folder file [AttachmentStore.read] would return

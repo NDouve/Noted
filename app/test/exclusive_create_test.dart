@@ -87,6 +87,46 @@ void main() {
     expect(File(path).readAsBytesSync(), [1, 2, 3]);
   });
 
+  group('createLandingTemp', () {
+    tearDown(() => landingTempOpener = null);
+
+    test('writes every byte through the system calls of this platform', () async {
+      final big = Uint8List.fromList(List.generate((1 << 20) * 2 + 7, (i) => i % 251));
+      expect(await createLandingTemp(path, big), ExclusiveOutcome.created);
+      expect(File(path).readAsBytesSync(), big);
+      File(path).deleteSync(); // no descriptor is left open
+      expect(await createLandingTemp(path, Uint8List(0)), ExclusiveOutcome.created);
+      expect(File(path).lengthSync(), 0);
+    });
+
+    test('a taken name, a file or a folder, is left untouched', () async {
+      File(path).writeAsBytesSync([1, 2, 3]);
+      expect(await createLandingTemp(path, bytes), ExclusiveOutcome.taken);
+      expect(File(path).readAsBytesSync(), [1, 2, 3]);
+      Directory('$path.d').createSync();
+      expect(await createLandingTemp('$path.d', bytes), ExclusiveOutcome.taken);
+    });
+
+    test('a missing folder throws', () async {
+      await expectLater(
+        createLandingTemp('${dir.path}${Platform.pathSeparator}no${Platform.pathSeparator}x', bytes),
+        throwsA(isA<FileSystemException>()),
+      );
+    });
+
+    test('flushes and closes the one descriptor; a failed write leaves the partial file', () async {
+      landingTempOpener = opener(chunk: 300);
+      expect(await createLandingTemp(path, bytes), ExclusiveOutcome.created);
+      expect((opened.single.synced, opened.single.closed), (true, true));
+      File(path).deleteSync();
+      opened.clear();
+      landingTempOpener = opener(chunk: 100, failAfter: 250);
+      await expectLater(createLandingTemp(path, bytes), throwsA(isA<FileSystemException>()));
+      expect(File(path).readAsBytesSync(), bytes.sublist(0, 250));
+      expect(opened.single.closed, isTrue);
+    });
+  });
+
   test('a failed write removes the partial file when it matches the bytes written', () async {
     await expectLater(
       createExclusive(path, bytes, open: opener(chunk: 100, failAfter: 250)),

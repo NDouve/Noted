@@ -76,6 +76,10 @@ abstract interface class AiBoxSettingsHost {
 const String aliasesUnavailableText =
     "Names for a local AI can't be saved on this computer: Noted can't find the folder to keep them in. Copy the code instead.";
 
+/// Why a code can't be saved under a name of the kind Connect an AI makes for its
+/// own Reader codes ([isLocalReaderAlias]).
+const String aliasReservedText = 'Noted keeps names like this for itself. Choose another one.';
+
 /// The app's end of the per-box codes, and of the codes on pages and binders
 /// (run 2026-11-01-02): the local store `ai-access.json` and the activity log
 /// `ai-activity.json`, both in the data folder (beside binders.json and settings.json on desktop).
@@ -390,7 +394,8 @@ class AiAccessService extends ChangeNotifier implements AiBoxAccess {
 
   /// Keeps the last [keep] lines of the MCP server's log once it holds more,
   /// and every `write_entry` line before them that still counts
-  /// ([aiEntryWindow]): without it a retried append could land again.
+  /// ([aiEntryWindow]), and every receipt of a filing that does
+  /// ([inboxReceiptLinesToKeep]): without them a retry could land again.
   /// The file is rewritten in place under a lock on the file itself, so a
   /// server appending at the same moment waits instead of being lost; a line
   /// it was in the middle of writing is kept. A file that can't be opened or
@@ -426,13 +431,25 @@ class AiAccessService extends ChangeNotifier implements AiBoxAccess {
         if (lines <= keep) return false;
         final from = ends[lines - keep - 1] + 1;
         final now = entries.now;
-        final tail = BytesBuilder();
+        // Every line, those that stay anyway too: a later receipt of an entry
+        // replaces an earlier one.
+        final texts = <String>[];
         var start = 0;
         for (final end in ends) {
+          texts.add(utf8.decode(bytes.sublist(start, end), allowMalformed: true));
+          start = end + 1;
+        }
+        final receipts = inboxReceiptLinesToKeep(texts, now);
+        final tail = BytesBuilder();
+        start = 0;
+        for (final (i, end) in ends.indexed) {
           if (end >= from) break;
           final line = bytes.sublist(start, end + 1);
           start = end + 1;
-          if (parseAiEntryRow(utf8.decode(line, allowMalformed: true))?.inWindow(now) ?? false) tail.add(line);
+          final counts = isInboxReceiptLine(texts[i])
+              ? receipts.contains(i)
+              : parseAiEntryRow(texts[i])?.inWindow(now) ?? false;
+          if (counts) tail.add(line);
         }
         if (tail.length == from) return false;
         tail.add(bytes.sublist(from));
@@ -716,6 +733,7 @@ class AiAccessService extends ChangeNotifier implements AiBoxAccess {
         return AiAliasHolder(codeId: id, revoked: state == AiAliasCodeState.revoked);
       },
       save: (name, seen) async {
+        if (isLocalReaderAlias(cleanAiAliasName(name) ?? '')) return const AiAliasOutcome.failed(aliasReservedText);
         // Under the lock the save only compares: the name is free, or still holds
         // the code id seen here.
         final r = s.save(name, code, replacesCodeId: seen?.codeId);
@@ -940,6 +958,11 @@ class AiAccessService extends ChangeNotifier implements AiBoxAccess {
     "This code's page isn't open, so Noted couldn't revoke it from here. Open its page and revoke the code there.",
   );
 
+  // A code that lives in its box's settings, which can't be read here.
+  static const AiAccessException _settingsUnread = AiAccessException(
+    "Noted can't read this box's connections now, so nothing was changed. Open its page and try again.",
+  );
+
   /// Issues a code for [boxId]: the code, with the key's hash only, goes into
   /// the box's settings (0239) through an outside-undo commit, and the code is
   /// returned only once that is saved. A new Writer retires the box's other
@@ -1021,7 +1044,9 @@ class AiAccessService extends ChangeNotifier implements AiBoxAccess {
 
   /// Revokes the code [codeId]. A code in a box's settings: the tombstone is
   /// committed and saved first, then this machine's row is dropped (a crash in
-  /// between leaves a revoked code with a stale row, which is refused).
+  /// between leaves a revoked code with a stale row, which is refused). A code
+  /// that moved into its box is refused while the box's settings can't be read:
+  /// revoked here alone, it would stay live there without its alias.
   @override
   Future<void> revoke(String codeId) async {
     final host = boxSettingsHost;
@@ -1045,6 +1070,11 @@ class AiAccessService extends ChangeNotifier implements AiBoxAccess {
       return;
     }
     try {
+      final row = store.read().code(codeId);
+      if (row != null && !row.isRevoked && isMovedToDocument(row)) {
+        final open = host?.aiOpenBoxSettings(row.target.id);
+        if (open == null || (open.settings != null && !isKnownBoxSettings(open.settings))) throw _settingsUnread;
+      }
       store.revoke(codeId);
       // Only a code the local store now holds as revoked loses its aliases: a code
       // that lives in a page that isn't open is still live, and the alias is

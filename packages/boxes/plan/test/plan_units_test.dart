@@ -88,7 +88,7 @@ void main() {
       expect(labels.area(4), '43.06 ft²');
     });
 
-    test('in feet and inches goes to the nearest 1/8 in and carries', () {
+    test('in feet and inches goes to the nearest 1/16 in and carries', () {
       const labels = PlanLabels(units: PlanUnits.imperial, feetInches: true);
       String inches(double count) => labels.length(count * 0.0254);
       expect(inches(66.5), "5' 6 1/2\"");
@@ -96,11 +96,48 @@ void main() {
       expect(inches(60), "5' 0\"");
       expect(inches(60.25), "5' 1/4\"");
       expect(inches(60.375), "5' 3/8\"");
-      expect(inches(0.0625), "0' 1/8\"");
+      expect(inches(0.0625), "0' 1/16\"");
+      expect(inches(0.03125), "0' 1/16\"");
+      expect(inches(0.03), "0' 0\"");
       expect(inches(71.9), "5' 11 7/8\"");
-      expect(inches(71.94), "6' 0\"");
+      expect(inches(71.96), "5' 11 15/16\"");
+      expect(inches(71.97), "6' 0\"");
       expect(labels.area(4), '43.06 ft²');
       expect(const PlanLabels(feetInches: true).length(1), '1.00 m', reason: 'a metric plan has no inches');
+    });
+
+    test('for a field shows 1/32 and 1/64 in where 1/16 in would be another length', () {
+      const labels = PlanLabels(units: PlanUnits.imperial, feetInches: true);
+      String inches(double count) => labels.editableLength(count * 0.0254);
+      expect(inches(63.3125), "5' 3 5/16\"");
+      expect(inches(63.03125), "5' 3 1/32\"");
+      expect(inches(63.046875), "5' 3 3/64\"");
+      expect(inches(0.015625), "0' 1/64\"");
+      expect(inches(71.99), "5' 11 63/64\"");
+      expect(inches(71.995), "6' 0\"");
+      expect(const PlanLabels(feetInches: true, units: PlanUnits.imperial, scaled: false).editableLength(1.524), '5.00');
+    });
+
+    test('for a field has more decimals, up to 4, until it is the length', () {
+      String metric(double meters, [int decimals = 2]) => PlanLabels(decimals: decimals).editableLength(meters);
+      expect(metric(1.23), '1.23 m');
+      expect(metric(1.234), '1.234 m');
+      expect(metric(1.2345), '1.2345 m');
+      expect(metric(1.23456), '1.2346 m');
+      expect(metric(1 / 3), '0.3333 m');
+      expect(metric(1.5, 0), '1.5 m');
+      expect(metric(2, 0), '2 m');
+      expect(metric(1.5, 4), '1.5000 m');
+      // The end of a slanted wall is rounded, so its length is a hair off.
+      expect(metric(2.000000001), '2.00 m');
+      expect(metric(double.maxFinite), isNot(matches('Infinity|NaN')));
+      expect(metric(double.infinity), '? m');
+      const feet = PlanLabels(units: PlanUnits.imperial);
+      expect(feet.editableLength(1.524), '5.00 ft');
+      expect(feet.editableLength(1.6891), '5.5417 ft');
+      expect(const PlanLabels(scaled: false).editableLength(1.234), '1.234');
+      // Not a label on the drawing.
+      expect((const PlanLabels().length(1.234), feet.length(1.6891)), ('1.23 m', '5.54 ft'));
     });
 
     test('without a scale has no unit', () {
@@ -115,7 +152,12 @@ void main() {
           for (final scaled in [false, true]) {
             for (var decimals = 0; decimals <= PlanLimits.decimals; decimals++) {
               final labels = PlanLabels(units: units, feetInches: feetInches, scaled: scaled, decimals: decimals);
-              for (final huge in [1e14, 1e18, 1e21, 1e200, double.maxFinite, double.infinity, double.nan]) {
+              // From 5.5e307 m on it is no finite number of feet.
+              for (final huge in [
+                1e14, 1e18, 1e21, 1e200, 5e306, 5.4e307, 5.5e307, 1e308, double.maxFinite, double.infinity, double.nan, //
+              ]) {
+                expect(labels.editableLength(huge), isNot(matches('Infinity|NaN')));
+                expect(labels.editableLength(-huge), isNot(matches('Infinity|NaN')));
                 expect(labels.length(huge), isNot(matches('Infinity|NaN')));
                 expect(labels.length(-huge), isNot(matches('Infinity|NaN')));
                 expect(labels.area(huge), isNot(matches('Infinity|NaN')));
@@ -127,6 +169,10 @@ void main() {
       const labels = PlanLabels(units: PlanUnits.imperial, feetInches: true);
       expect(labels.length(3.048e13), '100000000000000\'');
       expect(labels.length(double.infinity), '?\'');
+      expect((labels.editableLength(1e308), labels.area(1e308)), ('?\'', '? ft²'));
+      const feet = PlanLabels(units: PlanUnits.imperial);
+      expect((feet.length(1e308), feet.editableLength(1e308)), ('? ft', '? ft'));
+      expect(const PlanLabels().editableLength(1e308), '1e+308 m');
       expect(const PlanLabels().length(double.nan), '? m');
       expect(const PlanLabels().length(1e200), '1e+200 m');
       expect(angleLabel(double.infinity), '?°');

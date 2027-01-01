@@ -305,3 +305,55 @@ One line per entry of `decisions.md`: number, status, title. Generated from `dec
 - 0301 Active: CI merges one revision of main in every shard
 - 0302 Active: Attachments open in other apps from a working copy; edits come back as a new version
 - 0303 Active: Writes refuse a box of unrecognized shape; a conflict copy never counts as its own ancestor
+- 0304 Active: An aside is removed only while the publication is confirmed; volumes without file stamps; `busy` when it can't be confirmed
+- 0305 Active: An undelivered Writer code is revoked only when the page is known to lack it
+- 0306 Active: A page is read exactly as written: byte order mark, repeated fields, unreadable recorded versions, mutual ancestry
+- 0307 Active: AI writes and recovery hold what they can't read
+- 0308 Active: A Writer code that may be in the file is settled from the file, not from the error
+- 0309 Active: The connector core and the remote server: grants, project phrases, OAuth, one private data folder
+- 0310 Active: The connector reads binders from OneDrive and appends to `Inbox.md` there
+- 0311 Active: The remote connector's private data folder in invariant 4
+- 0312 Active: When the tracker's Review panel calls an item stalled
+- 0313 Active: An encrypted steward box is never decoded, and a refusal says nothing of the box
+- 0314 Active: The saved forms of the Model, chart and photo comparison boxes
+- 0315 Active: Older versions of page content are kept on each device for 30 days
+- 0316 Active: A drive is asked before a save
+- 0317 Active: Kept text can be read while its folder is away
+- 0318 Active: After a page is named with Enter, typing starts a note
+- 0319 Active: In a read-only folder, "Discard kept changes" appears by itself
+- 0320 Active: A version recorded inside another one is settled after it
+- 0321 Active: Focus view: one box over the whole canvas area
+- 0322 Active: An open editor's draft is kept when the page or its type closes
+- 0323 Active: The Sheet box: data, limits and what search sees
+- 0324 Active: Sheet formulas run on Noted's own engine
+- 0325 Active: Spreadsheet files: what is lost is said
+- 0326 Active: The Plan box: one floor plan per box
+- 0327 Active: A typed number in a plan is written only when the user submits it
+- 0328 Active: A pin in a plan holds a page link and nothing else
+- 0329 Active: A plan is exported as an image of its visible layers
+- 0330 Active: A plan has one tracing image, an attachment of the page
+- 0331 Active: The MCP server reads code blocks and text files
+- 0332 Active: The MCP server reads Sheet, Plan and Map boxes
+- 0333 Active: A search over MCP names the place
+- 0334 Active: The sheet's data model and engine are in noted_core
+- 0335 Active: A plan's text says which rooms its doors, windows and symbols are in
+- 0336 Active: An AI reads what a flow link means, a picture's size and a file's size
+- 0337 Active: A search over MCP takes at most 32 words and phrases, and 1,000 characters
+- 0338 Active: Local grants: AI apps on this computer read the binders the user chose, without a code
+- 0339 Active: The local server files entries to `Inbox.md` under a local grant
+- 0340 Active: A steward may replace text it didn't write, where the user allows it
+- 0341 Active: The core may only shrink: a size limit and an ownership count
+- 0342 Active: What the pull reads again, what AI writes answer, links in a read-only note, and the connector's pages
+- 0343 Active: A version shown without what it records isn't held
+- 0344 Active: An encrypted box that Focus view hides holds nothing readable
+- 0345 Active: A box marked encrypted is closed to AI in the app too
+- 0346 Active: The Sheet box: names, commands and pastes while sync changes the box
+- 0347 Active: Merging: a box's frame goes with its content, and a text from outside is never merged away
+- 0348 Active: An older file put back on the open page doesn't replace newer text
+- 0349 Active: Saving: when autosave runs, open titles, unfinished saves and kept edits
+- 0350 Active: A note's editing session is one page undo step
+- 0351 Active: Keyboard, focus and caret: opening and adding boxes with keys, and the page follows the caret
+- 0352 Active: What remembers the keyboard's place holds no box's editor
+- 0353 Active: Paste and clipboard: what is pasted, when Noted's own copy is used, and what a cut may delete
+- 0354 Active: Noted opens with the page last open
+- 0355 Active: What waits for a binder while its folder is away or renamed

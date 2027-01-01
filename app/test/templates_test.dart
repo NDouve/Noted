@@ -20,6 +20,7 @@ import 'package:noted_core/noted_core.dart';
 import 'support/real_io.dart';
 import 'support/settle_saves.dart';
 import 'support/notebook_folder.dart';
+import 'support/raw_fields.dart';
 
 Map<String, Object?> doc(String text) => {
   'document': {
@@ -368,6 +369,29 @@ void main() {
       expect(copy.readAsStringSync(), text);
       expect(orig.readAsStringSync(), text);
     });
+    // Area-2 2026-12-21, R-4.
+    test('a page made from a template under a page whose file has a field twice leaves that file as it is, and is Guarded', () async {
+      final nb = make();
+      await nb.load();
+      final parent = nb.currentId!;
+      await nb.setAiAccess(parent, AiAccess.open);
+      addNote(nb, 'a note');
+      await nb.flush();
+      await nb.savePageAsTemplate(parent, name: 'Meeting');
+      final file = File('${pages.path}/$parent.canvas');
+      final text = addPageField(file, '"nodes":[]');
+      await nb.checkFile(file.path);
+      final template = (await nb.listTemplates(TemplateKind.page)).items.single.template;
+      try {
+        final made = await nb.createPageFromTemplate(template, parentId: parent);
+        expect(nb.aiAccessFor(made).value, AiAccess.guarded);
+      } on NotebookException catch (e) {
+        expect(e.message, isNotEmpty);
+      }
+      await nb.flush();
+      expect(file.readAsStringSync(), text);
+    });
+
     test('an unreadable template is listed and left alone', () async {
       final nb = make();
       await nb.load();

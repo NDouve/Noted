@@ -210,6 +210,20 @@ void main() {
       expect(File(target).readAsStringSync(), 'another app');
     });
 
+    test('publishedUnconfirmed says the export may have landed, never that nothing was exported', () async {
+      File(target).writeAsStringSync('old');
+      final r = await write(
+        writer(replace: (tmp, to, id) async => const ReplaceResult(ReplaceOutcome.publishedUnconfirmed, 'kept.txt')),
+        'new',
+      );
+      expect(r.kind, ExportWriteKind.failed);
+      expect(
+        r.message,
+        'out.txt may have been exported, but another app changed it meanwhile. Check it before exporting again. '
+        'Your previous out.txt is kept as kept.txt.',
+      );
+    });
+
     test('replaced with a kept path, and every path in alsoKept, are named from the result', () async {
       File(target).writeAsStringSync('old');
       final r = await write(

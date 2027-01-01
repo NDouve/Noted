@@ -544,6 +544,115 @@ void main() {
     });
   });
 
+  // Discovery R-3: the publication's final check fails once (no file
+  // identity) while the file holds the published page; the next read of any
+  // stored file puts identity back. Verification R-3: nothing read later
+  // confirms it, so each answer is the unsure one, and the file holds the
+  // change once.
+  test('R-3: an unconfirmed publication of a steward create and append on a closed page: unsure each time, one ID, one append', () async {
+    final code = await connected();
+    expect((await tool(code, 'steward_info')).ok, isTrue);
+    final page = nb.currentId!;
+    final other = await nb.createPage(binderPath: binderPath);
+    await nb.open(other);
+    final file = File('$binderPath/$page.canvas');
+    void failFinalCheckOnce() {
+      nb.asideFinalReadHookForTest = (_) async {
+        nb.asideFinalReadHookForTest = null;
+        noFileStampsForTest = true;
+        storedReadObserver = (_) {
+          storedReadObserver = null;
+          noFileStampsForTest = false;
+        };
+      };
+    }
+
+    addTearDown(() {
+      nb.asideFinalReadHookForTest = null;
+      storedReadObserver = null;
+      noFileStampsForTest = false;
+    });
+    final beforeIds = {for (final n in readPage(file.readAsStringSync()).nodes) n.id};
+    final before = beforeIds.length;
+    failFinalCheckOnce();
+    final made = await tool(code, 'create_box', {'page_id': page, 'content': 'one'});
+    expect(made, isA<AiLinkError>(), reason: '$made');
+    expect((made as AiLinkError).message, aiPublicationUnsureText);
+    expect(nb.asideFinalReadHookForTest, isNull, reason: 'the final check was failed');
+    final created = readPage(file.readAsStringSync());
+    expect(created.nodes, hasLength(before + 1), reason: 'one box created');
+    final boxId = created.nodes.map((n) => n.id).singleWhere((id) => !beforeIds.contains(id));
+    failFinalCheckOnce();
+    final appended = await tool(code, 'edit_box', {'page_id': page, 'box_id': boxId, 'content': 'two', 'mode': 'append'});
+    expect(appended, isA<AiLinkError>(), reason: '$appended');
+    expect((appended as AiLinkError).message, aiPublicationUnsureText);
+    expect(nb.asideFinalReadHookForTest, isNull, reason: 'the final check was failed');
+    final after = readPage(file.readAsStringSync());
+    expect(after.nodes, hasLength(before + 1));
+    expect((after.node(boxId)! as BoxRecord).snapshotText, 'one\ntwo', reason: 'appended once');
+  });
+
+  // The merge of a conflict copy removes it on its own time: a steward's
+  // reading that listed it finds nothing there.
+  test('a steward write lands when a copy is removed between the listing of the pages and its read', () async {
+    final code = await connected();
+    expect((await tool(code, 'steward_info')).ok, isTrue);
+    final page = nb.currentId!;
+    final copy = File('$binderPath/$page-conflict-0123abcd.canvas');
+    var removed = false;
+    nb.stewardJobQueuedHook = (_) async {
+      File('$binderPath/$page.canvas').copySync(copy.path);
+      NotebookSteward.filesListedHookForTest = (_) async {
+        if (removed) return;
+        removed = true;
+        copy.deleteSync();
+      };
+    };
+    addTearDown(() => NotebookSteward.filesListedHookForTest = null);
+    final made = await tool(code, 'create_box', {'page_id': page, 'content': 'one'});
+    expect(removed, isTrue, reason: 'the copy was listed, then gone');
+    expect(made.ok, isTrue, reason: made is AiLinkError ? made.message : '$made');
+  });
+
+  // Asks for a box while [nameOf] names the file each listing finds and the
+  // read after it misses: a new one for each listing, null for none.
+  Future<(AiLinkResponse, int)> createWhileGone(String? Function(String page, int listing) nameOf) async {
+    final code = await connected();
+    expect((await tool(code, 'steward_info')).ok, isTrue);
+    final page = nb.currentId!;
+    final bytes = File('$binderPath/$page.canvas').readAsBytesSync();
+    var listings = 0;
+    void put() {
+      final name = nameOf(page, listings + 1);
+      if (name != null) File('$binderPath/$name').writeAsBytesSync(bytes);
+    }
+
+    nb.stewardJobQueuedHook = (_) async {
+      put();
+      NotebookSteward.filesListedHookForTest = (_) async {
+        listings++;
+        final name = nameOf(page, listings);
+        if (name != null) File('$binderPath/$name').deleteSync();
+        put();
+      };
+    };
+    addTearDown(() => NotebookSteward.filesListedHookForTest = null);
+    return (await tool(code, 'create_box', {'page_id': page, 'content': 'one'}), listings);
+  }
+
+  test('a copy gone at every listing: refused after the fourth', () async {
+    final (made, listings) = await createWhileGone((page, n) => '$page-conflict-0000000$n.canvas');
+    expect(made.ok, isFalse);
+    expect(listings, 4);
+  });
+
+  // It may be absent only for a moment, and hold the steward's box.
+  test("a page's own file gone between the listing and its read: refused, never listed without it", () async {
+    final (made, listings) = await createWhileGone((page, n) => n == 1 ? '$page.canvas' : null);
+    expect(made.ok, isFalse);
+    expect(listings, 1);
+  });
+
   test('reload equivalence: an edit through the open page and through the closed page give the same box', () async {
     final code = await connected();
     expect((await tool(code, 'steward_info')).ok, isTrue);
@@ -621,6 +730,21 @@ void main() {
       final r = await tool(code, 'rename_page', {'page_id': target, 'title': 'X'});
       expect(r.ok, isFalse);
       expect(file.readAsStringSync(), guarded);
+    });
+
+    // Discovery 2026-12-22, R-11: the chain after a move holds the header as moved.
+    test('a move to the top of the binder that would loosen is refused; one that would not goes in', () async {
+      final priv = await nb.createPage(binderPath: binderPath);
+      await nb.setAiAccess(priv, AiAccess.privileged);
+      final y = await nb.createPage(binderPath: binderPath, parentId: priv);
+      final z = await nb.createPage(binderPath: binderPath, parentId: stewardPage);
+      await nb.flush();
+      String? parentOf(String id) => readPage(File('$binderPath/$id.canvas').readAsStringSync()).meta.parentId;
+      expect((await tool(code, 'move_page', {'page_id': y})).ok, isFalse);
+      expect(parentOf(y), priv);
+      final r = await tool(code, 'move_page', {'page_id': z});
+      expect(r.ok, isTrue, reason: '$r');
+      expect(parentOf(z), isNull);
     });
 
     test('the destination\'s chain loosens mid-write: the move is refused', () async {

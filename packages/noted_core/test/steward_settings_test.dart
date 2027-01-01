@@ -85,7 +85,224 @@ StewardPageFile _file(NotedPage p, {String? path, bool allowed = true}) =>
 Binder _migrated(StewardBoxData d, {String id = 'stw'}) => _binder()
     .withSteward(stewardMigration(existing: null, boxId: id, versions: [d])!);
 
+/// [b] with its `conflicts` written as [field].
+BoxRecord _recorded(BoxRecord b, String field) {
+  final fields = b.fields.set('noted', b.noted.set('conflicts', RawJson.trusted(field)).toRaw());
+  return BoxRecord.tryRead(fields, fields.toRaw())!;
+}
+
+/// Counts what it decodes.
+class _CountingCodec extends BoxCodec<Object?> {
+  _CountingCodec([this.typeId = stewardBoxTypeId]);
+
+  var decoded = 0;
+
+  @override
+  final String typeId;
+  @override
+  int get dataVersion => 1;
+  @override
+  BoxSizing get sizing => BoxSizing.fixed;
+  @override
+  BoxApiVersion get apiVersion => boxApiVersion;
+  @override
+  Object? create() => null;
+  @override
+  Object? decode(Object? json, int storedVersion) {
+    decoded++;
+    return json;
+  }
+
+  @override
+  Object? encode(Object? data) => data;
+  @override
+  String snapshotText(Object? data) => '';
+  @override
+  AiExposure aiExposure(Object? data) => const AiText('');
+}
+
 void main() {
+  group('a recorded version with a field twice', () {
+    final d = _boxData();
+    final revoking = _stewardBox(d.withRevoked([_k1]), rev: 'r2').toRaw().text;
+    final repeats = {
+      'the entry': '[{"node":$revoking,"at":1,"at":1}]',
+      'its box': '[{"node":${revoking.replaceFirst('{', '{"id":"stw",')},"at":1}]',
+    };
+    for (final MapEntry(key: name, value: field) in repeats.entries) {
+      test('$name: its tombstones can\'t be told, so nothing is authorized, in the binder file or in the box', () {
+        final box = _recorded(_stewardBox(d), field);
+        expect(box.conflicts, isEmpty, reason: 'the entry is refused');
+        expect(stewardBoxVersionsOf(box).unreadable, isTrue);
+        for (final binder in [_migrated(d), _binder()]) {
+          final e = effectiveSteward(binder: binder, copies: const [], files: [_file(_page([box]))]);
+          expect(e, isA<StewardBlocked>(), reason: 'member: ${binder.hasStewardMember}');
+          expect((e as StewardBlocked).reason, stewardVersionRefusedText);
+        }
+      });
+    }
+
+    test('a recorded version of a newer format: the box is not read as the settings to mirror to (area 2 R-6)', () {
+      StewardInBinder of(BoxRecord box) =>
+          effectiveSteward(binder: _migrated(d), copies: const [], files: [_file(_page([box]))]) as StewardInBinder;
+      expect(of(_stewardBox(d)).boxData, isNotNull);
+      expect(of(_recorded(_stewardBox(d), '[{"at":5,"variant":{}}]')).boxData, isNull);
+    });
+
+    test('inside another recorded version: blocked too; a readable one there blocks nothing', () {
+      String around(String entry) => '[{"node":${_recorded(_stewardBox(d, rev: 'r3'), '[$entry]').toRaw().text},"at":1}]';
+      EffectiveSteward of(String field) =>
+          effectiveSteward(binder: _migrated(d), copies: const [], files: [_file(_page([_recorded(_stewardBox(d), field)]))]);
+      final e = of(around('{"node":$revoking,"at":1,"at":1}'));
+      expect(e, isA<StewardBlocked>());
+      expect((e as StewardBlocked).reason, stewardVersionRefusedText);
+      expect(of(around('{"node":$revoking,"at":1}')), isA<StewardInBinder>());
+      expect(of(around('{"at":5,"variant":{"text":"only here"}}')), isA<StewardInBinder>());
+    });
+
+    // Review 2026-12-26, run-diff R-1.
+    test('inside another recorded version: what it restricts counts at any depth, what it grants never does', () {
+      String entry(BoxRecord b) => '{"node":${b.toRaw().text},"at":1}';
+      BoxRecord under(BoxRecord b, int levels) => levels == 0
+          ? _recorded(_stewardBox(d), '[${entry(b)}]')
+          : under(_recorded(_stewardBox(d, rev: 'r-$levels'), '[${entry(b)}]'), levels - 1);
+      final inner = _stewardBox(d.withRevoked([_k1]).withCode(_code(_k3)).withClosedWrites(false), rev: 'r-in');
+      for (final levels in [1, 2, 40]) {
+        final box = under(inner, levels);
+        expect(stewardBoxVersionsOf(box).versions, hasLength(levels + 2));
+        expect(stewardBoxVersionsOf(box).unreadable, isFalse);
+        final e = effectiveSteward(binder: _migrated(d), copies: const [], files: [_file(_page([box]))]) as StewardInBinder;
+        expect(e.data.revoked, containsAll([_k1, _k2]), reason: '$levels');
+        expect(e.data.closedWrites, isFalse, reason: '$levels');
+        expect(e.code(_k3, 'bdr'), isNull, reason: 'its code grants nothing');
+      }
+      // On while the binder file has it off: stays off.
+      final on = under(_stewardBox(d, rev: 'r-in'), 1);
+      final off = effectiveSteward(binder: _migrated(d.withClosedWrites(false)), copies: const [], files: [_file(_page([on]))]);
+      expect((off as StewardInBinder).data.closedWrites, isFalse);
+      // One that doesn't decode is told, as an outer one is.
+      expect(stewardBoxVersionsOf(under(_stewardBox(d, rev: 'r-in', version: 2), 1)).unreadable, isTrue);
+      // Deeper than is read: nothing is authorized.
+      final deep = effectiveSteward(binder: _migrated(d), copies: const [], files: [_file(_page([under(inner, 64)]))]);
+      expect((deep as StewardBlocked).reason, stewardVersionRefusedText);
+    });
+
+    test('a conflict copy that holds it blocks too', () {
+      final e = effectiveSteward(
+        binder: _migrated(d),
+        copies: const [],
+        files: [
+          _file(_page([_stewardBox(d)])),
+          _file(_page([_recorded(_stewardBox(d), repeats.values.first)]), path: 'p1-HOST.canvas'),
+        ],
+      );
+      expect(e, isA<StewardBlocked>());
+    });
+
+    test('a box whose type is off, a foreign box and a newer entry block nothing', () {
+      final box = _recorded(_stewardBox(d), repeats.values.first);
+      EffectiveSteward of(BoxRecord b, {bool allowed = true, List<CanvasNode> more = const []}) =>
+          effectiveSteward(binder: _migrated(d), copies: const [], files: [_file(_page([b, ...more]), allowed: allowed)]);
+      expect(of(box, allowed: false), isA<StewardInBinder>());
+      final foreign = _recorded(_stewardBox(d, id: 'f'), repeats.values.first);
+      expect(of(_stewardBox(d), more: [foreign]), isA<StewardInBinder>());
+      expect(of(_recorded(_stewardBox(d), '[{"at":5,"variant":{"text":"only here"}}]')), isA<StewardInBinder>());
+    });
+  });
+
+  // Invariants 2026-12-23, R-2.
+  group('a steward box marked encrypted, its data readable-looking', () {
+    final d = _boxData();
+    BoxRecord marked(BoxRecord b, String mark) {
+      final fields = b.fields.set('noted', b.noted.set(mark, const RawJson.trusted('true')).toRaw());
+      return BoxRecord.tryRead(fields, fields.toRaw())!;
+    }
+
+    String entry(BoxRecord b, [String more = '']) => '{"node":${b.toRaw().text},"at":1$more}';
+    final other = _stewardBox(d.withRevoked([_k1]), rev: 'r2');
+    // [b]'s node as one Noted doesn't own: a header field is missing.
+    String foreign(BoxRecord b, String field) {
+      final fields = field == 'type'
+          ? b.fields.set('noted', b.noted.remove(field).toRaw())
+          : b.fields.remove(field);
+      final node = readNode(fields.toRaw(), fallbackId: 'stw') as ForeignNode;
+      return '{"node":${node.raw.text},"at":1}';
+    }
+
+    final boxes = {
+      for (final mark in ['encrypted', 'cipher']) ...{
+        'the box ($mark)': marked(_stewardBox(d), mark),
+        'a recorded version ($mark)': _recorded(_stewardBox(d), '[${entry(marked(other, mark))}]'),
+        'a version inside a recorded one ($mark)': _recorded(
+          _stewardBox(d),
+          '[${entry(_recorded(other, '[${entry(marked(other, mark))}]'))}]',
+        ),
+        'a recorded version with a field twice ($mark)': _recorded(_stewardBox(d), '[${entry(marked(other, mark), ',"at":1')}]'),
+        // Discovery 2026-12-26, r3-nested R-1.
+        for (final field in ['x', 'id', 'type'])
+          'a version inside a foreign one without $field ($mark)': _recorded(
+            _stewardBox(d),
+            '[${foreign(_recorded(other, '[${entry(marked(other, mark))}]'), field)}]',
+          ),
+        'a version inside a foreign one inside a recorded one ($mark)': _recorded(
+          _stewardBox(d),
+          '[${entry(_recorded(other, '[${foreign(_recorded(other, '[${entry(marked(other, mark))}]'), 'x')}]'))}]',
+        ),
+        'a foreign recorded version ($mark)': _recorded(_stewardBox(d), '[${foreign(marked(other, mark), 'x')}]'),
+      },
+      'a recorded version of an encrypted type': _recorded(
+        _stewardBox(d),
+        '[${entry(other).replaceFirst('"$stewardBoxTypeId"', '"noted.encrypted"')}]',
+      ),
+    };
+
+    for (final MapEntry(key: name, value: box) in boxes.entries) {
+      test('$name: none of it is decoded, and nothing is authorized', () {
+        final r = stewardBoxVersionsOf(box);
+        expect(r.versions, isEmpty);
+        expect(r.unreadable, isTrue);
+        final codec = _CountingCodec();
+        final codecs = CodecRegistry()..register(codec);
+        expect(codecs.resolve(_stewardBox(d)), isA<LiveBox>(), reason: 'the control');
+        expect(codec.decoded, 1);
+        final resolved = codecs.resolve(box);
+        expect(codec.decoded, 1, reason: 'never decoded');
+        expect((resolved as UnsupportedBox).reason, UnsupportedReason.unreadable);
+        for (final binder in [_migrated(d), _binder()]) {
+          for (final files in [
+            [_file(_page([box]))],
+            [_file(_page([_stewardBox(d)])), _file(_page([box]), path: 'p1-HOST.canvas')],
+          ]) {
+            final e = effectiveSteward(binder: binder, copies: const [], files: files);
+            expect(e, isA<StewardBlocked>(), reason: 'member: ${binder.hasStewardMember}');
+            expect((e as StewardBlocked).reason, stewardVersionRefusedText);
+          }
+        }
+      });
+    }
+
+    test('one whose type is off, or that is foreign, blocks nothing; of other types only the marked version is not decoded', () {
+      final box = boxes.values.first;
+      expect(
+        effectiveSteward(binder: _migrated(d), copies: const [], files: [_file(_page([box]), allowed: false)]),
+        isA<StewardInBinder>(),
+      );
+      final foreign = marked(_stewardBox(d, id: 'f'), 'encrypted');
+      expect(
+        effectiveSteward(binder: _migrated(d), copies: const [], files: [_file(_page([_stewardBox(d), foreign]))]),
+        isA<StewardInBinder>(),
+      );
+      BoxResolution resolved(String name, String type) {
+        final x = RawJson.trusted(boxes[name]!.toRaw().text.replaceAll('"$stewardBoxTypeId"', '"$type"'));
+        return (CodecRegistry()..register(_CountingCodec(type))).resolve(readNode(x, fallbackId: 'stw') as BoxRecord);
+      }
+
+      expect(resolved('the box (encrypted)', 'noted.x'), isA<UnsupportedBox>());
+      expect(resolved('a recorded version (encrypted)', 'noted.x'), isA<LiveBox>());
+      expect(resolved('the box (encrypted)', 'noted.encrypted'), isA<LiveBox>(), reason: 'it reads its own data');
+    });
+  });
+
   group('migration', () {
     test('a box with two codes, one revoked, closed writes on and rules migrates to an equal steward; a second run is a no-op', () {
       final d = _boxData();

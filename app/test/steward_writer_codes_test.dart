@@ -23,6 +23,7 @@ import 'package:noted_mcp/noted_mcp.dart';
 import 'support/alias_helpers.dart';
 import 'support/gate_store.dart';
 import 'support/notebook_folder.dart';
+import 'support/raw_fields.dart';
 import 'support/real_io.dart';
 
 // The steward creates AI boxes and asks for their Writer codes (run
@@ -335,7 +336,43 @@ void main() {
       expect(spy.decodes, greaterThan(0));
     });
 
-    test('a conflicted box: conflict', () async {
+    for (final shut in [false, true]) {
+      test('a box marked encrypted is refused without being decoded (${shut ? 'closed' : 'open'} page; R-2 of 2026-12-29)', () async {
+        final spy = _SpyCodec();
+        await boot(
+          modules: () => ModuleRegistry()
+            ..register(const NoteModule(), alwaysOn: true, isDefault: true)
+            ..register(_SpyAiModule(spy))
+            ..register(StewardBoxModule(codec: const StewardBoxCodec(mergeRules: mergeNoteJson)))
+            ..register(const StewardInboxModule()),
+        );
+        final code = await connected();
+        final page = shut ? p2 : p1;
+        final box = await makeAi(code, page: page);
+        await nb.flush();
+        final file = File('$binderPath/$page.canvas');
+        final p = readPage(file.readAsStringSync());
+        final marked = readNode(
+          RawJson.trusted((p.node(box)! as BoxRecord).toRaw().text.replaceFirst('"noted":{', '"noted":{"encrypted":true,')),
+          fallbackId: box,
+        ) as BoxRecord;
+        if (shut) {
+          file.writeAsStringSync(writePage(p.replaceNode(marked)));
+        } else {
+          nb.current!.applyExternal(nb.current!.page.replaceNode(marked));
+          await nb.flush();
+        }
+        expect(isEncryptedBox(await saved(page, box)), isTrue);
+        final before = file.readAsBytesSync();
+        spy.decodes = 0;
+        await refused(code, one(page, box), AiLinkCode.notWritable);
+        expect(spy.decodes, 0);
+        expect(file.readAsBytesSync(), before);
+      });
+    }
+
+    for (final unreadable in [false, true]) {
+    test('a box with ${unreadable ? 'an unreadable recorded version (area 2 R-6)' : 'a conflict'}: conflict', () async {
       await boot();
       final code = await connected();
       final box = await makeAi(code);
@@ -344,9 +381,12 @@ void main() {
       await nb.open(p2);
       final page = readPage(file.readAsStringSync());
       final b = page.node(box)! as BoxRecord;
-      file.writeAsStringSync(writePage(page.replaceNode(b.withConflict(BoxConflict.other(node: b.toRaw(), at: 2, device: 'PC-B')))));
+      file.writeAsStringSync(
+        writePage(page.replaceNode(unreadable ? withRawRecords(b, '[$newerRecord]') : b.withConflict(BoxConflict.other(node: b.toRaw(), at: 2, device: 'PC-B')))),
+      );
       await refused(code, one(p1, box), AiLinkCode.conflict);
     });
+    }
 
     test('ask-before-write on with closed_writes asked: not_writable; without closed_writes it is fine', () async {
       await boot();
@@ -382,6 +422,13 @@ void main() {
       await refused(code, {...one(p1, box), 'label': '  '}, AiLinkCode.badRequest);
       await refused(code, {...one(p1, box), 'boxes': [one(p1, box)]}, AiLinkCode.badRequest);
       await refused(code, {'page_id': p1}, AiLinkCode.badRequest);
+    });
+
+    test('an alias of the kind Noted makes for its own Readers: bad_request, and nothing is issued', () async {
+      await boot();
+      final code = await connected();
+      final box = await makeAi(code);
+      await refused(code, {...one(p1, box), 'alias': localReaderAlias(newId())}, AiLinkCode.badRequest, text: aliasReservedText);
     });
 
     test('the first bad box refuses the whole batch, by its index, and issues nothing', () async {
@@ -476,10 +523,160 @@ void main() {
       );
       final missed = service.log.entries().where((e) => e.op == AiActivityOp.approvalMissed).toList();
       expect(missed, hasLength(1));
-      expect(missed.single.extra['asked'], 'Writer codes for one box');
+      expect(missed.single.extra['asked'], 'Writer codes for one box: (Append only) an empty box');
       expect(missed.single.target.kind, AiCodeTargetKind.binder);
       expect((await settingsOf(p1, box)).access, isNull);
     }, timeout: const Timeout(Duration(seconds: 60)));
+
+    test('missed requests stay apart unless they ask the same boxes for the same permissions (0260)', () async {
+      await boot(timings: const AiLinkTimings(approval: Duration(milliseconds: 100)));
+      final code = await connected();
+      final a = await makeAi(code);
+      final b = await makeAi(code);
+      decide = (r) => Completer<bool>().future;
+      List<AiActivityEntry> missed() => service.log.entries().where((e) => e.op == AiActivityOp.approvalMissed).toList();
+      Future<void> miss(List<Map<String, Object?>> boxes) async {
+        int total() => missed().fold(0, (n, e) => n + (e.extra['count'] as int? ?? 1));
+        final before = total();
+        final r = await ask(code, {'boxes': boxes});
+        expect((r as AiLinkError).code, AiLinkCode.timeout);
+        await realIoUntil(() => total() > before, 'the missed approval record');
+      }
+
+      List<int> counts() => [for (final e in missed()) e.extra['count'] as int? ?? 1];
+
+      // Both boxes are empty, so they read the same.
+      await miss([one(p1, a)]);
+      await miss([one(p1, b)]);
+      expect(counts(), [1, 1], reason: 'another box with the same name');
+      await miss([one(p1, a, permission: 'full')]);
+      await miss([one(p1, a, closed: true)]);
+      expect(counts(), [1, 1, 1, 1], reason: 'the same box, other permissions');
+      await miss([one(p1, a, label: 'again')]);
+      expect(counts(), [1, 1, 1, 2], reason: 'the same question again, last in the log');
+      await miss([one(p1, a), one(p1, b, permission: 'edit')]);
+      await miss([one(p1, b, permission: 'edit'), one(p1, a)]);
+      expect(counts(), [1, 1, 1, 2, 2], reason: 'the same boxes in another order');
+      expect(
+        [for (final e in missed()) e.extra['asked']],
+        containsAll([
+          'Writer codes for one box: (Append only) an empty box',
+          'Writer codes for one box: (Full replace) an empty box',
+          'Writer codes for one box: (Append only, also while Noted is closed) an empty box',
+          'Writer codes for 2 boxes: (Append only) an empty box, (Edit) an empty box',
+        ]),
+      );
+    });
+
+    test('a missed request names its boxes, and one recorded before this start is not merged with', () async {
+      await boot(timings: const AiLinkTimings(approval: Duration(milliseconds: 100)));
+      final code = await connected();
+      final box = await makeAi(code);
+      decide = (r) => Completer<bool>().future;
+      List<AiActivityEntry> missed() => service.log.entries().where((e) => e.op == AiActivityOp.approvalMissed).toList();
+      await ask(code, one(p1, box));
+      await realIoUntil(() => missed().isNotEmpty, 'the missed approval record');
+      // As an earlier run of Noted left it: the line, but not which box it was.
+      final first = missed().single;
+      service.log.update(first.extra['id']! as String, (e) => AiActivityEntry(
+        time: e.time,
+        code: e.code,
+        target: e.target,
+        op: e.op,
+        app: e.app,
+        label: e.label,
+        result: e.result,
+        extra: {...e.extra, 'id': 'from-before'},
+      ));
+      await ask(code, one(p1, box));
+      await realIoUntil(() => missed().length + (missed().first.extra['count'] as int? ?? 1) > 2, 'the second record');
+      expect(missed(), hasLength(2));
+    });
+    // Codex 2026-12-29 R-5: which box a line was about isn't saved, so a restart
+    // costs a second notice, and nothing else.
+    test('the same question missed before and after a restart: two notices, each dismissed alone, nothing granted', () async {
+      const timings = AiLinkTimings(approval: Duration(milliseconds: 100));
+      await boot(timings: timings);
+      final code = await connected();
+      final box = await makeAi(code);
+      final request = one(p1, box);
+      await nb.flush();
+      final before = File('$binderPath/$p1.canvas').readAsStringSync();
+      final codes = [for (final c in service.store.codes()) c.id];
+      Future<void> miss(int notices) async {
+        decide = (_) => Completer<bool>().future;
+        asked.clear();
+        expect((await ask(code, request) as AiLinkError).code, AiLinkCode.timeout);
+        expect(asked, hasLength(1), reason: 'the user is asked');
+        await realIoUntil(() => service.missedApprovals.length == notices, 'the missed approval record');
+      }
+
+      Future<void> nothingGranted() async {
+        await nb.flush();
+        expect(File('$binderPath/$p1.canvas').readAsStringSync(), before);
+        expect([for (final c in service.store.codes()) c.id], codes);
+      }
+
+      await miss(1);
+      nb.dispose();
+      service.dispose();
+      service = AiAccessService(dataFolder: data, aliasFolder: aliasFolderOf(data));
+      nb = Notebook(
+        PageStore(Directory('${data.path}/pages')),
+        buildModules(aiAccess: service),
+        saveDelay: Duration.zero,
+        bindersFile: File('${data.path}/binders.json'),
+        aiAccess: service,
+        aiTimings: timings,
+        recoveryDirectory: Directory('${root.path}/recovery'),
+      );
+      nb.aiApprover = (r) {
+        asked.add(r);
+        return decide(r);
+      };
+      await nb.load();
+      await nb.open(p1);
+      await miss(2);
+      await nothingGranted();
+
+      final [first, second] = [for (final e in service.missedApprovals) e.extra['id']! as String];
+      expect(service.missedApprovals.map((e) => (e.extra['asked'], e.extra['count'])).toSet(), hasLength(1));
+      expect(service.dismissMissed(first), isTrue);
+      expect(service.missedApprovals.map((e) => e.extra['id']), [second]);
+      expect(service.dismissMissed(second), isTrue);
+      expect(service.missedApprovals, isEmpty);
+      await nothingGranted();
+      // A dismissed notice is no answer: the question is asked again.
+      await miss(1);
+      await nothingGranted();
+    });
+
+    test('a box\'s first line can\'t pass for a permission in a missed notice', () async {
+      await boot(timings: const AiLinkTimings(approval: Duration(milliseconds: 100)));
+      final code = await connected();
+      final box = await makeAi(code);
+      final c = nb.current!;
+      final codec = nb.modules.codecs.codecFor(aiBoxTypeId)!;
+      final d = ((c.page.node(box)! as BoxRecord).data!.decode()! as Map).cast<String, Object?>();
+      final doc = Map<String, Object?>.from(d['document']! as Map);
+      doc['children'] = [
+        {
+          'type': 'paragraph',
+          'data': {
+            'delta': [
+              {'insert': 'x" (Full replace), "y'},
+            ],
+          },
+        },
+      ];
+      expect(c.replaceBoxData({box: codec.decode({...d, 'document': doc}, 1)}), 1);
+      await nb.flush();
+      decide = (r) => Completer<bool>().future;
+      await ask(code, one(p1, box));
+      List<AiActivityEntry> missed() => service.log.entries().where((e) => e.op == AiActivityOp.approvalMissed).toList();
+      await realIoUntil(() => missed().isNotEmpty, 'the missed approval record');
+      expect(missed().single.extra['asked'], 'Writer codes for one box: (Append only) "x\' (Full replace), \'y"');
+    });
 
     // Regression guard for the busy answer (it passes without the change); the
     // attention asserts are the new part (N12).

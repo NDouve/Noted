@@ -11,6 +11,24 @@ import 'package:noted_core/noted_core.dart';
 import 'plan_test_support.dart';
 
 void main() {
+  test('a new plan starts with the units it is given, an imperial one in feet and inches', () {
+    var units = PlanUnits.metric;
+    final asked = PlanCodec(newUnits: () => units);
+    expect(jsonEncode(asked.encode(asked.create())), '{"v":1,"units":"metric"}');
+    units = PlanUnits.imperial;
+    expect(jsonEncode(asked.encode(asked.create())), '{"v":1,"units":"imperial","display":{"feetInches":true}}');
+    expect(encoded(codec.create()), '{"v":1,"units":"metric"}');
+    // What is read has its own, or metric.
+    for (final (text, reads) in [
+      ('{"v":1}', PlanUnits.metric),
+      ('{"v":1,"units":"metric"}', PlanUnits.metric),
+      ('{"v":1,"units":"imperial"}', PlanUnits.imperial),
+    ]) {
+      final data = asked.decode(jsonDecode(text), 1);
+      expect((data.units, data.labels.feetInches, encoded(data)), (reads, false, text));
+    }
+  });
+
   test('a new box is metric and unscaled, and the canvas never discards one as empty', () {
     final data = codec.create();
     expect(encoded(data), '{"v":1,"units":"metric"}');
@@ -580,6 +598,56 @@ void main() {
           }
         }
       }
+    });
+  });
+
+  group('unknown keys at every level survive', () {
+    // The levels full() leaves out: the image and its file.
+    final stored = {
+      ...full(),
+      'image': tracing(file: {'origin': 'scanner'}, more: {'lens': {'k': 1}}),
+    };
+    final before = commitBox(createBox(codec, const Bounds(0, 0, 400, 300)), codec, decoded(stored));
+    NotedPage pageWith(BoxRecord box) =>
+        NotedPage.create(PageMeta.create(id: 'p', title: '', order: 0)).insertNode(box);
+    BoxRecord boxOf(NotedPage page) => readPage(writePage(page)).node(before.id)! as BoxRecord;
+    BoxRecord commit(PlanOutcome outcome) => commitBox(before, codec, (outcome as PlanChanged).data);
+    final drawn = commit(edit(decoded(stored)).addWall(const PlanPoint(9, 9), const PlanPoint(9, 8)));
+    final withDrawn = jsonEncode({
+      ...stored,
+      'walls': [...stored['walls']! as List, wall('new1', 9, 9, 9, 8)],
+    });
+    final traced = commit(edit(decoded(stored)).changeImage(at: const PlanPoint(1, 2)));
+    final withTraced = jsonEncode({
+      ...stored,
+      'image': {
+        ...stored['image']! as Map,
+        'at': [1, 2],
+      },
+    });
+
+    test('a save, unedited and edited', () {
+      for (final (box, text) in [(before, jsonEncode(stored)), (drawn, withDrawn), (traced, withTraced)]) {
+        expect(boxOf(pageWith(box)).data!.text, text);
+        expect(encoded(codec.decode(boxOf(pageWith(box)).data!.decode(), 1)), text);
+      }
+    });
+
+    test('a merge, with the edit on either side or on both', () {
+      final codecs = CodecRegistry()..register(codec);
+      PageMerge merge(BoxRecord mine, BoxRecord theirs) =>
+          mergePage(pageWith(before), pageWith(mine), pageWith(theirs), codecs, theirsTime: 5);
+      final moved = before.withBounds(const Bounds(50, 50, 400, 300));
+      for (final (mine, theirs) in [(drawn, moved), (moved, drawn)]) {
+        final merged = merge(mine, theirs);
+        expect(merged.conflictedIds, isEmpty);
+        expect(boxOf(merged.page).data!.text, withDrawn);
+        expect(boxOf(merged.page).bounds, moved.bounds);
+      }
+      final both = merge(drawn, traced);
+      expect(both.conflictedIds, {before.id});
+      final kept = boxOf(both.page), other = kept.conflicts.single.node!.decode()! as Map;
+      expect((kept.data!.text, jsonEncode((other['noted'] as Map)['data'])), (withDrawn, withTraced));
     });
   });
 

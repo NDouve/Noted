@@ -34,7 +34,7 @@ bool appleMode() {
 /// What [folderWalk] found in a folder tree, by name and metadata only: nothing
 /// was read.
 final class FolderWalk {
-  FolderWalk(this.files, this.notDownloaded, this.stubs, {this.unreadable = const []});
+  FolderWalk(this.files, this.notDownloaded, this.stubs, {this.unreadable = const [], this.folders = const {}});
 
   /// The files that are on this device (a stub is not one).
   final List<String> files;
@@ -52,6 +52,10 @@ final class FolderWalk {
   /// refuses): what is in them is unknown.
   final List<String> unreadable;
 
+  /// Those of [notDownloaded] that are folders. What is in one is unknown, so
+  /// no rule for a file's name applies to it.
+  final Set<String> folders;
+
   /// Whether something in the tree is not on this device.
   bool get hasNotDownloaded => notDownloaded.isNotEmpty;
 }
@@ -66,6 +70,7 @@ FolderWalk folderWalk(String dir) {
   final missing = <String>[];
   final stubs = <String>[];
   final unreadable = <String>[];
+  final folders = <String>{};
   final sep = Platform.pathSeparator;
   void walk(String d) {
     final List<FileSystemEntity> entries;
@@ -77,6 +82,7 @@ FolderWalk folderWalk(String dir) {
       if (!(_isGone(e.osError?.errorCode) &&
           FileSystemEntity.typeSync(d, followLinks: false) == FileSystemEntityType.notFound)) {
         missing.add(d);
+        folders.add(d);
         unreadable.add(d);
       }
       return;
@@ -88,6 +94,7 @@ FolderWalk folderWalk(String dir) {
       if (type == FileSystemEntityType.directory) {
         if (isDataless(e.path)) {
           missing.add(e.path);
+          folders.add(e.path);
         } else {
           walk(e.path);
         }
@@ -109,10 +116,11 @@ FolderWalk folderWalk(String dir) {
   // The folder itself first: an evicted folder is asked for and never listed.
   if (isDataless(dir)) {
     missing.add(dir);
+    folders.add(dir);
   } else {
     walk(dir);
   }
-  return FolderWalk(files, missing, stubs, unreadable: unreadable);
+  return FolderWalk(files, missing, stubs, unreadable: unreadable, folders: folders);
 }
 
 /// Whether an OS error code means the folder is no longer there: ENOENT or

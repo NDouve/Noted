@@ -57,7 +57,7 @@ void main() {
 
   test('a code that is not found keeps its alias through the sweep; a revoked one loses it', () async {
     final lost = issue();
-    service.aliases!.save('Lost', lost.code);
+    expect(service.aliases!.save('Lost', lost.code), AiAliasSave.saved);
     // A code the store has never heard of (another computer, or a page not
     // reachable): not found, so never removed for that.
     final stranger = AiAccessStore(File('${data.path}/other-computer.json'))
@@ -67,9 +67,9 @@ void main() {
           label: 'S',
         )
         .code;
-    service.aliases!.save('Stranger', stranger);
+    expect(service.aliases!.save('Stranger', stranger), AiAliasSave.saved);
     final gone = issue();
-    service.aliases!.save('Gone', gone.code);
+    expect(service.aliases!.save('Gone', gone.code), AiAliasSave.saved);
     service.store.revoke(gone.id);
     await service.sweepAliases();
     expect(service.aliases!.read().aliases.map((e) => e.name).toSet(), {
@@ -118,6 +118,16 @@ void main() {
       expect(service.aliases!.read().named('N')!.code, c.code);
     },
   );
+
+  test("a name of the kind Noted makes for its own Readers can't be taken", () async {
+    final offer = service.aliasOffer(issue().code)!;
+    final own = localReaderAlias(newId());
+    for (final name in [own, '  $own ']) {
+      expect((await offer.save(name, null)).message, aliasReservedText);
+    }
+    expect(service.aliases!.read().aliases, isEmpty);
+    expect((await offer.save('Local reader', null)).ok, isTrue);
+  });
 
   test('a store that cannot be read prunes nothing: it may name any revoked record', () {
     final a = issue();

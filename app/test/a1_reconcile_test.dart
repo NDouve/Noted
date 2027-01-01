@@ -22,6 +22,7 @@ import 'support/gate_store.dart';
 import 'support/icloud_world.dart';
 import 'support/notebook_folder.dart';
 import 'support/pending_excuse.dart';
+import 'support/raw_fields.dart';
 
 Map<String, Object?> doc(String text) => {
   'document': {
@@ -670,6 +671,51 @@ void main() {
         expect(pending(), isEmpty, reason: bad);
         await nb.createPage(); // leave the page for the next round
       }
+    });
+
+    // R-5 of the 2026-12-20 data-integrity review.
+    for (final open in [false, true]) {
+      test('${open ? 'open' : 'closed'} page: a merge the page reader could not read back is refused: dropsData, not tried again', () async {
+        final s = await closedWithCopy();
+        final original = writePage(s.base.insertNode(nestedBox('deep', 'r-1', depth: 1)));
+        File(pathOf(s.id)).writeAsStringSync(original);
+        await nb.checkFile(pathOf(s.id));
+        File(s.copy).writeAsStringSync(writePage(s.base.insertNode(nestedBox('deep', 'r-2'))));
+        if (open) await nb.open(s.id);
+        var merges = 0;
+        nb.conflictMergeHook = (p) {
+          merges++;
+          return p;
+        };
+        await nb.checkFile(s.copy);
+        final p = only();
+        expect(p.kind, PendingKind.permanent);
+        expect(p.cause, PendingCause.dropsData);
+        expect(p.reason, contains('could not be read back'));
+        await nb.checkFolders();
+        await nb.flush();
+        expect(merges, 1, reason: 'the same files give the same answer');
+        expect(File(pathOf(s.id)).readAsStringSync(), original);
+        expect(File(s.copy).existsSync(), isTrue);
+      });
+    }
+
+    test('a redo the page reader could not read back is refused: three rounds, then parked, the entry kept', () async {
+      final s = await closedWithCopy();
+      File(s.copy).writeAsStringSync(writePage(s.base.insertNode(nestedBox('deep', 'r-2'))));
+      await nb.checkFile(s.copy);
+      expect(File(s.copy).existsSync(), isFalse);
+      // Another writer's file holds its own version of the box.
+      final theirs = writePage(s.base.insertNode(nestedBox('deep', 'r-1', depth: 1)));
+      File(pathOf(s.id)).writeAsStringSync(theirs);
+      for (var i = 0; i < 3; i++) {
+        await nb.recheckConsumedCopiesForTest();
+      }
+      expect(nb.consumedCopiesForTest.values, [true], reason: 'parked');
+      expect(File(pathOf(s.id)).readAsStringSync(), theirs);
+      final kept = (await nb.recoveryStoreForTest!.list()).entries.single;
+      expect((kept.page.node('deep')! as BoxRecord).rev, 'r-2');
+      expect(nb.recoveryProblems.single, endsWith("can't be combined safely with the page; the page is unchanged, and the copy's changes are kept in recovery"));
     });
 
     test(
@@ -1662,5 +1708,43 @@ void main() {
       await nb.checkFolders();
       expectMerged(s);
     });
+  });
+
+  // Area-2 2026-12-21, R-3.
+  test('a page replaced at copy-merged by one without the unreadable record of the copy: nothing is lost, nothing is tried forever', () async {
+    final s = await closedWithCopy();
+    final x = withRawRecords(s.x, '[$newerRecord]');
+    File(s.copy).writeAsStringSync(writePage(s.base.insertNode(x)));
+    var merges = 0;
+    var rechecks = 0; // a redo has no copy file, so it never reaches copy-merged
+    nb.syncHook = (point, path) async {
+      if (point == 'copy-recheck') rechecks++;
+      if (point != 'copy-merged') return;
+      merges++;
+      if (merges > 1) return;
+      File(pathOf(s.id)).writeAsStringSync(writePage(s.base.insertNode(s.x)));
+    };
+    await nb.checkFile(s.copy);
+    for (var i = 0; i < 5; i++) {
+      await nb.checkFolders();
+      await nb.recheckConsumedCopiesForTest();
+    }
+    expect(merges, greaterThan(0));
+    expect(rechecks, 3, reason: 'three rounds, then parked');
+    final tried = merges;
+    // The record is in the copy or in its entry, once, and on no written page.
+    final entries = (await nb.recoveryStoreForTest!.list()).entries;
+    final kept = [
+      if (File(s.copy).existsSync()) rawRecords(File(s.copy), s.x.id),
+      for (final e in entries) rawRecordsOf(e.page, s.x.id),
+    ];
+    expect(kept, ['[$newerRecord]']);
+    expect(textOf(onDisk(s.id), s.x.id), s.x.snapshotText);
+    await nb.checkFolders();
+    await nb.recheckConsumedCopiesForTest();
+    expect(merges, tried, reason: 'not tried again until a file changes');
+    expect(rechecks, 3, reason: 'parked: a forced recheck stops before the file is read');
+    // Every refusal ends here, so the line names no cause.
+    expect(nb.recoveryProblems.single, endsWith("can't be combined safely with the page; the page is unchanged, and the copy's changes are kept in recovery"));
   });
 }

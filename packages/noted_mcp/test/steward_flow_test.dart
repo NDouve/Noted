@@ -10,7 +10,7 @@ import 'package:noted_core/noted_core_read.dart';
 import 'package:noted_mcp/noted_mcp.dart';
 
 import 'ai_test.dart' show FakeNoted;
-import 'closed_test.dart' show readLog, token;
+import 'closed_test.dart' show askLater, blockLog, readLog, token;
 import 'fixture.dart';
 
 // A steward's writes to flow boxes while Noted is closed (design
@@ -282,7 +282,17 @@ void main() {
     expect(out.isError, isTrue);
     expect(out.text, isNot(contains('needs Organize')), reason: 'allowed by the box, not yet confirmed here');
     expect(text(Ids.binderPriv), before);
+    expect(readLog(data).last.result, aiMcpResultPendingApproval, reason: 'the row is what makes Noted ask');
     expect((await call('edit_box', {'page_id': Ids.binderPriv, 'box_id': id, 'ops': [tick]})).isError, isFalse, reason: 'write was confirmed');
+  });
+
+  test('a level not confirmed here, with the request for it not recorded, is busy', () async {
+    install();
+    final id = usersBox('organize');
+    approve(levels: [(Ids.binderPriv, id, 'write')]);
+    blockLog(data);
+    final out = await call('edit_box', {'page_id': Ids.binderPriv, 'box_id': id, 'ops': [reparent]});
+    expect(out.text, startsWith(askLater));
   });
 
   test('an owned box lowered to Read here and raised on another computer is pending_approval, not implied by ownership (R-3)', () async {
@@ -357,8 +367,22 @@ void main() {
       ],
     });
     expect(out.isError, isTrue);
-    expect(out.text, contains('not the expected'));
+    expect(out.text, contains('Status expectation failed.'));
     expect(text(Ids.binderPriv), before);
+  });
+
+  // Review 2026-12-25, steward R-1.
+  test('a stale expect says nothing of what the box holds now', () async {
+    install();
+    approve();
+    final id = await created();
+    Future<ToolOutput> edit(Map<String, Object?> op) => call('edit_box', {'page_id': Ids.binderPriv, 'box_id': id, 'ops': [op]});
+    Map<String, Object?> rename(String to, String from) => {'op': 'updateItem', 'id': 's1', 'fields': {'title': to}, 'expect': {'title': from}};
+    final now = flowOf(Ids.binderPriv, id).itemsById['s1']!.title;
+    expect((await edit(rename('Sentinel title', now))).isError, isFalse);
+    final out = await edit(rename('Other', now));
+    expect(out.isError, isTrue);
+    expect(out.text, 'Item expectation failed.');
   });
 
   test('a v2, encrypted, disallowed or conflicted flow box is refused, the file byte for byte', () async {
@@ -378,10 +402,12 @@ void main() {
     File(pagePath(Ids.binderPriv)).writeAsStringSync(
       writePage(p2.replaceNode(conflicted.withConflicts([BoxConflict.other(node: conflicted.toRaw(), at: 1)]))),
     );
+    putFlow('fnew', d);
+    recordNewerVersion(pagePath(Ids.binderPriv), 'fnew');
     const ops = [
       {'op': 'addItem', 'parent': 'p1', 'title': 'X'},
     ];
-    for (final id in ['fv2', 'fenc', 'fcon']) {
+    for (final id in ['fv2', 'fenc', 'fcon', 'fnew']) {
       final before = text(Ids.binderPriv);
       final out = await call('edit_box', {'page_id': Ids.binderPriv, 'box_id': id, 'ops': ops});
       expect(out.isError, isTrue, reason: id);

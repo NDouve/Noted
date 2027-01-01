@@ -6,6 +6,7 @@
 // take their coordination check in that step and hand it to the storage call.
 // A root released after the decision leaves everything where it was.
 
+import 'dart:async';
 import 'dart:io';
 import 'dart:typed_data';
 
@@ -307,6 +308,74 @@ void main() {
     }
     expect(c.released, isTrue, reason: 'the folder rename reached its grant');
     expectAssetsStayed(w.pages, w.extra, w.id);
+  });
+
+  // 2026-12-18-codex-discovery R-7: the job that puts a binder file's aside back
+  // waits for the folder's lock; the binder may be gone by its turn.
+  group('a binder file\'s aside whose put-back waits for the folder', () {
+    late Notebook nb;
+    late Directory work;
+    late Completer<void> turn;
+    late Future<void> check;
+    File aside() => File('${work.path}/$binderFileName.4242-ab12-cd34.cas-old');
+    File binderFile() => File('${work.path}/$binderFileName');
+
+    // The check of the binder file has decided to put the aside back, and its
+    // job waits behind another one until [turn] completes.
+    Future<void> queued() async {
+      final pages = await Directory('$real/pages').create();
+      work = await Directory('$real/Work').create();
+      nb = Notebook(
+        PageStore(pages),
+        buildModules(),
+        saveDelay: Duration.zero,
+        bindersFile: File('$real/app/binders.json'),
+        asideRestoreAfter: Duration.zero,
+        binderRecheckDelay: const Duration(hours: 1),
+      );
+      addTearDown(() async {
+        await nb.flush();
+        nb.dispose();
+      });
+      await nb.load();
+      await nb.addBinder(work.path);
+      binderFile().renameSync(aside().path);
+      turn = Completer<void>();
+      final waits = Completer<void>();
+      // The clock is read in the step that decides, before the job is queued.
+      nb.now = () {
+        if (!waits.isCompleted) {
+          unawaited(nb.folderLocks.run(work, () => turn.future));
+          waits.complete();
+        }
+        return DateTime.now();
+      };
+      check = nb.checkBinderFile(binderFile().path);
+      await waits.future;
+      await pumpEventQueue();
+    }
+
+    test('the binder removed and its folder released meanwhile: the aside stays', () async {
+      await queued();
+      await nb.removeBinder(work.path);
+      unregisterCoordinator(real);
+      turn.complete();
+      await check;
+      expect(aside().existsSync(), isTrue, reason: 'moved for a binder that is not listed');
+      expect(binderFile().existsSync(), isFalse);
+    });
+
+    test('the folder released meanwhile, the binder still listed: the aside stays, and the next check puts it back', () async {
+      await queued();
+      unregisterCoordinator(real);
+      turn.complete();
+      await check;
+      expect(aside().existsSync(), isTrue, reason: 'moved with no coordination');
+      expect(binderFile().existsSync(), isFalse);
+      await nb.checkBinderFile(binderFile().path);
+      expect(binderFile().existsSync(), isTrue);
+      expect(aside().existsSync(), isFalse);
+    });
   });
 }
 

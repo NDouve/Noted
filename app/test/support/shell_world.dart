@@ -34,9 +34,9 @@ class ShellWorld {
 
   /// Opens the window at [size]. With [checked] the notebook is loaded through
   /// `loadChecked`, which sets `firstLoadSucceeded` (File items need it). With a
-  /// [picker], templates and cached images are in the temp folder too.
-  /// [modules] builds the box modules from the settings, for one that keeps
-  /// something in them.
+  /// [picker], templates and cached images are in the temp folder too. [modules]
+  /// makes the box modules instead of the app's plain set. [modulesFor]
+  /// does so from the settings, for a module that keeps something in them.
   static Future<ShellWorld> open(
     WidgetTester t, {
     Size size = const Size(1280, 800),
@@ -46,7 +46,9 @@ class ShellWorld {
     WindowChannel? window,
     MicrosoftAccount? microsoft,
     FilePicker? picker,
-    ModuleRegistry Function(AppSettings settings)? modules,
+    Duration saveDelay = Duration.zero,
+    ModuleRegistry Function()? modules,
+    ModuleRegistry Function(AppSettings settings)? modulesFor,
   }) async {
     t.view.physicalSize = size * dpr;
     t.view.devicePixelRatio = dpr;
@@ -62,11 +64,14 @@ class ShellWorld {
         File('${dir.path}/settings.json'),
         profileMarker: File('${dir.path}/binders.json'),
       )..toolbar = toolbar;
-      if (modules != null) settings = read();
+      if (modulesFor != null) settings = read();
       nb = Notebook(
         PageStore(Directory('${dir.path}/pages')..createSync()),
-        modules == null ? buildModules() : modules(settings),
-        saveDelay: Duration.zero,
+        modulesFor == null ? (modules ?? buildModules)() : modulesFor(settings),
+        saveDelay: saveDelay,
+        // The frames' clock runs faster than the disk: with the app's 5 s, a slow save
+        // on leaving a page brings up the question about unsaved changes.
+        leaveSaveLimit: const Duration(minutes: 10),
         bindersFile: picker == null ? null : File('${dir.path}/app/binders.json'),
         attachmentPicker: picker,
       );
@@ -81,7 +86,7 @@ class ShellWorld {
       await nb.rename(second, 'Beta');
       await nb.open(first);
       // Read after the notebook, as before, unless a module needed it.
-      if (modules == null) settings = read();
+      if (modulesFor == null) settings = read();
     });
     final world = ShellWorld._(dir, nb, settings, first, second);
     await t.pumpWidget(NotedApp(notebook: nb, settings: settings, window: window, microsoft: microsoft));
@@ -201,8 +206,13 @@ extension ShellWorldOpen on ShellWorld {
         },
       ),
     );
-    for (var i = 0; i < 100 && !done; i++) {
-      await t.pump(const Duration(milliseconds: 50));
+    // File work takes real time, so real time bounds the wait, and each step of
+    // it takes a round (the longest change here needs 70). The test clock stops
+    // after 80 rounds (4 s), so a slow disk doesn't spend a limit of the app's on
+    // it (Notebook.leaveSaveLimit, 5 s).
+    final waited = Stopwatch()..start();
+    for (var i = 0; !done && waited.elapsed < const Duration(seconds: 30); i++) {
+      await t.pump(Duration(milliseconds: i < 80 ? 50 : 0));
       await t.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 20)));
     }
     if (error != null) throw error!;

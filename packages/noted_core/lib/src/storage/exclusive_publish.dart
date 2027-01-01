@@ -5,9 +5,11 @@
 import 'dart:convert';
 import 'dart:ffi';
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'coordination.dart';
-import 'dataless.dart' show hasStub;
+import 'dataless.dart' show debugDatalessAbi, hasStub, isDataless, lstatBytes, lstatKnown, sfDataless, statFields, statLayoutFor;
+import 'drop_verified.dart' show noStampsHere;
 
 /// Moves the finished file [tmp] to [target] only if nothing is at [target]
 /// at the moment of publishing. There is no check-then-rename window: the
@@ -140,8 +142,8 @@ Future<ExclusivePublish> publishExclusiveIf(
 /// something is at the target, and throws a [FileSystemException] otherwise.
 /// With none registered, Android uses its own `link` as every POSIX system
 /// does: it fails safe (throws) and never replaces. Not exported by the
-/// package's libraries.
-bool Function(String from, String to, void Function()? beforeOsCall)?
+/// package's libraries. `retainLink` is that of [publishExclusiveUncoordinated].
+bool Function(String from, String to, void Function()? beforeOsCall, {bool retainLink})?
 nonLinkPublisher;
 
 /// A test seam: makes every `link` call of the publish fail with this errno
@@ -160,16 +162,22 @@ bool? debugPublishAsAndroid;
 /// [publishExclusive] without the coordination hook, for the primitives that
 /// are already inside their one coordinated call. Not exported by the
 /// package's libraries.
+///
+/// With [retainLink], a publish by `link` leaves [tmp] in place as a second
+/// hard link instead of unlinking it unchecked; the caller drops it with a
+/// checked delete. A publish by move or rename still consumes [tmp].
 Future<bool> publishExclusiveUncoordinated(
   File tmp,
   String target, {
   void Function()? beforeOsCall,
-}) async => _publishExclusiveSync(tmp, target, beforeOsCall: beforeOsCall);
+  bool retainLink = false,
+}) async => _publishExclusiveSync(tmp, target, beforeOsCall: beforeOsCall, retainLink: retainLink);
 
 bool _publishExclusiveSync(
   File tmp,
   String target, {
   void Function()? beforeOsCall,
+  bool retainLink = false,
 }) {
   final from = tmp.path;
   // A stubbed name (`.<name>.icloud`) is taken: nothing is published over a
@@ -182,8 +190,8 @@ bool _publishExclusiveSync(
     if (debugPublishAsAndroid ?? Platform.isAndroid) {
       final publisher = nonLinkPublisher;
       ok = publisher != null
-          ? publisher(from, target, beforeOsCall)
-          : _linkPosix(from, target, beforeOsCall);
+          ? publisher(from, target, beforeOsCall, retainLink: retainLink)
+          : _linkPosix(from, target, beforeOsCall, retainLink);
     } else if (Platform.isWindows) {
       checkWindowsName(target);
       final moved = _moveWindows(windowsPath(from), windowsPath(target), beforeOsCall);
@@ -193,7 +201,7 @@ bool _publishExclusiveSync(
         Platform.isMacOS ||
         Platform.isIOS ||
         Platform.isAndroid) {
-      ok = _linkPosix(from, target, beforeOsCall);
+      ok = _linkPosix(from, target, beforeOsCall, retainLink);
     } else {
       throw FileSystemException(
         'Exclusive publish is not supported here',
@@ -242,6 +250,7 @@ typedef _LastErrorD = int Function();
   final free = k32.lookupFunction<_FreeC, _FreeD>('LocalFree');
   final a = _wide(alloc, from);
   final b = _wide(alloc, to);
+  lastError(); // warm up the call, so nothing is compiled between move and read
   try {
     // Flags 0: no MOVEFILE_REPLACE_EXISTING, so an existing target fails.
     hook?.call();
@@ -264,6 +273,234 @@ Pointer<Uint16> _wide(_AllocD alloc, String s) {
   return p;
 }
 
+// --- Publication identity ----------------------------------------------------
+
+typedef _CreateFileC = IntPtr Function(Pointer<Uint16>, Uint32, Uint32, Pointer<Void>, Uint32, Uint32, IntPtr);
+typedef _CreateFileD = int Function(Pointer<Uint16>, int, int, Pointer<Void>, int, int, int);
+typedef _GetInfoC = Int32 Function(IntPtr, Int32, Pointer<Void>, Uint32);
+typedef _GetInfoD = int Function(int, int, Pointer<Void>, int);
+typedef _CloseC = Int32 Function(IntPtr);
+typedef _CloseD = int Function(int);
+
+/// The identity of the published file at [path] for `dropVerified`'s brackets
+/// (discovery R-1): volume, file id, size and modification time, compared as a
+/// record. [noStampsHere] when it is a regular, downloaded file reached without
+/// a link, and the file system says it has no file ids ([fileIdUnsupported]) or
+/// the ABI's `struct stat` is unknown. Null for anything else (doubt), which
+/// keeps the aside. Metadata only: the handle on Windows asks for attributes
+/// and nothing else, and no data is read or written.
+Object? publicationStamp(String path) {
+  try {
+    if (hasStub(path)) return null;
+    // An ABI set by a test stands in only when it is one with no stamps.
+    final abi = debugDatalessAbi ?? Abi.current();
+    if (!lstatKnown(abi) && !_windowsAbi(abi)) {
+      final plain = FileSystemEntity.typeSync(path, followLinks: false) == FileSystemEntityType.file;
+      return plain && !isDataless(path) ? noStampsHere : null;
+    }
+    if (Platform.isWindows) return readWindowsMetadata(path, publicationStampOfWindows, withError: true);
+    return _stampPosix(path);
+  } on Object {
+    return null;
+  }
+}
+
+bool _windowsAbi(Abi abi) => abi == Abi.windowsX64 || abi == Abi.windowsArm64 || abi == Abi.windowsIA32;
+
+/// A test seam: makes the file id query of [publicationStamp] fail with this
+/// Windows error, on any platform, once the file was found plain and
+/// downloaded. Null in production. Not exported by the package's libraries.
+int? debugFileIdError;
+
+/// Whether [error], from a file id query whose other metadata calls on the same
+/// handle worked, says the file system has no file ids: invalid function (1),
+/// not supported (50), invalid parameter (87, the answer of FAT and exFAT,
+/// *unverified*) and invalid level (124). Any other error (access denied, a
+/// lock, a lost network) may pass, so it is doubt.
+bool fileIdUnsupported(int error) => error == 1 || error == 50 || error == 87 || error == 124;
+
+/// The publication identity of what [m] says; see [publicationStamp]. Not
+/// exported by the package's libraries.
+Object? publicationStampOfWindows(WindowsMetadata m) {
+  // A folder, offline or recall-on-access data: not a publication that can be
+  // confirmed. Nor is a link.
+  if (m.isDirectory || m.notDownloaded || m.isLink) return null;
+  // Last, once the file is known to be plain and downloaded.
+  final idError = debugFileIdError ?? m.queryFileId();
+  if (idError != null) return fileIdUnsupported(idError) ? noStampsHere : null;
+  final id = [for (var i = 0; i < 16; i++) m.fileIdByte(i)].join(',');
+  return (m.volume, id, m.size, m.writeTicks);
+}
+
+/// The identity of the folder at [path], as text: its volume and its own id
+/// there on Windows, its inode elsewhere ([posixFolderIdentity]). Null when it
+/// can't be had: no folder, a link, an unknown ABI, or a file system without file
+/// ids (FAT, exFAT on Windows). Looked up by the path on every call, so a folder
+/// put there in the other's place has another one. Metadata only, as
+/// [publicationStamp].
+String? folderIdentity(String path) {
+  try {
+    if (debugFileIdError != null) return null;
+    if (Platform.isWindows) return readWindowsMetadata(path, _folderIdentityOfWindows);
+    final stat = lstatBytes(path);
+    return stat == null ? null : posixFolderIdentity(stat, Abi.current());
+  } on Object {
+    return null;
+  }
+}
+
+String? _folderIdentityOfWindows(WindowsMetadata m) {
+  if (!m.isDirectory || m.isLink || m.queryFileId() != null) return null;
+  return [for (final at in const [64, 72, 80]) _hex(m.buffer.getInt64(at, Endian.little))].join('-');
+}
+
+/// Whether the folder at [path] is now the one that has [identity], a link on
+/// the way followed. False when it can't be told. No wait between this and a
+/// step after it, so it can stand right before a write.
+bool isFolderOfIdentity(String path, String identity) {
+  if (folderIdentity(path) case final own?) return own == identity;
+  try {
+    return folderIdentity(Directory(path).resolveSymbolicLinksSync()) == identity;
+  } on FileSystemException {
+    return false;
+  }
+}
+
+/// [folderIdentity] from the raw `struct stat` of a path on [abi]: the inode of
+/// a directory, null for anything else. The device number is left out, since it
+/// can change when the computer restarts or the volume is mounted again.
+String? posixFolderIdentity(Uint8List stat, Abi abi) {
+  final layout = statLayoutFor(abi);
+  if (layout == null) return null;
+  final s = statFields(layout, stat);
+  return s.mode & 0xF000 == 0x4000 ? _hex(s.ino) : null;
+}
+
+String _hex(int value) => BigInt.from(value).toUnsigned(64).toRadixString(16).padLeft(16, '0');
+
+Object? _stampPosix(String path) {
+  final layout = statLayoutFor(Abi.current());
+  final bytes = lstatBytes(path);
+  if (layout == null || bytes == null) return null;
+  final s = statFields(layout, bytes);
+  if (s.mode & 0xF000 != 0x8000) return null;
+  if (s.flags & sfDataless != 0) return null;
+  if (debugFileIdError case final e?) return fileIdUnsupported(e) ? noStampsHere : null;
+  return (s.dev, s.ino, s.size, s.mtimeSec, s.mtimeNsec);
+}
+
+// --- Windows handle metadata -------------------------------------------------
+
+/// What one attributes-only handle says about a path. The one reader of it:
+/// [publicationStamp] and `fileStamp` each decide what to ask and what an
+/// unanswered question means. Read by [readWindowsMetadata], and valid only
+/// inside its callback.
+///
+/// [buffer] holds FILE_BASIC_INFO (40 bytes), FILE_STANDARD_INFO (24),
+/// FILE_ID_INFO (24) and FILE_ATTRIBUTE_TAG_INFO (8). [query] fills the
+/// information class at an offset of it and gives null, or the Windows error.
+/// Not exported by the package's libraries.
+final class WindowsMetadata {
+  const WindowsMetadata(this.buffer, this.query);
+
+  final ByteData buffer;
+  final int? Function(int infoClass, int at, int length) query;
+
+  /// The bytes [buffer] must have.
+  static const int bufferSize = 96;
+
+  int get _attributes => buffer.getUint32(32, Endian.little);
+  bool get isDirectory => _attributes & 0x10 != 0;
+
+  /// A reparse point of any kind (a Cloud Files file is one too).
+  bool get isReparse => _attributes & 0x400 != 0;
+
+  /// Offline, or recalled on open or on data access.
+  bool get notDownloaded => _attributes & (0x1000 | 0x40000 | 0x400000) != 0;
+
+  /// Whether this is a symbolic link or a mount point: the only two reparse
+  /// tags that are links. A failed tag read counts as a link.
+  bool get isLink {
+    if (!isReparse) return false;
+    if (query(9, 88, 8) != null) return true;
+    final tag = buffer.getUint32(92, Endian.little);
+    return tag == 0xA000000C || tag == 0xA0000003;
+  }
+
+  /// The last write, in 100 ns ticks since 1601.
+  int get writeTicks => buffer.getInt64(16, Endian.little);
+  int get size => buffer.getInt64(48, Endian.little);
+
+  /// Asks for the file id: null, after which [volume] and [fileIdByte] hold
+  /// it, or the Windows error.
+  int? queryFileId() => query(18, 64, 24);
+  int get volume => buffer.getInt64(64, Endian.little);
+
+  /// Byte [i] (0 to 15) of the 128-bit file id.
+  int fileIdByte(int i) => buffer.getUint8(72 + i);
+}
+
+// The metadata calls, looked up once. The file information query has two
+// bindings: [publicationStamp]'s is a leaf call, so GetLastError is the failed
+// query's own; `fileStamp`'s is not, so a slow volume holds no other isolate at
+// a safepoint.
+final DynamicLibrary _k32 = DynamicLibrary.open('kernel32.dll');
+final _CreateFileD _createFile = _k32.lookupFunction<_CreateFileC, _CreateFileD>('CreateFileW');
+final _GetInfoD _getInfo = _k32.lookupFunction<_GetInfoC, _GetInfoD>('GetFileInformationByHandleEx');
+final _GetInfoD _getInfoLeaf = _k32.lookupFunction<_GetInfoC, _GetInfoD>('GetFileInformationByHandleEx', isLeaf: true);
+final _LastErrorD _lastError = _k32.lookupFunction<_LastErrorC, _LastErrorD>('GetLastError', isLeaf: true);
+final _CloseD _close = _k32.lookupFunction<_CloseC, _CloseD>('CloseHandle');
+final _AllocD _alloc = _k32.lookupFunction<_AllocC, _AllocD>('LocalAlloc');
+final _FreeD _freeLocal = _k32.lookupFunction<_FreeC, _FreeD>('LocalFree');
+
+/// Opens [path] for its attributes only (a link is opened, not followed) and
+/// gives what [read] makes of it; null when it can't be opened or its basic and
+/// standard information can't be read. Throws when the calls can't be made. Not
+/// exported by the package's libraries.
+///
+/// With [withError] the queries are leaf calls and a failed one gives its
+/// Windows error (0 only if it was lost three times); without it they are
+/// ordinary calls and it gives 0.
+T? readWindowsMetadata<T>(String path, T? Function(WindowsMetadata m) read, {bool withError = false}) {
+  // Everything a failed query needs is looked up and called once before the file
+  // is opened: a lookup, or compiling a call on its first use, can set the
+  // thread's last error to 0 between the failed query and GetLastError.
+  final getInfo = withError ? _getInfoLeaf : _getInfo;
+  final lastError = withError ? _lastError : null;
+  lastError?.call(); // warm up the call, so nothing is compiled between query and read
+  final close = _close;
+  final free = _freeLocal;
+  final name = _wide(_alloc, windowsPath(path));
+  final buf = _alloc(0x40 /* LPTR: zeroed */, WindowsMetadata.bufferSize).cast<Uint8>();
+  try {
+    if (buf.address == 0) return null;
+    // FILE_READ_ATTRIBUTES, share all, OPEN_EXISTING,
+    // FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS.
+    final h = _createFile(name, 0x80, 0x7, nullptr, 3, 0x00200000 | 0x02000000, 0);
+    if (h == -1) return null; // INVALID_HANDLE_VALUE
+    try {
+      int? query(int infoClass, int at, int length) {
+        // A failed query never leaves 0. The VM can still lose the error between
+        // the two calls (seen while other isolates allocate): ask again.
+        for (var tries = 1; ; tries++) {
+          if (getInfo(h, infoClass, (buf + at).cast(), length) != 0) return null;
+          if (lastError == null) return 0;
+          final e = lastError();
+          if (e != 0 || tries == 3) return e;
+        }
+      }
+      // FILE_BASIC_INFO (0) and FILE_STANDARD_INFO (1).
+      if (query(0, 0, 40) != null || query(1, 40, 24) != null) return null;
+      return read(WindowsMetadata(ByteData.sublistView(buf.asTypedList(WindowsMetadata.bufferSize)), query));
+    } finally {
+      close(h);
+    }
+  } finally {
+    free(name.cast());
+    if (buf.address != 0) free(buf.cast());
+  }
+}
+
 // --- POSIX -----------------------------------------------------------------
 
 typedef _Link2C = Int32 Function(Pointer<Uint8>, Pointer<Uint8>);
@@ -275,7 +512,7 @@ typedef _MallocD = Pointer<Void> Function(int);
 typedef _FreeVC = Void Function(Pointer<Void>);
 typedef _FreeVD = void Function(Pointer<Void>);
 
-bool _linkPosix(String from, String to, void Function()? hook) {
+bool _linkPosix(String from, String to, void Function()? hook, bool retainLink) {
   if (debugLinkErrno != null) {
     hook?.call();
     debugLinkCalls++;
@@ -295,7 +532,7 @@ bool _linkPosix(String from, String to, void Function()? hook) {
     // The target now exists with the full content; drop the temp name. If
     // this fails twice the page is still safely published, so don't report an
     // error; the temp name stays as a second link (see [publishExclusive]).
-    if (unlink(a) != 0) unlink(a);
+    if (!retainLink && unlink(a) != 0) unlink(a);
     return true;
   } finally {
     free(a.cast());

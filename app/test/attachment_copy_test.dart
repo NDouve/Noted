@@ -35,6 +35,16 @@ void main() {
 
   File f(Directory d, String name) => File('${d.path}/$name');
 
+  test('a folder named like a landing temp is copied, a file named so is not (R-4 of 2026-12-23)', () async {
+    File('${from.path}/old.landing.tmp/x.txt')
+      ..createSync(recursive: true)
+      ..writeAsStringSync('mine');
+    f(from, 'x.txt.landing.tmp').writeAsStringSync('partial');
+    await copyAttachmentTree(from, to, AttachmentCopy());
+    expect(File('${to.path}/old.landing.tmp/x.txt').readAsStringSync(), 'mine');
+    expect(f(to, 'x.txt.landing.tmp').existsSync(), isFalse);
+  });
+
   test('R-1: the rollback of a copy keeps a file that changed after it was published', () async {
     f(from, 'x.txt').writeAsStringSync('one');
     f(from, 'y.txt').writeAsStringSync('two');
