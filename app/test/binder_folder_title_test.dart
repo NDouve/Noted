@@ -281,6 +281,38 @@ void main() {
       expect(folders(), ['Garden plans']);
     });
 
+    for (final again in [false, true]) {
+      test('another device\'s title that comes while the folder waits for its page does not name it${again ? ', nor does one typed over that' : ''}', () async {
+        final nb = await started();
+        final b = await shelved(nb, 'Garden plans');
+        await nb.createPage(binderPath: b.path);
+        await title(nb, b.path, 'Kitchen garden');
+        titleOnDisk(b.path, 'Theirs');
+        await nb.checkBinderFile('${b.path}$sep$binderFileName');
+        await settled(nb);
+        if (again) await title(nb, b.path, 'Orchard');
+        await nb.open(standalone(nb));
+        await settled(nb);
+        expect(nameOf(nb, again ? 'Orchard' : 'Theirs'), 'Garden plans');
+        expect(folders(), ['Garden plans']);
+      });
+    }
+
+    test('several titles given here while the folder waits for its page end at the last one', () async {
+      final nb = await started();
+      final b = await shelved(nb, 'Garden plans');
+      await nb.createPage(binderPath: b.path);
+      for (final t in ['Kitchen garden', 'Orchard', 'Pond']) {
+        await title(nb, b.path, t);
+        await nb.checkBinderFile('${b.path}$sep$binderFileName');
+        await settled(nb);
+      }
+      expect(folders(), ['Garden plans']);
+      await nb.open(standalone(nb));
+      await settled(nb);
+      expect(folders(), ['Pond']);
+    });
+
     test('a long title that was cut for the folder is followed', () async {
       final nb = await started();
       nb.folderSeams.budgetAnywhere = true;

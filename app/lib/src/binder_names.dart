@@ -174,19 +174,26 @@ final class FolderNameNote {
 /// id (0280). Nothing of it is saved: after a restart a folder that kept its name
 /// is renamed only by the command, unless it has a default name.
 class BinderNames {
-  final Map<String, String> _fitted = {};
+  final Map<String, (String, String)> _fitted = {};
   final Map<String, (String, FolderNameNote)> _notes = {};
 
   /// The folder [name] fitted the title of the binder [id] until the title was
-  /// changed on this device: the folder follows the title while it has that name.
-  void fitted(String id, String name) => _fitted[id] = name;
+  /// changed on this device to [title]: the folder follows that title while it has
+  /// that name. Another device's title is not followed.
+  void fitted(String id, String name, String title) => _fitted[id] = (name, title);
 
   /// The folder of the binder [id] has the name of its title without a rename: it
   /// follows only a title changed on this device from here on.
   void fits(String id) => _fitted.remove(id);
 
-  /// Whether the folder [name] of the binder [id] follows its title.
-  bool follows(String id, String name) => _fitted[id] == name;
+  /// Whether the folder [name] of the binder [id] follows [title], which this device gave it.
+  bool follows(String id, String name, String title) => _fitted[id] == (name, title);
+
+  /// Whether the folder [name] of the binder [id] may be renamed by itself to [title],
+  /// wherever it is: it is called "New binder" or like a binder template in [templates],
+  /// or it follows the title. Any other folder is the user's to name.
+  Future<bool> mayFollow(String id, String name, String title, Directory? templates) async =>
+      follows(id, name, title) || folderNameFits(name, 'New binder') || await namedLikeBinderTemplate(name, templates);
 
   /// Remembers why the folder [name] of the binder [id] kept its name.
   void kept(String id, String name, FolderNameNote note) => _notes[id] = (name, note);

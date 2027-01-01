@@ -809,6 +809,22 @@ void main() {
       expect(nb.settings!.defaultBinderFolder, isNull);
     });
 
+    test('nor while an edit waits for another binder', () async {
+      final nb = make();
+      await nb.load();
+      final other = await nb.addBinder((Directory('${root.path}/Waits')..createSync()).path);
+      await nb.recoveryStoreForTest!.write(folder: other.path, page: stray(), baseText: null, time: DateTime.now());
+      final dir = Directory('${root.path}/Loose')..createSync();
+      final adding = nb.addBinder(dir.path);
+      await expectLater(nb.addStandaloneFolder(dir.path), throwsA(isA<NotebookException>()));
+      expect((await adding).available, isTrue);
+      expect(nb.standaloneFolders, isEmpty);
+      final twice = Directory('${root.path}/Twice')..createSync();
+      final both = await Future.wait([nb.addBinderChecked(twice.path), nb.addBinderChecked(twice.path)]);
+      expect(both.map((r) => r.added), [true, false]);
+      expect(nb.claimsForTest, 0);
+    });
+
     test('two opens of one folder at once list it once', () async {
       final nb = make();
       await nb.load();

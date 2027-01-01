@@ -6178,6 +6178,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     final c = _current;
     if (c != null && c.page.id == id) {
       if (was != null && c.page.meta.title != was) throw const _TitleChanged();
+      if (was == null) _heldTitles.retitle((binderKeyOf(_locToSet(id)), id), title, c);
       c.updateMeta(c.page.meta.withTitle(title));
     } else {
       final loc = _loc[id] ?? _standalone;
@@ -10315,9 +10316,9 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     if (known != null && expectId != null && known.binder?.id != expectId) throw NotebookFolders._changedBinder;
     if (known != null) return (section: known, added: false, wasRemoved: false);
     _refuseWhileHeld();
-    if (_waitedFor().isEmpty ? null : await _openForWaiting(path, expectId) case final there?) return (section: there, added: false, wasRemoved: false);
     final claim = await _takeFolder(path, _FolderUse.adding);
     try {
+      if (_waitedFor().isEmpty ? null : await _openForWaiting(claim, expectId) case final there?) return (section: there, added: false, wasRemoved: false);
       if (path == defaultFolderPath || _folders.containsKey(path)) {
         throw const NotebookException('That folder holds the standalone pages.');
       }
@@ -10589,8 +10590,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   /// haven't landed, or a title kept for a page ([holdTitle]) that isn't known to be
   /// gone; without [titles] none counts. Memory only: no file is read, so a binder .zip
   /// check job may ask it.
-  /// [files] are the names in the folder now: a title whose page has one of them counts.
-  bool binderHasUnsavedEdits(String path, {bool titles = true, Iterable<String> files = const []}) {
+  bool binderHasUnsavedEdits(String path, {bool titles = true}) {
     final key = _key(_normalizePath(path));
     bool inBinder(String? id) {
       final loc = id == null ? null : _loc[id];
@@ -10602,7 +10602,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     // The binder file's own edits: cover changes not written yet ("Not saved
     // yet"), and queued settings.
     final listed = _binders.keys.where((p) => _key(p) == key).firstOrNull;
-    if (titles && listed != null && _heldTitles.waitsIn(binderKeyOf(listed), files)) return true;
+    if (titles && listed != null && _heldTitles.waitsIn(binderKeyOf(listed))) return true;
     if (listed != null && (coverPendingFor(listed).isNotEmpty || (_binders[listed]?.pending.isNotEmpty ?? false))) {
       return true;
     }
@@ -10731,7 +10731,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     _dropLandedIn(path);
     if (folder == null) return;
     final titleKeys = {binderKeyOf(path)};
-    await _askHeldTitles(path, titleKeys);
+    if (_askHeldTitles(path, titleKeys) case final asked? when !await asked) throw const LeaveCancelled();
     if (_disposed || !identical(_folders[path], folder)) return;
     final waiting = _supersedeOpenIn(path);
     final ids = [for (final e in _loc.entries) if (e.value == path) e.key];
@@ -11744,7 +11744,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   /// binder out again).
   Future<void> removeBinder(String path, {bool recordRemoved = true}) async {
     _refuseWhileHeld();
-    await _renameEnd(path: path);
+    if (_renameEnd(path: path) case final end?) await end;
     path = _whereNow(path);
     final section = _binders[path];
     _dropLandedIn(path);
@@ -11772,7 +11772,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       if (_disposed || !identical(_binders[path], section)) return;
     }
     final titleKeys = {path, binderKeyOf(path), ?section.binder?.id};
-    if (recordRemoved) await _askHeldTitles(path, titleKeys);
+    if (recordRemoved ? _askHeldTitles(path, titleKeys) : null case final asked? when !await asked) throw const LeaveCancelled();
     if (_disposed || !identical(_binders[path], section)) return;
     // Past every question the user could answer with Cancel.
     // The changes whose loss was confirmed are not written from here on, also by a
@@ -28646,6 +28646,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     if (s.landedPastFloor) {
       _notices.add('A save that was already running finished before Discard, so those changes were kept.');
     }
+    if (_heldTitles.given[c] != null) dropHeldTitle(id);
     _disposeCurrent();
     try {
       await _openFresh(id);
@@ -29016,7 +29017,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   // the user chose to stay.
   Future<bool> _saveHeldAtExit(Duration Function() left) async {
     // A title typed for a page whose folder is away waits on this device; one that can't be saved there is lost.
-    await _heldTitles.store().timeout(left(), onTimeout: () {});
+    await _givingTitles.then((_) => _heldTitles.store()).timeout(left(), onTimeout: () {});
     if (_heldTitles.lost case final lost? when !await _ask(UserQuestion.leaveTitles, lost)) return false;
     // An Undo that is still running owns its pages; past the time limit they
     // count as not preserved.

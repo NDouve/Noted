@@ -144,7 +144,7 @@ class _PageTitleFieldState extends State<PageTitleField> {
       Future.microtask(() async {
         try {
           await nb.rename(id, typed);
-          nb.keepTitleDraft(id, null, was);
+          nb.titleTaken(id, typed);
         } on Object {
           nb.holdTitle(id, typed, was); // its folder went meanwhile
         }
@@ -263,7 +263,7 @@ class _PageTitleFieldState extends State<PageTitleField> {
     _known = t;
     _holdDraft(); // taken: no draft any more
     if (t == _title) {
-      nb.keepTitleDraft(id, null, was);
+      nb.titleTaken(id, t);
       return;
     }
     // Held, it isn't only in the field any more.
@@ -277,7 +277,7 @@ class _PageTitleFieldState extends State<PageTitleField> {
     if (awayIn != null && held(awayIn: awayIn)) return;
     try {
       await nb.rename(id, t);
-      nb.keepTitleDraft(id, null, was);
+      nb.titleTaken(id, t);
     } on NotebookException {
       if (!held() && mounted) _show();
     }

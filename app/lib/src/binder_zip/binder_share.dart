@@ -18,6 +18,7 @@ import 'package:flutter/foundation.dart' show debugPrint, visibleForTesting;
 import 'package:noted_core/noted_core.dart';
 
 import '../attachment_copy.dart' show isLandingTempName, removeFolderCoordinated;
+import '../held_titles.dart' show mayHoldPage;
 import '../notebook.dart';
 import 'binder_set.dart';
 import 'zip_extract.dart' show createNewFile;
@@ -247,8 +248,7 @@ class BinderZipShare {
         try {
           now = await notebook.binderZipJob(binderPath, () async {
             // Edits not on disk (a failed save) refuse it here too; memory only.
-            final l = _list();
-            return notebook.binderHasUnsavedEdits(binderPath, files: l.files.keys) ? null : l;
+            return notebook.binderHasUnsavedEdits(binderPath) ? null : _list();
           }, metadataOnly: true) ?? (throw const BinderZipException(binderZipUnsavedMessage));
         } on NotebookException catch (e) {
           throw BinderZipException(e.message);
@@ -261,7 +261,10 @@ class BinderZipShare {
           if (c == null || c.stamp != e.value.stamp) changed.add(e.key);
         }
         final removed = [for (final k in _captured.keys) if (!now.files.containsKey(k)) k];
-        if (changed.isEmpty && removed.isEmpty) break;
+        if (changed.isEmpty && removed.isEmpty) {
+          if (await _holdsWaitingPage(now)) throw const BinderZipException(binderZipUnsavedMessage);
+          break;
+        }
         if (round >= rounds) throw const BinderZipException(binderZipKeptChangingMessage);
         for (final k in [...removed, ...changed]) {
           final gone = _captured.remove(k);
@@ -277,6 +280,24 @@ class BinderZipShare {
     } on Object {
       await _discard();
       rethrow;
+    }
+  }
+
+  // Whether a page file in [l] is one a title waits for, which was thought gone, by what
+  // is in it (never by its name); also one that changed since or can't be read as a page.
+  Future<bool> _holdsWaitingPage(_Listing l) async {
+    final pages = notebook.titlesWaitFor(binderPath);
+    if (pages.isEmpty) return false;
+    try {
+      return await notebook.binderZipJob(binderPath, () async {
+        for (final f in l.files.values) {
+          if (f.rel.length != 1 || binderSetTop(f.rel.single, folder: false) != BinderSetTop.page) continue;
+          if (await mayHoldPage(f.path, pages) || zipStampOf(f.path) != f.stamp) return true;
+        }
+        return false;
+      }, metadataOnly: false);
+    } on NotebookException catch (e) {
+      throw BinderZipException(e.message);
     }
   }
 

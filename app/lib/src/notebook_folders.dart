@@ -816,10 +816,11 @@ extension NotebookFolders on Notebook {
   Future<void> _takeTitleTyping() async => (_titleTyping?.call() ?? false) ? await _titleTake?.call() : null;
 
   // Asks before the titles kept for the binder or folder [path], with the keys [at], go with it.
-  Future<void> _askHeldTitles(String path, Set<String> at) async {
-    if (currentId case final id? when _locShown(id) == path && (titleFolderGone(id) || isReadOnlyPage(id))) await _takeTitleTyping();
-    final lost = _heldTitles.titlesIn(at);
-    if (lost.isNotEmpty && !await _ask(UserQuestion.removeWithHeldTitles, quotedTitles(lost))) throw const LeaveCancelled();
+  // Null when there are none: the caller then awaits nothing, and it is off the list at once.
+  Future<bool>? _askHeldTitles(String path, Set<String> at) {
+    final id = currentId;
+    final typed = id != null && _locShown(id) == path && (titleFolderGone(id) || isReadOnlyPage(id)) && (_titleTyping?.call() ?? false);
+    return !typed && _heldTitles.titlesIn(at).isEmpty ? null : _heldTitles.mayLose(at, typed ? _titleTake : null, (t) => _ask(UserQuestion.removeWithHeldTitles, t));
   }
 
   /// Keeps [title], typed for the page [page] while it was called [was], when it can't be
@@ -889,10 +890,20 @@ extension NotebookFolders on Notebook {
     }
   }
 
-  // Gives the titles kept by [holdTitle] to their pages that can be written again. A page
-  // that was renamed meanwhile keeps its newer title, and that is said. The title of a page
-  // that isn't listed waits: a folder that arrives through sync can be there before its pages.
-  Future<void> _giveHeldTitles() => _givingTitles = _givingTitles.then((_) => _giveTitlesNow());
+  /// [page] has [title] now, typed in its field: one saved by [keepTitleDraft] stays so until the page is.
+  void titleTaken(String page, String title) {
+    final loc = _locShown(page);
+    if (loc == null || !_heldTitles.take((binderKeyOf(loc), page), title, currentId == page ? _current : null)) return;
+    _spawnOutside(() => unawaited(_giveHeldTitles()));
+  }
+
+  /// The pages of the binder [path] a title waits for, also those that are gone. Memory only.
+  Set<String> titlesWaitFor(String path) => _heldTitles.pagesIn(binderKeyOf(path));
+
+  // Gives the titles kept by [holdTitle] to their pages that can be written again, each held
+  // until it is saved ([titleSaved]). A page that was renamed meanwhile keeps its newer title, and
+  // that is said. The title of a page that isn't listed waits: sync can bring a folder before its pages.
+  Future<void> _giveHeldTitles() => _givingTitles = _givingTitles.then((_) => _inFlight('giveHeldTitles', _giveTitlesNow));
 
   Future<void> _giveTitlesNow() async {
     unawaited(_heldTitles.store()); // again, when that failed
@@ -908,20 +919,20 @@ extension NotebookFolders on Notebook {
         notifyListeners();
         continue;
       }
-      if (_disposed || loc == null || binderKeyOf(loc) != at || _isLocked(loc) || (open?.readOnly ?? false)) continue;
-      if (_heldTitles[key] != held) continue;
+      if (_disposed || loc == null || binderKeyOf(loc) != at || _isLocked(loc) || (open?.readOnly ?? false) || _heldTitles[key] != held) continue;
       final now = open?.page.meta.title ?? _metas[page]?.title;
+      final renamed = now != held.was && now != held.title && (open == null || now != _heldTitles.given[open]);
       // Nobody would see the notice while Noted closes: it is said at the next start.
-      if (_exiting && now != held.was && now != held.title) continue;
-      if (now != held.was) {
-        _heldTitles.settle(key, held);
-        if (now != held.title) _templateNotice('The title "${held.title}" wasn\'t used: the page was renamed to "$now" meanwhile.');
-        notifyListeners();
-        continue;
-      }
+      if (now == null || (_exiting && renamed)) continue;
       // Held until it is written: a write can hang, and exit counts what is held.
       try {
-        await rename(page, held.title, was: held.was);
+        if (!renamed && now != held.title) {
+          await rename(page, held.title, was: now);
+          if (open != null) _heldTitles.given[open] = held.title;
+        }
+        if (open != null && !_trouble.isTrouble) await _flushSaves();
+        final kept = _recovery?.entriesFor(_storeOf(loc).directory.path, page).where(isKeptEdit) ?? const [];
+        if (!await titleSaved(renamed ? now : held.title, kept, () => _afterSaves(() => _loadPage(_storeOf(loc), page))) || _disposed) continue;
       } on _TitleChanged {
         // The newer title is known now: settled as one that was there before.
         if (_disposed) return;
@@ -932,24 +943,19 @@ extension NotebookFolders on Notebook {
         debugPrint('Giving page $page the title typed for it failed: $e');
         continue;
       }
-      _heldTitles.settle(key, held);
+      _heldTitles.settle(key, held, open);
+      if (renamed) _templateNotice('The title "${held.title}" wasn\'t used: the page was renamed to "$now" meanwhile.');
       if (_heldTitles[key] != null) unawaited(_giveHeldTitles()); // typed since
-      if (!_disposed) notifyListeners();
+      notifyListeners();
     }
   }
 
-  // Whether the binder with the key [at] is back without the page [page]: no file in its
-  // folder has the page's id in its name, so none waits to be read or merged either.
-  // Null when that can't be told now.
+  // Whether the binder with the key [at] is back without [page] ([pageGoneFrom]); null: can't be told now.
   Future<bool?> _pageGone(String at, String page) async {
     final s = _binders[_placeOf(at)];
     if (_disposed || _exiting || s == null || !s.available || s.missing || _isLocked(s.path)) return null;
-    try {
-      final names = await Directory(s.path).list(followLinks: false).map((e) => _folderName(e.path)).toList();
-      return _disposed || _exiting ? null : !HeldTitles.hasFileOf(page, names);
-    } on FileSystemException {
-      return null;
-    }
+    final gone = await pageGoneFrom(s.path, page, (path) => _pathId[Notebook._key(path)]);
+    return _disposed || _exiting ? null : gone;
   }
 
   // The open page, when it is one of the folder [path], also while that is away.
@@ -964,9 +970,9 @@ extension NotebookFolders on Notebook {
   // one folder there has the id and every other could be read; otherwise the
   // binder stays "not found" and the next folder check looks again. Runs in a
   // `_checking` job. Reads only, apart from the list itself. On a [tick] it looks only when
-  // something may have changed (see [FindWait]). [chosen] is the folder the user opened
+  // something may have changed (see [FindWait]). [chosen] has the folder the user opened
   // ([_openForWaiting]): taken wherever it is, also when it may be a copy.
-  Future<void> _findRenamed(BinderSection section, {bool tick = false, String? chosen}) async {
+  Future<void> _findRenamed(BinderSection section, {bool tick = false, FolderClaim? chosen}) async {
     final from = section.path;
     final id = _binderIds[Notebook._key(from)];
     bool free() =>
@@ -998,7 +1004,7 @@ extension NotebookFolders on Notebook {
     if (tick && before != null && !await _findDue(before, from)) return;
     final parentTime = await parentTimeOf(from);
     FindWait wait({String? unsure, FolderReservations? kept}) => FindWait.after(before, now(), folderCheckInterval, parentTime, unsure: unsure, kept: kept);
-    final (path: to, :unsure, twin: _) = chosen == null ? await _folderWithId(id!, from) : (path: chosen, unsure: null, twin: false);
+    final (path: to, :unsure, twin: _) = chosen == null ? await _folderWithId(id!, from) : (path: chosen.path, unsure: null, twin: false);
     bool mayTake(String to) => chosen != null || !_typedWaitsFor(id!, from) || _knownCopies.mayTake(id, to); // as kept edits, never into a copy
     if (to == null || _pullOnly(to) || _nameKeptByList(to) || !mayTake(to)) {
       section._findWait = wait(unsure: unsure);
@@ -1006,7 +1012,7 @@ extension NotebookFolders on Notebook {
     }
     section._findWait = null;
     if (!may()) return;
-    final claim = _claimFolder(to, _FolderUse.adding);
+    final claim = chosen ?? _claimFolder(to, _FolderUse.adding);
     if (claim == null) return;
     try {
       final files = await _chosenAt(from, to);
@@ -1087,15 +1093,16 @@ extension NotebookFolders on Notebook {
     if (!_disposed) notifyListeners();
   }
 
-  // The user opened the folder [to] of a listed binder whose own folder isn't there, and something
-  // waits for it: that choice says what Noted can't tell, so after asking the binder is listed there
-  // with what waits. Null when [to] is no such folder.
-  Future<BinderSection?> _openForWaiting(String to, String? expectId) async {
+  // The user opened the folder of [claim], of a listed binder whose own folder isn't there, and
+  // something waits for it: that choice says what Noted can't tell, so after asking the binder is
+  // listed there with what waits. Null when it is no such folder.
+  Future<BinderSection?> _openForWaiting(FolderClaim claim, String? expectId) async {
+    final to = claim.path;
     final id = (await _readCandidate('$to${Platform.pathSeparator}$binderFileName')).id;
     final s = id == null || (expectId ?? id) != id ? null : _binderWithId(id);
     if (s == null || !s.missing || !(_editKeptFor(s.path) || _typedWaitsFor(id!, s.path))) return null;
     if (!await _ask(UserQuestion.openWhereChangesWait, waitingFor(s.title, heldPagesFor(s.path)))) throw const LeaveCancelled();
-    await _queued(() => _findRenamed(s, chosen: to));
+    await _queued(() => _findRenamed(s, chosen: claim));
     if (_heldTitles.isNotEmpty) _spawnOutside(() => unawaited(_giveHeldTitles()));
     return _binderIds[Notebook._key(to)] == id && _binders[to] != null ? _binders[to] : throw NotebookException(notOpenedFor(s.title));
   }
@@ -1618,14 +1625,6 @@ extension NotebookFolders on Notebook {
     return r.done.future;
   }
 
-  // Whether the folder of the binder [id] may be renamed by itself, wherever it is: it
-  // is called "New binder" or like a binder template, or it followed the title so far.
-  // Any other folder is the user's to name.
-  Future<bool> _mayFollow(String id, String folder) async {
-    final name = _folderName(folder);
-    return _names.follows(id, name) || folderNameFits(name, 'New binder') || await namedLikeBinderTemplate(name, appTemplatesDirectory);
-  }
-
   // Whether [folder] has the name for [title], also one that was cut to the room
   // there is for it.
   Future<bool> _folderFits(String folder, String title) async {
@@ -1646,10 +1645,10 @@ extension NotebookFolders on Notebook {
   // from now on if it had that title and doesn't have the new one.
   Future<void> _titleChangedFrom(String path, String was) async {
     try {
-      final id = _binderIds[Notebook._key(path)], title = _binders[path]?.binder?.title;
-      if (id == null) return;
-      if (title != null && await _folderFits(path, title)) return _names.fits(id);
-      if (await _folderFits(path, was)) _names.fitted(id, _folderName(path));
+      final id = _binderIds[Notebook._key(path)], title = _binders[path]?.binder?.title, name = _folderName(path);
+      if (id == null || title == null) return;
+      final follows = !await _folderFits(path, title) && (_names.follows(id, name, was) || await _folderFits(path, was));
+      follows ? _names.fitted(id, name, title) : _names.fits(id);
     } on FileSystemException catch (e) {
       debugPrint('Reading $path for its name failed: ${e.message}');
     }
@@ -1792,7 +1791,7 @@ extension NotebookFolders on Notebook {
       if (await _folderFits(path, title)) {
         _names.fits(id);
         _names.kept(id,_folderName(path), FolderNameNote(KeepsName.hasTitle, title: title, passes: false));
-      } else if (await _mayFollow(id, path)) {
+      } else if (await _names.mayFollow(id, _folderName(path), title, appTemplatesDirectory)) {
         final waitsFor = _names.noteOf(id, _folderName(path), title)?.waitsFor;
         if (waitsFor != null && await parentTimeOf(path) == waitsFor) {
           again = true;
@@ -1813,7 +1812,7 @@ extension NotebookFolders on Notebook {
 
   // Names the folder of the binder [id] after its title, unless it is already.
   // Returns why it was not, or null; [again] when only something that passes stood
-  // in the way. Without [byUser] only a folder that [_mayFollow] is renamed.
+  // in the way. Without [byUser] only a folder that [BinderNames.mayFollow] is renamed.
   Future<RenameEnd> _renameBinderFolder(String id, {required bool byUser}) async {
     final section = _binderWithId(id);
     final path = section?.path;
@@ -1844,7 +1843,7 @@ extension NotebookFolders on Notebook {
     final title = await _lockRunUngated(Directory(from), () => _titleOnDisk(from, id));
     if (title == null) return const (reason: "The binder's file can't be read now. Try again.", again: true);
     if (await _folderFits(from, title)) return done;
-    if (!byUser && (folderNameFits(title, 'New binder') || !await _mayFollow(id, from))) return done;
+    if (!byUser && (folderNameFits(title, 'New binder') || !await _names.mayFollow(id, _folderName(from), title, appTemplatesDirectory))) return done;
     _names.forgetNote(id); // found out again below
     // One that is being renamed on another device, or a copy: which is which isn't known.
     final parentTime = await parentTimeOf(from);

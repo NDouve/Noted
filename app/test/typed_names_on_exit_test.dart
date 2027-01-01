@@ -250,6 +250,42 @@ void main() {
     });
   }
 
+  testWidgets('a title saved on this device while it was typed stays so until the page it went to is saved', (t) async {
+    await start(t, binder: true);
+    await run(t, () => nb.createPage(binderPath: nb.binders.single.path));
+    await run(t, nb.flush);
+    await t.pump();
+    final id = nb.currentId!;
+    await typeIn(t, titleKey, 'Alpha');
+    await t.runAsync(() => work.rename('${root.path}${sep}Elsewhere'));
+    nb.current!.commitOpenEditors(); // as hiding the app does, before a folder check sees it
+    for (var i = 0; i < 400 && waiting().isEmpty; i++) {
+      await t.pump(const Duration(milliseconds: 10));
+      await t.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 5)));
+    }
+    expect(waiting(), [('Alpha', 'Untitled page')]);
+    await t.runAsync(() => Directory('${root.path}${sep}Elsewhere').rename(work.path));
+    FocusManager.instance.primaryFocus!.unfocus();
+    await t.pump();
+    expect(nb.current!.page.meta.title, 'Alpha');
+    for (var i = 0; i < 60; i++) {
+      final held = waiting();
+      expect(held.isNotEmpty || readPage(File('${work.path}$sep$id.canvas').readAsStringSync()).meta.title == 'Alpha', isTrue, reason: 'the title is on disk');
+      await t.pump(const Duration(milliseconds: 10));
+      await t.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 5)));
+    }
+    await run(t, nb.flush);
+    await run(t, nb.checkFolders);
+    await run(t, nb.flush);
+    for (var i = 0; i < 400 && waiting().isNotEmpty; i++) {
+      await t.pump(const Duration(milliseconds: 10));
+      await t.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 5)));
+    }
+    expect(waiting(), isEmpty);
+    expect(readPage(File('${work.path}$sep$id.canvas').readAsStringSync()).meta.title, 'Alpha');
+    await end(t);
+  });
+
   testWidgets('a title still in its field while its folder is away is no longer kept once Esc gives it up', (t) async {
     await start(t, binder: true);
     await run(t, () => nb.createPage(binderPath: nb.binders.single.path));

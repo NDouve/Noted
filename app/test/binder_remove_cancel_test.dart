@@ -143,6 +143,20 @@ void main() {
     expect(saved()['binderIds'], isEmpty);
   });
 
+  // What is about to write into it asks the list right before it does.
+  test('a binder, or a folder of pages, that nothing waits for is off the list as soon as it is removed', () async {
+    final nb = w.make();
+    await nb.load();
+    final binder = (await nb.addBinder((await Directory('${w.root.path}/Bind').create()).path)).path;
+    final folder = await nb.addStandaloneFolder((await Directory('${w.root.path}/Loose').create()).path);
+    final removing = nb.removeBinder(binder);
+    expect(nb.binders, isEmpty);
+    final removingFolder = nb.removeStandaloneFolder(folder);
+    expect(nb.standaloneFolders, isEmpty);
+    await removing;
+    await removingFolder;
+  });
+
   test('two overlapping removes, the first declined and the second confirmed: the id ends up removed', () async {
     final (nb, path) = await stuckBinder(id);
     var asked = 0;

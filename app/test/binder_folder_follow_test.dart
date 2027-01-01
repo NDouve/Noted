@@ -27,6 +27,7 @@ import 'package:noted_mcp/noted_mcp.dart' show NotedLibrary;
 import 'support/alias_world.dart';
 import 'support/notebook_folder.dart';
 import 'support/real_io.dart';
+import 'support/trouble_world.dart' show FailStore, accessDenied;
 
 // A binder whose folder got another name outside this notebook (another device,
 // or a rename of its own that was stopped after the move) is found again by id.
@@ -69,17 +70,17 @@ void main() {
   String at(String name) => '${root.path}${sep}Shelf$sep$name';
   void renameOnDisk(String from, String to) => Directory(at(from)).renameSync(at(to));
 
-  Notebook make() {
+  Notebook make({Duration saveDelay = Duration.zero, PageStore Function(Directory dir)? stores}) {
     final s = AppSettings(File('${root.path}${sep}app${sep}settings.json'));
     openedSettings.add(s);
     final nb = Notebook(
       PageStore(Directory('${root.path}${sep}pages')),
       buildModules(),
-      saveDelay: Duration.zero,
+      saveDelay: saveDelay,
       bindersFile: binders(),
       settings: s,
       folderCheckInterval: Duration.zero,
-      storeFactory: (dir) => store = _Store(dir),
+      storeFactory: stores ?? (dir) => store = _Store(dir),
     );
     opened.add(nb);
     return nb;
@@ -262,7 +263,7 @@ void main() {
       final t = await kept();
       Directory('${root.path}${sep}gone').renameSync(at('Old'));
       await t.nb.checkFolders();
-      await realIoUntil(() => t.nb.pageTitleOf(t.page) == 'Typed', 'the title');
+      await realIoUntil(() => t.nb.pageTitleOf(t.page) == 'Typed' && t.nb.heldTitleOf(t.page) == null, 'the title to be given and settled');
       Directory(at('Old')).renameSync('${root.path}${sep}gone');
       await t.nb.checkFolders();
       expect(t.nb.holdTitle(t.page, 'Again', 'Typed'), isTrue);
@@ -401,6 +402,51 @@ void main() {
       });
     }
 
+    // Noted names a page by what is in its file, whatever that is called.
+    for (final (late, half) in [(false, false), (true, false), (false, true), (true, true)]) {
+      test('once its page was gone, a file with another name that ${half ? 'may be' : 'is'} it and is back ${late ? 'while a .zip is made' : 'before a .zip is made'} stops the .zip', () async {
+        final t = await kept();
+        final said = <String>[];
+        final sub = t.nb.attachmentNotices.listen(said.add);
+        addTearDown(sub.cancel);
+        final file = File('${root.path}${sep}gone$sep${t.page}.canvas');
+        final text = file.readAsStringSync();
+        file.deleteSync();
+        Directory('${root.path}${sep}gone').renameSync(at('Old'));
+        await t.nb.checkFolders();
+        await realIoUntil(() => said.isNotEmpty, 'the notice that it is gone');
+        await t.nb.flush();
+        void back() => File('${at('Old')}${sep}alternate.canvas').writeAsStringSync(half ? 'half a pa' : text);
+        if (!late) back();
+        final work = Directory('${root.path}${sep}zip')..createSync();
+        final share = BinderZipShare(t.nb, at('Old'), topName: 'Old', workDir: work, afterCapture: (round) async => late && round == 1 ? back() : null);
+        await expectLater(share.run(), throwsA(isA<BinderZipException>().having((e) => e.message, 'message', binderZipUnsavedMessage)));
+        expect(heldOnDisk(), ['Typed']);
+        if (half) return;
+        await t.nb.filesChanged({'${at('Old')}${sep}alternate.canvas'});
+        await t.nb.checkFolders();
+        await realIoUntil(() => t.nb.heldTitleOf(t.page) == null, 'the title');
+        await t.nb.flush();
+        expect(readPage(File('${at('Old')}${sep}alternate.canvas').readAsStringSync()).meta.title, 'Typed');
+      });
+    }
+
+    test('once its page was gone, a file named after it that holds another page does not stop a .zip', () async {
+      final t = await kept();
+      final said = <String>[];
+      final sub = t.nb.attachmentNotices.listen(said.add);
+      addTearDown(sub.cancel);
+      final file = File('${root.path}${sep}gone$sep${t.page}.canvas');
+      file.writeAsStringSync(writePage(NotedPage.create(PageMeta.create(id: 'dddddddddddddddd', title: 'Other', order: 9))));
+      Directory('${root.path}${sep}gone').renameSync(at('Old'));
+      await t.nb.checkFolders();
+      await realIoUntil(() => said.isNotEmpty, 'the notice that it is gone');
+      await t.nb.flush();
+      final work = Directory('${root.path}${sep}zip')..createSync();
+      await BinderZipShare(t.nb, at('Old'), topName: 'Old', workDir: work).run();
+      expect(heldOnDisk(), ['Typed']);
+    });
+
     test('until it is given, its binder has unsaved edits: a .zip of it is refused, and no other binder has them', () async {
       final t = await kept();
       final file = File('${root.path}${sep}gone$sep${t.page}.canvas');
@@ -475,6 +521,103 @@ void main() {
         expect(heldOnDisk(), isEmpty);
       });
     }
+
+    // Closed with the page on screen and its folder away: the next start opens it.
+    Future<({String page, String id})> keptOnScreen() async {
+      final t = await started();
+      await t.nb.open(t.page);
+      renameOnDisk('Old', 'gone');
+      Directory(at('gone')).renameSync('${root.path}${sep}gone');
+      await t.nb.checkFolders();
+      expect(t.nb.holdTitle(t.page, 'Typed', t.nb.current!.page.meta.title), isTrue);
+      await realIoUntil(() => heldOnDisk().isNotEmpty, 'the title to be saved');
+      await close(t.nb);
+      Directory('${root.path}${sep}gone').renameSync(at('Old'));
+      openedSettings.last.lastPage = t.page; // as the app's own start has it recorded
+      return (page: t.page, id: t.id);
+    }
+
+    // Until [done], and some time after: the title is in the page's file or saved on this device.
+    Future<void> neverOnlyInMemory(String page, bool Function() done) async {
+      var after = 0;
+      for (var i = 0; i < 1000 && after < 20; i++) {
+        final held = heldOnDisk(); // read first: a page that is saved stays so
+        expect(titleIn(at('Old'), page) == 'Typed' || held.contains('Typed'), isTrue, reason: 'the title is on disk');
+        if (done()) after++;
+        await Future<void>.delayed(const Duration(milliseconds: 5));
+      }
+      expect(after, 20, reason: 'the title was given');
+    }
+
+    test('given to the page on screen it stays saved until the page is, and a kill in between loses nothing', () async {
+      final t = await keptOnScreen();
+      final nb = make(saveDelay: const Duration(minutes: 10));
+      await nb.load();
+      expect(nb.currentId, t.page);
+      await neverOnlyInMemory(t.page, () => nb.current!.page.meta.title == 'Typed');
+      // Killed: a second notebook reads what is on disk.
+      final again = make(saveDelay: const Duration(minutes: 10));
+      await again.load();
+      await neverOnlyInMemory(t.page, () => again.current!.page.meta.title == 'Typed');
+      await again.flush();
+      await again.checkFolders();
+      await realIoUntil(() => heldOnDisk().isEmpty, 'the title to be settled');
+      expect(titleIn(at('Old'), t.page), 'Typed');
+    });
+
+    for (final newer in [false, true]) {
+      test('given to a page that can be saved nowhere it stays saved${newer ? ', as the newer title the page gets meanwhile' : ''}', () async {
+        final t = await keptOnScreen();
+        final recovery = '${root.path}${sep}app${sep}recovery';
+        final stores = <FailStore>[];
+        final nb = make(stores: (dir) {
+          stores.add(FailStore(dir)..failWith = accessDenied());
+          return stores.last;
+        });
+        await nb.load();
+        if (Directory(recovery).existsSync()) Directory(recovery).deleteSync(recursive: true);
+        File(recovery).writeAsStringSync('in the way');
+        await realIoUntil(() => nb.current!.page.meta.title == 'Typed', 'the title in the page');
+        if (newer) await nb.rename(t.page, 'Newer');
+        final title = newer ? 'Newer' : 'Typed';
+        await nb.flush();
+        await nb.checkFolders();
+        // no-fixed-wait: nothing may take it out in this time either
+        await Future<void>.delayed(const Duration(milliseconds: 100));
+        expect(heldOnDisk(), [title]);
+        expect(titleIn(at('Old'), t.page), isNot(title));
+        // Killed.
+        File(recovery).deleteSync();
+        final again = make();
+        await again.load();
+        await realIoUntil(() => titleIn(at('Old'), t.page) == title && heldOnDisk().isEmpty, 'the title in the file, and settled');
+        for (final s in stores) {
+          s.failWith = null;
+        }
+      });
+    }
+
+    test('of a page in the default folder it comes back after a restart', () async {
+      final t = await started();
+      final page = standalone(t.nb);
+      final pages = Directory('${root.path}${sep}pages')..renameSync('${root.path}${sep}away');
+      await t.nb.checkFolders();
+      expect(t.nb.holdTitle(page, 'Typed', t.nb.current!.page.meta.title), isTrue);
+      await realIoUntil(() => heldOnDisk().isNotEmpty, 'the title to be saved');
+      // As the builds before wrote it too.
+      expect((saved()['heldTitles'] as List).single, containsPair('binder', ''));
+      await close(t.nb);
+      if (pages.existsSync()) pages.deleteSync(recursive: true);
+      Directory('${root.path}${sep}away').renameSync(pages.path);
+      final again = make();
+      await again.load();
+      // Not read while it is being replaced: then there is no file for a moment.
+      await realIoUntil(() => again.pageTitleOf(page) == 'Typed', 'the title');
+      await again.flush();
+      expect(titleIn(pages.path, page), 'Typed');
+      await again.checkFolders();
+      await realIoUntil(() => heldOnDisk().isEmpty, 'the title to be settled');
+    });
 
     for (final exits in [false, true]) {
       test('a page another device renames while it is given keeps that title, and that is ${exits ? 'kept for the next start when Noted closes' : 'said'}', () async {

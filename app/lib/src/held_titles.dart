@@ -4,8 +4,13 @@
 
 import 'dart:async';
 import 'dart:convert' show jsonEncode;
+import 'dart:io' show Directory, FileSystemException;
 
+import 'package:noted_core/noted_core.dart';
+
+import 'binder_zip/binder_set.dart' show BinderSetTop, binderSetTop;
 import 'device_storage.dart' show resolveStoredPath, storedPath;
+import 'recovery_store.dart' show RecoveryEntry;
 
 /// The page a title waits for: the key of its binder or folder, and its id.
 typedef TitlePlace = (String at, String page);
@@ -24,8 +29,9 @@ typedef HeldTitle = ({String title, String was, bool gone});
 class HeldTitles {
   HeldTitles({required this._write, required this._say});
 
-  /// The field of `binders.json`: a list of entries with `binder` (an id) or
-  /// `folder` (a stored path), `page`, `title`, `was` and, when it is so, `gone`.
+  /// The field of `binders.json`: a list of entries with `binder` (an id, empty for
+  /// the default folder of pages) or `folder` (a stored path), `page`, `title`, `was`
+  /// and, when it is so, `gone`.
   static const String field = 'heldTitles';
 
   // Saves `binders.json`; ends without an error also when that failed ([unsaved]).
@@ -56,15 +62,14 @@ class HeldTitles {
 
   HeldTitle? operator [](TitlePlace place) => _held[place];
 
-  /// Whether a title waits for a page of the binder or folder [at], other than one that
-  /// is gone and has none of [files], the names in the folder now.
-  bool waitsIn(String at, Iterable<String> files) =>
-      _held.entries.any((h) => h.key.$1 == at && (!h.value.gone || hasFileOf(h.key.$2, files)));
+  /// Whether a title waits for a page of the binder or folder [at], other than one that is gone.
+  bool waitsIn(String at) => _held.entries.any((h) => h.key.$1 == at && !h.value.gone);
 
-  /// Whether one of the names [files] of a folder is a file of the page [page], also one
-  /// that waits to be read or merged.
-  static bool hasFileOf(String page, Iterable<String> files) =>
-      files.any((n) => !n.contains('/') && !n.contains(r'\') && n.contains(page) && !n.endsWith('.assets'));
+  /// The pages of the binder or folder [at] a title waits for, also those that are gone.
+  Set<String> pagesIn(String at) => {
+    for (final k in _held.keys)
+      if (k.$1 == at) k.$2,
+  };
 
   /// Whether anything typed waits for the binder or folder [at], also in the title field.
   bool anyIn(String at) => _all.keys.any((k) => k.$1 == at);
@@ -91,6 +96,30 @@ class HeldTitles {
     unawaited(store());
   }
 
+  /// The title an open page was given and that isn't settled yet, by its controller.
+  final Expando<String> given = Expando();
+
+  /// The open page of [place] ([on], its controller) has [title] now: the one in its field
+  /// is held until it is settled. False when none was.
+  bool take(TitlePlace place, String title, Object? on) {
+    final draft = _drafts.remove(place);
+    if (draft == null) return false;
+    _held[place] = (title: title, was: _held[place]?.was ?? draft.was, gone: false);
+    if (on != null) given[on] = title;
+    unawaited(store());
+    return true;
+  }
+
+  /// The user renamed the open page of [place] to [title]: a title it was given and that
+  /// isn't settled is that one now, so the older one never comes back.
+  void retitle(TitlePlace place, String title, Object on) {
+    final held = _held[place];
+    if (held == null || given[on] == null) return;
+    _held[place] = (title: title, was: held.was, gone: false);
+    given[on] = title;
+    unawaited(store());
+  }
+
   /// The title field of [place]'s page has nothing typed any more.
   void undraft(TitlePlace place) {
     if (_drafts.remove(place) != null) unawaited(store());
@@ -104,12 +133,21 @@ class HeldTitles {
     unawaited(store());
   }
 
-  /// [title] is settled for the page of [place]: one held since is given next, over it.
-  void settle(TitlePlace place, HeldTitle title) {
+  /// [title] is settled for the page of [place], open in [on]: one held since is given next, over it.
+  void settle(TitlePlace place, HeldTitle title, Object? on) {
     final typed = _held[place];
     if (typed == null) return;
+    if (on != null && typed == title) given[on] = null;
     typed == title ? _held.remove(place) : _held[place] = (title: typed.title, was: title.title, gone: false);
     unawaited(store());
+  }
+
+  /// Whether the titles kept under the keys [at] may go: [ask] names them, after [take] sent
+  /// the one still typed.
+  Future<bool> mayLose(Set<String> at, Future<void> Function()? take, Future<bool> Function(String titles) ask) async {
+    await take?.call();
+    final lost = titlesIn(at);
+    return lost.isEmpty || await ask(quotedTitles(lost));
   }
 
   /// Forgets the title held for [place], and the one in its field.
@@ -161,7 +199,7 @@ class HeldTitles {
     if (e is! Map || e['page'] is! String || e['title'] is! String || e['was'] is! String) return null;
     if (e['page'] == '' || e['title'] == '' || (e.containsKey('gone') && e['gone'] is! bool)) return null;
     return switch ((e['binder'], e['folder'])) {
-      (final String id, null) when id.isNotEmpty => (id, e['page'] as String),
+      (final String id, null) => (id, e['page'] as String), // empty: the default folder of pages
       (null, final String path) when path.isNotEmpty => (resolveStoredPath(path), e['page'] as String),
       _ => null,
     };
@@ -237,6 +275,45 @@ class HeldTitles {
     }
   }
 }
+
+/// Whether the file at [path] holds one of the [pages], or can't be told not to: it is there and
+/// can't be read as a page.
+Future<bool> mayHoldPage(String path, Set<String> pages) async {
+  switch (await readStored(path)) {
+    case StoredBytes(:final pageText):
+      try {
+        return pages.contains(readPage(pageText).id);
+      } on Exception {
+        return true;
+      }
+    case StoredMissing():
+      return false;
+    case StoredNotDownloaded() || StoredFailed():
+      return true;
+  }
+}
+
+/// Whether every page file in [folder] is another page's than [page]: by the page [idOf] lists
+/// its path for, or by what is read from it, never by its name. So no file of [page] waits
+/// there to be read or merged either. Null when the folder can't be read now.
+Future<bool?> pageGoneFrom(String folder, String page, String? Function(String path) idOf) async {
+  try {
+    for (final e in await Directory(folder).list(followLinks: false).toList()) {
+      final name = e.path.substring(e.parent.path.length + 1);
+      if (binderSetTop(name, folder: e is Directory) != BinderSetTop.page) continue;
+      final known = idOf(e.path);
+      if (known == page || (known == null && await mayHoldPage(e.path, {page}))) return false;
+    }
+    return true;
+  } on FileSystemException {
+    return null;
+  }
+}
+
+/// Whether a page has [title] where a restart finds it: in an edit of it that recovery keeps
+/// ([kept]), or in its file, which [read] reads now.
+Future<bool> titleSaved(String title, Iterable<RecoveryEntry> kept, Future<NotedPage> Function() read) async =>
+    kept.any((e) => !e.isDone && e.page.meta.title == title) || (await read()).meta.title == title;
 
 /// [titles] as a question or notice names them: each in its own quotes.
 String quotedTitles(List<String> titles) {
