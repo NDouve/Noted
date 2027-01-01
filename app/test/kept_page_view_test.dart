@@ -1078,4 +1078,121 @@ void main() {
     await close(t);
     await end(t);
   });
+
+  // [box] recording [versions], each with what it records itself.
+  BoxRecord recording(BoxRecord box, List<BoxRecord> versions) =>
+      box.withConflicts([for (final v in versions) BoxConflict.other(node: v.toRaw(), at: 1)]);
+
+  // What Copy text gives of a page of [boxes] kept while its folder is away, and
+  // what the view says of other versions.
+  Future<(String, String?)> copiedOf(WidgetTester t, List<BoxRecord> boxes) async {
+    await restartWithout(t, {'Trip': boxes});
+    await show(t);
+    final got = clipboard(t);
+    await openLine(t);
+    expect(t.takeException(), isNull);
+    await t.tap(find.byKey(const ValueKey('kept-page-copy')));
+    await settle(t, 2);
+    final said = versions.evaluate().isEmpty ? null : t.widget<Text>(versions).data;
+    await close(t);
+    await end(t);
+    return (got.single, said);
+  }
+
+  testWidgets('28 a version recorded inside another one is counted and copied too, each once', (t) async {
+    final a = noteBox('n1', 'pack the tent');
+    final b = revised(noteBox('n1', 'pack the rope'), 'r-b');
+    final c = revised(noteBox('n1', 'pack the lamp'), 'r-c');
+    final (one, said) = await copiedOf(t, [
+      recording(a, [recording(b, [c])]),
+    ]);
+    expect(one, 'Trip\npack the tent\nAnother kept version:\npack the rope\nAnother kept version:\npack the lamp');
+    expect(said, 'Other versions of boxes are also kept. Copy text includes their text.');
+    // The one shown is recorded again below, and the lamp twice.
+    final (again, _) = await copiedOf(t, [
+      recording(a, [recording(b, [a, c]), c]),
+    ]);
+    expect(again, one);
+    // The one shown, recorded at the top, holds the only other one.
+    final (own, ownSaid) = await copiedOf(t, [
+      recording(a, [recording(a, [c])]),
+    ]);
+    expect(own, 'Trip\npack the tent\nAnother kept version:\npack the lamp');
+    expect(ownSaid, 'Another version of a box is also kept. Copy text includes it.');
+  });
+
+  testWidgets('29 a plain version is not copied when the box, or a version above it, is encrypted', (t) async {
+    BoxRecord sealed(String id, String rev, String text) => revised(encryptedBox(id), rev, text: text);
+    BoxRecord plain(String id, String rev, String text) => revised(noteBox(id, text), rev);
+    BoxRecord marked(BoxRecord box) {
+      final raw = RawJson.trusted(box.toRaw().text.replaceFirst('"noted":{', '"noted":{"encrypted":true,'));
+      return BoxRecord.tryRead(RawObject.parse(raw.text), raw)!;
+    }
+    final (text, said) = await copiedOf(t, [
+      // Encrypted now: nothing plain, at any depth.
+      recording(encryptedBox('e1'), [
+        recording(sealed('e1', 'r1', 'Older snapshot'), [plain('e1', 'r2', 'secret one')]),
+        recording(plain('e1', 'r3', 'secret two'), [sealed('e1', 'r4', 'Oldest snapshot')]),
+      ]),
+      // Plain now: nothing below the encrypted version, also two levels down.
+      recording(noteBox('n1', 'shown', at: const Bounds(40, 400, 320, 60)), [
+        recording(plain('n1', 'r5', 'plain above'), [
+          recording(sealed('n1', 'r6', 'Snapshot within'), [
+            recording(plain('n1', 'r7', 'secret three'), [plain('n1', 'r8', 'secret four')]),
+          ]),
+        ]),
+      ]),
+      // By its header, whatever its type.
+      recording(noteBox('n2', 'last', at: const Bounds(40, 600, 320, 60)), [
+        recording(
+          marked(plain('n2', 'r9', 'Marked')),
+          [plain('n2', 'r10', 'secret five')],
+        ),
+      ]),
+    ]);
+    expect(text, isNot(contains('secret')));
+    final snapshot = encryptedBox('e1').snapshotText;
+    expect(
+      text,
+      'Trip\n$snapshot\n'
+      'Another kept version:\nOlder snapshot\nAnother kept version:\nOldest snapshot\n'
+      'shown\nAnother kept version:\nplain above\nAnother kept version:\nSnapshot within\n'
+      'last\nAnother kept version:\nMarked',
+    );
+    expect(said, 'Other versions of boxes are also kept. Copy text includes their text.');
+  });
+
+  testWidgets('30 versions are read to the depth merging reads, and a record that cannot be read never stops the view', (t) async {
+    BoxRecord chain(int from) {
+      var box = revised(noteBox('n1', 'level $from;'), 'r$from');
+      for (var i = from - 1; i >= 1; i--) {
+        box = recording(revised(noteBox('n1', 'level $i;'), 'r$i'), [box]);
+      }
+      return box;
+    }
+
+    final odd = BoxRecord.create(
+      id: 'n2',
+      typeId: 'x.unknown',
+      dataVersion: 7,
+      bounds: const Bounds(40, 400, 320, 60),
+      data: RawJson.encode('?'),
+      snapshotText: 'of another type',
+      rev: 'r-odd',
+    );
+    final plain = noteBox('n2', 'rice', at: const Bounds(40, 400, 320, 60));
+    BoxConflict read(String raw) => BoxConflict.tryRead(RawJson.trusted(raw))!;
+    final (text, _) = await copiedOf(t, [
+      recording(noteBox('n1', 'top'), [chain(recordedVersionLevels + 1)]),
+      plain.withConflicts([
+        read('{"node":"not a box","at":1}'),
+        read('{"node":{"id":"n2","noted":{"conflicts":7}},"at":1}'),
+        read('{"node":{"id":"n2","noted":{"conflicts":[{"new":1}]}},"at":1}'),
+        BoxConflict.other(node: recording(odd, [revised(noteBox('n2', 'below it'), 'r-below')]).toRaw(), at: 1),
+      ]),
+    ]);
+    expect(text, contains('level $recordedVersionLevels;'));
+    expect(text, isNot(contains('level ${recordedVersionLevels + 1};')));
+    expect(text, endsWith('rice\nAnother kept version:\nof another type\nAnother kept version:\nbelow it'));
+  });
 }

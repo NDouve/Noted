@@ -62,32 +62,48 @@ String? keptVersionsNote(NotedPage page) {
   };
 }
 
-// The other versions recorded on [box], each once. Merging the kept entries can
-// record the version that is shown too: that one isn't another.
-List<BoxRecord> _otherVersions(BoxRecord box) {
-  final out = <BoxRecord>[];
-  for (final c in box.conflicts) {
-    final node = c.node;
-    if (node == null || !node.isObject) continue;
-    final BoxRecord? other;
-    try {
-      other = BoxRecord.tryRead(RawObject.parse(node.text), node);
-    } on FormatException {
-      continue;
+// The other versions recorded on [box], also inside one another (0320), each
+// once. Merging the kept entries can record the version that is shown too: that
+// one isn't another. [hidden]: only found where the box, or a version it is
+// recorded in, is encrypted or can't be read, and not encrypted itself.
+List<({BoxRecord box, bool hidden})> _otherVersions(BoxRecord box) {
+  final out = <({BoxRecord box, bool hidden})>[];
+  void walk(List<BoxConflict> records, bool sealed, int level) {
+    if (level > recordedVersionLevels) return;
+    for (final c in records) {
+      BoxRecord? other;
+      var inner = const <BoxConflict>[];
+      try {
+        final node = c.node;
+        if (node == null || !node.isObject) continue;
+        other = BoxRecord.tryRead(RawObject.parse(node.text), node);
+        inner = c.inner;
+      } on FormatException {
+        // What did read still counts.
+      }
+      if (other case final v? when !sameBoxVersion(box, v)) {
+        final hidden = sealed && !isEncryptedBox(v);
+        final at = out.indexWhere((o) => sameBoxVersion(o.box, v));
+        if (at < 0) {
+          out.add((box: v, hidden: hidden));
+        } else if (!hidden) {
+          out[at] = (box: out[at].box, hidden: false);
+        }
+      }
+      walk(inner, sealed || other == null || isEncryptedBox(other), level + 1);
     }
-    if (other == null || [box, ...out].any((b) => sameBoxVersion(b, other!))) continue;
-    out.add(other);
   }
+
+  walk(box.conflicts, isEncryptedBox(box), 1);
   return out;
 }
 
 // The texts of [_otherVersions] that differ from the one shown: their saved
-// snapshots, nothing is decoded. Of a box that is encrypted now, a version from
-// before that is left out (invariant 3).
+// snapshots, nothing is decoded. A version from before the box was encrypted is
+// left out (invariant 3).
 Set<String> _otherTexts(BoxRecord box) => {
-  for (final v in _otherVersions(box))
-    if (box.typeId != encryptedBoxTypeId || v.typeId == encryptedBoxTypeId)
-      if (v.snapshotText.isNotEmpty && v.snapshotText != box.snapshotText) v.snapshotText,
+  for (final (box: v, :hidden) in _otherVersions(box))
+    if (!hidden && v.snapshotText.isNotEmpty && v.snapshotText != box.snapshotText) v.snapshotText,
 };
 
 /// Shows what is kept for the pages of [folder]: the page when there is one,
