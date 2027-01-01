@@ -1398,6 +1398,11 @@ folder_changes_meanwhile() {
       must 'nothing is left in the one that was entered' is_equal "$(find "$T/entered" -type f | wc -l | tr -d ' ')" 0
       must 'the other one has no backup' is_equal "$(a_backup)" ''
       must 'the other one is as it was' is_equal "$(cat "$STATE/backups/noted.part")" 'other bytes'
+      # A later command doesn't take it for a part that a stop left.
+      noted check
+      ends 1
+      says "This isn't the file that was written here, so it isn't deleted."
+      must 'a later command leaves it' is_equal "$(cat "$STATE/backups/noted.part" 2> /dev/null)" 'other bytes'
       # The right folder comes back. The other one keeps its file.
       mv "$STATE/backups" "$T/other"
       mv "$T/entered" "$STATE/backups"
@@ -1516,8 +1521,10 @@ each_file_that_stays_is_said() {
   for stays in noted.link noted.part 'noted.part noted.link'; do
     installed "stays-$COUNT"
     COUNT=$((COUNT + 1))
+    # As a stop leaves them: the file a backup wrote, under both names, and its number.
     echo 1 > "$STATE/backups/noted.part"
-    echo 2 > "$STATE/backups/noted.link"
+    ln "$STATE/backups/noted.part" "$STATE/backups/noted.link"
+    stat -c %i "$STATE/backups/noted.part" > "$STATE/part-number"
     # shellcheck disable=SC2016
     instead_of rm 'bad=0; for a; do case "$a" in -*) ;; *) case " '"$stays"' " in *" $a "*) bad=1 ;; *) rm -f -- "$a" ;; esac ;; esac; done; exit $bad'
     noted check

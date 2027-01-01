@@ -130,6 +130,8 @@ is_private() {
 # A backup is made from inside its folder.
 case $HOME in /*) ;; *) HOME=$(pwd -P)/$HOME ;; esac
 STATE=$HOME/.local/state/noted-connector
+# The number of the part a backup wrote last, by which a later command knows it.
+WRITTEN=$STATE/part-number
 SETTINGS=$STATE/deployment
 BACKUPS=$STATE/backups
 
@@ -153,10 +155,10 @@ open_state() {
   if (exec 8>> "$STATE/lock" && flock -n 8) 2> /dev/null; then
     fail "The file system of $STATE keeps no locks. Use a disk of this computer."
   fi
-  # What a stop left. Its name never changes, so it needs no record. In any other folder
-  # than the plain one there nothing is changed or deleted.
+  # What a stop left. In any other folder than the plain one there nothing is changed or
+  # deleted.
   PART_STAYS=
-  (enter_backups || exit 0; chmod 700 . 2> /dev/null; drop_files "$PART" "$PROBE") || PART_STAYS=yes
+  (enter_backups || exit 0; chmod 700 . 2> /dev/null; drop_left) || PART_STAYS=yes
 }
 
 # Goes into $BACKUPS. Returns 1 when that can't be done, and 2 when it is a link or another
@@ -991,6 +993,25 @@ drop_files() {
   return $_left
 }
 
+not_ours() { warn "This isn't the file that was written here, so it isn't deleted. Don't restore it, and move it away: $(pwd -P)/$1"; }
+
+# Deletes what a stop left of a backup: an empty file, and the part whose number
+# [open_part] kept. Another file of these names stays, and is said.
+drop_left() {
+  _others=0 _made=$(cat -- "$WRITTEN" 2> /dev/null)
+  for _found in "$PART" "$PROBE"; do
+    [ -e "$_found" ] || [ -h "$_found" ] || continue
+    if [ ! -h "$_found" ] && [ -f "$_found" ] \
+      && { [ ! -s "$_found" ] || { [ -n "$_made" ] && [ "$(stat -c %i -- "$_found" 2> /dev/null)" = "$_made" ]; }; }; then
+      drop_files "$_found" || _others=1
+    else
+      not_ours "$_found"
+      _others=1
+    fi
+  done
+  return $_others
+}
+
 # The part is held open as 7 from when it is made: a name may get another file, but this
 # stays the one that was written, and while it is open no other file has its number.
 OPEN=/proc/self/fd/7
@@ -1006,7 +1027,7 @@ drop_own() {
     if is_part "$_own"; then
       drop_files "$_own" || _stays=1
     elif [ -e "$_own" ] || [ -h "$_own" ]; then
-      warn "This isn't the file that was written here, so it isn't deleted. Don't restore it, and move it away: $(pwd -P)/$_own"
+      not_ours "$_own"
     fi
   done
   return $_stays
@@ -1033,6 +1054,9 @@ open_part() {
   set +C
   is_part "$PART" || fail "This folder can't be written: $BACKUPS"
   is_private "$PART" - || fail "Others could open a backup in $BACKUPS, and it holds your OneDrive sign-in. Use a file system that keeps rights."
+  # Kept before anything is written to it: until then it is empty.
+  stat -c %i -- "$PART" > "$WRITTEN" || fail "This folder can't be written: $STATE"
+  sync "$WRITTEN" 2> /dev/null || :
   ln -- "$PART" "$PROBE" 2> /dev/null || fail "The disk of $BACKUPS keeps no hard links, which a backup needs. Use a home folder on a disk that keeps them."
   drop_own "$PROBE" || fail "This folder can't be written: $BACKUPS"
 }
