@@ -269,11 +269,6 @@ class _PhotosDetailFieldState extends State<PhotosDetailField> {
   // Does what a key does that was pressed before the field had the keyboard.
   FutureOr<void> _write(PhotosFieldKey key, PhotosFieldOpening opening) {
     if (!mounted) return null;
-    final before = _text.text;
-    void changed() {
-      if (mounted && _text.text != before) _onChanged(_text.text);
-    }
-
     if (key.isEnter) {
       if (key.isRepeat) return null;
       _onDone();
@@ -285,11 +280,14 @@ class _PhotosDetailFieldState extends State<PhotosDetailField> {
       // Losing the keyboard writes it.
       key.isShift ? _focus.previousFocus() : _focus.nextFocus();
       opening.close();
-    } else if (key.isPaste) {
-      return key.paste(_text, widget.target.most, isOpen: () => mounted).then((_) => changed());
     } else {
-      key.edit(_text, widget.target.most);
-      changed();
+      return opening.edit(
+        key,
+        _text,
+        widget.target.most,
+        isOpen: () => mounted,
+        changed: () => _onChanged(_text.text),
+      );
     }
     return null;
   }

@@ -360,7 +360,7 @@ class PhotosBoxViewState extends State<PhotosBoxView> {
       final opening = _active!.opening;
       opening
         ?..isTaken = true
-        ..writeWith((key) => _writeOver(text, key));
+        ..writeWith((key) => _writeOver(text, key, opening));
       _afterFrame(() {
         if (identical(text, _overlayText)) _field.requestFocus();
         // It has the keyboard then.
@@ -503,18 +503,15 @@ class PhotosBoxViewState extends State<PhotosBoxView> {
   }
 
   // Does what such a key does in the field over the photo.
-  FutureOr<void> _writeOver(PhotosTextEntry entry, PhotosFieldKey key) {
+  FutureOr<void> _writeOver(PhotosTextEntry entry, PhotosFieldKey key, PhotosFieldOpening opening) {
     final active = _active;
     if (active == null || !identical(active.text, entry)) return null;
-    final most = entry.target.most;
     if (key.isEnter || key.key == LogicalKeyboardKey.tab || key.key == LogicalKeyboardKey.escape) {
       if (key.isRepeat) return null;
       key.key == LogicalKeyboardKey.escape ? active.escape() : active.commitText();
       if (active.text == null) _surface.requestFocus();
-    } else if (key.isPaste) {
-      return key.paste(entry.controller, most, isOpen: () => mounted && identical(active.text, entry));
     } else {
-      key.edit(entry.controller, most);
+      return opening.edit(key, entry.controller, entry.target.most, isOpen: () => mounted && identical(active.text, entry));
     }
     return null;
   }
