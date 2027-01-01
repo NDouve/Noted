@@ -2,6 +2,8 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
+import 'dart:async';
+
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -210,5 +212,112 @@ void main() {
     await w.click('B3');
     expect(w.cell('A1'), '12');
     expect(w.cell('B3'), '');
+  });
+
+  testWidgets('Paste, Cut and Copy at once are the field''s, in order with Enter', (t) async {
+    final w = await world(t, a1: 'ab');
+    Future<void> edit(Future<void> Function() keys) async {
+      // Two clicks on one cell would open it.
+      await w.click('B2');
+      await w.click('A1');
+      await t.send(LogicalKeyboardKey.f2);
+      await keys();
+      await t.send(LogicalKeyboardKey.enter);
+      await settle(t);
+    }
+
+    Future<void> command(LogicalKeyboardKey key) => t.held(LogicalKeyboardKey.controlLeft, key);
+
+    w.clipboard = 'PASTED';
+    await edit(() => command(LogicalKeyboardKey.keyV));
+    expect((w.cell('A1'), w.selected), ('abPASTED', 'A2'));
+    await edit(() async {
+      await command(LogicalKeyboardKey.keyA);
+      await command(LogicalKeyboardKey.keyX);
+      await t.typeFast('new');
+    });
+    expect((w.cell('A1'), w.clipboard), ('new', 'abPASTED'));
+    await edit(() async {
+      await command(LogicalKeyboardKey.keyA);
+      await command(LogicalKeyboardKey.keyC);
+      await t.send(LogicalKeyboardKey.end);
+      await command(LogicalKeyboardKey.keyV);
+    });
+    expect(w.cell('A1'), 'newnew');
+    w.clipboardFails = true;
+    await edit(() async {
+      await command(LogicalKeyboardKey.keyA);
+      await command(LogicalKeyboardKey.keyX);
+    });
+    expect(w.cell('A1'), 'newnew', reason: 'nothing is cut that the clipboard has not');
+  });
+
+  testWidgets('keys wait for a slow paste, and a draft that ended meanwhile gets none', (t) async {
+    final w = await world(t, a1: 'ab');
+    w.clipboard = 'PASTED';
+    Future<void> paste() async {
+      w.clipboardReadWait = Completer<void>();
+      await t.send(LogicalKeyboardKey.f2);
+      await t.held(LogicalKeyboardKey.controlLeft, LogicalKeyboardKey.keyV);
+      await settle(t);
+    }
+
+    await paste();
+    await t.typeFast('!');
+    await t.send(LogicalKeyboardKey.enter);
+    await t.typeFast('next');
+    await settle(t);
+    expect((w.cell('A1'), w.draftText), ('ab', 'ab'));
+    w.clipboardReadWait!.complete();
+    await settle(t);
+    expect((w.cell('A1'), w.selected, w.draftText), ('abPASTED!', 'A2', 'next'));
+    await t.send(LogicalKeyboardKey.escape);
+    await settle(t);
+
+    await w.click('A1');
+    await paste();
+    await t.send(LogicalKeyboardKey.delete);
+    await w.click('B2');
+    w.clipboardReadWait!.complete();
+    await settle(t);
+    expect((w.cell('A1'), w.cell('B2'), w.selected), ('abPASTED!', '', 'B2'));
+  });
+
+  testWidgets('no key waits for the clipboard once its draft has ended', (t) async {
+    final w = await world(t, a1: 'ab');
+    w.clipboard = 'PASTED';
+    final answer = w.clipboardReadWait = Completer<void>();
+    await w.click('A1');
+    await t.send(LogicalKeyboardKey.f2);
+    await t.held(LogicalKeyboardKey.controlLeft, LogicalKeyboardKey.keyV);
+    await w.click('B2');
+    await t.typeFast('z');
+    await settle(t);
+    expect(w.draftText, 'z');
+    answer.complete();
+    await settle(t);
+    expect((w.cell('A1'), w.draftText), ('ab', 'z'));
+  });
+
+  testWidgets('a clipboard that fails in any way lets the keys go', (t) async {
+    final w = await world(t, a1: 'ab');
+    final answer = Completer<Object?>();
+    t.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+      SystemChannels.platform,
+      (call) async => call.method == 'Clipboard.getData' ? {'text': await answer.future} : null,
+    );
+    await w.click('A1');
+    await t.send(LogicalKeyboardKey.f2);
+    final errors = <Object>[];
+    // The paste's error is nobody's to catch: it is taken here.
+    await runZonedGuarded(
+      () => t.held(LogicalKeyboardKey.controlLeft, LogicalKeyboardKey.keyV),
+      (e, _) => errors.add(e),
+    );
+    await t.typeFast('!');
+    answer.complete(5); // not a text
+    await settle(t);
+    expect(w.draftText, 'ab!');
+    expect(errors.single, isA<TypeError>());
   });
 }

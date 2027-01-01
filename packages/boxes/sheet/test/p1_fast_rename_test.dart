@@ -2,6 +2,8 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -72,6 +74,17 @@ void main() {
     });
   }
 
+  testWidgets('a paste at once goes in the name, on one line, before Enter', (t) async {
+    final w = await renaming(t);
+    w.clipboard = 'To\nols';
+    await t.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
+    await t.send(LogicalKeyboardKey.keyV);
+    await t.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
+    await t.send(LogicalKeyboardKey.enter);
+    await settle(t);
+    expect((w.saved.sheets.first.name, w.cell('A1')), ('Tools', 'old'));
+  });
+
   testWidgets('a name typed and entered at once is written', (t) async {
     final w = await renaming(t);
     await t.typeFast('Toolz');
@@ -96,5 +109,23 @@ void main() {
     expect(w.cell('A1'), 'old');
     await w.key(LogicalKeyboardKey.arrowDown);
     expect(w.selected, 'A2');
+  });
+
+  testWidgets('a paste that answers after the name was closed and opened again does nothing', (t) async {
+    final w = await renaming(t);
+    w.clipboard = 'Late';
+    final answer = w.clipboardReadWait = Completer<void>();
+    await t.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
+    await t.send(LogicalKeyboardKey.keyV);
+    await t.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
+    await settle(t);
+    w.c.commitOpenEditors();
+    await settle(t);
+    w.commands[SheetTool.renameSheet.id]!.run();
+    await settle(t);
+    final name = nameOf(t).text;
+    answer.complete();
+    await settle(t);
+    expect(nameOf(t).text, name);
   });
 }

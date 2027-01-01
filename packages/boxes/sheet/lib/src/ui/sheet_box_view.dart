@@ -27,6 +27,7 @@ import 'sheet_selection.dart';
 import 'sheet_tabs.dart';
 import 'sheet_tools.dart';
 
+part 'sheet_field_clipboard.dart';
 part 'sheet_name_draft.dart';
 
 /// The height of the formula bar.
@@ -98,6 +99,7 @@ class SheetBoxViewState extends State<SheetBoxView> with SingleTickerProviderSta
   // The draft was begun by typing, so an arrow writes it and moves on.
   bool _typing = false;
   bool _inBar = false;
+  _Held? _waiting; // keys held for a field's clipboard
 
   bool _active = false;
   bool _barShown = false;
@@ -613,6 +615,7 @@ class SheetBoxViewState extends State<SheetBoxView> with SingleTickerProviderSta
   KeyEventResult _onKey(FocusNode node, KeyEvent event) {
     if (event is KeyUpEvent || !widget.editable || leavesToFocusView(event)) return KeyEventResult.ignored;
     if (_name.shut) return KeyEventResult.handled;
+    if (_holding) return _hold(event);
     final keys = HardwareKeyboard.instance;
     final command = _mac ? keys.isMetaPressed : keys.isControlPressed;
     if (_cellField.hasPrimaryFocus || _barField.hasPrimaryFocus) return _draftKey(event, keys);
@@ -683,12 +686,9 @@ class SheetBoxViewState extends State<SheetBoxView> with SingleTickerProviderSta
       case LogicalKeyboardKey.keyA when command:
         field.selection = TextSelection(baseOffset: 0, extentOffset: text.length);
       // Not for the cells or the page while a cell or a name is typed in.
-      case LogicalKeyboardKey.keyC ||
-              LogicalKeyboardKey.keyX ||
-              LogicalKeyboardKey.keyV ||
-              LogicalKeyboardKey.keyZ ||
-              LogicalKeyboardKey.keyY
-          when command:
+      case LogicalKeyboardKey.keyC || LogicalKeyboardKey.keyX || LogicalKeyboardKey.keyV when command:
+        _fieldClipboard(field, event.logicalKey);
+      case LogicalKeyboardKey.keyZ || LogicalKeyboardKey.keyY when command:
       case LogicalKeyboardKey.pageUp || LogicalKeyboardKey.pageDown:
         break;
       default:
