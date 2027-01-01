@@ -37,15 +37,17 @@ enum PageReplace {
   /// under way, another folder took the place of the page's, or the page could
   /// not be put back, so the new text was not published. That file or folder is
   /// untouched; the page's previous bytes are kept as a conflict copy where it
-  /// was. The caller may retry later.
+  /// was. The caller may retry later. A page that could not be put back with
+  /// nothing at its path is [unconfirmed].
   busy,
 
   /// The new text was published, but the page's path could not be confirmed
   /// to hold exactly it when the aside was about to be dropped (R-2; discovery
   /// R-1, R-7): replaced again, unreadable, its identity changed or in
   /// doubt. The aside stays for Noted. The write may have landed: it is
-  /// neither counted as landed nor retried. Also when publishing failed and the
-  /// page could not be put back: only the aside holds it.
+  /// neither counted as landed nor retried. Also when a page could not be put back
+  /// and nothing is at its path: only the aside holds it. For an inbox, which
+  /// counts this answer as written, only when publishing failed.
   unconfirmed,
 }
 
@@ -301,7 +303,8 @@ final class ClosedWriter {
   /// copy if that is not possible) and the answer is [PageReplace.refused],
   /// unless the new text may be at the page's path all the same:
   /// [PageReplace.unconfirmed]. Any other failure after the move aside puts it
-  /// back too, and answers [PageReplace.busy] if it can't. [abandonCommit] takes
+  /// back too; if it can't, the answer is [PageReplace.busy], or
+  /// [PageReplace.unconfirmed] with nothing at the page's path. [abandonCommit] takes
   /// back [mayCommit]'s yes when the page is known to be as it was: nothing was
   /// moved aside, or the aside is back at the page's path because it could not be
   /// read or the system refused the publish.
@@ -344,7 +347,8 @@ final class ClosedWriter {
   /// text is published: false then puts the file back ([PageReplace.busy]).
   ///
   /// Beyond [replacePage], a failure that leaves open whether the text was
-  /// published is [PageReplace.unconfirmed].
+  /// published is [PageReplace.unconfirmed]; an inbox that can't be put back with
+  /// nothing published is [PageReplace.busy].
   Future<PageReplace> replaceInbox(
     String folder, {
     required List<int> expected,
@@ -457,8 +461,7 @@ final class ClosedWriter {
       // An aside that is not downloaded is not read: put it back, then busy.
       if (isDataless(aside.path)) {
         away = null;
-        await _putBack(aside, file, at);
-        return PageReplace.busy;
+        return await _putBack(aside, file, at) ? PageReplace.busy : _notPutBack(path, inbox);
       }
       final List<int> moved;
       try {
@@ -466,32 +469,31 @@ final class ClosedWriter {
       } on Object {
         // Back as it was, with nothing published: the commit is taken back.
         away = null;
-        if (!await _putBack(aside, file, at)) return PageReplace.busy;
+        if (!await _putBack(aside, file, at)) return _notPutBack(path, inbox);
         abandonCommit?.call();
         return PageReplace.refused;
       }
       if (!_same(moved, expected)) {
         // The page changed after the first look: put it back, as it was.
         away = null;
-        return await _putBack(aside, file, at) ? PageReplace.changed : PageReplace.busy;
+        return await _putBack(aside, file, at) ? PageReplace.changed : _notPutBack(path, inbox);
       }
       if (beforePublish != null) await beforePublish!();
       // What is published is the text this writer wrote.
       final own = staged.isOwn();
       away = null;
       if (!own || inbox && !mayCommit!()) {
-        await _putBack(aside, file, at);
-        return PageReplace.busy;
+        return await _putBack(aside, file, at) ? PageReplace.busy : _notPutBack(path, inbox);
       }
       // Another folder is there now: the aside stays where it was moved.
-      if (!at.stands) return PageReplace.busy;
+      if (!at.stands) return _notPutBack(path, inbox);
       bool published;
       try {
         published = await publish(staged.file, file.path);
       } on Object catch (e) {
         published = false;
         bool nothingThere() => FileSystemEntity.typeSync(path, followLinks: false) == FileSystemEntityType.notFound;
-        if (!at.stands) return inbox ? PageReplace.unconfirmed : PageReplace.refused;
+        if (!at.stands) return inbox ? PageReplace.unconfirmed : _notPutBack(path, inbox);
         // The new text may be there all the same (a network folder that lost
         // the answer): refused only when it is seen not to be. With nothing
         // seen there, the old page goes back.
@@ -526,7 +528,7 @@ final class ClosedWriter {
         }
       }
       // Another file is at the page's path: it stays, and so does the aside.
-      if (!published) return PageReplace.busy;
+      if (!published) return _notPutBack(path, inbox);
       // R-2: the aside may be the only copy of the previous bytes while the
       // page's path does not hold exactly what was published.
       bool stillPublished() => _holdsSync(path, text);
@@ -578,7 +580,7 @@ final class ClosedWriter {
       return PageReplace.done;
     } on Object {
       // Not put back: nothing was published, and the aside is a conflict copy.
-      if (away != null && !await _putBack(away, File(path), at)) return PageReplace.busy;
+      if (away != null && !await _putBack(away, File(path), at)) return _notPutBack(path, inbox);
       return PageReplace.refused;
     } finally {
       if (tmp != null) await _cleanUp(tmp);
@@ -686,6 +688,20 @@ final class ClosedWriter {
       } on Object {
         return false;
       }
+    }
+  }
+
+  // The answer when the aside was not put back at [path], and nothing published.
+  // With another file there, that is the page now: busy. With none, the page is
+  // only in the aside, so "nothing was changed" would be untrue. An inbox is busy
+  // either way: its entry would count as written.
+  PageReplace _notPutBack(String path, bool inbox) {
+    if (inbox) return PageReplace.busy;
+    try {
+      final there = FileSystemEntity.typeSync(path, followLinks: false);
+      return there == FileSystemEntityType.notFound ? PageReplace.unconfirmed : PageReplace.busy;
+    } on Object {
+      return PageReplace.unconfirmed;
     }
   }
 

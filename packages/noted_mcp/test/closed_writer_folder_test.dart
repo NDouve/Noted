@@ -11,6 +11,7 @@ import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:noted_core/noted_core_read.dart';
+import 'package:noted_core/src/storage/dataless.dart' show debugMarkDataless, debugUnmarkDataless;
 import 'package:noted_core/src/storage/drop_verified.dart' show noStampsHere;
 import 'package:noted_core/src/storage/exclusive_publish.dart' show debugFileIdError, publishExclusive;
 import 'package:noted_mcp/noted_mcp.dart';
@@ -69,6 +70,9 @@ void main() {
           ? w.replacePage(file.path, expected: old, text: fresh, mayCommit: mayCommit)
           : w.replaceInbox(folder.path, expected: old, text: fresh, mayCommit: mayCommit ?? () => true);
 
+      // Nothing is at its path then. An inbox entry would count an unsure answer as written.
+      final notPutBack = kind == 'page' ? PageReplace.unconfirmed : PageReplace.busy;
+
       group('its folder replaced', () {
         test('before the $kind is moved aside', () async {
           w.beforeAside = () async => swap();
@@ -97,7 +101,7 @@ void main() {
           w
             ..beforeAside = (() async => file.writeAsStringSync('edited'))
             ..afterAside = (_) async => swap();
-          expect(await replace(), PageReplace.busy);
+          expect(await replace(), notPutBack);
           nothingTouched();
         });
 
@@ -106,19 +110,19 @@ void main() {
             swap();
             throw const FileSystemException('a lock');
           };
-          expect(await replace(), PageReplace.busy);
+          expect(await replace(), notPutBack);
           nothingTouched();
         });
 
         test('before publishing', () async {
           w.beforePublish = () async => swap();
-          expect(await replace(), PageReplace.busy);
+          expect(await replace(), notPutBack);
           nothingTouched();
         });
 
         test('before publishing, and the change is refused', () async {
           w.beforePublish = () async => swap();
-          expect(await replace(mayCommit: () => atSwap == null), PageReplace.busy);
+          expect(await replace(mayCommit: () => atSwap == null), notPutBack);
           nothingTouched();
         });
 
@@ -132,7 +136,7 @@ void main() {
               throw const FileSystemException('a lock');
             }),
           );
-          expect(await replace(), kind == 'page' ? PageReplace.refused : PageReplace.unconfirmed);
+          expect(await replace(), PageReplace.unconfirmed);
           nothingTouched();
         });
 
@@ -343,13 +347,55 @@ void main() {
         expect(holds(folder.path), {file.uri.pathSegments.last: 'old'});
       });
 
-      test('moved aside, not readable and never put back: busy, the bytes stay beside it', () async {
-        w = ClosedWriter(
-          dataDir: data,
-          folders: [folder.path],
-          publish: publishing((_, _) => throw const FileSystemException('a lock')),
-        )..afterAside = (_) async => throw const FileSystemException('a lock');
-        expect(await replace(), PageReplace.busy);
+      for (final (why, set) in <(String, void Function())>[
+        ('not readable', () => w.afterAside = (_) async => throw const FileSystemException('a lock')),
+        (
+          'not downloaded',
+          () => w.afterAside = (aside) async {
+            debugMarkDataless(aside.path);
+            addTearDown(() => debugUnmarkDataless(aside.path));
+          },
+        ),
+        (
+          'the new text replaced meanwhile',
+          () => w.beforePublish = () async {
+            final own = folder.listSync().whereType<File>().firstWhere((f) => f.path.endsWith('.tmp'));
+            own
+              ..deleteSync()
+              ..writeAsStringSync('theirs');
+          },
+        ),
+      ]) {
+        test('moved aside, $why and never put back: ${kind == 'page' ? 'the answer leaves it open' : 'busy'}, the bytes stay beside it', () async {
+          w = ClosedWriter(
+            dataDir: data,
+            folders: [folder.path],
+            publish: publishing((_, _) => throw const FileSystemException('a lock')),
+          );
+          set();
+          expect(await replace(), notPutBack);
+          expect(holds(folder.path).values, contains('old'));
+          expect(file.existsSync(), isFalse);
+        });
+
+        test('moved aside, $why, and a file someone wrote at its path: busy, both stay', () async {
+          w = ClosedWriter(
+            dataDir: data,
+            folders: [folder.path],
+            publish: publishing((_, target) {
+              File(target).writeAsStringSync('someone\'s');
+              return false;
+            }),
+          );
+          set();
+          expect(await replace(), PageReplace.busy);
+          expect(holds(folder.path).values, containsAll(['old', 'someone\'s']));
+        });
+      }
+
+      test('a file someone wrote is found at its path and is gone again: ${kind == 'page' ? 'the answer leaves it open' : 'busy'}', () async {
+        w = ClosedWriter(dataDir: data, folders: [folder.path], publish: publishing((_, _) => false));
+        expect(await replace(), notPutBack);
         expect(holds(folder.path).values, ['old']);
       });
 
