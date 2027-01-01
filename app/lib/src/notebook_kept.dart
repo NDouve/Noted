@@ -8,49 +8,39 @@ part of 'notebook.dart';
 // (kept_page_view.dart) reads of the recovery store's index. Nothing here
 // writes, queues a job, starts a replay or changes the notebook's state.
 
-/// A page with changes kept in recovery for a folder that can't be used now.
-class KeptPage {
-  const KeptPage({required this.id, required this.title, required this.gens});
-
-  final String id;
-
-  /// The title in the newest entry.
-  final String title;
-
-  /// The generations waiting for the page: what the view shows is made of them.
-  final Set<String> gens;
-}
-
-/// Why kept changes wait, and so what the view may promise of them.
-enum KeptWhy {
-  /// The folder isn't there.
-  away,
-
-  /// The folder is there, but its binder can't be used now.
-  held,
-
-  /// Nothing is ever written there: it is only pulled.
-  pullOnly,
-}
-
-/// Kept pages of a folder that is away, for the kept-text view (0317).
+/// Kept pages of a folder that is away, for the kept-text view (0317). With [of], the id
+/// of another binder, which had the folder before: what is kept there for that one. It
+/// never goes into the one that is listed there, and is never shown as its own.
 extension NotebookKeptPages on Notebook {
-  // The entries that wait to land in [folder], newest first ([_waitingEntry]). Not those
-  // of another binder, which had the folder before: they never go into this one.
-  List<RecoveryEntry> _waitingIn(String folder) {
+  // The entries that wait to land in [folder], or are kept there for [of], newest first
+  // ([_waitingEntry]).
+  List<RecoveryEntry> _waitingIn(String folder, {String? of}) {
     final rec = _recovery;
     if (rec == null) return const [];
     final key = Notebook._key(folder);
     return [
       for (final e in rec.indexEntries)
-        if (Notebook._key(e.folder) == key && _waitingEntry(rec, e) && _otherBinderOf(e) == null) e,
+        if (Notebook._key(e.folder) == key && _waitingEntry(rec, e) && _otherBinderOf(e)?.id == of) e,
     ]..sort((a, b) => b.time.compareTo(a.time));
   }
 
+  /// What is kept in [folder] for other binders than the one listed there.
+  List<KeptForOther> keptForOthersIn(String folder) => [
+    for (final id in {for (final e in _keptIn(Notebook._key(folder))) ?_otherBinderOf(e)?.id})
+      if (keptPagesIn(folder, of: id).length case final pages when pages > 0) KeptForOther(binderId: id, title: keptBinderTitle(folder, id), pages: pages),
+  ];
+
+  /// What the other binder [id] is called; null when that isn't known, or wouldn't tell
+  /// it from the one listed in [folder].
+  String? keptBinderTitle(String folder, String id) {
+    final title = _binderWithId(id)?.title ?? _keptBinders.goneTitle(id);
+    return title == _sectionAt(folder)?.title ? null : title;
+  }
+
   /// The pages with changes kept for [folder], the last changed first.
-  List<KeptPage> keptPagesIn(String folder) {
+  List<KeptPage> keptPagesIn(String folder, {String? of}) {
     final byPage = <String, List<RecoveryEntry>>{};
-    for (final e in _waitingIn(folder)) {
+    for (final e in _waitingIn(folder, of: of)) {
       (byPage[e.pageId] ??= []).add(e);
     }
     return [
@@ -66,8 +56,8 @@ extension NotebookKeptPages on Notebook {
   /// The page [id] as the entries kept for [folder] hold it: the newest one with
   /// the others merged in memory, as a preview with no file does. Null when none
   /// waits.
-  NotedPage? keptPageText(String folder, String id) {
-    final entries = [for (final e in _waitingIn(folder)) if (e.pageId == id) e];
+  NotedPage? keptPageText(String folder, String id, {String? of}) {
+    final entries = [for (final e in _waitingIn(folder, of: of)) if (e.pageId == id) e];
     if (entries.isEmpty) return null;
     try {
       return _previewMerge(id, _locOfFolder(folder) ?? folder, null, entries, null).merged;
@@ -79,10 +69,10 @@ extension NotebookKeptPages on Notebook {
 
   /// The box types [page], kept for [folder], doesn't allow: as this device knows
   /// it, and under the page's own header (the strictest counts).
-  Set<String> keptOffTypes(String folder, NotedPage page) {
-    final binder = _sectionAt(folder)?.binder;
+  Set<String> keptOffTypes(String folder, NotedPage page, {String? of}) {
+    final binder = (of == null ? _sectionAt(folder) : _binderWithId(of))?.binder;
     return {
-      ..._typesOffUnder(page.id, [page.meta]),
+      if (of == null) ..._typesOffUnder(page.id, [page.meta]), // the page listed with its id
       for (final t in switchableBoxTypes)
         if (!effectiveBoxTypeAllowed(t, [page.meta], binder: binder).allowed) t,
     };
@@ -103,7 +93,8 @@ extension NotebookKeptPages on Notebook {
   }
 
   /// Why the changes kept for [folder] wait now.
-  KeptWhy keptWhy(String folder) {
+  KeptWhy keptWhy(String folder, {String? of}) {
+    if (of != null) return KeptWhy.otherBinder;
     final loc = _locOfFolder(folder) ?? folder;
     if (_pullOnly(loc)) return KeptWhy.pullOnly;
     return keptFolderAway(folder) ? KeptWhy.away : KeptWhy.held;

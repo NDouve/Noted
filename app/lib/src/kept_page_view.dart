@@ -24,8 +24,10 @@ import 'settings_panel.dart' show boxTypeSingularName;
 // is away (0317). A picture of the page, not the page: it has its own
 // controller, takes no part in the notebook's state and writes nothing.
 
-/// The line over the kept page: only what is true of the place it waits for.
-String keptPageNote(KeptWhy why) => switch (why) {
+/// The line over the kept page: only what is true of the place it waits for. [other]:
+/// the title of the other binder it is kept for, if known.
+String keptPageNote(KeptWhy why, {String? other}) => switch (why) {
+  KeptWhy.otherBinder => 'This is what this device kept for ${other ?? 'another binder'}.',
   KeptWhy.away => 'This is what this device kept. It is saved when the folder is back.',
   KeptWhy.held => 'This is what this device kept. It is saved when the binder can be used again.',
   KeptWhy.pullOnly => 'This is what this device kept.',
@@ -112,22 +114,22 @@ Set<String> _otherTexts(BoxRecord box) => {
 };
 
 /// Shows what is kept for the pages of [folder]: the page when there is one,
-/// else a list to choose from.
-Future<void> showKeptPages(BuildContext context, Notebook notebook, String folder) async {
+/// else a list to choose from. [of]: those kept there for that other binder alone.
+Future<void> showKeptPages(BuildContext context, Notebook notebook, String folder, {String? of}) async {
   final navigator = Navigator.of(context);
-  final pages = notebook.keptPagesIn(folder);
+  final pages = notebook.keptPagesIn(folder, of: of);
   if (pages.isEmpty) return;
   final id = pages.length == 1
       ? pages.single.id
       : await showDialog<String>(
           context: context,
-          builder: (_) => _KeptPageList(notebook: notebook, folder: folder),
+          builder: (_) => _KeptPageList(notebook: notebook, folder: folder, of: of),
         );
   if (id == null || !navigator.mounted) return;
   await navigator.push<void>(
     MaterialPageRoute(
       fullscreenDialog: true,
-      builder: (_) => KeptPageView(notebook: notebook, folder: folder, pageId: id),
+      builder: (_) => KeptPageView(notebook: notebook, folder: folder, pageId: id, of: of),
     ),
   );
 }
@@ -169,10 +171,11 @@ class _KeptTitle extends StatelessWidget {
 
 // The titles of the pages kept for a folder. Chooses a page's id.
 class _KeptPageList extends StatefulWidget {
-  const _KeptPageList({required this.notebook, required this.folder});
+  const _KeptPageList({required this.notebook, required this.folder, this.of});
 
   final Notebook notebook;
   final String folder;
+  final String? of;
 
   @override
   State<_KeptPageList> createState() => _KeptPageListState();
@@ -198,7 +201,7 @@ class _KeptPageListState extends State<_KeptPageList> {
   // Nothing is kept there any more, or the binder left the sidebar.
   List<KeptPage> get _pages {
     final folder = widget.notebook.keptFolderNow(_place, widget.folder);
-    return folder == null ? const [] : widget.notebook.keptPagesIn(folder);
+    return folder == null ? const [] : widget.notebook.keptPagesIn(folder, of: widget.of);
   }
 
   bool _leaving = false;
@@ -245,11 +248,16 @@ class _KeptPageListState extends State<_KeptPageList> {
 /// window. It closes by itself when nothing is kept any more or the folder's
 /// binder leaves the sidebar, and gives way to the page when the folder is back.
 class KeptPageView extends StatefulWidget {
-  const KeptPageView({super.key, required this.notebook, required this.folder, required this.pageId});
+  const KeptPageView({super.key, required this.notebook, required this.folder, required this.pageId, this.of});
 
   final Notebook notebook;
   final String folder;
   final String pageId;
+
+  /// The id of the other binder that the page is kept for, which had the folder before;
+  /// null: the folder's own. The page with its id there is then not this one: the view
+  /// doesn't give way to it, and no file is looked for in the folder.
+  final String? of;
 
   static _KeptPageViewState? _shown;
 
@@ -340,25 +348,26 @@ class _KeptPageViewState extends State<KeptPageView> {
     final folder = _nb.keptFolderNow(_place, _folder);
     if (folder == null) return _close();
     _folder = folder;
-    if (_nb.keptPageIsBack(folder, widget.pageId)) return _close(open: true);
-    final kept = _nb.keptPagesIn(folder).where((p) => p.id == widget.pageId).firstOrNull;
+    final of = widget.of;
+    if (of == null && _nb.keptPageIsBack(folder, widget.pageId)) return _close(open: true);
+    final kept = _nb.keptPagesIn(folder, of: of).where((p) => p.id == widget.pageId).firstOrNull;
     if (kept == null) return _close();
     if (setEquals(kept.gens, _page?.gens)) return;
-    final text = _nb.keptPageText(folder, widget.pageId);
+    final text = _nb.keptPageText(folder, widget.pageId, of: of);
     if (text == null) return _close();
     final (oldController, oldFiles) = (_controller, _files);
     _page = kept;
     _versionsNote = keptVersionsNote(text);
     _controller = CanvasController(text, _modules, readOnly: true, onChanged: (_) {})
       ..disallowedTypes = {
-        for (final t in _nb.keptOffTypes(folder, text))
+        for (final t in _nb.keptOffTypes(folder, text, of: of))
           if (_modules.isSwitchable(t)) t,
       };
     _files = _KeptFiles(
       folder: Directory(folder),
       pageId: widget.pageId,
       recovery: _nb.keptFilesFolder,
-      away: () => _nb.keptFolderAway(folder),
+      away: () => of != null || _nb.keptFolderAway(folder),
       say: _say,
     );
     if (oldController != null) {
@@ -370,8 +379,8 @@ class _KeptPageViewState extends State<KeptPageView> {
     }
   }
 
-  // While the folder is there, what is missing may still arrive.
-  String? _missingLabel() => _nb.keptFolderAway(_folder) ? keptMissingLabel : null;
+  // While the folder is there, what is missing may still arrive; another binder's never does.
+  String? _missingLabel() => widget.of != null ? 'Not kept with these changes' : (_nb.keptFolderAway(_folder) ? keptMissingLabel : null);
 
   void _close({bool open = false}) {
     if (_done) return;
@@ -474,7 +483,10 @@ class _KeptPageViewState extends State<KeptPageView> {
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
                       Text(
-                        keptPageNote(_nb.keptWhy(_folder)),
+                        keptPageNote(
+                          _nb.keptWhy(_folder, of: widget.of),
+                          other: widget.of == null ? null : _nb.keptBinderTitle(_folder, widget.of!),
+                        ),
                         key: const ValueKey('kept-page-note'),
                         style: type.small.copyWith(color: scheme.onSurface),
                       ),

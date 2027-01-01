@@ -1216,28 +1216,35 @@ void main() {
     expect(text, endsWith('rice\nAnother kept version:\nof another type\nAnother kept version:\nbelow it'));
   });
 
-  testWidgets('31 what is kept for another binder that had the folder is neither counted nor shown', (t) async {
-    // The listed binder has changes to Trip alone; another one to both pages.
-    Future<void> others({required bool own}) async {
-      final id = Binder.parse(File('${away()}/$binderFileName').readAsStringSync()).id;
-      for (final e in (await rec.list()).entries) {
-        final trip = e.pageId == pages.first;
-        await rec.transaction(
-          (tx) => tx.write(
-            folder: e.folder,
-            page: e.page.insertNode(noteBox('o-${e.pageId}', 'of the other binder', at: const Bounds(40, 300, 320, 60))),
-            baseText: e.baseText,
-            time: DateTime.utc(2026, 11),
-            freshSlot: true,
-            binder: 'another-binder',
-          ),
-        );
-        if (own && trip) {
-          expect(await rec.transaction((tx) => tx.markBinder(e, id)), LandedMarkOutcome.published);
-        } else {
-          e.file.deleteSync();
-        }
+  // Another binder, [by], had the folder before, and has changes kept to every page of it
+  // with [more] on each. The listed binder has changes to the first one alone, or ([own]
+  // false) to none.
+  Future<void> others({required bool own, String by = 'another-binder', List<BoxRecord> more = const []}) async {
+    final id = Binder.parse(File('${away()}/$binderFileName').readAsStringSync()).id;
+    for (final e in (await rec.list()).entries) {
+      var page = readPage(e.baseText!).insertNode(noteBox('o-${e.pageId}', 'of the other binder', at: const Bounds(40, 300, 320, 60)));
+      for (final b in more) {
+        page = page.insertNode(b);
       }
+      await rec.transaction(
+        (tx) => tx.write(folder: e.folder, page: page, baseText: e.baseText, time: DateTime.utc(2026, 11), freshSlot: true, binder: by),
+      );
+      if (own && e.pageId == pages.first) {
+        expect(await rec.transaction((tx) => tx.markBinder(e, id)), LandedMarkOutcome.published);
+      } else {
+        e.file.deleteSync();
+      }
+    }
+  }
+
+  final ownLine = find.textContaining(RegExp(r'^Changes to \d+ pages? kept'));
+  final otherLine = find.textContaining(RegExp(r'^Changes to \d+ pages? of '));
+
+  testWidgets('31 what is kept for another binder that had the folder is not counted or shown as the listed one\'s', (t) async {
+    final line = ownLine;
+    Future<void> openLine(WidgetTester t) async {
+      await t.tap(line);
+      await settle(t);
     }
 
     final boxes = {
@@ -1260,12 +1267,118 @@ void main() {
     expect(rec.indexEntries, hasLength(3), reason: 'the view changes nothing');
     await end(t);
 
-    // Nothing of its own: nothing is offered.
+    // Nothing of its own: nothing is offered as its own.
     await restartWithout(t, boxes, between: () => others(own: false));
     await show(t);
     expect(rec.indexEntries, hasLength(2), reason: 'set-up');
     expect(line, findsNothing);
     expect(nb.keptPagesIn(w.other.path), isEmpty);
+    await end(t);
+  });
+
+  for (final width in [390.0, 1200.0]) {
+    for (final title in [null, 'Old plans']) {
+      testWidgets('32 $width wide: what is kept for ${title ?? 'an unknown binder'} that had the folder has a line and a view of its own', (t) async {
+        final plans = Binder.create(title: title ?? 'x', color: binderPalette[1]);
+        final name = title ?? 'another binder';
+        await restartWithout(
+          t,
+          {
+            'Trip': [noteBox('n1', 'pack the tent')],
+          },
+          between: () => others(own: true, by: plans.id, more: [encryptedBox('e1')]),
+        );
+        if (title != null) {
+          // That binder is listed from another folder. Its changes stay, as the page has some of both.
+          await t.runAsync(() async {
+            final d = Directory('${w.root.path}/plans')..createSync();
+            File('${d.path}/$binderFileName').writeAsStringSync(plans.write());
+            await nb.addBinder(d.path);
+          });
+        }
+        await show(t, size: Size(width, 800), scale: 2);
+        final got = clipboard(t);
+        final kept = filesOf(w.rec);
+        Future<void> drawer() async {
+          if (width > 1000) return;
+          t.state<ScaffoldState>(find.byType(Scaffold).first).openDrawer();
+          await settle(t);
+        }
+
+        await drawer();
+        expect(rec.indexEntries, hasLength(2), reason: 'set-up');
+        expect(ownLine, findsOneWidget);
+        expect(t.widget<Text>(otherLine).data, 'Changes to 1 page of $name are kept');
+        await t.ensureVisible(otherLine);
+        await settle(t, 1);
+        expect(t.getRect(otherLine).right <= width, isTrue);
+        await t.tap(otherLine);
+        await settle(t);
+        expect(t.takeException(), isNull);
+        expect(noteText(t), 'This is what this device kept for $name.');
+        final note = t.getRect(find.byKey(const ValueKey('kept-page-note')));
+        expect(note.left >= 0 && note.right <= width, isTrue, reason: '$note');
+        expect(shows('of the other binder'), findsWidgets);
+        expect(shows('pack the tent'), findsNothing);
+        expect(t.widget<UnsupportedBoxView>(inView(find.byType(UnsupportedBoxView))).label, 'Encrypted');
+        await t.tap(find.byKey(const ValueKey('kept-page-copy')));
+        await settle(t, 2);
+        expect(got.single, allOf(contains('of the other binder'), isNot(contains('pack the tent'))));
+        await close(t);
+        expect(filesOf(w.rec), kept, reason: 'the view writes nothing');
+        await end(t);
+      });
+    }
+  }
+
+  testWidgets('33 two pages of another binder: its list has them alone, and the folder coming back doesn\'t put the listed page in the place of its own', (t) async {
+    // The listed binder's page has the image, in its folder.
+    final png = buildPng(40, 20);
+    final name = attachmentFileName(contentHash(png), 'png');
+    final image = boxOf<ImageData?>(
+      const ImageCodec(),
+      'i1',
+      ImageData(ref: AttachmentRef(name: 'map.png', size: png.length, hash: contentHash(png), file: name), width: 40, height: 20),
+      const Bounds(40, 500, 400, 120),
+    );
+    await restartWithout(t, {
+      'Trip': [noteBox('n1', 'pack the tent')],
+      'Food': [noteBox('n2', 'buy the rice')],
+    }, between: () async {
+      await others(own: true, more: [image]);
+      final d = await Directory('${away()}/${assetsFolderName(pages.first)}').create(recursive: true);
+      await File('${d.path}/$name').writeAsBytes(png);
+    });
+    await show(t);
+    expect(t.widget<Text>(ownLine).data, contains('1 page'));
+    expect(t.widget<Text>(otherLine).data, 'Changes to 2 pages of another binder are kept');
+    await t.tap(otherLine);
+    await settle(t);
+    final list = find.byKey(const ValueKey('kept-page-list'));
+    expect(find.descendant(of: list, matching: find.byType(ListTile)), findsNWidgets(2));
+    await t.tap(find.descendant(of: list, matching: find.text('Trip')));
+    await settle(t);
+    expect(shows('of the other binder'), findsWidgets);
+    expect(shows('Not kept with these changes'), findsOneWidget);
+    await t.runAsync(() => Directory(away()).rename(w.other.path));
+    await t.runAsync(() => nb.checkFolders());
+    await settle(t, 12);
+    expect(view, findsOneWidget);
+    expect(shows('of the other binder'), findsWidgets);
+    expect(nb.currentId, isNot(pages.first));
+    final file = w.pageFile(pages.first, w.other).readAsStringSync();
+    expect(file, allOf(contains('pack the tent'), isNot(contains('of the other binder'))));
+    expect(w.recFiles(), hasLength(2), reason: "the other binder's stay");
+    await close(t);
+    // With the folder there, its files are still not taken for the other binder's.
+    unawaited(showKeptPages(t.element(find.byType(Scaffold).first), nb, nb.binders.single.path, of: 'another-binder'));
+    await settle(t);
+    await t.tap(find.descendant(of: list, matching: find.text('Trip')));
+    await settle(t, 12);
+    expect(shows('of the other binder'), findsWidgets);
+    expect(inView(find.byType(Image)), findsNothing);
+    expect(shows('Not kept with these changes'), findsOneWidget);
+    await close(t);
     await end(t);
   });
 }

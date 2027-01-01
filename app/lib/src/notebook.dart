@@ -42,6 +42,7 @@ import 'icloud_folders.dart';
 import 'inbox_texts.dart';
 import 'held_titles.dart';
 import 'kept_edits_hold.dart';
+import 'kept_page.dart';
 import 'kept_for.dart';
 import 'known_copies.dart';
 import 'moved_pages.dart';
@@ -58,6 +59,7 @@ import 'working_copies.dart';
 export 'cover_change.dart';
 export 'inbox_texts.dart';
 export 'kept_edits_hold.dart' show KeptEditsHold;
+export 'kept_page.dart' hide removeKeptText;
 
 part 'notebook_correct.dart';
 part 'notebook_folders.dart';
@@ -3958,8 +3960,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   }
 
   // What binder [id] is or was called, as far as is known: else the name of its [folder].
-  String _binderTitle(String id, String folder) =>
-      _binders.values.where((b) => _binderIds[_key(b.path)] == id).firstOrNull?.title ?? _keptBinders.goneTitle(id) ?? _folderName(folder);
+  String _binderTitle(String id, String folder) => _binderWithId(id)?.title ?? _keptBinders.goneTitle(id) ?? _folderName(folder);
 
   // The id of the binder that [e] was kept for, as far as is known.
   String? _keptForId(RecoveryEntry e) => _keptBinders.idOf(e) ?? _removedIds[_key(e.folder)];
@@ -13377,8 +13378,11 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
         : section.available
         ? 0
         : heldPagesFor(path);
-    if (keptPages > 0) {
-      if (!await _ask(UserQuestion.removeWithKeptChanges, '$keptPages')) throw const LeaveCancelled();
+    // Those of a binder that had the folder before too: its line goes with this one.
+    final others = section._hold == null && !recordRemoved && section.available ? const <KeptForOther>[] : keptForOthersIn(path);
+    if (keptPages > 0 || others.isNotEmpty) {
+      final (q, what) = others.isEmpty ? (UserQuestion.removeWithKeptChanges, '$keptPages') : (UserQuestion.removeWithOthersKept, removeKeptText(keptPages, others));
+      if (!await _ask(q, what)) throw const LeaveCancelled();
       if (_disposed || !identical(_binders[path], section)) return;
     }
     final titleKeys = {path, binderKeyOf(path), ?section.binder?.id};

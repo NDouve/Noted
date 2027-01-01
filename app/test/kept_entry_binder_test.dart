@@ -13,7 +13,6 @@ import 'package:noted/main.dart';
 import 'package:noted/src/notebook.dart';
 import 'package:noted/src/recovery_store.dart' show RecoveryLanded;
 import 'package:noted/src/save_trouble.dart';
-import 'package:noted_canvas/noted_canvas.dart';
 import 'package:noted_core/noted_core.dart';
 
 import 'support/notebook_folder.dart';
@@ -252,7 +251,7 @@ void main() {
     });
   }
 
-  for (final both in [false, true]) test('kept edits follow their binder, when that is removed, to a folder that a removed one had${both ? ' and left edits of a page with the same id' : ''}: they stay its own', () async {
+  for (final both in [false, true]) { test('kept edits follow their binder, when that is removed, to a folder that a removed one had${both ? ' and left edits of a page with the same id' : ''}: they stay its own', () async {
     await nb.open(nb.tree.roots.firstWhere((p) => nb.binderOfPage(p.id) == null).id);
     final was = readPage(text), job = '${root.path}/app/binders/Job';
     final theirs = createBox(buildModules().codecs.codecFor('noted.note')!, const Bounds(5, 5, 200, 40));
@@ -271,7 +270,7 @@ void main() {
     expect(readPage(File('$job/$page.canvas').readAsStringSync()).meta.title, 'Kept');
     expect(inFolder(job, theirs.id), isFalse, reason: "the other binder's edit");
     expect(entries(), hasLength(both ? 1 : 0));
-  });
+  }); }
 
   for (final moves in [false, true]) {
     test("edits whose file names no binder, left in the folder by a removed one: ${moves ? 'a page with the same id moved there' : 'an edit of the other one that is kept for its closed page'} goes beside them", () async {
@@ -364,5 +363,58 @@ void main() {
     expect(shown, contains(own));
     expect(shown, isNot(contains(box)));
     expect(isKept(box), isTrue);
+  });
+
+  for (final own in [false, true]) {
+    for (final known in [false, true]) {
+      test("the question before the other binder is removed says what its folder keeps for ${known ? 'Work' : 'a binder not known'}${own ? ', beside its own' : ''}, and removing keeps it", () async {
+        final box = await keptBox();
+        await nb.removeBinder(nb.binders.single.path);
+        // What a binder that left the list was called is known until Noted closes.
+        if (!known) await restart();
+        await nb.addBinder(work);
+        final path = nb.binders.single.path;
+        if (own) {
+          await nb.open(page);
+          nb.current!.createBoxAt(const Bounds(90, 90, 0, 0));
+        }
+        await userMove(Directory(work), '${root.path}/other');
+        if (known || own) {
+          await nb.checkFolders();
+          await nb.flush();
+        }
+        if (!known) await restart();
+        final kept = entries().length;
+        expect((nb.heldPagesFor(path), kept), (own ? 1 : 0, own ? 2 : 1));
+        asked.clear();
+        final what =
+            '${own ? '1 page has unsaved changes kept for this folder. They stay kept and are saved if you open this binder again. ' : ''}'
+            'Changes to 1 page of ${known ? 'Work' : 'another binder'} stay kept.';
+        no = UserQuestion.values.byName('removeWithOthersKept');
+        await expectLater(nb.removeBinder(path), throwsA(isA<LeaveCancelled>()));
+        expect([for (final (q, t) in asked) (q.name, t)], [('removeWithOthersKept', what)]);
+        expect(nb.binders, hasLength(1));
+        no = null;
+        await nb.removeBinder(path);
+        await restart();
+        await replay();
+        expect(isKept(box), isTrue);
+        expect(entries(), hasLength(kept));
+      });
+    }
+  }
+
+  test("a page kept for another binder is not shown by what the listed binder allows, and one of the same name isn't named", () async {
+    await keptBox();
+    await nb.removeBinder(nb.binders.single.path);
+    final file = File('$work/$binderFileName');
+    file.writeAsStringSync(Binder.parse(file.readAsStringSync()).withTitle('Work').withBoxType('noted.ai', false).write());
+    await nb.addBinder(work);
+    final path = nb.binders.single.path;
+    final other = nb.keptForOthersIn(path).single;
+    expect((other.binderId, other.line), (id, 'Changes to 1 page of another binder are kept'));
+    final shown = nb.keptPageText(path, page, of: id)!;
+    expect(nb.keptOffTypes(path, shown), contains('noted.ai'), reason: 'set-up');
+    expect(nb.keptOffTypes(path, shown, of: id), isNot(contains('noted.ai')));
   });
 }

@@ -8,6 +8,7 @@ import 'package:flutter/material.dart';
 import 'package:noted_canvas/noted_canvas.dart'
     show NotedColors, NotedMetrics, NotedTypography;
 
+import 'kept_page.dart' show removeKeptText;
 import 'notebook.dart';
 import 'save_trouble.dart';
 
@@ -341,12 +342,8 @@ Future<bool> showTroubleQuestion(
       '"$title" is the only readable copy of the binder file, which is missing or damaged. Deleting it can\'t be undone.',
       'Delete the only readable copy',
     ),
-    UserQuestion.removeWithKeptChanges => (
-      'Remove this binder?',
-      '${title == '1' ? '1 page has' : '$title pages have'} unsaved changes kept for this folder. '
-          'They stay kept and are saved if you open this binder again.',
-      'Remove binder',
-    ),
+    UserQuestion.removeWithKeptChanges => ('Remove this binder?', removeKeptText(int.parse(title)), 'Remove binder'),
+    UserQuestion.removeWithOthersKept => ('Remove this binder?', title, 'Remove binder'),
     UserQuestion.removeWithHeldTitles => (
       'Remove and lose what you typed?',
       'What you typed as a page title is not in its page yet, because the page can\'t be saved now: $title. '
