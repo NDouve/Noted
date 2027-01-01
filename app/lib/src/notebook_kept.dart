@@ -35,14 +35,15 @@ enum KeptWhy {
 
 /// Kept pages of a folder that is away, for the kept-text view (0317).
 extension NotebookKeptPages on Notebook {
-  // The entries that wait to land in [folder], newest first ([_waitingEntry]).
+  // The entries that wait to land in [folder], newest first ([_waitingEntry]). Not those
+  // of another binder, which had the folder before: they never go into this one.
   List<RecoveryEntry> _waitingIn(String folder) {
     final rec = _recovery;
     if (rec == null) return const [];
     final key = Notebook._key(folder);
     return [
       for (final e in rec.indexEntries)
-        if (Notebook._key(e.folder) == key && _waitingEntry(rec, e)) e,
+        if (Notebook._key(e.folder) == key && _waitingEntry(rec, e) && _otherBinderOf(e) == null) e,
     ]..sort((a, b) => b.time.compareTo(a.time));
   }
 

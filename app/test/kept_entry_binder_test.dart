@@ -257,4 +257,23 @@ void main() {
       expect(File('${root.path}/app/binders.json').readAsStringSync(), isNot(contains('"Typed"')));
     });
   }
+
+  test('what is counted and listed for a folder that is away is of the binder listed there alone', () async {
+    final box = await keptBox();
+    await nb.removeBinder(nb.binders.single.path);
+    await restart();
+    await nb.addBinder(work);
+    final path = nb.binders.single.path;
+    await nb.open(page);
+    final own = nb.current!.createBoxAt(const Bounds(90, 90, 0, 0)).id;
+    await userMove(Directory(work), '${root.path}/other');
+    await nb.checkFolders();
+    await nb.flush();
+    expect(isKept(own), isTrue, reason: 'set-up');
+    expect((nb.heldPagesFor(path), nb.keptPagesIn(path).length), (1, 1));
+    final shown = writePage(nb.keptPageText(path, page)!);
+    expect(shown, contains(own));
+    expect(shown, isNot(contains(box)));
+    expect(isKept(box), isTrue);
+  });
 }

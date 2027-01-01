@@ -5,6 +5,7 @@
 // `movedPages` in `binders.json`: a file without it and one with more in it than
 // this build knows. The tests named "older" pass on a build without the field too.
 
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -12,7 +13,9 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:noted/main.dart';
 import 'package:noted/src/notebook.dart';
 import 'package:noted_core/noted_core.dart';
+import 'support/counting_io.dart';
 import 'support/notebook_folder.dart';
+import 'support/real_io.dart';
 
 void main() {
   late Directory root, pages, work;
@@ -112,4 +115,34 @@ void main() {
     nb.dispose();
     expect((read()['movedPages']! as Map).keys, [a]);
   });
+
+  for (final silent in ['pages', 'Work', null]) {
+    test('the moved page is shown once both folders answered (${silent ?? 'both do'}); no call waits for a silent one', () async {
+      final a = await moved();
+      final asked = <String>{};
+      final late = Completer<Object?>();
+      final nb = Notebook(PageStore(pages), buildModules(), saveDelay: Duration.zero, bindersFile: list, folderLocks: FolderLocks());
+      nb.driveGateForTest
+        ..limit = const Duration(milliseconds: 60)
+        ..question = (f) {
+          asked.add(f);
+          return f == '${root.path}/$silent' ? late.future : Future.value(FileSystemEntityType.directory);
+        };
+      final log = IoLog();
+      var loaded = false;
+      final load = countingIo(log, nb.load).whenComplete(() => loaded = true);
+      if (silent != null) await realIoUntil(() => loaded || nb.driveGateForTest.isSilent('${root.path}/$silent'), 'the folder to be silent');
+      // The first page is opened once its folder answers.
+      late.complete(FileSystemEntityType.directory);
+      await load;
+      final calls = [
+        for (final c in log.blocking)
+          if ('${c.stack}'.contains('adoptUnlistedPageFile')) c.path,
+      ];
+      expect(asked, contains(silent == null ? work.path : '${root.path}/$silent'));
+      expect(calls, silent == null ? isNotEmpty : isEmpty);
+      expect(nb.pageTitleOf(a), silent == null ? 'typed after the move' : 'old title');
+      nb.dispose();
+    });
+  }
 }

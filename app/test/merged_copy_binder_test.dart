@@ -289,4 +289,25 @@ void main() {
     expect(await entries(), hasLength(2));
     await deleteExtraThenDue();
   });
+
+  test('(u) a crash in a move to a binder, and the copy left there is another binder\'s: it stays, and the page\'s own is written', () async {
+    await start();
+    final to = (await nb.addBinder((Directory('${root.path}${sep}Second')..createSync()).path)).path;
+    nb.syncHook = (point, _) async {
+      if (point != 'move-rekeyed') return;
+      nb.dispose();
+      throw StateError('crash before the page moved');
+    };
+    await expectLater(nb.moveToLocation(pageId, binderPath: to), throwsA(anything));
+    nb = make();
+    await nb.load();
+    final id = nb.binderIdForTest(to);
+    Future<List<RecoveryEntry>> there() async => [for (final e in await entries()) if (e.folder == to) e];
+    final left = (await there()).single;
+    expect(left.binder, id, reason: 'set-up');
+    await nb.recoveryStoreForTest!.transaction((tx) => tx.markBinder(left, otherBinder.id));
+    expect((await there()).single.binder, otherBinder.id, reason: 'set-up');
+    expect(await nb.moveToLocation(pageId, binderPath: to), isTrue);
+    expect({for (final e in await there()) e.binder}, {id, otherBinder.id});
+  });
 }

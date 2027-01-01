@@ -1215,4 +1215,57 @@ void main() {
     expect(text, isNot(contains('level ${recordedVersionLevels + 1};')));
     expect(text, endsWith('rice\nAnother kept version:\nof another type\nAnother kept version:\nbelow it'));
   });
+
+  testWidgets('31 what is kept for another binder that had the folder is neither counted nor shown', (t) async {
+    // The listed binder has changes to Trip alone; another one to both pages.
+    Future<void> others({required bool own}) async {
+      final id = Binder.parse(File('${away()}/$binderFileName').readAsStringSync()).id;
+      for (final e in (await rec.list()).entries) {
+        final trip = e.pageId == pages.first;
+        await rec.transaction(
+          (tx) => tx.write(
+            folder: e.folder,
+            page: e.page.insertNode(noteBox('o-${e.pageId}', 'of the other binder', at: const Bounds(40, 300, 320, 60))),
+            baseText: e.baseText,
+            time: DateTime.utc(2026, 11),
+            freshSlot: true,
+            binder: 'another-binder',
+          ),
+        );
+        if (own && trip) {
+          expect(await rec.transaction((tx) => tx.markBinder(e, id)), LandedMarkOutcome.published);
+        } else {
+          e.file.deleteSync();
+        }
+      }
+    }
+
+    final boxes = {
+      'Trip': [noteBox('n1', 'pack the tent')],
+      'Food': [noteBox('n2', 'buy the rice')],
+    };
+    await restartWithout(t, boxes, between: () => others(own: true));
+    final got = clipboard(t);
+    await show(t);
+    expect(rec.indexEntries, hasLength(3), reason: 'set-up');
+    expect(t.widget<Text>(line).data, contains('1 page'));
+    await openLine(t);
+    expect(find.byKey(const ValueKey('kept-page-list')), findsNothing);
+    expect(shows('pack the tent'), findsWidgets);
+    expect(shows('of the other binder'), findsNothing);
+    await t.tap(find.byKey(const ValueKey('kept-page-copy')));
+    await settle(t);
+    expect(got.single, allOf(contains('pack the tent'), isNot(contains('of the other binder'))));
+    await close(t);
+    expect(rec.indexEntries, hasLength(3), reason: 'the view changes nothing');
+    await end(t);
+
+    // Nothing of its own: nothing is offered.
+    await restartWithout(t, boxes, between: () => others(own: false));
+    await show(t);
+    expect(rec.indexEntries, hasLength(2), reason: 'set-up');
+    expect(line, findsNothing);
+    expect(nb.keptPagesIn(w.other.path), isEmpty);
+    await end(t);
+  });
 }

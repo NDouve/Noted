@@ -3449,10 +3449,14 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   Future<void> _showMoved() async {
     for (final (:id, :from, :to) in _movedPages.entries) {
       final was = _locOfFolder(from), now = _locOfFolder(to);
-      if (was == null || now == null || was == now || _loc[id] != was) continue;
-      final row = _duplicatesAt(now, id).where((u) => _baseName(u.path) == '$id${PageStore.extension}').firstOrNull;
+      UnreadablePage? moved() => was == null || now == null || was == now || _loc[id] != was
+          ? null
+          : _duplicatesAt(now, id).where((u) => _baseName(u.path) == '$id${PageStore.extension}').firstOrNull;
+      // Asked first (0316): what follows makes calls that wait for both drives. While one
+      // is silent the page stays as the load listed it.
+      if (moved() == null || !await _folderAnswers(from) || !await _folderAnswers(to) || _disposed) continue;
       try {
-        if (row != null) await adoptUnlistedPageFile(row.path, id);
+        if (moved() case final row?) await adoptUnlistedPageFile(row.path, id);
       } on NotebookException catch (e) {
         debugPrint('Showing moved page $id failed: ${e.message}');
       }
@@ -3914,16 +3918,9 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   /// a copy kept only for the files it embeds.
   bool isKeptEdit(RecoveryEntry e) => !_consumedCopies.containsKey(e.key) && !_isHeldAi(e) && !_isKeptCopy(e);
 
-  /// How many pages have changes kept in recovery for the folder [path] that are not saved yet.
-  int heldPagesFor(String path) {
-    final rec = _recovery;
-    if (rec == null) return 0;
-    final key = _key(path);
-    return {
-      for (final e in rec.indexEntries)
-        if (_key(e.folder) == key && isKeptEdit(e) && !rec.isLanded(e.gen, e.ai) && !_superseded.containsKey(e.key)) e.pageId,
-    }.length;
-  }
+  /// How many pages have changes kept in recovery for the folder [path] that are not saved
+  /// yet: those of [NotebookKeptPages.keptPagesIn].
+  int heldPagesFor(String path) => {for (final e in _waitingIn(path)) e.pageId}.length;
 
   // How many pages of binder [path] have changes that are not in its folder:
   // kept in recovery, or on screen while the folder can't be written. (The open
@@ -7992,7 +7989,8 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
             final cleared = _clearedMarks.contains(e.key);
             final m = cleared ? null : (_markOf(e.key) ?? e.landed);
             // One that a move cut short by a crash left there is taken as it is: a
-            // second file would share its generation, and so its mark.
+            // second file would share its generation, and so its mark. Not another
+            // binder's, which had the folder then: that one is never looked at here.
             final left = markRec == null
                 ? null
                 : rec
@@ -8002,7 +8000,8 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
                             x.gen == rec.generationFor(toFolder, e.time, e.baseText, e.pageText) &&
                             x.consumed == markRec &&
                             x.landed == m &&
-                            x.ai == e.ai,
+                            x.ai == e.ai &&
+                            _otherBinderOf(x) == null,
                       )
                       .firstOrNull;
             final RecoveryEntry fresh = left ?? await rec.transaction((tx) async {
