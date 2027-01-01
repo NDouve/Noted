@@ -922,6 +922,32 @@ void main() {
     expect(boxes..sort(), [baseBox.id, a.id]..sort(), reason: 'none doubled');
   });
 
+  // Codex discovery (folder-access) R-2: the merged page rides the round's check.
+  test('R-2 (discovery): the root is released before the merged page is written: nothing is written, and it merges once the root is back', () async {
+    await start();
+    final root = dir.resolveSymbolicLinksSync();
+    registerCoordinator(root, _PassThrough());
+    addTearDown(() => debugResetCoordination([root]));
+    final a = originalArrives();
+    final e = type('E');
+    final was = File(originalPath()).readAsStringSync();
+    var released = 0;
+    nb.syncHook = (point, path) async {
+      if (point == 'own-copy-merged' && ++released == 1) unregisterCoordinator(root);
+    };
+    await nb.checkFile(copyPath()).timeout(within);
+    nb.syncHook = null;
+    expect(released, 1);
+    expect(File(originalPath()).readAsStringSync(), was, reason: 'written with no coordination');
+    expect(File(copyPath()).existsSync(), isTrue);
+    expect(nb.trouble.isTrouble, isFalse);
+    registerCoordinator(root, _PassThrough());
+    await nb.checkFolders().timeout(within);
+    await until(() => !File(copyPath()).existsSync(), what: 'the copy to be merged');
+    await nb.flush();
+    await expectMerged(a, [e]);
+  });
+
   // Area-2 2026-12-21, R-5.
   test('an original with a byte order mark is merged into the open copy and keeps the mark', () async {
     await start();

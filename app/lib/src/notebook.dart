@@ -22465,6 +22465,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     bool Function()? stillRedundant,
     void Function(FileStamp?)? onPublishedStamp,
     bool marked = false,
+    CoordinationCheck? expect,
   }) async {
     assert(atPath == null || expectedText != null, 'a write at a path is over the text read there');
     assert(!marked || expectedText != null || holdFor == null && authorize == null, 'a refusal is not told apart there');
@@ -22473,8 +22474,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     final again = marked && expectedText == null;
     String text() => pageFileText(page, again ? '\uFEFF' : expectedText);
     final published = wantIdentity || _feedLive ? identityOfForTest(utf8.encode(text())) : null;
-    var pathMoved = false;
-    var held = false;
+    var pathMoved = false, held = false;
     AiLinkCode? denied;
     String? publishedAt;
     FileStamp? pubStamp;
@@ -22493,8 +22493,8 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     final ticket = _pageWriteTicket();
     await ticket.beforeLock();
     final result = await _underFolderLock(st, () async {
-      // The coordination this write rests on, taken in the step the job starts (t2c).
-      final check = captureCoordinationCheck([st.directory.path]);
+      // The coordination this write rests on: the operation's [expect], or taken in the step the job starts (t2c).
+      final check = expect ?? captureCoordinationCheck([st.directory.path]);
       await _assertCanWrite(loc);
       // What the caller reads under the lock before it is asked (the saved
       // ancestors of a conditional AI write): a throw refuses as busy.
@@ -25091,7 +25091,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       // for the page may be another file of the id.
       await syncHook?.call('original-read', originalPath);
       if (_deleteHolds(id) && !_heldPath(id, originalPath)) throw _DeleteHeld(id); // the last check before the write
-      final w = await _writeIfUnchangedFull(loc, merged, text, atPath: originalPath, holdFor: id);
+      final w = await _writeIfUnchangedFull(loc, merged, text, atPath: originalPath, holdFor: id, expect: check);
       if (w.held) throw _DeleteHeld(id);
       // Not landed, or not confirmed: the copy is never consumed on it.
       if (!w.landed) throw const _SourceChanged();
@@ -25421,7 +25421,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       if (_deleteHolds(id) && !_heldPath(id, originalPath)) return false;
       FileStamp? stamp;
       if (out != originalText) {
-        final w = await _writeIfUnchangedFull(loc, merged, originalText, atPath: originalPath, holdFor: id);
+        final w = await _writeIfUnchangedFull(loc, merged, originalText, atPath: originalPath, holdFor: id, expect: check);
         if (w.held) return false; // began while the write waited for the lock
         // It may have landed: the copy stays and a later round settles it.
         if (w.unconfirmed) return false;

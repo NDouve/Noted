@@ -103,6 +103,7 @@ const _steps = {
   '_expireRecord', '_expireRecordNow', '_keepAndDeleteCopy',
   '_publishFirst', '_publishBinderFile', 'createFolderExclusiveMade',
   'removeMadeFolderIfIntact', 'removeEmptyFolder',
+  '_writeIfUnchangedFull',
 };
 
 /// Calls that run a closure given to them once for each of several.
@@ -400,7 +401,9 @@ void main() {
         ('_expireDeleted', '_expireRecord(r)'),
         ('_expireRecord', '_expireRecordNow(r, d)'),
         ('_mergeConflictCopy', '_keepAndDeleteCopy(s, c)'),
+        ('_mergeConflictCopy', '_writeIfUnchangedFull(l, p, t)'),
         ('_mergeOwnCopyRounds', '_keepAndDeleteCopy(s, c)'),
+        ('_mergeOwnCopyRounds', '_writeIfUnchangedFull(l, p, t)'),
       ]) {
         expect(
           of(name, '$call;').single,

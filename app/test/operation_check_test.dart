@@ -155,6 +155,29 @@ void main() {
     return (nb, a, child);
   }
 
+  // A conflict copy of page [id] with one box more, and how often the page's
+  // file holds that box.
+  (File file, File copy, int Function() late) lateCopyOf(String id) {
+    final file = File('${pages.path}/$id.canvas');
+    final copy = File('${pages.path}/$id-DESKTOP-1.canvas')
+      ..writeAsStringSync(
+        writePage(
+          readPage(file.readAsStringSync()).insertNode(
+            BoxRecord.create(
+              id: 'late',
+              typeId: 'test.other',
+              dataVersion: 1,
+              bounds: const Bounds(300, 300, 100, 40),
+              data: RawJson.encode({'n': 1}),
+              snapshotText: 'late',
+              rev: 'r-late',
+            ),
+          ),
+        ),
+      );
+    return (file, copy, () => readPage(file.readAsStringSync()).nodes.where((n) => n.id == 'late').length);
+  }
+
   Future<void> ignoreFailure(Future<Object?> Function() run) async {
     try {
       await run();
@@ -1199,6 +1222,58 @@ void main() {
       expect(late(), 1);
     });
   }
+
+  // Codex discovery (folder-access) R-2: the merged page rides the merge's own
+  // check, so a release before it is written writes nothing.
+  test('R-2 (discovery): a conflict copy merged into the closed page with the root released before the page is written: nothing is written', () async {
+    final nb = await make();
+    final a = nb.currentId!;
+    await nb.flush();
+    await nb.createPage(); // opens it, so [a] is closed
+    await nb.flush();
+    final (file, copy, late) = lateCopyOf(a);
+    final was = file.readAsStringSync();
+    var released = 0;
+    nb.syncHook = (point, path) async {
+      if (point == 'original-read' && ++released == 1) release();
+    };
+    await nb.checkFile(copy.path);
+    expect(released, 1);
+    expect(file.readAsStringSync(), was, reason: 'written with no coordination');
+    expect(copy.existsSync(), isTrue);
+    expect(nb.pendingReconcileForTest.single.kind, PendingKind.transient, reason: 'as a busy delete of the copy');
+    expect(nb.trouble.isTrouble, isFalse);
+    registerCoordinator(real, _PassThrough());
+    await nb.checkFolders();
+    await until(() => !copy.existsSync(), what: 'the copy to be merged again');
+    await nb.flush();
+    expect(late(), 1);
+  });
+
+  // The page on screen is saved by its own save, which also holds what the user
+  // typed: an operation of its own, never refused by the merge's check.
+  test('R-2 (discovery): a conflict copy merged into the open page with the root released before the page is saved: no edit is lost, and the copy stays', () async {
+    final nb = await make();
+    final a = nb.currentId!;
+    await nb.flush();
+    final (file, copy, late) = lateCopyOf(a);
+    final typed = nb.current!.createBoxAt(const Bounds(40, 400, 200, 40))!;
+    nb.conflictMergeHook = (merged) {
+      nb.conflictMergeHook = null;
+      release();
+      return merged;
+    };
+    await nb.checkFile(copy.path);
+    expect(nb.conflictMergeHook, isNull, reason: 'control: released between the merge and the save');
+    expect(copy.existsSync(), isTrue, reason: 'deleted with no coordination');
+    expect(nb.trouble.isTrouble, isFalse);
+    registerCoordinator(real, _PassThrough());
+    await nb.checkFolders();
+    await until(() => !copy.existsSync(), what: 'the copy to be merged again');
+    await nb.flush();
+    expect(late(), 1);
+    expect(nb.current!.page.nodes.map((n) => n.id), containsAll(['late', typed.id]));
+  });
 
   test('a merged conflict copy with the root released while it is kept in recovery: the copy stays', () async {
     final nb = await make();
