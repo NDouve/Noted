@@ -67,6 +67,7 @@ String reservationKey(String path) {
 ///   authority it was made under (see [RecoveryAiOrigin]). Replay checks it again.
 /// - `consumed` (optional): the entry holds a merged conflict copy (see
 ///   [RecoveryConsumed]). It is re-checked against the page file, never replayed.
+/// - `binder` (optional): see [RecoveryEntry.binder].
 ///
 /// The file is written to a unique `<name>.entry.<n>.tmp` file and then
 /// renamed over the entry, so a crash leaves the previous generation intact.
@@ -96,7 +97,12 @@ class RecoveryEntry {
     this.landed,
     this.ai,
     this.consumed,
+    this.binder,
   ]);
+
+  /// The id of the binder whose edits these are (host-only, not part of [gen]);
+  /// null for a page of no binder, or if it wasn't known.
+  final String? binder;
 
   /// The merged-copy mark the entry's file held when it was read or last marked
   /// (host-only: not part of the Box API); null for none. Not part of [gen].
@@ -638,9 +644,10 @@ class FolderLooks {
 }
 
 class _Env {
-  _Env(this.folder, this.id, this.time, this.timeOk, this.base, this.text, this.key, this.rawKey, {this.landed, this.path, this.ai, this.consumed});
+  _Env(this.folder, this.id, this.time, this.timeOk, this.base, this.text, this.key, this.rawKey, {this.landed, this.path, this.ai, this.consumed, this.binder});
 
-  /// The `consumed` key of the file, if it has a readable one.
+  /// The `binder` and `consumed` keys of the file, if it has readable ones.
+  final String? binder;
   final RecoveryConsumed? consumed;
 
   /// The `ai` key of the file, if it has one (one that can't be read is a
@@ -703,6 +710,9 @@ class RecoveryStore {
   /// user asked for. Null: nothing is asked.
   EntryGuard? mayGo;
 
+  /// The id of the binder that a folder is listed for, or was last: a new entry names it.
+  String? Function(String folder)? binderOf;
+
   // [also]: entries on disk that the index may not have yet.
   // [looks]: as in [EntryGuard].
   Future<bool Function()> _askMayGo(HeldPage going, String path, FolderLooks? looks, [HeldPage? by, List<HeldPage> also = const []]) async {
@@ -726,9 +736,10 @@ class RecoveryStore {
   // What the other entries of the page in the same folder hold on the disk now: one
   // page id can be in two folders, and each lands in its own.
   List<HeldPage> _othersOf(HeldPage going, String path) {
-    final out = <HeldPage>[];
-    for (final x in entriesFor(going.folder, going.pageId)) {
-      if (x.file.path == path) continue;
+    final out = <HeldPage>[], here = entriesFor(going.folder, going.pageId);
+    final binder = here.where((x) => x.file.path == path).firstOrNull?.binder;
+    for (final x in here) {
+      if (x.file.path == path || _apart(x.binder, binder)) continue;
       try {
         final e = _parse(x.file.readAsStringSync());
         if (e.id == going.pageId) out.add((folder: e.folder, pageId: e.id, page: e.text, base: e.base));
@@ -1398,6 +1409,7 @@ class RecoveryStore {
     RecoveryLanded? landed,
     RecoveryAiOrigin? ai,
     RecoveryConsumed? consumed,
+    String? binder,
   ]) => jsonEncode({
     'format': 2,
     'folder': folder,
@@ -1408,6 +1420,7 @@ class RecoveryStore {
     if (landed != null) 'landed': landed.toJson(),
     if (ai != null) 'ai': ai.toJson(),
     if (consumed != null) 'consumed': consumed.toJson(),
+    'binder': ?binder,
   });
 
   static DateTime? _tryTime(Object? raw) => DateTime.tryParse('$raw')?.toUtc();
@@ -1462,6 +1475,7 @@ class RecoveryStore {
       landed: RecoveryLanded.fromJson(meta['landed']),
       ai: ai,
       consumed: RecoveryConsumed.fromJson(meta['consumed']),
+      binder: meta['binder'] is String ? meta['binder'] as String : null,
       path: path,
     );
     if (ai == null && meta.containsKey('ai')) throw _DamagedAiOrigin(env);
@@ -1569,9 +1583,11 @@ class RecoveryStore {
     RecoveryLanded? landed,
     RecoveryAiOrigin? ai,
     RecoveryConsumed? consumed,
+    String? binder,
     RecoveryTx? tx,
     bool Function()? stillWanted,
   }) async {
+    binder = binderOf?.call(folder) ?? binder;
     // Asked before each step of a kept copy that changes the folder: it may go on
     // after it was given up ([RecoveryTx.copying]).
     void fence() {
@@ -1614,8 +1630,8 @@ class RecoveryStore {
       if (e != null && e.key == key && e.id == page.id) {
         final held = _keyOfEnv(e);
         // An AI write kept for recovery is never replaced by a write that is not one.
-        // Nor is a merged copy's entry by a write without its mark.
-        if (passOver.contains(held) || (e.ai != null && ai == null) || (e.consumed != null && consumed == null)) continue;
+        // Nor is a merged copy's entry by a write without its mark, or another binder's.
+        if (_apart(e.binder, binder) || passOver.contains(held) || (e.ai != null && ai == null) || (e.consumed != null && consumed == null)) continue;
         selectedKey = held;
         replaced = (_generationOf(e.folder, e.time, e.base, e.text), e.ai);
         if (replaceable != null && !replaceable.contains(selectedKey)) {
@@ -1638,7 +1654,7 @@ class RecoveryStore {
         target = f;
       }
     }
-    final content = _encode(stored, page.id, time.toUtc().toIso8601String(), baseText, text, landed, ai, consumed);
+    final content = _encode(stored, page.id, time.toUtc().toIso8601String(), baseText, text, landed, ai, consumed, binder);
     if (stillWanted != null) {
       // Without replacing: new edits may take the slot meanwhile.
       fence();
@@ -1664,6 +1680,7 @@ class RecoveryStore {
       landed,
       ai,
       consumed,
+      binder,
     );
     // The generation this one replaced is retired, and so is its old-form twin.
     if (replaced != null) {
@@ -2082,7 +2099,7 @@ class RecoveryStore {
             final target = _slot(env.folder, env.id, k, raw: true);
             if (!_occupied(target)) continue;
             final e = await _peek(target);
-            if (e == null || e.key != env.key || e.id != env.id || e.ai != env.ai || e.consumed == env.consumed) continue;
+            if (e == null || e.key != env.key || e.id != env.id || e.ai != env.ai || e.consumed == env.consumed || e.binder != env.binder) continue;
             if (e.rawKey != env.rawKey || e.text != env.text || e.base != env.base || !e.timeOk || !env.timeOk || e.time != env.time || e.landed != null) continue;
             markWrite = true;
             // An older tmp never replaces a mark; the only mark there is is carried
@@ -2134,7 +2151,7 @@ class RecoveryStore {
               continue;
             }
             final e = await _peek(target);
-            if (e == null || e.key != env.key || e.id != env.id || e.ai != env.ai || e.consumed != env.consumed) continue;
+            if (e == null || e.key != env.key || e.id != env.id || e.ai != env.ai || e.consumed != env.consumed || _apart(e.binder, env.binder)) continue;
             if (_sameContent(e, env) && _doneBefore(e, env)) continue;
             if (_standsFrom(e, env.rawKey, env.text, env.base, env.timeOk ? env.time : null)) {
               // Older, but it may hold what the entry only refers to: then it
@@ -2261,6 +2278,7 @@ class RecoveryStore {
     env.landed,
     env.ai,
     env.consumed,
+    env.binder,
   );
 
   // The envelope [e] was listed from.
@@ -2276,10 +2294,11 @@ class RecoveryStore {
     landed: e.landed,
     ai: e.ai,
     consumed: e.consumed,
+    binder: e.binder,
   );
 
-  // [e] with another mark (the same file, the same generation).
-  RecoveryEntry _withLanded(RecoveryEntry e, RecoveryLanded? mark) => RecoveryEntry._(
+  // [e] with other marks (the same file, the same generation).
+  RecoveryEntry _marked(RecoveryEntry e, {required RecoveryLanded? landed, required RecoveryConsumed? consumed, required String? binder}) => RecoveryEntry._(
     e.storedFolder,
     e.folder,
     e.pageId,
@@ -2289,25 +2308,10 @@ class RecoveryStore {
     e.page,
     e._stem,
     e._dir,
-    mark,
+    landed,
     e.ai,
-    e.consumed,
-  );
-
-  // [e] with another merged-copy mark (the same file, the same generation).
-  RecoveryEntry _withConsumed(RecoveryEntry e, RecoveryConsumed? mark) => RecoveryEntry._(
-    e.storedFolder,
-    e.folder,
-    e.pageId,
-    e.time,
-    e.baseText,
-    e.pageText,
-    e.page,
-    e._stem,
-    e._dir,
-    e.landed,
-    e.ai,
-    mark,
+    consumed,
+    binder,
   );
 
   Future<RecoveryListing> _listNow(RecoveryTx tx, FolderLooks? looks) async {
@@ -2381,7 +2385,7 @@ class RecoveryStore {
   Future<void> _listOnce(List<RecoveryEntry> entries, Map<String, List<int>> oldBytes, RecoveryTx tx) async {
     final groups = <String, List<RecoveryEntry>>{};
     for (final e in entries) {
-      final id = contentHash(utf8.encode(jsonEncode([e.pageId, _locKey(e.storedFolder), e.baseText, e.pageText, e.ai?.toJson(), e.consumed?.toJson()])));
+      final id = contentHash(utf8.encode(jsonEncode([e.pageId, _locKey(e.storedFolder), e.baseText, e.pageText, e.ai?.toJson(), e.consumed?.toJson(), e.binder])));
       (groups[id] ??= []).add(e);
     }
     for (final g in groups.values) {
@@ -2397,7 +2401,7 @@ class RecoveryStore {
         if (other.landed != null && keep.landed == null) {
           final m = await _markNow(keep, other.landed, tx);
           if (m.outcome != LandedMarkOutcome.published) continue;
-          final marked = _withLanded(keep, other.landed);
+          final marked = _marked(keep, landed: other.landed, consumed: keep.consumed, binder: keep.binder);
           final at = entries.indexOf(keep);
           if (at >= 0) entries[at] = marked;
           current[i] = marked;
@@ -2445,9 +2449,12 @@ class RecoveryStore {
   }
 
   // Whether [a] and [b] hold the same edits of one page and location, with the
-  // same AI origin and merged-copy mark (the time and the landed mark apart).
+  // same AI origin, merged-copy mark and binder (the time and the landed mark apart).
   static bool _sameContent(_Env a, _Env b) =>
-      a.key == b.key && a.id == b.id && a.text == b.text && a.base == b.base && a.ai == b.ai && a.consumed == b.consumed;
+      a.key == b.key && a.id == b.id && a.text == b.text && a.base == b.base && a.ai == b.ai && a.consumed == b.consumed && a.binder == b.binder;
+
+  // Whether [a] and [b] are two binders, as far as entries say.
+  static bool _apart(String? a, String? b) => a != null && b != null && a != b;
 
   // Whether [a] is done and [b], of the same text, is not and may have been kept
   // later. The mark then says nothing of [b]: the two are never taken for one
@@ -2549,7 +2556,7 @@ class RecoveryStore {
     }
     // A failure injected here stands for a crash: the temp stays.
     await hook?.call('tmp-written');
-    final twin = _Env(newFolder, env.id, env.time, env.timeOk, env.base, env.text, _locKey(newFolder), _key(newFolder), landed: env.landed, ai: env.ai, consumed: env.consumed);
+    final twin = _Env(newFolder, env.id, env.time, env.timeOk, env.base, env.text, _locKey(newFolder), _key(newFolder), landed: env.landed, ai: env.ai, consumed: env.consumed, binder: env.binder);
     final slot = await _publishOrHeld(tmp, twin, tx);
     if (slot == null) return; // abandoned or out of time: the old file stays
     // Read back: only a twin that holds the page, base, text and marks lets the
@@ -2709,8 +2716,10 @@ class RecoveryStore {
     bool Function()? stillAllowed,
     bool sweep = true,
     // Writes the merged-copy mark instead of the landed one: the same
-    // generation and bytes are required, and no `landed` mark may be there.
+    // generation and bytes are required, and no `landed` mark may be there. Or
+    // the binder, whatever marks are there.
     RecoveryConsumed? consumed,
+    String? binder,
   }) async {
     ({LandedMarkOutcome outcome, List<int>? bytes}) no(LandedMarkOutcome o) => (outcome: o, bytes: null);
     try {
@@ -2733,34 +2742,27 @@ class RecoveryStore {
       if (env == null) return no(LandedMarkOutcome.failed);
       if (!_holds(env, entry)) return no(LandedMarkOutcome.newer);
       // done is terminal: neither a settle mark nor a clear replaces it.
-      if (env.landed?.done == true && !(mark?.done ?? false)) return no(LandedMarkOutcome.refused);
+      if (binder == null && env.landed?.done == true && !(mark?.done ?? false)) return no(LandedMarkOutcome.refused);
       // A landed mark beats the merged-copy mark: it is not changed any more.
       if (consumed != null && env.landed != null) return no(LandedMarkOutcome.refused);
-      if (consumed != null ? env.consumed == consumed : env.landed == mark) {
-        if (!(tx?.abandoned ?? false) && (stillAllowed?.call() ?? true)) {
-          if (consumed != null) {
-            _indexConsumed(entry, consumed);
-          } else {
-            _indexMarked(entry, mark);
-          }
-          return (outcome: LandedMarkOutcome.published, bytes: bytes);
-        }
-        return no(LandedMarkOutcome.refused);
+      if (binder != null ? env.binder == binder : (consumed != null ? env.consumed == consumed : env.landed == mark)) {
+        if ((tx?.abandoned ?? false) || !(stillAllowed?.call() ?? true)) return no(LandedMarkOutcome.refused);
+        _indexMarked(entry, mark, consumed, binder);
+        return (outcome: LandedMarkOutcome.published, bytes: bytes);
       }
       // Neither this mark nor what it was published over: it may be newer.
-      if (publishedOver != null && (env.landed != publishedOver.landed || env.consumed != publishedOver.consumed)) {
+      if (publishedOver != null && (env.landed != publishedOver.landed || env.consumed != publishedOver.consumed || env.binder != publishedOver.binder)) {
         return no(LandedMarkOutcome.failed);
       }
       final String marked;
       try {
         await hook?.call('mark-read'); // the bytes are read, nothing is written yet
         final meta = Map<String, Object?>.of(jsonDecode(utf8.decode(bytes)) as Map<String, dynamic>);
-        if (consumed != null) {
-          meta['consumed'] = consumed.toJson();
-        } else if (mark == null) {
+        final value = binder ?? consumed?.toJson() ?? mark?.toJson();
+        if (value == null) {
           meta.remove('landed');
         } else {
-          meta['landed'] = mark.toJson();
+          meta[binder != null ? 'binder' : (consumed != null ? 'consumed' : 'landed')] = value;
         }
         marked = jsonEncode(meta);
       } on Object {
@@ -2808,11 +2810,7 @@ class RecoveryStore {
         return no(LandedMarkOutcome.refused);
       }
       if (r.replaced) {
-        if (consumed != null) {
-          _indexConsumed(entry, consumed);
-        } else {
-          _indexMarked(entry, mark);
-        }
+        _indexMarked(entry, mark, consumed, binder);
         return (outcome: LandedMarkOutcome.published, bytes: utf8.encode(marked));
       }
       await _tryDelete(tmp);
@@ -2826,16 +2824,12 @@ class RecoveryStore {
     return no(LandedMarkOutcome.failed);
   }
 
-  // The index's copy of [entry] holds the merged-copy [mark] (as the file now does).
-  void _indexConsumed(RecoveryEntry entry, RecoveryConsumed? mark) {
+  // The index's copy of [entry] holds what [_markNow] wrote: [binder], else [consumed], else [mark].
+  void _indexMarked(RecoveryEntry entry, RecoveryLanded? mark, RecoveryConsumed? consumed, String? binder) {
     final at = _index.indexWhere((x) => x.file.path == entry.file.path && x.gen == entry.gen);
-    if (at >= 0) _index[at] = _withConsumed(_index[at], mark);
-  }
-
-  // The index's copy of [entry] holds [mark] (as the file now does).
-  void _indexMarked(RecoveryEntry entry, RecoveryLanded? mark) {
-    final at = _index.indexWhere((x) => x.file.path == entry.file.path && x.gen == entry.gen);
-    if (at >= 0) _index[at] = _withLanded(_index[at], mark);
+    if (at < 0) return;
+    final e = _index[at];
+    _index[at] = _marked(e, landed: binder == null && consumed == null ? mark : e.landed, consumed: binder == null && consumed != null ? consumed : e.consumed, binder: binder ?? e.binder);
   }
 
   static final RegExp _leftoverName = RegExp(r'^(.+)-(?:conflict|recovered)-[0-9a-f]{8}\.entry$');
@@ -2874,7 +2868,7 @@ class RecoveryStore {
           final same = slots
               .where((s) => s.env.key == env.key && s.env.id == env.id && s.env.text == env.text && s.env.base == env.base && s.env.ai == env.ai)
               .where((s) => !_doneBefore(s.env, env) && !_doneBefore(env, s.env));
-          final slot = same.where((s) => s.env.rawKey == env.rawKey && s.env.timeOk == env.timeOk && s.env.time == env.time).firstOrNull ?? same.firstOrNull;
+          final slot = same.where((s) => s.env.rawKey == env.rawKey && s.env.timeOk == env.timeOk && s.env.time == env.time).firstOrNull ?? same.where((s) => !_apart(s.env.binder, env.binder)).firstOrNull;
           if (slot == null) continue;
           // The merged-copy mark is not part of what the slot holds: one the
           // leftover has and the slot lacks is carried to the slot first.
@@ -3337,6 +3331,7 @@ class RecoveryTx {
   /// Malformed files reserve nothing and are left as they are.
   Future<FolderReservations> folderReservations() => store._folderReservationsNow(this);
 
+  /// [binder]: the one the entry names when [RecoveryStore.binderOf] knows none.
   /// [stillWanted]: asked again right before the entry is published; false: it is
   /// not, and leaves nothing.
   Future<RecoveryEntry> write({
@@ -3351,6 +3346,7 @@ class RecoveryTx {
     RecoveryLanded? landed,
     RecoveryAiOrigin? ai,
     RecoveryConsumed? consumed,
+    String? binder,
     bool Function()? stillWanted,
   }) => store._writeNow(
     folder: folder,
@@ -3364,6 +3360,7 @@ class RecoveryTx {
     landed: landed,
     ai: ai,
     consumed: consumed,
+    binder: binder,
     tx: this,
     stillWanted: stillWanted,
   );
@@ -3404,6 +3401,9 @@ class RecoveryTx {
   /// [RecoveryStore.writeConsumedMark]).
   Future<LandedMarkOutcome> markConsumed(RecoveryEntry entry, RecoveryConsumed mark, {bool Function()? stillAllowed}) async =>
       (await store._markNow(entry, null, this, stillAllowed: stillAllowed, consumed: mark)).outcome;
+
+  /// Writes [binder] as the one whose edits [entry]'s are; its other keys stay.
+  Future<LandedMarkOutcome> markBinder(RecoveryEntry entry, String binder) async => (await store._markNow(entry, null, this, binder: binder)).outcome;
 
   /// Reads [entry]'s file again: true only if it holds exactly this generation.
   /// With [consumed], the file must also hold a readable merged-copy mark equal to it.
