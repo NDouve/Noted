@@ -3,13 +3,16 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 // What an update asks the real notebook before and at the exit.
+import 'dart:convert';
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:noted/main.dart' show buildModules;
 import 'package:noted/src/app_settings.dart';
 import 'package:noted/src/notebook.dart';
 import 'package:noted/src/update/update_document.dart';
+import 'package:noted_canvas/noted_canvas.dart' show ToolbarStyle;
 import 'package:noted_core/noted_core.dart';
 
 import '../support/binder_seams.dart';
@@ -136,4 +139,121 @@ void main() {
     expect(() => settings.notStartedUpdateBuild = 7, notSaved);
     expect(file.readAsStringSync(), '{damaged');
   });
+
+  group('settings that could not be read', () {
+    late File file;
+    late _Held held;
+    late AppSettings settings;
+    setUp(() {
+      file = File('${w.root.path}/settings.json')..writeAsStringSync('{"format":1}');
+      held = _Held(file);
+      settings = AppSettings(held);
+      expect(settings.checkForUpdates, isFalse);
+    });
+
+    void readable(String text) {
+      file.writeAsStringSync(text);
+      held.held = false;
+    }
+
+    test('another setting saved once they can be read keeps them, the switch included', () {
+      readable('{"format":1,"checkForUpdates":false,"theme":"dark","toolbar":"contextual","later":7}');
+      var told = 0;
+      settings.addListener(() => told++);
+      settings.sidebarWidth = 300;
+      expect(told, greaterThan(0));
+      for (final s in [settings, AppSettings(file)]) {
+        expect((s.checkForUpdates, s.sidebarWidth, s.theme, s.toolbar), (false, 300, ThemeSetting.dark, ToolbarStyle.contextual));
+      }
+      expect(file.readAsStringSync(), contains('"later":7'));
+    });
+
+    test('nothing is saved over them while they still cannot be read, and what was changed is saved later', () {
+      settings.sidebarWidth = 300;
+      settings.theme = ThemeSetting.light;
+      expect(() => settings.checkForUpdates = true, throwsA(isA<SettingsSaveException>()));
+      expect(file.readAsStringSync(), '{"format":1}');
+      expect(settings.checkForUpdates, isFalse);
+      readable('{"format":1,"checkForUpdates":false,"theme":"dark"}');
+      settings.newBoxUnits = UnitSystem.imperial;
+      final read = AppSettings(file);
+      expect((read.checkForUpdates, read.sidebarWidth, read.theme, read.newBoxUnits), (false, 300, ThemeSetting.light, UnitSystem.imperial));
+    });
+
+    test('a save that fails after they were read again leaves them for the next one', () {
+      readable('{"format":1,"checkForUpdates":false}');
+      final blocker = Directory('${file.path}.tmp')..createSync();
+      expect(() => settings.checkForUpdates = true, throwsA(isA<SettingsSaveException>()));
+      settings.sidebarWidth = 300;
+      blocker.deleteSync();
+      settings.newBoxUnits = UnitSystem.imperial;
+      final read = AppSettings(file);
+      expect((read.checkForUpdates, read.sidebarWidth), (false, 300));
+    });
+
+    test('damaged ones are replaced with the automatic check off until it is switched on', () {
+      readable('{damaged');
+      settings.sidebarWidth = 300;
+      expect((AppSettings(file).checkForUpdates, AppSettings(file).sidebarWidth), (false, 300));
+      settings.checkForUpdates = true;
+      expect(AppSettings(file).checkForUpdates, isTrue);
+    });
+  });
+
+  // ahead-release M-1: a cover is remembered by its folder.
+  test('a binder renamed before its cover is shown again is left closed, whole, and opens from the list', () async {
+    final nb = w.make();
+    await nb.load();
+    final path = (await nb.addBinder(w.other.path)).path;
+    await nb.updateBinder(path, title: 'Kept');
+    final renamed = Directory('${w.root.path}/renamed');
+    await Directory(path).rename(renamed.path);
+    final after = w.make();
+    await after.load();
+    final document = NotebookDocument(after);
+    final page = after.currentId;
+    await document.show(cover: path);
+    expect((after.coverPath, after.currentId), (null, page));
+    await after.removeBinder(path);
+    final now = (await after.addBinder(renamed.path)).path;
+    after.showCover(now);
+    expect(after.coverPath, now);
+    expect(after.binders.singleWhere((b) => b.path == now).binder?.title, 'Kept');
+  });
+}
+
+// A settings file another program holds: there, and no read of it works.
+class _Held implements File {
+  _Held(this._file);
+
+  final File _file;
+  bool held = true;
+
+  void _check() {
+    if (held) throw FileSystemException('held', path);
+  }
+
+  @override
+  String get path => _file.path;
+
+  @override
+  Directory get parent => _file.parent;
+
+  @override
+  bool existsSync() => _file.existsSync();
+
+  @override
+  String readAsStringSync({Encoding encoding = utf8}) {
+    _check();
+    return _file.readAsStringSync(encoding: encoding);
+  }
+
+  @override
+  Uint8List readAsBytesSync() {
+    _check();
+    return _file.readAsBytesSync();
+  }
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }

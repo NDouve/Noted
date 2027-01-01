@@ -50,6 +50,7 @@ const Map<String, _Allowed> _allowed = {
   'app/lib/src/update/update_windows.dart::_localAppData::open': (count: 2, reason: _notFile),
   // App state in the data folder, never in a storage location.
   'app/lib/src/app_settings.dart::AppSettings._read::readAsStringSync': (count: 1, reason: _appState),
+  'app/lib/src/app_settings.dart::AppSettings._readAgain::readAsBytesSync': (count: 1, reason: _appState),
   'app/lib/src/install_id.dart::InstallId.load::readAsStringSync': (count: 1, reason: _cache),
   'app/lib/src/notebook.dart::Notebook._readSettingsBytesInner::readAsBytes': (count: 1, reason: _appState),
   'app/lib/src/icloud_folders.dart::IcloudFolders._readList::readAsBytes': (count: 2, reason: _appState),

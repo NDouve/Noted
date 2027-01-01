@@ -91,7 +91,7 @@ const List<Site> writeSites = [
   ),
   (
     'app/lib/src/app_settings.dart',
-    'tmp.writeAsStringSync(jsonEncode(_raw), flush: true);',
+    'tmp.writeAsStringSync(jsonEncode(next), flush: true);',
     1,
     _private,
   ),

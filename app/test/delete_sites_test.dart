@@ -584,7 +584,7 @@ const List<Site> writeSites = [
     _appState,
   ),
   ('app/lib/src/app_settings.dart', 'f.parent.createSync(recursive: true);', 1, _appState),
-  ('app/lib/src/app_settings.dart', 'tmp.writeAsStringSync(jsonEncode(_raw), flush: true);', 1, _appTemp),
+  ('app/lib/src/app_settings.dart', 'tmp.writeAsStringSync(jsonEncode(next), flush: true);', 1, _appTemp),
   (
     'app/lib/src/attachment_copy.dart',
     'await dir.create(recursive: recursive);',

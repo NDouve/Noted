@@ -168,10 +168,7 @@ class AppSettings extends ChangeNotifier {
 
   set checkForUpdates(bool value) {
     if (checkForUpdates == value) return;
-    final unread = _readFailed;
-    _readFailed = false; // the file now written is the one in memory
     if (_keep({..._raw, 'checkForUpdates': value})) return;
-    _readFailed = unread;
     throw SettingsSaveException(
       "Noted couldn't save this, so it still ${value ? "doesn't check" : 'checks'} automatically. Try again.",
     );
@@ -260,8 +257,8 @@ class AppSettings extends ChangeNotifier {
   }
 
   /// The file existed but couldn't be read, so what is in memory is only the
-  /// defaults. Nothing the app does by itself may save over it; only a
-  /// setting the user changes does.
+  /// defaults. Nothing the app does by itself may save over it; a setting the
+  /// user changes is saved on top of what the file holds ([_readAgain]).
   bool _readFailed = false;
 
   /// Whether a note can be remembered here without replacing a file that
@@ -342,6 +339,7 @@ class AppSettings extends ChangeNotifier {
   set theme(ThemeSetting value) {
     if (value == _theme && _raw['theme'] == value.value) return;
     _theme = value;
+    _raw = {..._raw, 'theme': value.value};
     notifyListeners();
     _write();
   }
@@ -401,13 +399,7 @@ class AppSettings extends ChangeNotifier {
         return;
       }
 
-      _raw = Map<String, Object?>.of(json);
-      _theme = ThemeSetting.parse(json['theme']) ?? ThemeSetting.system;
-      _toolbar = ToolbarStyle.parse(json['toolbar']) ?? ToolbarStyle.tabs;
-      _contextMenu = switch (json['contextMenu']) {
-        'radial' => ContextMenuStyle.radial,
-        _ => ContextMenuStyle.list,
-      };
+      _take(Map<String, Object?>.of(json));
     } on Object {
       // Damaged: use the defaults; the file stays as it is.
       _readFailed = true;
@@ -418,34 +410,77 @@ class AppSettings extends ChangeNotifier {
     }
   }
 
+  void _take(Map<String, Object?> json) {
+    _raw = json;
+    _theme = ThemeSetting.parse(json['theme']) ?? ThemeSetting.system;
+    _toolbar = ToolbarStyle.parse(json['toolbar']) ?? ToolbarStyle.tabs;
+    _contextMenu = switch (json['contextMenu']) {
+      'radial' => ContextMenuStyle.radial,
+      _ => ContextMenuStyle.list,
+    };
+  }
+
+  // What a file that couldn't be read holds now, to save the changes made since
+  // on top of; null if it still can't be read, and nothing may be saved over it.
+  // A damaged or missing one has nothing to keep, but it may have had the
+  // automatic check off, so that stays off until it is switched on.
+  static Map<String, Object?>? _readAgain(File f) {
+    final List<int> bytes;
+    try {
+      bytes = f.readAsBytesSync();
+    } on PathNotFoundException {
+      return {'checkForUpdates': false};
+    } on FileSystemException {
+      return null;
+    }
+    try {
+      if (jsonDecode(utf8.decode(bytes)) case final Map<String, dynamic> json) return json;
+    } on FormatException {
+      // Damaged.
+    }
+    return {'checkForUpdates': false};
+  }
+
   // Returns false if the file couldn't be written. Fields this build doesn't
   // use are written back as they were read, except the old "aiConnections",
   // which nothing reads any more and which is dropped on a save.
   bool _write() {
     final f = file;
     if (f == null) return true;
-    final format = _raw['format'];
-    _raw = {
-      ..._raw,
-      'format': format is int ? format : settingsFormatVersion,
-      'theme': _theme.value,
-    }..remove('aiConnections');
+    final unread = _readFailed;
+    final kept = unread ? _readAgain(f) : const <String, Object?>{};
+    if (kept == null) {
+      debugPrint('Noted: could not save settings: the file still cannot be read');
+      return false;
+    }
+    final next = {...kept, ..._raw};
+    final format = next['format'];
+    next['format'] = format is int ? format : settingsFormatVersion;
+    if (!unread || next['theme'] == null) next['theme'] = _theme.value;
+    next.remove('aiConnections');
     // The folders are saved in the stored form (an old absolute one is converted
     // here, at the first save after the change).
     for (final k in const ['defaultPageFolder', 'defaultBinderFolder']) {
-      final v = _raw[k];
-      if (v is String && v.isNotEmpty) _raw[k] = storedPath(resolveStoredPath(v));
+      final v = next[k];
+      if (v is String && v.isNotEmpty) next[k] = storedPath(resolveStoredPath(v));
     }
     try {
       f.parent.createSync(recursive: true);
       final tmp = File('${f.path}.tmp');
-      tmp.writeAsStringSync(jsonEncode(_raw), flush: true);
+      tmp.writeAsStringSync(jsonEncode(next), flush: true);
       tmp.renameSync(f.path);
-      return true;
     } on Object catch (e) {
       debugPrint('Noted: could not save settings: $e');
       return false;
     }
+    if (!unread) {
+      _raw = next;
+      return true;
+    }
+    _readFailed = false;
+    _take(next);
+    notifyListeners();
+    return true;
   }
 }
 
