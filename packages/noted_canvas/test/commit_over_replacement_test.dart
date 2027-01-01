@@ -616,6 +616,9 @@ void main() {
 
     void remove() => c.applyExternal(c.page.removeNode(_id), save: false);
 
+    // What the box holds, 'one' while it is off the page.
+    String shown() => c.page.node(_id) == null ? 'one' : text(live());
+
     testWidgets('an edit puts it back, flagged, and the next edit goes on in it', (t) async {
       await open(t);
       remove();
@@ -712,6 +715,40 @@ void main() {
       expect(live().conflicts.single.deleted, isTrue, reason: 'the deletion can still be chosen');
       expect(live().noted['conflicts']!.text, startsWith('[{"newer":"entry"},'));
     });
+
+    for (final (how, edit) in <(String, void Function(String))>[
+      ('a commit', _commit),
+      ('editBox', (data) => c.editBox(_id, data, undo: _SetText(shown()))),
+    ]) {
+      testWidgets('recorded versions that are no list, $how: the deletion shows and the box as stored is recorded', (t) async {
+        final stored = _box('one', 'r1', header: ',"conflicts":{"v":2}');
+        await open(t, boxes: [stored]);
+        remove();
+        void holds(NotedPage page, String data) {
+          final box = readPage(writePage(page)).node(_id)! as BoxRecord;
+          expect(text(box), data);
+          expect(box.conflicts.where((k) => k.deleted), hasLength(1), reason: 'the deletion is not lost');
+          expect(box.conflicts.singleWhere((k) => !k.deleted).node, stored.toRaw(), reason: 'its field is as stored');
+        }
+
+        edit('one t');
+        holds(saved.last, 'one t');
+        await t.pumpAndSettle();
+        edit('one typed');
+        holds(saved.last, 'one typed');
+        if (how == 'editBox') {
+          c.undo();
+          holds(saved.last, 'one t');
+          c.undo();
+          holds(saved.last, 'one');
+          c.redo();
+          c.redo();
+          holds(saved.last, 'one typed');
+        }
+        await t.pumpAndSettle();
+        expect(t.takeException(), isNull);
+      });
+    }
 
     testWidgets('what was added and moved meanwhile stays, unmarked', (t) async {
       await open(t, boxes: [_box('one', 'r1'), _box('two', 'q1', id: _id2)]);
