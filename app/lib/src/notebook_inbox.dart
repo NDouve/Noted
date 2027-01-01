@@ -1400,7 +1400,7 @@ extension NotebookInbox on Notebook {
         InboxCopyVerdict.looseText =>
           '$name has text outside its entries, so Noted leaves it as it is.',
         InboxCopyVerdict.foreign =>
-          "$name may belong to another binder${tidyInbox ? ", so it isn't merged" : ''}.",
+          "$name may belong to another binder${tidyInbox ? ", so it isn't merged" : ''}. If it does, move it to that binder's folder.",
         InboxCopyVerdict.other => null,
         InboxCopyVerdict.mergeable => () {
           final pages = <String, _TargetPage>{};
@@ -1434,7 +1434,7 @@ extension NotebookInbox on Notebook {
                     adopted: state.adopted,
                   ) ==
                   null) {
-            return "Inbox.md would be too large with $name, so $name isn't merged.";
+            return "Inbox.md would be too large with $name, so $name isn't merged. Delete entries you no longer need from Inbox.md to make room.";
           }
           return missing == 1
               ? "$name has 1 entry that isn't in Inbox.md$yet."

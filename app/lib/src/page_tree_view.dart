@@ -845,7 +845,7 @@ class PageTreeViewState extends State<PageTreeView> implements PageTreeActions {
       padding: EdgeInsets.only(left: 36, right: m.space3, top: b.other == null ? m.space2 : m.space1, bottom: m.space1),
       child: Text(
         'Changes to $pages ${pages == 1 ? 'page' : 'pages'} kept'
-        '${b.missing && !_nb.isPullOnlyLocation(b.path) ? '. They are saved when its folder is back where it was, as "${b.path.split(RegExp(r'[\\/]')).last}".' : ''}',
+        '${b.missing && !_nb.isPullOnlyLocation(b.path) ? '. They are saved when its folder is back where it was, as "${b.path.split(RegExp(r'[\\/]')).last}", or when you open the folder where it is now with Open binder….' : ''}',
         style: Theme.of(context).textTheme.bodySmall?.copyWith(color: Theme.of(context).colorScheme.onSurfaceVariant),
       ),
     );
@@ -1027,13 +1027,13 @@ class PageTreeViewState extends State<PageTreeView> implements PageTreeActions {
                 TextButton(
                   key: ValueKey('kept-hold-open-${h.path}'),
                   onPressed: () => _guard(() => _nb.openHeldBinder(h.path)),
-                  child: const Text('Open it…'),
+                  child: Text('Open it…', semanticsLabel: 'Open it: "${h.title}"…'),
                 ),
                 if (h.pages > 0)
                   TextButton(
                     key: ValueKey('kept-hold-discard-${h.path}'),
                     onPressed: () => _guard(() => _nb.discardFolderEdits(h.path)),
-                    child: const Text('Discard kept edits…'),
+                    child: Text('Discard kept edits…', semanticsLabel: 'Discard kept edits: "${h.title}"…'),
                   ),
               ],
             ),

@@ -113,7 +113,7 @@ void main() {
       final before = {for (final n in names()) n: sha256Of(at(n))};
       expect(await lines(), [
         'Everything in Inbox (1).md is in Inbox.md or handled. You can delete Inbox (1).md.',
-        "Inbox (2).md may belong to another binder, so it isn't merged.",
+        "Inbox (2).md may belong to another binder, so it isn't merged. If it does, move it to that binder's folder.",
         "Inbox-Archive.md isn't named like a sync copy, so Noted leaves it as it is.",
         "Inbox-PC.md has 2 entries that aren't in Inbox.md yet.",
         "Inbox-conflict-00000001.md has 1 entry that isn't in Inbox.md yet.",
@@ -158,7 +158,7 @@ void main() {
       final other = Directory('${root.path}/Other')..createSync();
       final otherPath = (await nb.addBinder(other.path)).path;
       File('$otherPath$sep$binderFileName').copySync(at('noted-binder-PC.json').path);
-      expect(await lines(), ["Inbox-conflict-00000001.md may belong to another binder, so it isn't merged."]);
+      expect(await lines(), ["Inbox-conflict-00000001.md may belong to another binder, so it isn't merged. If it does, move it to that binder's folder."]);
     });
 
     test('a changed copy is seen by the tick', () async {
@@ -457,7 +457,7 @@ void main() {
       at('Inbox-conflict-00000002.md').writeAsStringSync(inboxText([c]));
       await settle();
       expect(counts(main()), {hashOf(big): 1, hashOf(c): 1});
-      expect((await nb.refreshInbox(binderPath)).copyLines, ["Inbox.md would be too large with $explicit, so $explicit isn't merged."]);
+      expect((await nb.refreshInbox(binderPath)).copyLines, ["Inbox.md would be too large with $explicit, so $explicit isn't merged. Delete entries you no longer need from Inbox.md to make room."]);
     }, timeout: const Timeout(Duration(minutes: 3)));
 
     test('T7 a connector filing that lands while tidy runs is there once, and its retry says so', () async {
@@ -833,7 +833,7 @@ void main() {
       });
       await t.pumpWidget(MaterialApp(home: Scaffold(body: InboxPage(notebook: nb, binderPath: binderPath))));
       await t.pump();
-      expect(t.widget<Text>(find.byKey(const ValueKey('inbox-cleanup'))).data, 'Handled entries leave Inbox.md after 30 days; repeated ones stay.');
+      expect(t.widget<Text>(find.byKey(const ValueKey('inbox-cleanup'))).data, 'Handled entries leave Inbox.md after 30 days. An entry that is in the file more than once stays.');
       await leave(t);
     });
   });

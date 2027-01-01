@@ -300,6 +300,12 @@ Future<bool> showTroubleQuestion(
           'Noted can\'t tell whether they were made in this binder.',
       'Open binder',
     ),
+    UserQuestion.openWhereChangesWait => (
+      'Open the binder from this folder?',
+      '$title They are saved into this folder when you open it. '
+          'If it is only a copy, choose Cancel and bring the binder\'s own folder back.',
+      'Open binder',
+    ),
     UserQuestion.discardFolderEdits => (
       'Discard the kept edits?',
       '$title will be deleted, and the binder is added without them. This can\'t be undone.',

@@ -424,6 +424,10 @@ enum UserQuestion {
   /// it, which puts them back into it.
   openWithKeptEdits,
 
+  /// Opening the folder a listed binder is in now, when Noted can't tell it from a copy and
+  /// something waits for the binder (the title says so). True: list it there, with that.
+  openWhereChangesWait,
+
   /// Discarding all the edits kept for a folder (the title says which). True: discard.
   discardFolderEdits,
 

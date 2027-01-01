@@ -1077,6 +1077,78 @@ void main() {
         waits(await again(plain: true), 'New', 'no identity');
       });
 
+      // The way out of a folder that can't be told from a copy: the user opens it.
+      for (final what in ['edit', 'title']) {
+        for (final where in ['beside the old one', 'in another folder']) {
+          test('the user opens the folder $where that the $what waits for: asked, then it goes in', () async {
+            if (what == 'edit') await keep(t, t.page, 'Kept');
+            final to = where == 'in another folder' ? '${root.path}${sep}Else${sep}New' : at('New');
+            Directory(to).parent.createSync(recursive: true);
+            Directory(at('Old')).renameSync(to);
+            if (what == 'title') {
+              expect(t.nb.holdTitle(t.page, 'Kept', t.nb.pageTitleOf(t.page)!, awayIn: t.id), isTrue);
+              await t.nb.flush();
+            }
+            await close(t.nb);
+            put(null);
+            final nb = await again();
+            stillAway(nb, t.id, 'nothing tells it from a copy');
+            expect(nb.keptEditsHolds, isEmpty, reason: 'no row offers to open it');
+
+            final asked = <(UserQuestion, String)>[];
+            var answer = false;
+            nb.questioner = (q, title) async {
+              asked.add((q, title));
+              return answer;
+            };
+            await expectLater(nb.addBinderChecked(to, create: false), throwsA(isA<LeaveCancelled>()));
+            stillAway(nb, t.id, 'Cancel');
+            answer = true;
+            final r = await nb.addBinderChecked(to, create: false);
+            expect((r.section.path, r.section.available, r.added), (to, true, false));
+            expect({for (final a in asked) a.$1}, {UserQuestion.openWhereChangesWait});
+            expect(asked.first.$2, what == 'edit' ? contains('1 page of "Old"') : contains('"Old"'));
+            await realIoUntil(() => nb.heldTitleOf(t.page) == null, 'the title');
+            await nb.flush();
+            expect(readPage(File('$to$sep${t.page}.canvas').readAsStringSync()).meta.title, 'Kept');
+            if (what == 'edit') expect(entries(), isEmpty);
+            expect(listedOnDisk(), ['First', 'New', 'Third'], reason: 'in its place');
+          });
+        }
+      }
+
+      test('the user opens the copy that is all there is: asked, then the edit and a cover change go in', () async {
+        await copied();
+        await keep(t, t.page, 'Kept');
+        registerCoordinator(root.path, _Refuser((w) => w.intents.any((i) => i.path.contains('noted-binder'))));
+        await t.nb.updateBinder(at('Old'), description: 'Typed');
+        unregisterCoordinator(root.path);
+        oldGoes();
+        await t.nb.checkFolders();
+        waits(t.nb, 'Copy', 'a known copy');
+        t.nb.questioner = (_, _) async => true;
+        await t.nb.addBinderChecked(at('Copy'), create: false);
+        await realIoUntil(() => t.nb.coverPendingCountForTest(at('Copy')) == 0, 'the cover change');
+        await t.nb.flush();
+        expect(readPage(copy.readAsStringSync()).meta.title, 'Kept');
+        expect(Binder.parse(File('${at('Copy')}$sep$binderFileName').readAsStringSync()).description, 'Typed');
+      });
+
+      test('the folder the user opens lacks the page an edit waits for: it says what to do, and the edit stays', () async {
+        await keep(t, t.page, 'Kept');
+        await close(t.nb);
+        renameOnDisk('Old', 'New');
+        pageIn('New').deleteSync();
+        final nb = await again();
+        nb.questioner = (_, _) async => true;
+        await expectLater(
+          nb.addBinderChecked(at('New'), create: false),
+          throwsA(isA<NotebookException>().having((e) => e.message, 'message', allOf(contains('Try again'), contains('remove it from the sidebar first')))),
+        );
+        stillAway(nb, t.id, 'the page is not there');
+        expect(keptFor(), ['Old']);
+      });
+
       test('the user opens the copy on purpose: it is listed, and the edit stays the old folder\'s', () async {
         await copied();
         await keep(t, t.page, 'Kept');

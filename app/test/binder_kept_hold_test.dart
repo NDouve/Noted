@@ -514,6 +514,11 @@ void main() {
     expect(find.text('Binder not added: "Theirs"'), findsOneWidget);
     expect(find.text(nb.keptEditsHolds.single.reason), findsOneWidget);
     expect(find.ancestor(of: find.text(nb.keptEditsHolds.single.reason), matching: find.byTooltip(at('Work'))), findsOneWidget);
+    // A screen reader hears which binder each action is for.
+    final title = nb.keptEditsHolds.single.title;
+    for (final says in ['Open it: "$title"…', 'Discard kept edits: "$title"…']) {
+      expect(find.bySemanticsLabel(says), findsOneWidget);
+    }
     // Tab goes from one action straight to the other, then to the search field.
     String? on() {
       String? key;
@@ -551,6 +556,9 @@ void main() {
     for (final (q, says) in [
       (UserQuestion.openWithKeptEdits, 'they are put back into it'),
       (UserQuestion.discardFolderEdits, "can't be undone"),
+      (UserQuestion.openWhereChangesWait, 'They are saved into this folder when you open it.'),
+      (UserQuestion.removeWithHeldTitles, 'Cancel keeps it until the page can be saved.'),
+      (UserQuestion.leaveTitles, "the page's folder is away, and Noted couldn't save it on this device: Title."),
     ]) {
       showTroubleQuestion(nav, q, 'Title');
       await t.pumpAndSettle();

@@ -42,7 +42,7 @@ String? inboxTotalText(InboxPageData data) {
 }
 
 /// Under the total, while [Notebook.tidyInbox] is on: where the handled entries go.
-const String inboxCleanupText = 'Handled entries leave Inbox.md after 30 days; repeated ones stay.';
+const String inboxCleanupText = 'Handled entries leave Inbox.md after 30 days. An entry that is in the file more than once stays.';
 
 /// Opens the Inbox page of binder [binderPath].
 Future<void> showInboxPage(

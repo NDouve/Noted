@@ -964,8 +964,9 @@ extension NotebookFolders on Notebook {
   // one folder there has the id and every other could be read; otherwise the
   // binder stays "not found" and the next folder check looks again. Runs in a
   // `_checking` job. Reads only, apart from the list itself. On a [tick] it looks only when
-  // something may have changed (see [FindWait]).
-  Future<void> _findRenamed(BinderSection section, {bool tick = false}) async {
+  // something may have changed (see [FindWait]). [chosen] is the folder the user opened
+  // ([_openForWaiting]): taken wherever it is, also when it may be a copy.
+  Future<void> _findRenamed(BinderSection section, {bool tick = false, String? chosen}) async {
     final from = section.path;
     final id = _binderIds[Notebook._key(from)];
     bool free() =>
@@ -997,8 +998,9 @@ extension NotebookFolders on Notebook {
     if (tick && before != null && !await _findDue(before, from)) return;
     final parentTime = await parentTimeOf(from);
     FindWait wait({String? unsure, FolderReservations? kept}) => FindWait.after(before, now(), folderCheckInterval, parentTime, unsure: unsure, kept: kept);
-    final (path: to, :unsure, twin: _) = await _folderWithId(id!, from);
-    if (to == null || _pullOnly(to) || _nameKeptByList(to) || !_mayTakeTo(id, from, to)) {
+    final (path: to, :unsure, twin: _) = chosen == null ? await _folderWithId(id!, from) : (path: chosen, unsure: null, twin: false);
+    bool mayTake(String to) => chosen != null || !_typedWaitsFor(id!, from) || _knownCopies.mayTake(id, to); // as kept edits, never into a copy
+    if (to == null || _pullOnly(to) || _nameKeptByList(to) || !mayTake(to)) {
       section._findWait = wait(unsure: unsure);
       return;
     }
@@ -1007,8 +1009,8 @@ extension NotebookFolders on Notebook {
     final claim = _claimFolder(to, _FolderUse.adding);
     if (claim == null) return;
     try {
-      final chosen = await _chosenAt(from, to);
-      if (chosen == null) return; // one of them can't be read now
+      final files = await _chosenAt(from, to);
+      if (files == null) return; // one of them can't be read now
       final recovery = await _keptNow();
       if (recovery == null) {
         section._findWait = wait();
@@ -1018,7 +1020,7 @@ extension NotebookFolders on Notebook {
       var kept = recovery.kept;
       var carried = const <_Rekey>[];
       if (kept != null && (kept.reserves(from) || kept.reserves(to))) {
-        final both = await _carryKept(kept, from, to, chosen);
+        final both = await _carryKept(kept, from, to, files, byUser: chosen != null);
         if (both == null) {
           section._findWait = wait(kept: _reservationsHold(kept) ? kept : null);
           return;
@@ -1028,7 +1030,7 @@ extension NotebookFolders on Notebook {
       final same = await _lockRunUngated(Directory(to), () => _idOnDisk(Directory(to))) == id;
       // From here to the end of [_listAt] nothing is awaited: an edit kept for [to], or
       // for a folder in it, may be another binder's, and would land in this one.
-      if (!same || !may() || !_mayTakeTo(id, from, to) || (kept != null && !_reservationsHold(kept))) {
+      if (!same || !may() || !mayTake(to) ||(kept != null && !_reservationsHold(kept))) {
         await _settleRekeys(carried, const {});
         return;
       }
@@ -1049,7 +1051,7 @@ extension NotebookFolders on Notebook {
           if (s.own.remove(k.old.key) case final seq?) s.own[k.freshGen] = seq;
         }
       }
-      _listAt(section, to, id, chosen: chosen);
+      _listAt(section, to, id!, chosen: files);
       // Read-only until it is listed in the new folder.
       if (shown != null) _orphanLoc = to;
       _syncReadOnly();
@@ -1085,11 +1087,21 @@ extension NotebookFolders on Notebook {
     if (!_disposed) notifyListeners();
   }
 
+  // The user opened the folder [to] of a listed binder whose own folder isn't there, and something
+  // waits for it: that choice says what Noted can't tell, so after asking the binder is listed there
+  // with what waits. Null when [to] is no such folder.
+  Future<BinderSection?> _openForWaiting(String to, String? expectId) async {
+    final id = (await _readCandidate('$to${Platform.pathSeparator}$binderFileName')).id;
+    final s = id == null || (expectId ?? id) != id ? null : _binderWithId(id);
+    if (s == null || !s.missing || !(_editKeptFor(s.path) || _typedWaitsFor(id!, s.path))) return null;
+    if (!await _ask(UserQuestion.openWhereChangesWait, waitingFor(s.title, heldPagesFor(s.path)))) throw const LeaveCancelled();
+    await _queued(() => _findRenamed(s, chosen: to));
+    if (_heldTitles.isNotEmpty) _spawnOutside(() => unawaited(_giveHeldTitles()));
+    return _binderIds[Notebook._key(to)] == id && _binders[to] != null ? _binders[to] : throw NotebookException(notOpenedFor(s.title));
+  }
+
   // Whether a title or a cover change waits for the binder [id] listed in [path].
   bool _typedWaitsFor(String id, String path) => _heldTitles.anyIn(id) || (_coverPending[Notebook._key(path)]?.isNotEmpty ?? false);
-
-  // Whether what [_typedWaitsFor] may go with the binder from [from] to [to]: as kept edits, never into a copy.
-  bool _mayTakeTo(String id, String from, String to) => !_typedWaitsFor(id, from) || _knownCopies.mayTake(id, to);
 
   // What `binders.json` keeps to tell copies from the folders of the binders that something waits for.
   Map<String, Object?> _copyRecords() => _knownCopies.records({
@@ -1118,13 +1130,15 @@ extension NotebookFolders on Notebook {
     FolderReservations kept,
     String from,
     String to,
-    Map<String, String> chosen,
-  ) async {
+    Map<String, String> chosen, {
+    required bool byUser,
+  }) async {
     final rec = _recovery;
     if (rec == null || _namers > 0 || reservationKey(from) == reservationKey(to)) return null;
-    // A copy that was beside the folder while that was there: the folder may come back.
+    // A copy that was beside the folder while that was there: the folder may come back. Not asked
+    // when the user opened it ([byUser]).
     final id = _binderIds[Notebook._key(from)];
-    if (id == null || _knownCopies.mayBeCopy(id, to)) return null;
+    if (id == null || (!byUser && _knownCopies.mayBeCopy(id, to))) return null;
     List<RecoveryEntry> of(String folder) => [
       for (final e in rec.indexEntries)
         if (FolderReservations.within(e.folder, folder)) e,
@@ -1142,7 +1156,7 @@ extension NotebookFolders on Notebook {
       if (rec.damagedAiWrites.any((d) => FolderReservations.within(d.folder, from) || FolderReservations.within(d.folder, to))) return null;
       if (copies.any((c) => Notebook._key(c.folder) != Notebook._key(to) || !entries.any((e) => _sameEdit(c, e)))) return null;
       // A stopped try's copies: that session had told the folder from a copy.
-      if (copies.isEmpty && !_knownCopies.mayFollow(id, to)) return null;
+      if (!byUser && copies.isEmpty && !_knownCopies.mayFollow(id, to)) return null;
       final pages = {for (final e in entries) e.pageId};
       final there = PageStore(Directory(to));
       for (final page in pages) {

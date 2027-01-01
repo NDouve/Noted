@@ -33,4 +33,14 @@ class KeptEditsHold {
   }
 }
 
+/// What the question says waits for the binder [title], whose folder isn't there, before
+/// another folder is listed for it. [pages]: how many of its pages have changes kept.
+String waitingFor(String title, int pages) =>
+    'Noted keeps unsaved changes to ${pages > 0 ? '${pagesText(pages)} of ' : ''}"$title", whose folder isn\'t where it was.';
+
+/// [waitingFor] couldn't be put into the folder the user opened.
+String notOpenedFor(String title) =>
+    'The changes kept for "$title" can\'t be put into this folder now. Try again. '
+    'To open it without them, remove it from the sidebar first, then open this folder.';
+
 String pagesText(int n) => n == 1 ? '1 page' : '$n pages';
