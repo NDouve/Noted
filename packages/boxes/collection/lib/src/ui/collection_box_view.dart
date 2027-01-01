@@ -435,7 +435,7 @@ class CollectionBoxViewState extends State<CollectionBoxView>
   // unless it [isAdding].
   bool _pick(CollectionChoice choice, {bool isAdding = false}) {
     final draft = _editor.draft!, data = _editor.data;
-    final field = data.field(draft.field), record = data.record(draft.record);
+    final field = _editor.draftField, record = data.record(draft.record);
     if (field == null || field.type == CollectionFieldType.choice || record == null) {
       return _editor.commitPicked(ChoicesCell.single(choice), choice.name);
     }
@@ -454,7 +454,7 @@ class CollectionBoxViewState extends State<CollectionBoxView>
   void pickChoice(CollectionChoice choice) {
     final draft = _editor.draft;
     if (draft == null) return;
-    final isMore = _editor.data.field(draft.field)?.type == CollectionFieldType.choices;
+    final isMore = draft.type == CollectionFieldType.choices;
     if (_pick(choice)) isMore ? _again(draft) : _grid.requestFocus();
   }
 
@@ -462,7 +462,7 @@ class CollectionBoxViewState extends State<CollectionBoxView>
   void createChoice() {
     final draft = _editor.draft;
     if (draft == null) return;
-    final isMore = _editor.data.field(draft.field)?.type == CollectionFieldType.choices;
+    final isMore = draft.type == CollectionFieldType.choices;
     if (_create()) isMore ? _again(draft) : _grid.requestFocus();
   }
 

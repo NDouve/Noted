@@ -19,18 +19,11 @@ import 'model_test_support.dart';
 /// Two records, the second one blank, with the fields [types] in that order.
 CollectionData blank(List<String> types) => box(
   {'r1': const {}, 'r2': const {}},
-  fields: [
-    for (final type in types)
-      fieldsJson.firstWhere((field) => (field! as Map)['id'] == type),
-  ],
+  fields: [for (final type in types) fieldsJson.firstWhere((field) => (field! as Map)['id'] == type)],
 );
 
 void main() {
-  Future<CollectionWorld> open(
-    WidgetTester t,
-    CollectionData data, {
-    PickCollectionPage? pickPage,
-  }) async {
+  Future<CollectionWorld> open(WidgetTester t, CollectionData data, {PickCollectionPage? pickPage}) async {
     final w = CollectionWorld(t, data, pickPage: pickPage);
     await w.pump();
     return w;
@@ -53,42 +46,36 @@ void main() {
     expect(cellAt(w.saved, w.order.last, field), value);
   }
 
-  Matcher kept(String text) =>
-      isA<KeptCell>().having((cell) => cell.text, 'text', text);
-      isA<TextCell>().having((cell) => cell.text, 'text', text);
+  Matcher kept(String text) => isA<KeptCell>().having((cell) => cell.text, 'text', text);
+  Matcher literal(String text) => isA<TextCell>().having((cell) => cell.text, 'text', text);
 
-  Future<LinkablePage?> pickGarage(BuildContext context, NotedLinkHost host) =>
-      showDialog(
-        context: context,
-        builder: (context) => TextButton(
-          onPressed: () => Navigator.pop(
-            context,
-            const LinkablePage(pageB, ['Pages', 'Garage']),
-          ),
-          child: const Text('Pick Garage'),
-        ),
-      );
+  Future<LinkablePage?> pickGarage(BuildContext context, NotedLinkHost host) => showDialog(
+    context: context,
+    builder: (context) => TextButton(
+      onPressed: () => Navigator.pop(context, const LinkablePage(pageB, ['Pages', 'Garage'])),
+      child: const Text('Pick Garage'),
+    ),
+  );
 
   group('007 in a Text field that became a Number is kept as typed', () {
-    for (final (how, end)
-        in <(String, Future<void> Function(WidgetTester t, CollectionWorld w))>[
-          (
-            'with Enter',
-            (t, w) async {
-              await t.pump();
-              await w.enter();
-            },
-          ),
-          ('with Enter, before the change shows', (t, w) => w.enter()),
-          ('when the host asks', (t, w) async => w.c.commitOpenEditors()),
-          (
-            'when the box leaves the screen',
-            (t, w) async {
-              await t.pumpWidget(const SizedBox());
-              await t.pump();
-            },
-          ),
-        ]) {
+    for (final (how, end) in <(String, Future<void> Function(WidgetTester t, CollectionWorld w))>[
+      (
+        'with Enter',
+        (t, w) async {
+          await t.pump();
+          await w.enter();
+        },
+      ),
+      ('with Enter, before the change shows', (t, w) => w.enter()),
+      ('when the host asks', (t, w) async => w.c.commitOpenEditors()),
+      (
+        'when the box leaves the screen',
+        (t, w) async {
+          await t.pumpWidget(const SizedBox());
+          await t.pump();
+        },
+      ),
+    ]) {
       testWidgets(how, (t) async {
         final w = await typing(t, blank(['text', 'checkbox']));
         retyped(w, 'text', CollectionFieldType.number);
@@ -118,92 +105,65 @@ void main() {
     });
   });
 
-  testWidgets(
-    'a text whose field was deleted is no number in the first field',
-    (t) async {
-      final w = await typing(t, blank(['number', 'text']));
-      w.outsideEdit((c) => c.deleteField('text'));
-      await t.pump();
-      await w.enter();
-      expectRecovered(w, 'number', kept('007'));
-    },
-  );
+  testWidgets('a text whose field was deleted is no number in the first field', (t) async {
+    final w = await typing(t, blank(['number', 'text']));
+    w.outsideEdit((c) => c.deleteField('text'));
+    await t.pump();
+    await w.enter();
+    expectRecovered(w, 'number', kept('007'));
+  });
 
-  testWidgets(
-    'a page picked for a field that became Text: its address is recovered',
-    (t) async {
-      final w = await open(
-        t,
-        blank(['checkbox', 'page']),
-        pickPage: pickGarage,
-      );
-      notedLinkHost = FakeLinkHost();
-      await w.doubleClick('r2', 'page');
-      retyped(w, 'page', CollectionFieldType.text);
-      await t.pump();
-      await t.tap(find.text('Pick Garage'));
-      await t.pumpAndSettle();
-      expect(t.takeException(), isNull);
-      expectRecovered(w, 'page', literal(notedPageLink(pageB)));
-      expect(w.notice, collectionRecoveredNotice);
-    },
-  );
+  testWidgets('a page picked for a field that became Text: its address is recovered', (t) async {
+    final w = await open(t, blank(['checkbox', 'page']), pickPage: pickGarage);
+    notedLinkHost = FakeLinkHost();
+    await w.doubleClick('r2', 'page');
+    retyped(w, 'page', CollectionFieldType.text);
+    await t.pump();
+    await t.tap(find.text('Pick Garage'));
+    await t.pumpAndSettle();
+    expect(t.takeException(), isNull);
+    expectRecovered(w, 'page', literal(notedPageLink(pageB)));
+    expect(w.notice, collectionRecoveredNotice);
+  });
 
   for (final isShown in [false, true]) {
-    testWidgets(
-      'a choice picked for a field that became Text${isShown ? ', as shown' : ''}: '
-      'its name is recovered',
-      (t) async {
-        final w = await open(t, blank(['checkbox', 'choice']));
-        await w.click('r2', 'choice');
-        await w.key(LogicalKeyboardKey.f2);
-        retyped(w, 'choice', CollectionFieldType.text);
-        if (isShown) await t.pump();
-        await t.tap(
-          find.byKey(const ValueKey('collection-choice-saw')),
-          kind: PointerDeviceKind.mouse,
-        );
-        await w.settle();
-        expect(t.takeException(), isNull);
-        expectRecovered(w, 'choice', literal('Saw'));
-      },
-    );
+    testWidgets('a choice picked for a field that became Text${isShown ? ', as shown' : ''}: '
+        'its name is recovered', (t) async {
+      final w = await open(t, blank(['checkbox', 'choice']));
+      await w.click('r2', 'choice');
+      await w.key(LogicalKeyboardKey.f2);
+      retyped(w, 'choice', CollectionFieldType.text);
+      if (isShown) await t.pump();
+      await t.tap(find.byKey(const ValueKey('collection-choice-saw')), kind: PointerDeviceKind.mouse);
+      await w.settle();
+      expect(t.takeException(), isNull);
+      expectRecovered(w, 'choice', literal('Saw'));
+    });
   }
 
-  for (final to in [
-    CollectionFieldType.choice,
-    CollectionFieldType.date,
-    CollectionFieldType.page,
-  ]) {
-    testWidgets(
-      'a Text draft gets no controls of ${to.name}, and Enter recovers it',
-      (t) async {
-        final w = await open(
-          t,
-          blank(['text', 'choice']),
-          pickPage: pickGarage,
-        );
-        notedLinkHost = FakeLinkHost();
-        // An earlier choice leaves the highlight on its place.
-        await w.click('r1', 'choice');
-        await w.key(LogicalKeyboardKey.f2);
-        await w.key(LogicalKeyboardKey.arrowDown);
-        await w.key(LogicalKeyboardKey.arrowDown);
-        await w.key(LogicalKeyboardKey.escape);
-        await w.click('r2', 'text');
-        await w.type('007');
-        if (to == CollectionFieldType.choice) {
-          // The field has choices to take, as another device made them.
-          w.outsideEdit((c) => c.commitText('r1', 'text', 'Saw'));
-        }
-        retyped(w, 'text', to);
-        await t.pump();
-        expect(find.byType(ChoiceList), findsNothing);
-        expect(find.byKey(const ValueKey('collection-pick')), findsNothing);
-        await w.enter();
-        await w.settle();
-        expectRecovered(w, 'text', kept('007'));
-      },
-    );
+  for (final to in [CollectionFieldType.choice, CollectionFieldType.date, CollectionFieldType.page]) {
+    testWidgets('a Text draft gets no controls of ${to.name}, and Enter recovers it', (t) async {
+      final w = await open(t, blank(['text', 'choice']), pickPage: pickGarage);
+      notedLinkHost = FakeLinkHost();
+      // An earlier choice leaves the highlight on its place.
+      await w.click('r1', 'choice');
+      await w.key(LogicalKeyboardKey.f2);
+      await w.key(LogicalKeyboardKey.arrowDown);
+      await w.key(LogicalKeyboardKey.arrowDown);
+      await w.key(LogicalKeyboardKey.escape);
+      await w.click('r2', 'text');
+      await w.type('007');
+      if (to == CollectionFieldType.choice) {
+        // The field has choices to take, as another device made them.
+        w.outsideEdit((c) => c.commitText('r1', 'text', 'Saw'));
+      }
+      retyped(w, 'text', to);
+      await t.pump();
+      expect(find.byType(ChoiceList), findsNothing);
+      expect(find.byKey(const ValueKey('collection-pick')), findsNothing);
+      await w.enter();
+      await w.settle();
+      expectRecovered(w, 'text', kept('007'));
+    });
   }
 }
