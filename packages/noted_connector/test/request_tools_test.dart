@@ -9,10 +9,12 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:noted_connector/src/change_requests.dart';
 import 'package:noted_connector/src/request_writer.dart';
 import 'package:noted_connector/src/state.dart';
 import 'package:noted_connector/src/storage.dart';
 import 'package:noted_core/noted_core_read.dart';
+import 'package:noted_core/src/storage/dataless.dart' show debugDatalessKey, debugDatalessPaths;
 import 'package:noted_core/src/storage/exclusive_publish.dart' show folderIdentity;
 import 'package:noted_mcp/noted_mcp.dart';
 
@@ -501,6 +503,73 @@ void main() {
     };
     await change();
     expect(queued(), before);
+  });
+
+  group('a folder or a file that can\'t be read', () {
+    List<FileSystemEntity> listOf(Directory d) => d.listSync(followLinks: false);
+
+    test('another folder of the binder root: the request still goes; the allowed one: it doesn\'t', () async {
+      Directory('${bench.root}/lost+found').createSync();
+      var failing = 'lost+found';
+      bench.server.requests!.debugList = (d) => d.path.endsWith('${Platform.pathSeparator}$failing')
+          ? throw FileSystemException('Permission denied', d.path)
+          : listOf(d);
+      expect((await change()).$1, 'queued');
+      final before = queued();
+      failing = 'Trips';
+      final refused = await change(args(id: 'e2'));
+      expect(refused, ('not_queued', ChangeRequests.unreachable));
+      expect(queued(), before);
+    });
+
+    test('a single file of the allowed folder: the other pages go on, and not that page', () async {
+      // Listed, and gone when it is read.
+      bench.server.requests!.debugList = (d) => [
+        ...listOf(d),
+        if (d.path.endsWith('${Platform.pathSeparator}Trips')) File('${d.path}/$upId.canvas'),
+      ];
+      expect((await change()).$1, 'queued');
+      final before = queued();
+      bench.server.requests!.debugList = null;
+      debugDatalessPaths = {debugDatalessKey(pageFile().path)};
+      addTearDown(() => debugDatalessPaths = null);
+      expect((await change(args(id: 'e2'))).$1, isNot('queued'));
+      expect(queued(), before);
+    });
+
+    test('Noted\'s lock under a page\'s name is never opened by the check', () async {
+      // Only the check is shown it: the library of the tools is not.
+      final linked = '${bench.temp.path}${Platform.pathSeparator}$upId.canvas';
+      bench.server.requests!.debugList = (d) => [...listOf(d), if (d.path.endsWith('${Platform.pathSeparator}Trips')) File(linked)];
+      final made = Process.runSync(
+        Platform.isWindows ? 'cmd' : 'ln',
+        Platform.isWindows ? ['/c', 'mklink', '/H', linked, '${noted.path}\\noted-running.lock'] : ['${noted.path}/noted-running.lock', linked],
+      );
+      expect(made.exitCode, 0);
+      bool? canStart;
+      bench.server.requests!.writer.onStep = (s) async {
+        if (s != RequestStep.receipt) return;
+        final p = await Process.start('dart', ['../noted_mcp/test/lock_holder.dart', '${noted.path}/noted-running.lock', 'keep'], runInShell: Platform.isWindows);
+        final errors = p.stderr.drain<void>();
+        canStart = await p.stdout.transform(utf8.decoder).transform(const LineSplitter()).firstWhere((_) => true, orElse: () => '') == 'locked';
+        await p.stdin.close();
+        await errors;
+        await p.exitCode;
+      };
+      expect((await change()).$1, 'queued');
+      expect(canStart, isFalse);
+    }, timeout: const Timeout(Duration(minutes: 3)));
+
+    test('the binder\'s files are read once for a check and once for each publication', () async {
+      expect((await change(args(id: 'e0'))).$1, 'queued');
+      var reads = 0;
+      bench.server.requests!.debugList = (d) {
+        if (d.path == bench.root) reads++;
+        return listOf(d);
+      };
+      expect((await change()).$1, 'queued');
+      expect(reads, 2);
+    });
   });
 }
 

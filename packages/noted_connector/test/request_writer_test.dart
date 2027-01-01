@@ -714,4 +714,194 @@ void main() {
     await w.send('e2');
     expect(w.files, {...others, month: w.text});
   });
+
+  group('after the review', () {
+    const copyName = r'^noted-requests-2027-01-recovered-[0-9a-f]{8}\.jsonl$';
+    const aside = '$month.1-a-b.cas-old';
+    File inTrips(World w, String name) => File('${w.trips.path}/$name');
+
+    // What a retry can meet: each alone keeps a request from being written.
+    final blockers = <String, Future<void> Function(World)>{
+      'Noted running': (w) async => await runNoted(w),
+      'a queue file that is a folder': (w) async => Directory('${w.trips.path}/noted-requests-2020-01.jsonl').createSync(),
+      'two set-aside files': (w) async {
+        for (final n in ['1-a-b', '2-a-b']) {
+          inTrips(w, 'noted-requests-2026-12.jsonl.$n.cas-old').writeAsStringSync(header);
+        }
+      },
+      'section 2 failing': (w) async => w.stands = false,
+    };
+
+    for (final MapEntry(key: name, value: block) in blockers.entries) {
+      test('a landed request is answered for whatever the folder shows: $name', () async {
+        final w = World();
+        await w.send('e1');
+        w.file.deleteSync();
+        await block(w);
+        expect((await w.send('e1')).status, 'already_queued');
+      });
+
+      test('a request whose line may have landed is unknown, never not_queued: $name', () async {
+        final w = World();
+        await w.send('e0');
+        late World after;
+        at(w, RequestStep.recorded, () => after = w.crashed());
+        await w.send('e1');
+        after.trips.listSync().whereType<File>().firstWhere((f) => f.path.contains('.cas-')).renameSync(after.file.path);
+        expect(after.receipt('e1')!.base, isNotNull);
+        await block(after);
+        final answer = await after.send('e1');
+        expect(answer.status, 'unknown');
+        expect(after.count('e1'), 0);
+      });
+    }
+
+    test('a retry that meets another writer keeps what it recorded: unknown', () async {
+      final w = World();
+      await w.send('e0');
+      late World after;
+      at(w, RequestStep.recorded, () => after = w.crashed());
+      await w.send('e1');
+      after.trips.listSync().whereType<File>().firstWhere((f) => f.path.contains('.cas-')).renameSync(after.file.path);
+      final base = after.receipt('e1')!.base;
+      at(after, RequestStep.staged, () => after.file.writeAsStringSync(line('other'), mode: FileMode.append));
+      expect((await after.send('e1')).status, 'unknown');
+      expect(after.count('e1'), 0);
+      expect(after.receipt('e1')!.base, base);
+      // Another line with its id, and other content: still not "not queued".
+      after.file.writeAsStringSync(line('e1', content: 'Other'), mode: FileMode.append);
+      expect((await after.send('e1')).status, 'unknown');
+    });
+
+    test('a set-aside file beside the month\'s file, every line in it, is removed', () async {
+      final w = World();
+      await w.send('e0');
+      inTrips(w, aside).writeAsStringSync(w.text);
+      expect((await w.send('e1')).status, 'queued');
+      expect(w.files.keys, [month]);
+    });
+
+    test('a set-aside file with a line of its own becomes a copy that the readers join', () async {
+      final w = World();
+      await w.send('e0');
+      final old = '$header${line('e9')}';
+      inTrips(w, aside).writeAsStringSync(old);
+      expect((await w.send('e1')).status, 'queued');
+      final copy = w.files.keys.singleWhere((n) => n != month);
+      expect(copy, matches(RegExp(copyName)));
+      expect(w.files[copy], old);
+      expect((await w.send('e9')).status, 'already_queued');
+    });
+
+    test('a set-aside file\'s lines count while it is there', () async {
+      final w = World();
+      await w.send('e0');
+      inTrips(w, aside).writeAsStringSync('$header${line('e9')}');
+      await runNoted(w);
+      expect((await w.send('e9')).status, 'already_queued');
+      expect((await w.send('e9', content: 'Bye')).data, RequestWriter.usedId);
+    });
+
+    test('a file that changed and came back while it was set aside ends as a copy', () async {
+      final w = World();
+      await w.send('e0');
+      var done = false;
+      w.writer.onStep = (s) {
+        if (done) return;
+        if (s == RequestStep.movingAside) w.file.writeAsStringSync(line('e8'), mode: FileMode.append);
+        if (s == RequestStep.movedAside) {
+          done = true;
+          w.file.writeAsStringSync('$header${line('e7')}');
+        }
+      };
+      expect((await w.send('e1')).status, 'queued');
+      expect(done, isTrue);
+      expect(w.files.keys.where((n) => n.contains('.cas-')), isEmpty);
+      final copy = w.files.keys.singleWhere((n) => n != month);
+      expect(copy, matches(RegExp(copyName)));
+      expect(w.files[copy], contains('"id":"${requestId('c1', 'e8')}"'));
+    });
+
+    test('the lock held too long in one synchronous stretch: nothing is moved', () async {
+      final w = World();
+      await w.send('e0');
+      final before = w.files;
+      var held = Duration.zero;
+      w.writer.debugHeldFor = () => held;
+      at(w, RequestStep.movingAside, () => held = const Duration(seconds: 6));
+      final answer = await w.send('e1');
+      expect((answer.status, answer.data), ('not_queued', RequestWriter.withdrawn));
+      expect(w.files, before);
+    });
+
+    test('a queue file that can\'t be judged: nothing new is written, and what is known still is', () async {
+      final newer = '{"noted":"requests","format":2,"binderId":"$binder"}\n';
+      final over = '$header${'x' * requestFileMaxBytes}\n';
+      for (final (name, content) in [
+        ('noted-requests-2026-12.jsonl', newer),
+        ('noted-requests-2027-01 (1).jsonl', over),
+        ('noted-requests-2026-12.jsonl', 'something else\n'),
+        ('noted-request-results-0123456789abcdef.jsonl', '{"noted":"request-results","format":2,"binderId":"$binder"}\n'),
+        ('noted-request-results-0123456789abcdef.jsonl', over),
+      ]) {
+        final w = World();
+        await w.send('e0');
+        inTrips(w, name).writeAsStringSync(content);
+        final before = w.files;
+        final answer = await w.send('e1');
+        expect((answer.status, answer.data), ('not_queued', RequestWriter.unjudgedQueue), reason: name);
+        expect(w.files, before, reason: name);
+        expect(w.receipt('e1'), isNull, reason: name);
+        w.writer = w.writerOf(Receipts());
+        expect((await w.send('e0')).status, 'already_queued', reason: name);
+      }
+    });
+
+    test('the queue files of a folder are read up to a total', () async {
+      final w = World();
+      for (var i = 0; i < 9; i++) {
+        inTrips(w, 'noted-requests-2026-0${i + 1}.jsonl').writeAsStringSync('$header${'x' * (requestFileMaxBytes - header.length - 1)}\n');
+      }
+      final answer = await w.send('e1');
+      expect((answer.status, answer.data), ('not_queued', RequestWriter.queuesTooLarge));
+      expect(w.file.existsSync(), isFalse);
+    });
+
+    test('what a killed run left is removed, by its exact name only', () async {
+      final w = World();
+      final left = [
+        '.$month.noted_connector-999-0123456789abcdef.tmp',
+        '.noted-requests.noted_connector-999-0123456789abcdef.tmp',
+        '.noted-requests.noted_connector-999-0123456789abcdef-probe.tmp',
+      ];
+      final others = [
+        '.page.canvas.noted_connector-999-0123456789abcdef.tmp',
+        '.$month.noted_connector-999-0123456789abcde.tmp',
+        '$month.noted_connector-999-0123456789abcdef.tmp',
+        '.$month.noted_mcp-999-0123456789abcdef.tmp',
+      ];
+      for (final n in [...left, ...others]) {
+        inTrips(w, n).writeAsStringSync('words');
+      }
+      expect((await w.send('e1')).status, 'queued');
+      expect(w.files.keys.toSet(), {month, ...others});
+    });
+
+    test('a temporary file that this process is writing is left alone', () async {
+      final w = World(withNoted: false);
+      w.writer = w.writerOf(w.receipts, noNotedHere: true);
+      final other = w.writerOf(w.receipts, noNotedHere: true);
+      var done = false;
+      w.writer.onStep = (s) async {
+        if (s != RequestStep.staged || done) return;
+        done = true;
+        // Another send sweeps the folder, and writes nothing.
+        final swept = await other.send(w.order('e2', content: 'x' * requestLineMaxBytes));
+        expect(swept.data, RequestWriter.lineTooLong);
+        expect(w.trips.listSync().where((f) => f.path.endsWith('.tmp')), hasLength(1));
+      };
+      expect((await w.send('e1')).status, 'queued');
+      expect(done, isTrue);
+    });
+  });
 }
