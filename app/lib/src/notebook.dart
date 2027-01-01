@@ -42,6 +42,7 @@ import 'inbox_texts.dart';
 import 'held_titles.dart';
 import 'kept_edits_hold.dart';
 import 'known_copies.dart';
+import 'moved_pages.dart';
 import 'page_attachments.dart';
 import 'page_parts.dart';
 import 'recovery_lock.dart';
@@ -3432,6 +3433,22 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   Map<String, List<String>> _movedTo = const {};
   // Tells a copy of a listed binder from its own folder under another name (see [_carryKept]).
   final KnownCopies _knownCopies = KnownCopies(_key);
+  final MovedPages _movedPages = MovedPages();
+
+  // Shows each page that was moved from where the load listed it, if its own file at
+  // the other end is there too. The original stays, as its own row.
+  Future<void> _showMoved() async {
+    for (final (:id, :from, :to) in _movedPages.entries) {
+      final was = _locOfFolder(from), now = _locOfFolder(to);
+      if (was == null || now == null || was == now || _loc[id] != was) continue;
+      final row = _duplicatesAt(now, id).where((u) => _baseName(u.path) == '$id${PageStore.extension}').firstOrNull;
+      try {
+        if (row != null) await adoptUnlistedPageFile(row.path, id);
+      } on NotebookException catch (e) {
+        debugPrint('Showing moved page $id failed: ${e.message}');
+      }
+    }
+  }
 
   /// How that tells folders apart; tests replace the identity it reads.
   @visibleForTesting
@@ -4360,6 +4377,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     // A default page folder chosen in the settings is a standalone folder in
     // use, so the pages already there are listed.
     await _openListedFolders();
+    await _showMoved();
     await _ownFilesFirst();
     _tellCopiesShown();
     // The list is read, but nothing may be written from it until the whole
@@ -4501,6 +4519,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     _settings = _listOnDisk = f;
     _knownCopies.load(f[KnownCopies.field]?.decode());
     _heldTitles.load(f[HeldTitles.field]?.decode());
+    _movedPages.load(f[MovedPages.field]?.decode());
     _settingsKind = f.containsKey('binderIds') ? _SettingsKind.current : _SettingsKind.upgrade;
     final removed = f['removedBinders']?.decode();
     for (final id in removed is List ? removed : const []) {
@@ -4763,6 +4782,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     await _openListed(adopted, 'settings-adopt');
     if (_disposed) return false;
     await _openListedFolders('settings-adopt');
+    await _showMoved();
     await _ownFilesFirst();
     _tellCopiesShown();
     if (_disposed) return false;
@@ -11626,6 +11646,10 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       for (final p in atDest) {
         _noteDamagedMoved(p, fromStore, toStore);
       }
+      if (atDest.isNotEmpty) {
+        _movedPages.note(atDest, _normalizePath(fromStore.directory.path), _normalizePath(toStore.directory.path));
+        await _saveSettings();
+      }
       // Every page settles before the reopen; it leaves busy only after.
       await _settleRekeys(rekeys, atDest);
       for (final p in ids) {
@@ -14461,7 +14485,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
           }
         : null;
     final removed = List<String>.of(_removedBinders);
-    final copies = _knownCopies.records(_waitedFor()), titles = _heldTitles.toJson();
+    final copies = _knownCopies.records(_waitedFor()), titles = _heldTitles.toJson(), moved = _movedPages.toJson();
     await _afterSaves(() async {
       await createFolderCoordinated(f.parent);
       _settings = _settings
@@ -14476,6 +14500,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       }
       _settings = copies.isEmpty ? _settings.remove(KnownCopies.field) : _settings.set(KnownCopies.field, RawJson.encode(copies));
       _settings = titles == null ? _settings.remove(HeldTitles.field) : _settings.set(HeldTitles.field, RawJson.encode(titles));
+      _settings = moved == null ? _settings.remove(MovedPages.field) : _settings.set(MovedPages.field, RawJson.encode(moved));
       final tmp = File('${f.path}.tmp');
       await tmp.writeAsString('${_settings.toRaw().text}\n', flush: true);
       // Under no registered root today, so it runs directly (N4).
