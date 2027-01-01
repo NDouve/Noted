@@ -129,6 +129,10 @@ void _clearOldAttempts(String r, String previous) {
   for (final entry in Directory(r).listSync(followLinks: false)) {
     final name = entry.path.split(RegExp(r'[\\/]')).last;
     if (entry is! Directory || !_attemptName.hasMatch(name)) continue;
+    // Windows refuses to delete a setup that runs: its `cancel` stays as well.
+    final setup = joinPath(entry.path, 'setup.exe');
+    removeIfThere(setup);
+    if (FileSystemEntity.typeSync(setup, followLinks: false) != FileSystemEntityType.notFound) continue;
     for (final file in _attemptFiles) {
       removeIfThere(joinPath(entry.path, file));
     }

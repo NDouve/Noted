@@ -100,6 +100,26 @@ void main() {
     expect(File(joinPath(joinPath(r, 'other'), 'setup.exe')).existsSync(), isTrue);
   });
 
+  test('an attempt whose setup cannot be deleted keeps its cancel and the rest, until it can', () {
+    final old = joinPath(system.updateDirectory!, '0' * 32);
+    final setup = joinPath(old, 'setup.exe');
+    // A folder with something in it can't be deleted as a file can't that runs.
+    Directory(setup).createSync(recursive: true);
+    File(joinPath(setup, 'held')).writeAsStringSync('');
+    for (final name in ['cancel', 'closing', 'ready']) {
+      File(joinPath(old, name)).writeAsStringSync('');
+    }
+    newAttemptFolder(system);
+    expect(
+      [for (final e in Directory(old).listSync()) e.path.split(Platform.pathSeparator).last]..sort(),
+      ['cancel', 'closing', 'ready', 'setup.exe'],
+    );
+    Directory(setup).deleteSync(recursive: true);
+    File(setup).writeAsStringSync('');
+    newAttemptFolder(system);
+    expect(Directory(old).existsSync(), isFalse);
+  });
+
   test('R that is a link is refused', () {
     Directory(joinPath(dir.path, 'Noted')).createSync();
     final real = Directory(joinPath(dir.path, 'elsewhere'))..createSync();
