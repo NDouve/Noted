@@ -138,6 +138,11 @@ void main() {
     );
   });
 
+  test('a change that says nothing of asking asks', () {
+    bench.store.change('requests', {'connection': connection, 'binder': 'b1', 'level': 'append', 'folder': 'b1/Trips', 'identity': '0'});
+    expect(record().requests['b1']!.ask, isTrue);
+  });
+
   test('a level that is none is not taken, and one on a drive without folder ids isn\'t either', () async {
     expect((await ask('everything')).status, 400);
     debugFileIdError = 1;

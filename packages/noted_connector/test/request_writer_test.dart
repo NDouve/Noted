@@ -376,6 +376,29 @@ void main() {
     expect(w.files.keys, [month]);
   });
 
+  test('a file that changed once is tried again, and the request lands', () async {
+    final w = World();
+    await w.send('e0');
+    at(w, RequestStep.staged, () => w.file.writeAsStringSync(line('other'), mode: FileMode.append));
+    expect((await w.send('e1')).status, 'queued');
+    expect((w.count('e0'), w.count('e1')), (1, 1));
+    expect(w.text, contains(line('other')));
+  });
+
+  test('while an earlier publication may have landed, a send that stops is unknown', () async {
+    final w = World();
+    await w.send('e0');
+    late World after;
+    at(w, RequestStep.recorded, () => after = w.crashed());
+    await w.send('e1');
+    expect(after.receipt('e1')!.base, isNotNull);
+    // Nothing of the file can be read now: it is not at its name.
+    File('${after.noted.path}/$lockName').deleteSync();
+    expect((await after.send('e1')).status, 'unknown');
+    // A request that was never about to be published is just not queued.
+    expect((await after.send('e2')).data, RequestWriter.running);
+  });
+
   test('a file that keeps changing is given up after five tries', () async {
     final w = World();
     await w.send('e0');

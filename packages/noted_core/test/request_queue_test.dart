@@ -42,6 +42,8 @@ void main() {
   test('a month\'s name is the UTC month, and copies of a month\'s or a device\'s file are read', () {
     expect(requestFileName(DateTime.utc(2027, 1, 31, 23)), 'noted-requests-2027-01.jsonl');
     expect(requestFileName(DateTime.parse('2027-02-01T00:30:00+01:00')), 'noted-requests-2027-01.jsonl');
+    // Red for local time only west of UTC.
+    expect(requestFileName(DateTime.utc(2027, 2).toLocal()), 'noted-requests-2027-02.jsonl');
     for (final name in [
       'noted-requests-2027-01.jsonl',
       'noted-requests-2027-01 (1).jsonl',
@@ -242,5 +244,6 @@ void main() {
     expect(isWellFormedText('a \u{1F600} b'), isTrue);
     expect(isWellFormedText('a ${String.fromCharCode(0xD800)}'), isFalse);
     expect(isWellFormedText('${String.fromCharCode(0xDC00)}a'), isFalse);
+    expect(isWellFormedText(String.fromCharCodes([0xDC00, 0xDC00])), isFalse);
   });
 }
