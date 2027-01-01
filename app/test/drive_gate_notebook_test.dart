@@ -53,9 +53,13 @@ void main() {
     await deleteTestFolder(root);
   });
 
+  // What a question about [folder] is answered with now; not counted.
+  FileSystemEntityType typeNow(String folder) =>
+      Zone.root.run(() => FileSystemEntity.typeSync(folder));
+
   void answer(String folder) {
     silent = (_) => false;
-    open.remove(folder)!.complete(null);
+    open.remove(folder)!.complete(typeNow(folder));
   }
 
   void setGate(Notebook nb) {
@@ -63,7 +67,7 @@ void main() {
       asked.add(f);
       return silent(f)
           ? (open[f] = Completer<Object?>()).future
-          : Future.value();
+          : Future.value(typeNow(f));
     };
     nb.driveGateForTest.limit = const Duration(milliseconds: 60);
     nb.syncHook = (point, path) async {
@@ -551,8 +555,8 @@ void main() {
       asked.add(f);
       final ms = slow[f];
       return ms == null
-          ? Future.value()
-          : Future<void>.delayed(Duration(milliseconds: ms));
+          ? Future.value(typeNow(f))
+          : Future.delayed(Duration(milliseconds: ms), () => typeNow(f));
     };
   }
 
@@ -834,6 +838,195 @@ void main() {
       expect(checks(), one);
       await w.nb.folderTickForTest();
       expect(checks(), 2 * one);
+    });
+  });
+
+  // Watchers (0316): one starts only on a fresh answer about its folder.
+
+  // The calls that block on [folder] itself, a start of a watcher included.
+  Iterable<BlockingCall> blockingOn(String folder) =>
+      io.blocking.where((c) => samePath(c.path, folder));
+  int starts(String folder) =>
+      io.watched.where((f) => samePath(f, folder)).length;
+  Future<void> watched(String folder) => realIoUntil(
+    () => starts(folder) > 0,
+    '$folder to be watched',
+  );
+  Future<Directory> made(String path) => Directory(path).create(recursive: true);
+  Future<void> writeFromElsewhere(String folder, String id) =>
+      File('$folder/$id.canvas').writeAsString(
+        writePage(
+          NotedPage.create(
+            PageMeta.create(id: id, title: 'From elsewhere', order: 7),
+          ),
+        ),
+        flush: true,
+      );
+
+  test('a watched root that falls silent, and a folder is added before any '
+      'question timed out: no call that blocks on the root', () async {
+    await countingIo(io, () async {
+      final w = await world(watch: true);
+      await watched(drive);
+      await watched(work);
+      await idle(w.nb);
+      w.nb.driveGateForTest.limit = const Duration(minutes: 1);
+      silent = (f) => f == drive;
+      io.blocking.clear();
+      final other = (await made('${root.path}/other')).path;
+      await w.nb.addStandaloneFolder(other);
+      await watched(other);
+      expect(blockingOn(drive), isEmpty);
+      expect(w.nb.driveGateForTest.isSilent(drive), isFalse);
+      // The watchers that run go on.
+      expect([starts(drive), starts(work)], [1, 1]);
+      await writeFromElsewhere(work, 'ext1');
+      await realIoUntil(() => metaOf(w.nb, 'ext1') != null, 'the change');
+      setGate(w.nb);
+      silent = (_) => false;
+      open.remove(drive)?.complete(typeNow(drive));
+    });
+  });
+
+  test('a root that answered once and then falls silent is watched when it '
+      'answers again, without a call before', () async {
+    await countingIo(io, () async {
+      final w = await world(watch: true);
+      final parent = (await made('${root.path}/away')).path;
+      final second = (await made('$parent/Second')).path;
+      expect(await w.nb.driveGateForTest.answers(parent), isTrue);
+      // no-fixed-wait: the answer gets older than the limit
+      await Future<void>.delayed(const Duration(milliseconds: 100));
+      silent = (f) => f == parent;
+      await w.nb.addBinder(second);
+      await watched(second);
+      await realIoUntil(() => open.containsKey(parent), 'the question');
+      expect(blockingOn(parent), isEmpty);
+      // Another binder arrives in it before its watcher starts.
+      await made('$parent/Third');
+      await File('$second/$binderFileName').copy('$parent/Third/$binderFileName');
+      final third = File('$parent/Third/$binderFileName');
+      final id = Binder.parse(await third.readAsString()).id;
+      await third.writeAsString(
+        (await third.readAsString()).replaceAll(id, newId()),
+        flush: true,
+      );
+      answer(parent);
+      await watched(parent);
+      await realIoUntil(
+        () => w.nb.binders.any((b) => b.path.endsWith('Third')),
+        'the binder that arrived',
+      );
+      expect(starts(parent), 1);
+    });
+  });
+
+  test('three folders that always answer late: each is watched after its own '
+      'answer, and the questions stop', () async {
+    await countingIo(io, () async {
+      final w = await world(watch: true);
+      final folders = [
+        for (var i = 1; i < 4; i++)
+          (await made('${root.path}/slow$i/Notes')).path,
+      ];
+      final early = <String>[]; // watched before an answer
+      final answered = <String>{};
+      w.nb.driveGateForTest.question = (f) async {
+        asked.add(f);
+        if (!folders.contains(f)) return typeNow(f);
+        await Future<void>.delayed(
+          Duration(milliseconds: 150 + 70 * folders.indexOf(f)),
+        );
+        if (answered.add(f) && starts(f) > 0) early.add(f);
+        return typeNow(f);
+      };
+      io.blocking.clear();
+      await Future.wait([for (final f in folders) w.nb.addStandaloneFolder(f)]);
+      for (final f in folders) {
+        await watched(f);
+      }
+      expect(early, isEmpty);
+      await idle(w.nb);
+      await realIoUntil(
+        () => !folders.any(w.nb.driveGateForTest.isSilent),
+        'the last answers',
+      );
+      await idle(w.nb);
+      final n = asked.length;
+      for (final f in folders) {
+        expect(starts(f), 1);
+        expect(asked.where((a) => a == f).length, lessThanOrEqualTo(8));
+      }
+      // no-fixed-wait: longer than any answer takes; nothing is asked in it
+      await Future<void>.delayed(const Duration(milliseconds: 500));
+      expect(asked, hasLength(n), reason: 'the questions stop');
+    });
+  });
+
+  test('a change made before a late watcher started is taken in', () async {
+    await countingIo(io, () async {
+      final w = await world(watch: true);
+      final notes = (await made('$drive/Notes')).path;
+      await writeFromElsewhere(notes, 'old1');
+      await writeFromElsewhere(notes, 'old2');
+      silent = (f) => f == notes;
+      expect(await w.nb.driveGateForTest.answers(notes), isFalse);
+      await w.nb.addStandaloneFolder(notes);
+      await idle(w.nb);
+      expect(metaOf(w.nb, 'old1'), isNotNull);
+      expect(starts(notes), 0);
+      await writeFromElsewhere(notes, 'new1');
+      await File('$notes/old2.canvas').delete();
+      answer(notes);
+      await realIoUntil(
+        () => metaOf(w.nb, 'new1') != null && metaOf(w.nb, 'old2') == null,
+        'the changes',
+      );
+      expect(starts(notes), 1);
+      expect(metaOf(w.nb, 'old1'), isNotNull);
+    });
+  });
+
+  test('a folder that answers "not there" is not watched, nor asked again '
+      'before the next pass', () async {
+    await countingIo(io, () async {
+      final w = await world(watch: true);
+      final parent = (await made('${root.path}/away')).path;
+      final second = (await made('$parent/Second')).path;
+      final usual = w.nb.driveGateForTest.question;
+      w.nb.driveGateForTest.question = (f) => f == parent
+          ? usual(f).then((_) => FileSystemEntityType.notFound)
+          : usual(f);
+      await w.nb.addBinder(second);
+      await watched(second);
+      await idle(w.nb);
+      expect(asked, contains(parent));
+      expect(blockingOn(parent), isEmpty);
+      final n = asked.where((f) => f == parent).length;
+      // no-fixed-wait: nothing is asked in it
+      await Future<void>.delayed(const Duration(milliseconds: 200));
+      expect(asked.where((f) => f == parent), hasLength(n));
+      // There again: the next pass asks.
+      w.nb.driveGateForTest.question = usual;
+      await w.nb.checkFolders();
+      await watched(parent);
+    });
+  });
+
+  test("a question about a file doesn't say that its folder is there: the "
+      'watcher asks once more', () async {
+    await countingIo(io, () async {
+      final w = await world(watch: true);
+      final notes = (await made('$drive/Notes')).path;
+      final file = Completer<Object?>();
+      final gate = w.nb.driveGateForTest;
+      unawaited(gate.whenAnswered(notes, () => file.future));
+      await w.nb.addStandaloneFolder(notes);
+      expect(starts(notes), 0);
+      expect(asked.where((f) => f == notes), isEmpty);
+      file.complete(FileSystemEntityType.file);
+      await watched(notes);
+      expect(starts(notes), 1);
     });
   });
 

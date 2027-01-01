@@ -26797,39 +26797,55 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     if (_disposed) return;
     _gate.listed();
     if (!watchFiles) return;
-    final wanted = <String, String>{
-      if (!_defaultGone) _standalone: store.directory.path,
-      for (final f in _folders.values)
-        if (f.available) f.path: f.path,
-      // A binder that can't be used is watched too, as long as its folder
-      // exists, so a repaired or restored binder file brings it back.
-      for (final b in _binders.values)
-        if (!b.missing && !(_renaming?.from == b.path && !_renaming!.over) && (b.available || _watchable(b.path, _watchers.containsKey(b.path)))) b.path: b.path,
-    };
-    for (final loc in _watchers.keys.toList()) {
-      if (!wanted.containsKey(loc)) unawaited(_watchers.remove(loc)!.cancel());
-    }
+    final wanted = _foldersToWatch();
+    _dropWatchers(_watchers, wanted);
     wanted.forEach((loc, dir) {
-      if (_watchers.containsKey(loc) || (_gate.isSilent(dir) && !_watchable(dir, false))) return;
-      try {
-        // A watcher that fails or ends usually means its folder went away:
-        // look at the folders now instead of waiting for the timer.
-        _watchers[loc] = Directory(dir).watch().listen(
-          _onFileEvent,
-          onError: (Object e) {
-            debugPrint('Watching $dir failed: $e');
-            _spawnOutside(() => unawaited(checkFolders()));
-          },
-          onDone: () {
-            _watchers.remove(loc);
-            _spawnOutside(() => unawaited(checkFolders()));
-          },
-        );
-      } on FileSystemException catch (e) {
-        debugPrint('Watching $dir failed: $e');
-      }
+      if (!_watchers.containsKey(loc)) _mayWatch(dir) ? _watchFolder(loc, dir) : _watchLater(dir);
     });
-    _syncRootWatchers({for (final d in wanted.values) _key(d)});
+    final roots = _rootsToWatch(wanted);
+    _dropWatchers(_rootWatchers, roots);
+    roots.forEach((k, dir) {
+      if (!_rootWatchers.containsKey(k)) _mayWatch(dir) ? _watchRoot(k, dir) : _watchLater(dir);
+    });
+  }
+
+  // The folders to watch, by their key in [_watchers]. A binder that can't be used
+  // is watched too, so a repaired or restored binder file brings it back.
+  Map<String, String> _foldersToWatch() => {
+    if (!_defaultGone) _standalone: store.directory.path,
+    for (final f in _folders.values)
+      if (f.available) f.path: f.path,
+    for (final b in _binders.values)
+      if (!b.missing && !(_renaming?.from == b.path && !_renaming!.over)) b.path: b.path,
+  };
+
+  // Ends the watchers of [running] that [wanted] doesn't list, and those whose
+  // folder last answered that it isn't there. A silent one goes on.
+  void _dropWatchers(Map<String, StreamSubscription<FileSystemEvent>> running, Map<String, String> wanted) {
+    for (final k in running.keys.toList()) {
+      final dir = wanted[k];
+      if (dir == null || _gate.isFolder(dir) == false) unawaited(running.remove(k)!.cancel());
+    }
+  }
+
+  void _watchFolder(String loc, String dir) {
+    try {
+      // A watcher that fails or ends usually means its folder went away:
+      // look at the folders now instead of waiting for the timer.
+      _watchers[loc] = Directory(dir).watch().listen(
+        _onFileEvent,
+        onError: (Object e) {
+          debugPrint('Watching $dir failed: $e');
+          _spawnOutside(() => unawaited(checkFolders()));
+        },
+        onDone: () {
+          _watchers.remove(loc);
+          _spawnOutside(() => unawaited(checkFolders()));
+        },
+      );
+    } on FileSystemException catch (e) {
+      debugPrint('Watching $dir failed: $e');
+    }
   }
 
   void _onFileEvent(FileSystemEvent e) {
@@ -30934,27 +30950,26 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     if (arrived || backstop) unawaited(discoverBinders());
   }
 
-  // One non-recursive watcher for each root that no folder watcher covers.
-  void _syncRootWatchers(Set<String> watchedDirs) {
-    final wanted = <String, String>{
+  // The roots to watch, one non-recursive watcher for each that no folder watcher
+  // covers, by their key in [_rootWatchers].
+  Map<String, String> _rootsToWatch(Map<String, String> folders) {
+    final covered = {for (final d in folders.values) _key(d)};
+    return {
       for (final r in _discoveryRoots())
-        if (!watchedDirs.contains(_key(r)) && _watchable(r, _rootWatchers.containsKey(_key(r)))) _key(r): r,
+        if (!covered.contains(_key(r))) _key(r): r,
     };
-    for (final k in _rootWatchers.keys.toList()) {
-      if (!wanted.containsKey(k)) unawaited(_rootWatchers.remove(k)!.cancel());
+  }
+
+  void _watchRoot(String k, String dir) {
+    try {
+      _rootWatchers[k] = Directory(dir).watch().listen(
+        _onRootEvent,
+        onError: (Object e) => debugPrint('Watching $dir failed: $e'),
+        onDone: () => _rootWatchers.remove(k),
+      );
+    } on FileSystemException catch (e) {
+      debugPrint('Watching $dir failed: $e');
     }
-    wanted.forEach((k, dir) {
-      if (_rootWatchers.containsKey(k)) return;
-      try {
-        _rootWatchers[k] = Directory(dir).watch().listen(
-          _onRootEvent,
-          onError: (Object e) => debugPrint('Watching $dir failed: $e'),
-          onDone: () => _rootWatchers.remove(k),
-        );
-      } on FileSystemException catch (e) {
-        debugPrint('Watching $dir failed: $e');
-      }
-    });
   }
 
   // Folder access (R5.3) -------------------------------------------------------
@@ -31137,6 +31152,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     int rank = 0,
     bool once = false,
     bool pastHung = false,
+    bool ofFolder = false,
     void Function()? after,
   }) => _inFlight(
     'check queue',
@@ -31149,6 +31165,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       rank: rank,
       once: once,
       pastHung: pastHung,
+      ofFolder: ofFolder,
     ),
   );
 
@@ -31161,9 +31178,10 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     int rank = 0,
     bool once = false,
     bool pastHung = false,
+    bool ofFolder = false,
     void Function()? after,
   }) async {
-    final look = await _asks(key, folders, run, rank: rank, once: once, pastHung: pastHung, after: after);
+    final look = await _asks(key, folders, run, rank: rank, once: once, pastHung: pastHung, ofFolder: ofFolder, after: after);
     if (look != null) await run(look);
   }
 
@@ -31200,22 +31218,66 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     return ran;
   });
 
-  // Whether [_syncWatchers] may watch [folder]: it exists. That call blocks, so
-  // it is made only when the folder has answered; until then what is so ([now])
-  // stays, and the watchers are looked at again once it answers.
-  bool _watchable(String folder, bool now) {
-    if (_gate.heardFrom(folder)) return Directory(folder).existsSync();
+  // Whether a watcher of [folder] may start now. That call blocks, so the folder has
+  // said just now that it is there.
+  bool _mayWatch(String folder) => _gate.isFolderNow(folder);
+
+  // Starts the watcher of [folder] once it answers, and asks no other folder: slow
+  // ones would make each other's answers too old without end.
+  void _watchLater(String folder) {
+    final k = _key(folder);
+    bool has(Map<String, String> wanted) => wanted.values.any((d) => _key(d) == k);
+    bool wanted() {
+      final folders = _foldersToWatch();
+      return has(folders) || has(_rootsToWatch(folders));
+    }
+
     _spawnOutside(
       () => unawaited(
-        _look('watch:${_key(folder)}', () => [folder], (look) async {
-          final ok = _gate.turn(look);
-          if (ok) _syncWatchers();
-          return ok;
-        }, once: true),
+        _look('watch:$k', () => [if (wanted()) folder], (look) async {
+          if (!_gate.turn(look)) return false;
+          if (_mayWatch(folder)) _watchLate(k);
+          return true;
+        }, once: true, ofFolder: true),
       ),
     );
-    return now;
   }
+
+  // Starts the watcher of the folder with the key [k], if it is still wanted. What
+  // changed since the folder was listed was seen by nobody, so it is looked at once.
+  void _watchLate(String k) {
+    final folders = _foldersToWatch();
+    for (final MapEntry(key: loc, value: dir) in folders.entries) {
+      if (_key(dir) != k || _watchers.containsKey(loc)) continue;
+      _watchFolder(loc, dir);
+      if (_watchers.containsKey(loc)) unawaited(_lookOver(loc, dir));
+    }
+    final root = _rootsToWatch(folders)[k];
+    if (root == null || _rootWatchers.containsKey(k)) return;
+    _watchRoot(k, root);
+    if (_rootWatchers.containsKey(k)) unawaited(discoverBinders());
+  }
+
+  // Every file in the folder [dir], and every page listed there, as if each had
+  // changed (a page whose stamp is the one last read is not read again).
+  Future<void> _lookOver(String loc, String dir) => _inFlight('look over', () async {
+    final paths = <String, String>{};
+    try {
+      await for (final f in Directory(dir).list(followLinks: false)) {
+        if (f is File) paths[_key(f.path)] = f.path;
+      }
+    } on FileSystemException catch (e) {
+      debugPrint('Listing $dir failed: $e');
+      return;
+    }
+    if (_disposed || !_watchers.containsKey(loc)) return;
+    for (final e in _loc.entries) {
+      if (e.value != loc) continue;
+      final p = _adoptedFiles[e.key] ?? _storeOf(loc).pathFor(e.key);
+      paths.putIfAbsent(_key(p), () => p);
+    }
+    paths.values.forEach(_schedule);
+  });
 
   // Tells the open page's attachments that files came or went, once its folder answers.
   Future<void> _assetsChanged() async {

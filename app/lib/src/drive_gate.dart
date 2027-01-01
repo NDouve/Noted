@@ -70,6 +70,7 @@ class DriveGate {
 
   final Map<String, _Question> _out = {};
   final Set<String> _heard = {};
+  final Map<String, _Kind> _kinds = {}; // by the last answer about the folder itself
   final Set<String> _late = {}; // whose last answer came after the limit
   final Set<DriveLook> _asking = {}; // within the limit
   final Set<_Work> _works = {}; // that has not returned
@@ -164,6 +165,21 @@ class DriveGate {
   bool heardFrom(String folder) =>
       _heard.contains(_keyOf(folder)) && !isSilent(folder);
 
+  /// Whether [folder] is a folder, by its last answer: false when there is none.
+  /// Null when it never answered, or the answer said neither. A question about a
+  /// file in it ([whenAnswered]) says nothing of it.
+  bool? isFolder(String folder) => _kinds[_keyOf(folder)]?.folder;
+
+  /// Whether [folder] said within the last [limit] that it is a folder, and isn't
+  /// silent: a call that blocks may be made on it.
+  bool isFolderNow(String folder) {
+    final kind = _kinds[_keyOf(folder)];
+    return kind != null &&
+        kind.folder == true &&
+        !isSilent(folder) &&
+        !_isOld(kind.answer, limit);
+  }
+
   /// Asks all of [folders] at once. When they answer within [limit], completes
   /// with the look, which the caller then runs; [turn] says whether it still may.
   ///
@@ -174,6 +190,8 @@ class DriveGate {
   /// the caller knows of, so asking again is a new look. With [once] nothing is
   /// done either while one of the same key asks, or while one that was kept runs.
   /// With [pastHung] work that hangs in a folder ([during]) doesn't stop the look.
+  /// With [ofFolder] a question about a file ([whenAnswered]) doesn't answer it: the
+  /// look then asks about the folder itself ([isFolder]).
   ///
   /// [folders] is read again as the look goes on (see [listed]).
   Future<DriveLook?> look(
@@ -183,9 +201,10 @@ class DriveGate {
     int rank = 0,
     bool once = false,
     bool pastHung = false,
+    bool ofFolder = false,
   }) async {
     if (_disposed || (once && _asking.any((l) => l.key == key))) return null;
-    final look = DriveLook._(key, folders, run, rank, once, pastHung);
+    final look = DriveLook._(key, folders, run, rank, once, pastHung, ofFolder);
     if (_takenBy(look)) return null;
     _asking.add(look);
     await Future.wait([for (final q in _askMissing(look)) q.inTime.future]);
@@ -369,21 +388,31 @@ class DriveGate {
 
   void _send(String key, _Question q) {
     q.send(limit);
-    void answered(Object? _) {
+    void answered(Object? said) {
       if (_disposed) return;
       _out.remove(key);
       _heard.add(key);
       q.silent ? _late.add(key) : _late.remove(key);
       q.end(true);
       final a = _Answer(_clock(), _wall());
+      if (q.ask == null) {
+        _kinds[key] = _Kind(
+          said is FileSystemEntityType
+              ? said == FileSystemEntityType.directory
+              : null,
+          a,
+        );
+      }
       for (final look in [..._asking, ..._kept.values, ..._due.values]) {
         // The others ask again when what hangs there returns.
         if (_hangs(key) && !look._pastHung) continue;
+        if (q.ask != null && look._ofFolder) continue; // asks once more, below
         if (look._folders.contains(key)) look._answers[key] = a;
         look._waits.remove(key);
       }
       for (final look in _kept.values.toList()) {
-        if (look._waits.isEmpty) _goOn(look);
+        final more = q.ask != null && look._ofFolder && look._waits.contains(key);
+        if (look._waits.isEmpty || more) _goOn(look);
       }
     }
 
@@ -403,6 +432,7 @@ class DriveLook {
     this._rank,
     this._once,
     this._pastHung,
+    this._ofFolder,
   );
 
   final String key;
@@ -411,6 +441,7 @@ class DriveLook {
   int _rank;
   final bool _once;
   final bool _pastHung;
+  final bool _ofFolder;
   Set<String> _folders = {}; // the keys of the list when it was last read
   final Map<String, _Answer> _answers = {};
   final Set<String> _waits = {};
@@ -435,6 +466,13 @@ class _Work {
   final String folder;
   late final Timer timer;
   bool hangs = false;
+}
+
+// What the last answer said of a folder: whether it is one, or null.
+class _Kind {
+  _Kind(this.folder, this.answer);
+  final bool? folder;
+  final _Answer answer;
 }
 
 // When an answer came, on both clocks.

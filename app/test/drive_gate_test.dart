@@ -837,6 +837,71 @@ void main() {
     },
   );
 
+  testWidgets('what a folder is, and how fresh that is, by its own question alone', (
+    tester,
+  ) async {
+    void reply(FileSystemEntityType? type) => open['/a']!.complete(type);
+    expect(gate.isFolder('/a'), isNull);
+    unawaited(gate.answers('/a'));
+    reply(FileSystemEntityType.directory);
+    await tester.pump();
+    expect([gate.isFolder('/a'), gate.isFolderNow('/a')], [true, true]);
+    await tester.pump(const Duration(seconds: 4));
+    expect([gate.isFolder('/a'), gate.isFolderNow('/a')], [true, false]);
+    // A file in it says nothing of the folder.
+    for (final type in [
+      FileSystemEntityType.notFound,
+      FileSystemEntityType.file,
+    ]) {
+      unawaited(gate.whenAnswered('/a', () async => type));
+      await tester.pump();
+      expect([gate.isFolder('/a'), gate.isFolderNow('/a')], [true, false]);
+    }
+    // Silent: what it was last stays, and isn't fresh.
+    unawaited(gate.answers('/a'));
+    await tester.pump(const Duration(seconds: 4));
+    expect([gate.isFolder('/a'), gate.isFolderNow('/a')], [true, false]);
+    reply(FileSystemEntityType.notFound);
+    await tester.pump();
+    expect([gate.isFolder('/a'), gate.isFolderNow('/a')], [false, false]);
+    // An answer that says neither.
+    unawaited(gate.answers('/a'));
+    reply(null);
+    await tester.pump();
+    expect([gate.isFolder('/a'), gate.isFolderNow('/a')], [null, false]);
+    gate.dispose();
+  });
+
+  testWidgets('a look that wants to know what the folder is asks once more after '
+      'a question about a file', (tester) async {
+    for (final late in [false, true]) {
+      ran.clear();
+      asked.clear();
+      final file = Completer<Object?>();
+      unawaited(gate.whenAnswered('/a', () => file.future));
+      Future<void> run(DriveLook l) async {
+        if (gate.turn(l)) ran.add('${gate.isFolderNow('/a')}');
+      }
+
+      unawaited(
+        gate.look('k', () => ['/a'], run, ofFolder: true).then((l) async {
+          if (l != null) await run(l);
+        }),
+      );
+      await tester.pump(Duration(seconds: late ? 5 : 1));
+      expect(asked, isEmpty);
+      file.complete(FileSystemEntityType.file);
+      await tester.pump();
+      expect(asked, ['/a']);
+      expect(ran, isEmpty);
+      open['/a']!.complete(FileSystemEntityType.directory);
+      await tester.pump();
+      expect(ran, ['true']);
+      expect(asked, ['/a']);
+    }
+    gate.dispose();
+  });
+
   test('the question itself: a folder that is not there answers', () async {
     final dir = await Directory.systemTemp.createTemp('noted_gate');
     addTearDown(() => dir.delete(recursive: true));
