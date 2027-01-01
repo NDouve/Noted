@@ -14,6 +14,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:noted_box_map/map_model.dart';
 import 'package:noted_box_map/noted_box_map.dart';
 import 'package:noted_canvas/noted_canvas.dart';
+import 'package:noted_core/foreign_files.dart';
 import 'package:noted_core/noted_core.dart';
 
 import 'map_data_support.dart' show fileRef;
@@ -593,6 +594,63 @@ void main() {
     await flow.read([Given('a\u202Elmk.kml', fixture('survey.kml')).file]);
     await flow.add();
     expect(page.saved.layers.single.name, 'a\uFFFDlmk');
+  });
+
+  // What an import doesn't read can be had from the file the page keeps.
+  group('what is left out of a layer is in its stored file', () {
+    final survey = fixture('survey.kml');
+    Uint8List point(String name) => utf8.encode(
+      '<kml><Placemark><name>$name</name><Point><coordinates>-77,40</coordinates></Point></Placemark></kml>',
+    );
+
+    /// Imports [given] alone, and gives the one layer's stored file.
+    Future<Uint8List> stored(Given given, String part) async {
+      final page = MapPage(), flow = flowOf(page);
+      expect(await flow.read([given.file]), isA<MapImportReport>());
+      expect(await flow.add(), isA<MapImportAdded>());
+      return page.store.folder[page.saved.layers.single.files[part]!['file']]!;
+    }
+
+    Uint8List taken(Uint8List zip, String name) =>
+        ZipReader(zip, MapLimits.desktop.zip(entryBytes: MapLimits.desktop.kmlBytes)).read(name)!;
+
+    test('a KML beside a shapefile in a zip, which is then imported by itself', () async {
+      final parts = shapefile('points-wgs84');
+      final zip = Given(
+        'data.zip',
+        buildZip([for (final part in parts) (part.name, part.bytes), ('survey.kml', survey)]),
+      );
+      final kept = await stored(zip, 'zip');
+      expect(kept, zip.bytes);
+      final kml = taken(kept, 'survey.kml');
+      expect(kml, survey);
+      expect(await stored(Given('survey.kml', kml), 'kml'), survey);
+    });
+
+    test('the other KMLs of a KMZ, which are then imported by themselves', () async {
+      final kmz = Given(
+        'a.kmz',
+        buildZip([('doc.kml', point('first')), ('b.kml', point('second')), ('more/c.kml', point('third'))]),
+      );
+      final kept = await stored(kmz, 'kmz');
+      expect(kept, kmz.bytes);
+      for (final (name, feature) in [('b.kml', 'second'), ('more/c.kml', 'third')]) {
+        final kml = taken(kept, name);
+        expect(kml, point(feature));
+        expect(await stored(Given('other.kml', kml), 'kml'), point(feature));
+      }
+    });
+
+    test('the cascading styles of a KML', () async {
+      final kml = text(
+        'a.kml',
+        '<kml xmlns="http://www.opengis.net/kml/2.2" xmlns:gx="http://www.google.com/kml/ext/2.2"><Document>'
+            '<gx:CascadingStyle kml:id="s"><Style><LineStyle><color>ff0000ff</color></LineStyle></Style>'
+            '</gx:CascadingStyle><Placemark><name>p</name><styleUrl>#s</styleUrl>'
+            '<Point><coordinates>-77,40</coordinates></Point></Placemark></Document></kml>',
+      );
+      expect(await stored(kml, 'kml'), kml.bytes);
+    });
   });
 }
 
