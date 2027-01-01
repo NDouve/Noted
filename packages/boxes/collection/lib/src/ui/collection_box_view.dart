@@ -31,6 +31,10 @@ import 'starting_points.dart';
 import 'table_selection.dart';
 import 'view_dialogs.dart';
 
+part 'collection_clipboard.dart';
+part 'collection_keys.dart';
+part 'collection_menus.dart';
+
 /// The key of the strip for limits, refusals and what a paste kept.
 const Key collectionNoticeKey = ValueKey('collection-notice');
 
@@ -40,6 +44,13 @@ const String sortedMoveNotice = "Records can't be moved while the view is sorted
 /// What was shown and selected when a menu was opened, by ids: the active
 /// [field], and the [fields] and [records] of the selected cells.
 typedef _Target = ({String? view, String? field, List<String> fields, List<String> records});
+
+// The kind of view that each tool adds.
+const Map<CollectionTool, CollectionViewKind> _viewKinds = {
+  CollectionTool.addView: CollectionViewKind.table,
+  CollectionTool.addCardsView: CollectionViewKind.cards,
+  CollectionTool.addFormView: CollectionViewKind.form,
+};
 
 /// A Collection box: its editor, or its view when it isn't [editable].
 class CollectionBoxView extends StatefulWidget {
@@ -487,258 +498,10 @@ class CollectionBoxViewState extends State<CollectionBoxView>
     }
   }
 
-  // Keys ---------------------------------------------------------------------------
-
   TableSelection _placeAt(int row, int column) => TableSelection(
     row.clamp(0, math.max(0, _editor.records.length - 1)),
     column.clamp(0, math.max(0, _editor.fields.length - 1)),
   );
-
-  void _go(int row, int column, {required bool extend}) {
-    final to = _placeAt(row, column);
-    _editor.select(extend ? _editor.selection.to(to.row, to.column) : to);
-  }
-
-  static final Map<LogicalKeyboardKey, (int, int)> _arrows = {
-    LogicalKeyboardKey.arrowUp: (-1, 0),
-    LogicalKeyboardKey.arrowDown: (1, 0),
-    LogicalKeyboardKey.arrowLeft: (0, -1),
-    LogicalKeyboardKey.arrowRight: (0, 1),
-  };
-
-  KeyEventResult _onKey(FocusNode node, KeyEvent event) {
-    if (event is KeyUpEvent || !widget.editable) return KeyEventResult.ignored;
-    final keys = HardwareKeyboard.instance;
-    if (_cellField.hasPrimaryFocus) return _draftKey(event, keys);
-    // A new box's starting points are ordinary buttons.
-    if (!_grid.hasPrimaryFocus || _editor.view == null) return KeyEventResult.ignored;
-    // The search and a cell's field have the keyboard only some time after they
-    // are asked for.
-    if (_headerKey.currentState case final header? when header.isOpening) return header.earlyKey(event, keys);
-    if (_editor.draft != null) return _earlyKey(event, keys);
-    final command = isApple ?keys.isMetaPressed : keys.isControlPressed;
-    final isDone = _editor.isForm
-        ? _formKey(event.logicalKey, keys, command)
-        : _editor.isCards
-        ? _cardKey(event.logicalKey, keys, command)
-        : _gridKey(event.logicalKey, keys, command);
-    if (isDone || _anyKey(event.logicalKey, keys, command)) return KeyEventResult.handled;
-    final typed = characterOf(event, keys);
-    if (typed == null || !_canEdit) return KeyEventResult.ignored;
-    if (_editor.isCards) {
-      if (typed == ' ') edit();
-      return KeyEventResult.handled;
-    }
-    final type = _editor.activeField?.type;
-    if (typed == ' ' && type == CollectionFieldType.checkbox) {
-      edit();
-    } else if (_editor.isForm && type == CollectionFieldType.longText) {
-      // All of it shows there, so typing goes on from its end.
-      _beginDraft(typed: '${_editor.activeCell?.plainText ?? ''}$typed');
-    } else {
-      _beginDraft(typed: typed);
-    }
-    return KeyEventResult.handled;
-  }
-
-  // A key for the draft that the records still get: it does what it does in the
-  // cell's field.
-  KeyEventResult _earlyKey(KeyEvent event, HardwareKeyboard keys) {
-    if (_draftKey(event, keys) == KeyEventResult.handled) return KeyEventResult.handled;
-    return editEarly(_editor.text, event, keys) ? KeyEventResult.handled : KeyEventResult.ignored;
-  }
-
-  KeyEventResult _draftKey(KeyEvent event, HardwareKeyboard keys) {
-    final text = _editor.text;
-    // Enter and the arrows are the input method's while it composes.
-    if (text.value.composing.isValid) return KeyEventResult.ignored;
-    final key = event.logicalKey, shift = keys.isShiftPressed;
-    final isPlain = !shift && !keys.isControlPressed && !keys.isMetaPressed && !keys.isAltPressed;
-    final isMultiline = _editor.isForm && _editor.draftField?.type == CollectionFieldType.longText;
-    switch (key) {
-      // Open record's; it writes the draft first.
-      case LogicalKeyboardKey.enter || LogicalKeyboardKey.numpadEnter
-          when !_editor.isForm && (isApple ?keys.isMetaPressed : keys.isControlPressed):
-        run(CollectionTool.openRecord);
-      case LogicalKeyboardKey.enter || LogicalKeyboardKey.numpadEnter
-          when keys.isAltPressed || (isMultiline && isPlain):
-        final value = text.value;
-        final at = value.selection.isValid ? value.selection : TextSelection.collapsed(offset: value.text.length);
-        text.value = TextEditingValue(
-          text: value.text.replaceRange(at.start, at.end, '\n'),
-          selection: TextSelection.collapsed(offset: at.start + 1),
-        );
-      case LogicalKeyboardKey.enter || LogicalKeyboardKey.numpadEnter:
-        _goOn(shift ? -1 : 1, isTab: false);
-      case LogicalKeyboardKey.tab:
-        _goOn(shift ? -1 : 1, isTab: true);
-      case LogicalKeyboardKey.escape:
-        _editor.dropDraft();
-        _grid.requestFocus();
-      case LogicalKeyboardKey.f2:
-        _editor.isTyping = false;
-      case LogicalKeyboardKey.arrowUp || LogicalKeyboardKey.arrowDown when isPlain && _isChoosing:
-        final field = _editor.data.field(_editor.draft!.field)!;
-        final last = ChoiceOptions(field, text.text).length - 1;
-        _highlight.value = (_highlight.value + (key == LogicalKeyboardKey.arrowDown ? 1 : -1)).clamp(
-          math.min(0, last),
-          math.max(-1, last),
-        );
-      case _ when _editor.isTyping && isPlain && _arrows.containsKey(key):
-        final (rows, columns) = _arrows[key]!;
-        _commitAndMove(rows, columns);
-      default:
-        return KeyEventResult.ignored;
-    }
-    return KeyEventResult.handled;
-  }
-
-  // A key of a form's fields.
-  bool _formKey(LogicalKeyboardKey key, HardwareKeyboard keys, bool command) {
-    final shift = keys.isShiftPressed, s = _editor.selection;
-    if (keys.isAltPressed) return false;
-    switch (key) {
-      case LogicalKeyboardKey.arrowUp || LogicalKeyboardKey.arrowDown:
-        _go(s.row, s.column + (key == LogicalKeyboardKey.arrowUp ? -1 : 1), extend: false);
-      case LogicalKeyboardKey.arrowLeft || LogicalKeyboardKey.arrowRight:
-        // Not the canvas's, which would move the box.
-        break;
-      case LogicalKeyboardKey.tab when !command:
-        _go(s.row, s.column + (shift ? -1 : 1), extend: false);
-      case LogicalKeyboardKey.home:
-        _go(command ? 0 : s.row, 0, extend: false);
-      case LogicalKeyboardKey.end:
-        _go(command ? _editor.records.length : s.row, _editor.fields.length, extend: false);
-      case LogicalKeyboardKey.pageUp when !command:
-        goToRecord(-1);
-      case LogicalKeyboardKey.pageDown when !command:
-        goToRecord(1);
-      case LogicalKeyboardKey.enter || LogicalKeyboardKey.numpadEnter when !command:
-        edit();
-      case LogicalKeyboardKey.escape when _editor.isRecordOpen:
-        _editor.closeRecord();
-      default:
-        return false;
-    }
-    return true;
-  }
-
-  // A key of a view's cards.
-  bool _cardKey(LogicalKeyboardKey key, HardwareKeyboard keys, bool command) {
-    final row = _editor.selection.row, cards = _cards.currentState;
-    if (keys.isAltPressed) return false;
-    void beside(int lines) => _go(cards?.geometry.beside(row, lines) ?? row, 0, extend: false);
-    switch (key) {
-      case LogicalKeyboardKey.arrowUp || LogicalKeyboardKey.arrowDown:
-        beside(key == LogicalKeyboardKey.arrowUp ? -1 : 1);
-      case LogicalKeyboardKey.arrowLeft || LogicalKeyboardKey.arrowRight:
-        _go(row + (key == LogicalKeyboardKey.arrowLeft ? -1 : 1), 0, extend: false);
-      case LogicalKeyboardKey.home:
-        _go(0, 0, extend: false);
-      case LogicalKeyboardKey.end:
-        _go(_editor.records.length, 0, extend: false);
-      case LogicalKeyboardKey.pageUp || LogicalKeyboardKey.pageDown when !command:
-        beside((key == LogicalKeyboardKey.pageUp ? -1 : 1) * (cards?.pageLines ?? 1));
-      case LogicalKeyboardKey.tab when !command:
-        _go(row + (keys.isShiftPressed ? -1 : 1), 0, extend: false);
-      case LogicalKeyboardKey.enter || LogicalKeyboardKey.numpadEnter when !command:
-        run(CollectionTool.openRecord);
-      case LogicalKeyboardKey.delete when !command:
-        run(CollectionTool.deleteRecords);
-      case LogicalKeyboardKey.backspace when !command:
-        // Too near to typing to delete a record.
-        break;
-      case LogicalKeyboardKey.keyA when command:
-        // Not the canvas's, which would select the boxes.
-        break;
-      default:
-        return false;
-    }
-    return true;
-  }
-
-  // A key of a table's cells.
-  bool _gridKey(LogicalKeyboardKey key, HardwareKeyboard keys, bool command) {
-    final shift = keys.isShiftPressed, s = _editor.selection;
-    final records = _editor.records, fields = _editor.fields;
-    // Where an extended selection goes on from.
-    final row = shift ? s.toRow : s.row, column = shift ? s.toColumn : s.column;
-    if (_arrows[key] case (final rows, final columns) when !keys.isAltPressed) {
-      if (!command) {
-        _go(row + rows, column + columns, extend: shift);
-      } else {
-        bool isFilled(int row, int column) =>
-            cellOf(fields[column].$1, _editor.data.record(records[row])!) is! BlankCell;
-        if (records.isEmpty || fields.isEmpty) return true;
-        rows != 0
-            ? _go(dataEdge(row, rows, records.length, (at) => isFilled(at, column)), column, extend: shift)
-            : _go(row, dataEdge(column, columns, fields.length, (at) => isFilled(row, at)), extend: shift);
-      }
-      return true;
-    }
-    final page = _table.currentState?.pageRows ?? 1;
-    switch (key) {
-      case LogicalKeyboardKey.home:
-        _go(command ? 0 : row, 0, extend: shift);
-      case LogicalKeyboardKey.end:
-        _go(command ? records.length : row, fields.length, extend: shift);
-      case LogicalKeyboardKey.pageUp when !command:
-        _go(row - page, column, extend: shift);
-      case LogicalKeyboardKey.pageDown when !command:
-        _go(row + page, column, extend: shift);
-      case LogicalKeyboardKey.enter || LogicalKeyboardKey.numpadEnter when !command:
-        _go(s.row + (shift ? -1 : 1), s.column, extend: false);
-      case LogicalKeyboardKey.tab when !command:
-        _go(s.row, s.column + (shift ? -1 : 1), extend: false);
-      case LogicalKeyboardKey.keyA when command && !shift:
-        _editor.select(
-          TableSelection.range(0, 0, math.max(0, records.length - 1), math.max(0, fields.length - 1)),
-          show: false,
-        );
-      default:
-        return false;
-    }
-    return true;
-  }
-
-  // A key that every kind of view has.
-  bool _anyKey(LogicalKeyboardKey key, HardwareKeyboard keys, bool command) {
-    final shift = keys.isShiftPressed;
-    switch (key) {
-      case LogicalKeyboardKey.arrowUp || LogicalKeyboardKey.arrowDown when keys.isAltPressed && !shift && !command:
-        final tool = key == LogicalKeyboardKey.arrowUp ? CollectionTool.moveRecordUp : CollectionTool.moveRecordDown;
-        if (reasonAgainst(tool) case final problem?) _editor.say(problem);
-        run(tool);
-      case LogicalKeyboardKey.pageUp when command:
-        _showViewBeside(-1);
-      case LogicalKeyboardKey.pageDown when command:
-        _showViewBeside(1);
-      case LogicalKeyboardKey.f2:
-        edit();
-      case LogicalKeyboardKey.delete || LogicalKeyboardKey.backspace when !command:
-        run(CollectionTool.clearCells);
-      case LogicalKeyboardKey.keyC when command && !shift:
-        run(CollectionTool.copyCells);
-      case LogicalKeyboardKey.keyX when command && !shift:
-        run(CollectionTool.cut);
-      case LogicalKeyboardKey.keyV when command && !shift:
-        run(CollectionTool.paste);
-      // The canvas leaves these to the box that has the keyboard.
-      case LogicalKeyboardKey.keyZ when command:
-        shift ? _canvas?.redo() : _canvas?.undo();
-      case LogicalKeyboardKey.keyY when command && !shift:
-        _canvas?.redo();
-      default:
-        return false;
-    }
-    return true;
-  }
-
-  void _showViewBeside(int step) {
-    final views = _editor.data.shownViews;
-    final at = views.indexWhere((view) => view.id == _editor.view?.id) + step;
-    if (at >= 0 && at < views.length) _editor.showView(views[at].id);
-  }
 
   // Tools --------------------------------------------------------------------------
 
@@ -1019,92 +782,6 @@ class CollectionBoxViewState extends State<CollectionBoxView>
     );
   }
 
-  // Whether the clipboard has [text] now.
-  Future<bool> _copy(String text) async {
-    try {
-      await Clipboard.setData(ClipboardData(text: text));
-    } on Exception {
-      if (mounted) _editor.say('The clipboard didn\'t take the text. Try again.');
-      return false;
-    }
-    return true;
-  }
-
-  // Clears the cells once the clipboard has them, if they are still what was
-  // copied. Else they are only copied.
-  Future<void> _cut(List<String> records, List<String> fields) async {
-    final copied = copyValues(_editor.data, records, fields);
-    if (!await _copy(copied) || !mounted || !_canEdit) return;
-    if (_editor.draft != null || copyValues(_editor.data, records, fields) != copied) {
-      return _editor.say('The collection changed. Try again.');
-    }
-    _editor.write((commands) => commands.cut(records, fields));
-  }
-
-  // A copied text that no box holds is refused before it is parsed.
-  bool _isTooLong(String text) {
-    final limits = widget.module.limits;
-    if (text.length <= limits.encodedBytes) return false;
-    if (mounted) _editor.say(collectionRefusalMessage(CollectionRefusalReason.tooLarge, limits));
-    return true;
-  }
-
-  Future<void> _paste() async {
-    final s = _editor.selection, view = _editor.view!.id;
-    final record = s.top < _editor.records.length ? _editor.records[s.top] : null;
-    final field = _editor.fields[s.left].$1.id;
-    final text = (await Clipboard.getData(Clipboard.kTextPlain))?.text;
-    if (text == null || text.isEmpty || _isTooLong(text)) return;
-    if (text.contains('noted:')) await _editor.loadTitles();
-    if (!mounted || !_canEdit || _editor.draft != null || _editor.view?.id != view) return;
-    final rows = parseTabbedText(text);
-    // The rows and fields as they are when it is written.
-    (List<String>, List<String>)? at() {
-      final row = record == null ? 0 : _editor.rowOf(record), column = _editor.columnOf(field);
-      if (row < 0 || column < 0) return null;
-      final shown = _editor.records;
-      return (
-        shown.sublist(math.min(row, shown.length), math.min(row + rows.length, shown.length)),
-        [for (final (each, _) in _editor.fields.skip(column)) each.id],
-      );
-    }
-
-    var target = at();
-    if (target == null) return;
-    final extra = CollectionCommands.extraColumns(rows, target.$2);
-    PasteColumns? more;
-    if (extra > 0) {
-      more = await _ask((context) => askExtraColumns(context, extra));
-      if (more == null || !mounted || !_canEdit || _editor.draft != null || _editor.view?.id != view) return;
-      target = at();
-      if (target == null) {
-        return _editor.say(collectionRefusalMessage(CollectionRefusalReason.gone, widget.module.limits));
-      }
-    }
-    final (records, fields) = target;
-    final outcome = _editor.write((commands) => commands.paste(rows, records: records, fields: fields, more: more));
-    if (outcome case CollectionChanged(records: final ids) when ids.isNotEmpty) {
-      final left = _editor.columnOf(field);
-      final width = rows.fold(1, (most, row) => math.max(most, row.length));
-      _selectRecords(ids, left: left, right: math.min(left + width, _editor.fields.length) - 1);
-    }
-  }
-
-  // A form shows one record, so the copied text goes into an editor there, to be
-  // seen before it is written, and never over records that don't show.
-  Future<void> _pasteInField() async {
-    final record = _editor.activeRecord, field = _editor.activeField?.id;
-    final text = (await Clipboard.getData(Clipboard.kTextPlain))?.text;
-    if (text == null || text.isEmpty || !mounted || !_canEdit || _isTooLong(text)) return;
-    if (_editor.draft != null || _editor.activeRecord != record || _editor.activeField?.id != field) return;
-    final rows = parseTabbedText(text);
-    _beginDraft(
-      typed: rows.length == 1 && rows.single.length == 1
-          ? flowCsvUnguard(rows.single.single)
-          : text.replaceFirst(RegExp(r'\r?\n$'), ''),
-    );
-  }
-
   @override
   void openRecord(String record) {
     final row = _editor.rowOf(record);
@@ -1248,149 +925,8 @@ class CollectionBoxViewState extends State<CollectionBoxView>
     );
   }
 
-  Future<void> _menu(Rect at, List<PopupMenuEntry<String>> Function() items, void Function(String id) chosen) async {
-    final overlay = Overlay.of(context, rootOverlay: true).context.findRenderObject()! as RenderBox;
-    final from = overlay.globalToLocal(at.bottomLeft), to = overlay.globalToLocal(at.bottomRight);
-    final id = await _ask(
-      (context) => showMenu<String>(
-        context: context,
-        useRootNavigator: true,
-        position: RelativeRect.fromLTRB(from.dx, from.dy, overlay.size.width - to.dx, 0),
-        items: items(),
-      ),
-    );
-    if (id != null && mounted) chosen(id);
-  }
-
-  PopupMenuEntry<String> _item(
-    CollectionTool tool, {
-    String? label,
-    bool isDestructive = false,
-    bool hasIcon = false,
-  }) => NotedMenuItem(
-    key: ValueKey('menu-${tool.id}'),
-    value: tool.name,
-    label: label ?? tool.label,
-    icon: tool.checks && !hasIcon ? null : tool.icon,
-    leading: tool.checks && !hasIcon ? MenuCheckMark(checked: isOn(tool)) : null,
-    destructive: isDestructive,
-    enabled: canRun(tool),
-  );
-
-  static const String _show = 'show ';
-
   @override
-  void fieldMenu(Rect at) {
-    final target = _target;
-    // The box may not be worked in yet.
-    _grid.requestFocus();
-    _afterFrame(() {
-      _syncActive();
-      unawaited(
-        _menu(
-          at,
-          () => [
-            _item(CollectionTool.sortAscending),
-            _item(CollectionTool.sortDescending),
-            _item(CollectionTool.clearSort),
-            const NotedMenuDivider(),
-            _item(CollectionTool.renameField),
-            _item(CollectionTool.fieldSettings),
-            _item(CollectionTool.moveFieldLeft),
-            _item(CollectionTool.moveFieldRight),
-            _item(CollectionTool.hideField),
-            _item(CollectionTool.addField),
-            for (final field in _editor.hiddenFields)
-              NotedMenuItem(value: '$_show${field.id}', label: 'Show "${field.name}"', icon: Icons.visibility_outlined),
-            const NotedMenuDivider(),
-            _item(CollectionTool.deleteField, isDestructive: true),
-          ],
-          (id) => id.startsWith(_show)
-              ? _showField(target.view!, id.substring(_show.length))
-              : _run(CollectionTool.values.byName(id), target),
-        ),
-      );
-    });
-  }
-
-  void _showField(String view, String field) {
-    if (_editor.data.view(view) == null) return _editor.say(collectionViewGoneNotice);
-    if (_editor.data.field(field) == null) return _editor.say(collectionFieldGoneNotice);
-    _editor.write((commands) => commands.setHidden(view, field, hidden: false));
-  }
-
-  void _showView(String view) =>
-      _editor.data.view(view) == null ? _editor.say(collectionViewGoneNotice) : _editor.showView(view);
-
-  void _headerMenu(Rect at, List<PopupMenuEntry<String>> Function() items) {
-    if (!_editor.commitDraft()) return;
-    final target = _target;
-    _grid.requestFocus();
-    _afterFrame(() {
-      _syncActive();
-      unawaited(
-        _menu(
-          at,
-          items,
-          (id) {
-            if (id == _field) {
-              // What its menu has is for this field too.
-              if (_isThere(target, CollectionTool.fieldSettings)) fieldMenu(at);
-            } else if (id.startsWith(_show)) {
-              _showView(id.substring(_show.length));
-            } else {
-              _run(CollectionTool.values.byName(id), target);
-            }
-          },
-        ),
-      );
-    });
-  }
-
-  static const String _field = 'field';
-
-  // The active field's menu, for the keyboard, which can't open it at its heading.
-  List<PopupMenuEntry<String>> get _fieldItem => [
-    if (_editor.activeField case final field?)
-      NotedMenuItem(
-        key: const ValueKey('menu-collection-field'),
-        value: _field,
-        label: 'Field "${field.name}"…',
-        icon: Icons.view_column_outlined,
-      ),
-  ];
-
-  static const Map<CollectionTool, CollectionViewKind> _viewKinds = {
-    CollectionTool.addView: CollectionViewKind.table,
-    CollectionTool.addCardsView: CollectionViewKind.cards,
-    CollectionTool.addFormView: CollectionViewKind.form,
-  };
-
-  // The kinds of a new view.
-  List<PopupMenuEntry<String>> _newViews({required bool isAlone}) => [
-    for (final MapEntry(key: tool, value: kind) in _viewKinds.entries)
-      _item(tool, label: isAlone ? kind.label : null),
-  ];
-
-  List<PopupMenuEntry<String>> get _viewItems => [
-    _item(CollectionTool.renameView),
-    _item(CollectionTool.moveViewLeft),
-    _item(CollectionTool.moveViewRight),
-    // Cards have no headings whose menu has it.
-    if (_editor.isCards) _item(CollectionTool.clearSort),
-    const NotedMenuDivider(),
-    _item(CollectionTool.deleteView, isDestructive: true),
-  ];
-
-  void _addViewMenu(Rect at) => _headerMenu(at, () => _newViews(isAlone: true));
-
-  void _viewMenu(Rect at) => _headerMenu(
-    at,
-    () => [
-      ..._viewItems,
-      if (_editor.activeField != null) ...[const NotedMenuDivider(), ..._fieldItem],
-    ],
-  );
+  void fieldMenu(Rect at) => _fieldMenu(at);
 
   // The header's buttons of the shown view.
   List<CollectionTool> get _viewTools => [
@@ -1399,30 +935,6 @@ class CollectionBoxViewState extends State<CollectionBoxView>
     if (_editor.view?.kind == CollectionViewKind.cards) CollectionTool.group,
     CollectionTool.fields,
   ];
-
-  // Everything of a narrow header, the views, and the menu of the active field.
-  void _moreMenu(Rect at) => _headerMenu(
-    at,
-    () => [
-      _item(CollectionTool.search),
-      for (final tool in _viewTools)
-        _item(tool, label: _countOf(tool) == 0 ? null : '${tool.label}: ${_stateOf(tool)}', hasIcon: true),
-      const NotedMenuDivider(),
-      for (final view in _editor.data.shownViews)
-        NotedMenuItem(
-          key: ValueKey('menu-collection-view-${view.id}'),
-          value: '$_show${view.id}',
-          label: view.name,
-          leading: MenuCheckMark(checked: view.id == _editor.view?.id),
-        ),
-      const NotedMenuDivider(),
-      ..._fieldItem,
-      _item(CollectionTool.addField),
-      const NotedMenuDivider(),
-      ..._newViews(isAlone: false),
-      ..._viewItems,
-    ],
-  );
 
   // Start --------------------------------------------------------------------------
 
@@ -1455,23 +967,6 @@ class CollectionBoxViewState extends State<CollectionBoxView>
     final outcome = _editor.write((commands) => commands.start(content));
     _grid.requestFocus();
     return outcome is CollectionChanged;
-  }
-
-  Future<void> _startFromClipboard() async {
-    final text = (await Clipboard.getData(Clipboard.kTextPlain))?.text ?? '';
-    if (!mounted || !_canEdit || _isTooLong(text)) return;
-    const nothing = 'Copy rows first, from a spreadsheet or a table.';
-    if (text.trim().isEmpty) return _editor.say(nothing);
-    final builder = CollectionBuilder(limits: widget.module.limits, clock: widget.module.clock);
-    parseTabbedText(text).every(builder.addRow);
-    switch (builder.finish()) {
-      case CollectionBuilt(:final data) when data.fields.isEmpty:
-        _editor.say(nothing);
-      case CollectionBuilt(:final data, :final notes):
-        if (_start(data) && notes.isNotEmpty) _editor.say(notes.join(' '), isProblem: false, isOfWrite: true);
-      case CollectionBuildRefused(:final message):
-        _editor.say('The copied text $message${message.endsWith('.') ? '' : '.'}');
-    }
   }
 
   // Build --------------------------------------------------------------------------
