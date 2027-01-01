@@ -108,7 +108,7 @@ void main() {
         await w.nb.setAiAccess(w.child, AiAccess.open);
         await w.stand(Stand.edited);
         expect(w.childOpen, isTrue);
-        final renamed = '${w.binder}-renamed';
+        final renamed = '${Directory(w.binder).parent.path}${Platform.pathSeparator}B-renamed';
         await w.run('renamed', () async {
           Directory(w.binder).renameSync(renamed);
           w.binder = renamed;
