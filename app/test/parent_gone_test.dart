@@ -98,6 +98,39 @@ void main() {
     }
   });
 
+  // The folder is renamed outside, and the open parent's file can't be read at
+  // the new path when the notebook follows it there.
+  group('a renamed binder folder, the open parent unreadable in it:', () {
+    // Not readFails: its error is only in a check's read, which the scan that
+    // follows the folder doesn't make.
+    for (final bad in Bad.values.where((b) => b != Bad.readFails)) {
+      test(bad.name, () async {
+        await w.nb.setAiAccess(w.child, AiAccess.open);
+        await w.stand(Stand.edited);
+        expect(w.childOpen, isTrue);
+        final renamed = '${w.binder}-renamed';
+        await w.run('renamed', () async {
+          Directory(w.binder).renameSync(renamed);
+          w.binder = renamed;
+          await w.spoil(bad);
+          await w.nb.checkFolders();
+        });
+        expect(w.nb.binders.map((b) => b.path), contains(renamed), reason: 'followed');
+        expectHeld('followed');
+        await w.run('again', w.nb.checkFolders);
+        expectHeld('again');
+        await w.run('left', () => w.nb.open(w.grandchild));
+        expectHeld('left');
+        await w.run('back', () async {
+          await w.put(AiAccess.open);
+          await w.check();
+        });
+        expect(w.childOpen, isTrue);
+        expect(w.loose, isEmpty);
+      });
+    }
+  });
+
   group('a preview', () {
     test('over a file that was never there', () async {
       await w.keepEdit();
