@@ -219,7 +219,7 @@ void main() {
               }
             },
             worked: (w) async {
-              final made = Directory('${w.nb.defaultBinderFolderPath}/Saved');
+              final made = Directory('${w.nb.defaultBinderFolderPath}/src');
               expect(made.existsSync(), !fails);
               expect(
                 w.error,
