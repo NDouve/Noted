@@ -938,6 +938,7 @@ void main() {
       'one based on the page': (e) => e['base'] = _old,
       'one of another text': (e) => e['page'] = _old,
       'one of another folder': (e) => e['folder'] = '${e['folder']}/other',
+      'one of another page': (e) => e['pageId'] = 'aaaaaaaaaaaaaaaa',
       'an AI write': (e) => e['ai'] = const RecoveryAiOrigin(code: 'c', hash: 'h', box: '00000000000000b1', mode: 'replace').toJson(),
       'a merged copy': (e) => e['consumed'] = <String, Object?>{},
     };
@@ -1252,6 +1253,31 @@ void main() {
         expect(nb.unfinishedSaves, isEmpty);
       });
     }
+
+    test('and makes the page of the entry when its file is gone at the next start', () async {
+      page().writeAsStringSync(_page([version('now', r2, r1)]));
+      temp().writeAsStringSync(_page([version('then', r1)]));
+      var nb = await start();
+      final reached = Completer<void>(), never = Completer<void>();
+      nb.syncHook = (p, _) async {
+        if (p != 'unfinished-removed') return;
+        reached.complete();
+        await never.future;
+      };
+      unawaited(nb.keepUnfinishedSave(temp().path).catchError((Object _) {}));
+      await reached.future;
+      final entry = (jsonDecode(w.recFiles().single.readAsStringSync()) as Map)['page'] as String;
+      final kept = readPage(entry).nodes.single as BoxRecord;
+      w.crash(nb);
+      page().deleteSync();
+      nb = await start();
+      never.complete();
+      expect(texts(), [data('then')]);
+      expect(box().rev, kept.rev);
+      expect(box().rev, isNot(r1));
+      expect(w.recFiles(), isEmpty);
+      expect(nb.unfinishedSaves, isEmpty);
+    });
 
     test('and does not list a save whose entry still waits', () async {
       page().writeAsStringSync(_page([version('now', r2, r1)]));

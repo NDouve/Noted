@@ -204,8 +204,8 @@ bool _areSameLines(RawJson? made, RawJson? saved, Map<String, String> madeIds, S
   return true;
 }
 
-/// Whether the file of [e] is still that generation, by folder, time, base and
-/// text, and holds no `landed`, `ai` or `consumed` key: another one may not be
+/// Whether the file of [e] is still that generation, by folder, page, time, base
+/// and text, and holds no `landed`, `ai` or `consumed` key: another one may not be
 /// replayed with all of a save's boxes. Read right before a save is deleted for
 /// it.
 bool entryStands(RecoveryEntry e) {
@@ -215,6 +215,7 @@ bool entryStands(RecoveryEntry e) {
     final now = jsonDecode(read.pageText) as Map;
     return !const ['landed', 'ai', 'consumed'].any(now.containsKey) &&
         now['folder'] == e.storedFolder &&
+        now['pageId'] == e.pageId &&
         DateTime.parse(now['time'] as String).microsecondsSinceEpoch == e.time.microsecondsSinceEpoch &&
         now['base'] == e.baseText &&
         now['page'] == e.pageText;
