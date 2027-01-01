@@ -15,6 +15,7 @@ import 'package:noted/src/notebook.dart';
 import 'package:noted_core/noted_core.dart';
 
 import 'support/notebook_folder.dart';
+import 'support/real_io.dart';
 import 'support/settle_saves.dart';
 
 class _Refuser implements StorageCoordinator {
@@ -93,9 +94,7 @@ void main() {
     await tester.runAsync(() async {
       await nb.checkFolders();
       await nb.checkFile('${root.path}/pages/${nb.tree.roots.last.id}.canvas');
-      for (var i = 0; i < 50 && nb.assetsOwedAtExit.isNotEmpty; i++) {
-        await Future<void>.delayed(const Duration(milliseconds: 40));
-      }
+      await realIoUntil(() => nb.assetsOwedAtExit.every((o) => o.inPlace), 'the attachments put back');
     });
     expect(nb.assetsOwedAtExit.where((o) => !o.inPlace), isEmpty);
     await settleSaves(tester, nb);

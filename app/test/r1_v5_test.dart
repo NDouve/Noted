@@ -1772,7 +1772,10 @@ void main() {
       return true;
     };
 
-    await expectLater(nb.discardKept(), throwsA(isA<NotebookException>().having((e) => e.message, 'message', contains('have changed'))));
+    await expectLater(
+      discardBetweenRetries(nb),
+      throwsA(isA<NotebookException>().having((e) => e.message, 'message', contains('have changed'))),
+    );
 
     expect(w.recFiles(), hasLength(1));
   });
@@ -1811,24 +1814,11 @@ void main() {
         store.stall = null;
         gate.complete();
         // The write keeps failing, so retries go on: press until one is not running.
-        Future<void> discardBetweenRetries() async {
-          final end = DateTime.now().add(const Duration(seconds: 10));
-          for (;;) {
-            asked.clear();
-            try {
-              return await nb.discardKept();
-            } on NotebookException catch (e) {
-              if (!e.message.startsWith('Noted is still trying') || DateTime.now().isAfter(end)) rethrow;
-              await Future<void>.delayed(const Duration(milliseconds: 5));
-            }
-          }
-        }
-
-        await discardBetweenRetries();
+        await discardBetweenRetries(nb, beforeEach: asked.clear);
         expect(asked, [UserQuestion.discardKept]);
         expect(w.recFiles(), hasLength(1), reason: 'Cancel changes nothing');
         answer = true;
-        await discardBetweenRetries();
+        await discardBetweenRetries(nb, beforeEach: asked.clear);
         expect(w.recFiles(), isEmpty);
         // Only now: a retry that lands before the discard would keep the box.
         store.failWith = null;

@@ -28,6 +28,7 @@ import 'package:noted_core/noted_core.dart';
 import 'src/ai/ai_access_service.dart';
 import 'src/ai/ai_approval_dialog.dart';
 import 'src/ai/ai_link_authority.dart' show AiLookupBusy;
+import 'src/exit_requests.dart';
 import 'src/known_folders.dart';
 import 'src/ai/ai_link_server.dart';
 import 'src/ai/ai_running_lock.dart';
@@ -729,6 +730,7 @@ class NotedApp extends StatefulWidget {
 
 class _NotedAppState extends State<NotedApp> {
   late final AppLifecycleListener _lifecycle;
+  final _exit = ExitRequests();
   final _navigatorKey = GlobalKey<NavigatorState>();
   late final AppSettings _settings = widget.settings ?? AppSettings(null);
 
@@ -752,9 +754,13 @@ class _NotedAppState extends State<NotedApp> {
       final context = _navigatorKey.currentContext;
       if (context != null) ScaffoldMessenger.maybeOf(context)?.showSnackBar(SnackBar(content: Text(message)));
     };
+    // The answer is onExitRequested's below; the runner's own path to it
+    // depends on Windows (see takeClose). Also when the custom frame couldn't be
+    // turned on (widget.window is null then).
+    unawaited((widget.window ?? appWindow)?.takeClose(() => unawaited(ServicesBinding.instance.exitApplication(AppExitType.cancelable))));
     _lifecycle = AppLifecycleListener(
       // Write unsaved edits before the window closes.
-      onExitRequested: () async {
+      onExitRequested: () => _exit.answer(() async {
         // Logged so a normal close (Alt+F4, the close button) can be told
         // apart from a crash in the `flutter run` console.
         debugPrint('Noted: window close requested; saving before exit.');
@@ -801,7 +807,7 @@ class _NotedAppState extends State<NotedApp> {
           debugPrint('Noted: the exit failed, so the app stays open: $e');
           return stay();
         }
-      },
+      }),
       onHide: widget.notebook.coverHidden,
       // A binder list that could not be read is read again.
       onResume: () {

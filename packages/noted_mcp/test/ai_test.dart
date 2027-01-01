@@ -652,7 +652,7 @@ void main() {
       final patient = AiLinkClient(data, session: 'S', app: 'App', greetingTimeout: const Duration(seconds: 30));
       final r = await patient.send(AiLinkWriteBox(code: codeW, session: 'SQ-SESSION', app: 'App', box: 'aiA', mode: AiLinkMode.append, content: 'x'));
       // All the client sent has arrived once it hung up.
-      await hungUp.future;
+      await hungUp.future.timeout(const Duration(seconds: 20));
       expect((r as AiLinkError).code, AiLinkCode.notRunning);
       expect(received, hasLength(1), reason: 'only the hello reached the squatter');
       for (final line in received) {

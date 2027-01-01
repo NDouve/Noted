@@ -175,7 +175,7 @@ class FlowTrackerBar extends StatelessWidget {
                   for (final (n, c) in checks.indexed)
                     Padding(
                       padding: const EdgeInsets.only(right: 12),
-                      child: Tooltip(
+                      child: NotedTooltip(
                         message: c.message,
                         child: ConstrainedBox(
                           constraints: const BoxConstraints(maxWidth: 260),
@@ -207,7 +207,7 @@ class _Button extends StatelessWidget {
   Widget build(BuildContext context) {
     final on = onTap != null;
     final color = !on ? palette.mutedText.withValues(alpha: 0.4) : (selected || accent ? palette.accent : palette.mutedText);
-    return Tooltip(
+    return NotedTooltip(
       message: tooltip,
       child: InkWell(
         onTap: onTap,
@@ -249,22 +249,24 @@ class _MenuChip<T> extends StatelessWidget {
   final ValueChanged<T> onPick;
 
   @override
-  Widget build(BuildContext context) => PopupMenuButton<T>(
-    tooltip: tooltip,
-    padding: EdgeInsets.zero,
-    onSelected: onPick,
-    itemBuilder: (_) => [
-      for (final (v, text) in entries)
-        NotedMenuItem<T>(key: ValueKey('${(key! as ValueKey<String>).value}-$v'), value: v, label: text, leading: MenuCheckMark(checked: v == current)),
-    ],
-    child: Padding(
-      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
-      child: Row(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          Text(label, style: TextStyle(fontSize: 12, color: selected ? palette.accent : palette.mutedText, fontWeight: selected ? FontWeight.w600 : null)),
-          Icon(Icons.arrow_drop_down, size: 16, color: palette.mutedText),
-        ],
+  Widget build(BuildContext context) => TooltipAnchor(
+    child: PopupMenuButton<T>(
+      tooltip: tooltip,
+      padding: EdgeInsets.zero,
+      onSelected: onPick,
+      itemBuilder: (_) => [
+        for (final (v, text) in entries)
+          NotedMenuItem<T>(key: ValueKey('${(key! as ValueKey<String>).value}-$v'), value: v, label: text, leading: MenuCheckMark(checked: v == current)),
+      ],
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Text(label, style: TextStyle(fontSize: 12, color: selected ? palette.accent : palette.mutedText, fontWeight: selected ? FontWeight.w600 : null)),
+            Icon(Icons.arrow_drop_down, size: 16, color: palette.mutedText),
+          ],
+        ),
       ),
     ),
   );

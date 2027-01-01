@@ -17,6 +17,7 @@ import 'package:noted_core/noted_core.dart';
 
 import 'support/gate_store.dart';
 import 'support/notebook_folder.dart';
+import 'support/real_io.dart';
 
 const _doc = 'MARK_P_pre_delete';
 
@@ -76,6 +77,15 @@ void main() {
       codec.decode(_body(text), 1),
     );
     return base.insertNode(b);
+  }
+
+  // Checks the folders until page [id] is listed again, or the limit passes.
+  Future<void> checkedUntilListed(String id) async {
+    final end = DateTime.now().add(const Duration(seconds: 15) * realIoScale);
+    while (nb.tree[id] == null && DateTime.now().isBefore(end)) {
+      await nb.checkFolders();
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+    }
   }
 
   test('a delete that starts while the copy merge waits for the folder lock: nothing is published, the copy stays; after the hold it is merged', () async {
@@ -138,10 +148,7 @@ void main() {
 
     // Let go of the delete: the copy is merged into A as the held route does.
     nb.discardDeleted(d);
-    for (var i = 0; i < 500 && nb.tree[p] == null; i++) {
-      await nb.checkFolders();
-      await Future<void>.delayed(const Duration(milliseconds: 20));
-    }
+    await checkedUntilListed(p);
     expect(nb.tree[p], isNotNull, reason: 'A listed as P');
     await nb.checkFolders();
     await nb.flush();
@@ -269,10 +276,7 @@ void main() {
     expect(leftovers(), isEmpty);
 
     nb.discardDeleted(d);
-    for (var i = 0; i < 500 && nb.tree[p] == null; i++) {
-      await nb.checkFolders();
-      await Future<void>.delayed(const Duration(milliseconds: 20));
-    }
+    await checkedUntilListed(p);
     expect(nb.tree[p], isNotNull, reason: 'A listed as P');
     await nb.checkFolders();
     await nb.flush();

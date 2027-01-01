@@ -8,7 +8,9 @@ From `app/`, on Windows:
 
     powershell -File scripts\run-integration-tests.ps1
 
-This builds the Windows app and runs every `*_test.dart` directly in `integration_test/` (`checklist_test.dart`, all suites in one entry point, `link_log_test.dart`, `link_replaced_test.dart`), each file alone in its own `flutter test <file> -d windows`, one after another. The exit code is 1 if any file failed, and the summary names each file's result. To run one test, give its file and an option, for example `integration_test\checklist_test.dart "--plain-name=step 112-116"`. Option values are always given with `=`: a separate value argument is refused.
+This builds the Windows app and runs every `*_test.dart` directly in `integration_test/` (`checklist_test.dart`, all suites in one entry point, `link_log_test.dart`, `link_replaced_test.dart`), each file alone in its own `flutter test <file> -d windows`, one after another. The exit code is 0 only when every file's verdict is `PASS`. To run one test, give its file and an option, for example `integration_test\checklist_test.dart "--plain-name=step 112-116"`. Option values are always given with `=`: a separate value argument is refused.
+
+The summary gives each file's verdict, the last test started, `noted.exe`'s exit code and flutter's. The verdicts are `PASS`, `CRASH` (an NTSTATUS error, an Application Error event, or any code but 0 when the app ended by itself after the results), `APP CLOSED` (the app ended by itself with another code before the tests were done), `CONNECTION LOST` (tests did not complete; the app was still running, or ended with 0xFFFFFFFF, the code flutter ends it with), `TEST FAILED`, `NOT STARTED` and `UNKNOWN`. The log folder has each run's output (`<file>.log`) and the app's starts, ends and windows in UTC (`<file>.app.log`).
 
 Do not run `flutter test integration_test -d windows` as a folder, and never pass `integration_test/android/` on Windows: that file (`first_launch_save_test.dart`) is for the Android emulator job in CI, and the script refuses it by name. The script also gives every run a new scratch APPDATA and LOCALAPPDATA (a running Noted would otherwise take over the launch through the single-instance mutex, and the test app must not write the real folders), with the pub cache kept at the real one. Plain `flutter test` in `app/` only runs `app/test/` and does not touch `integration_test/`.
 
@@ -269,22 +271,23 @@ When a UI Automation client connects mid-test, the engine opens a semantics hand
 
 `app/integration_test/perf_benchmark.dart` (not run by `flutter test integration_test`, because its name does not end in `_test.dart`; the checklist entry point is unchanged) opens a page with 200 note boxes (plain, multi-paragraph, and one in ten with a 3x3 table with formulas) and 20 drawing boxes (36 strokes of 30 to 60 points each), laid out on a grid 22 boxes wide, and prints one `PERF_SUMMARY {json}` line. It asserts only generous bounds (open under 60 s, typing and frame p90 under 1 s).
 
-The suite's guard (`integration_test/support/real_profile.dart`) refuses to run it with the real APPDATA, so run it from `app/` as follows.
-
-Debug build, through the script:
+It refuses the real APPDATA. From `app/`, in Windows PowerShell, the debug build:
 
     powershell -File scripts\run-integration-tests.ps1 integration_test\perf_benchmark.dart
 
-Profile mode (`flutter test` has no `--profile`; `flutter drive` does, and the script runs only `flutter test`), in a PowerShell window to close afterwards, since it changes that window's environment:
+Profile mode (`flutter test` has no `--profile`; `flutter drive` does), in a child PowerShell, so your own variables stay as they are:
 
-    if (-not $env:PUB_CACHE) { $env:PUB_CACHE = "$env:LOCALAPPDATA\Pub\Cache" }
-    $env:FLUTTER_SUPPRESS_ANALYTICS = 'true'
-    $scratch = Join-Path $env:TEMP "noted_perf_$([guid]::NewGuid().ToString('N'))"
-    $env:APPDATA = "$scratch\Roaming"
-    $env:LOCALAPPDATA = "$scratch\Local"
-    New-Item -ItemType Directory -Force $env:APPDATA, $env:LOCALAPPDATA | Out-Null
-    flutter drive --driver=integration_test/perf_driver.dart --target=integration_test/perf_benchmark.dart -d windows --profile
-    Remove-Item -LiteralPath $scratch -Recurse -Force
+    powershell -NoProfile {
+      if (-not $env:PUB_CACHE) { $env:PUB_CACHE = "$env:LOCALAPPDATA\Pub\Cache" }
+      $env:FLUTTER_SUPPRESS_ANALYTICS = 'true'
+      $scratch = "$env:TEMP\noted_perf_$([guid]::NewGuid().ToString('N'))"
+      $env:APPDATA = "$scratch\Roaming"
+      $env:LOCALAPPDATA = "$scratch\Local"
+      New-Item -ItemType Directory $env:APPDATA, $env:LOCALAPPDATA | Out-Null
+      try { flutter drive --driver=integration_test/perf_driver.dart --target=integration_test/perf_benchmark.dart -d windows --profile }
+      finally { Remove-Item -Recurse -Force $scratch }
+      exit $LASTEXITCODE
+    }
 
 Measured: page open (`Notebook.open` to first frame, and to the frame after which no box changes height); typing (200 characters by default, `--dart-define=PERF_KEYSTROKES=<n>`, inserted by editor transaction, as the other tests do, because synthetic key events produce no IME text; the transaction is what the IME ends in, so rebuild, layout and paint are the same; the time from applying it to the end of `pump()`, which includes waiting for the next frame, plus the build time of those frames; each keystroke over 50 ms is listed in `slowKeystrokes` with the number of note editors mounted before and after it, whether one was mounted just before it and, since the keystroke before, whether the note's height changed and whether the canvas rebuilt the other boxes; `heightChanges` and `canvasRebuilds` count those over all keystrokes); pan (mouse wheel, 160 and 120 steps) and zoom (60 scale events, which Ctrl+wheel and pinch also end in; no key events, because the key simulator does not work in profile builds), with build/raster/total time of each `FrameTiming`. Caveat: rasterizer time reads 0 ms in every run here (also in Flutter's own `watchPerformance` summary), so the figures are UI-thread time (build, layout, paint); `total` is the frame's vsync-to-raster-finish span.
 

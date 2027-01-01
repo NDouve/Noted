@@ -18,7 +18,38 @@ final _profileCalls = RegExp(
   r'EncryptedAccessService\(|SecureTokenStore\(|MicrosoftAccount\.create\(|KeychainCleaner\()',
 );
 
-final _mainStart = RegExp(r'void main\(\)\s*(async\s*)?\{\s*');
+final _mainStart = RegExp(r'(?:Future<void>|void) main\(\)\s*(async\s*)?\{\s*');
+
+/// A run of integration tests that isn't the script's.
+final _bareRuns = RegExp(r'flutter (?:test|drive)\b.*integration_test.*');
+
+/// The indented and fenced blocks of a Markdown text, or of the line comments
+/// of a Dart file, each with its continued lines joined.
+List<String> _commandBlocks(String text, {required bool comments}) {
+  final blocks = <String>[];
+  var block = <String>[];
+  var fenced = false;
+  void end() {
+    if (block.isNotEmpty) {
+      blocks.add(block.join('\n').replaceAll(RegExp(r'[\\`]\n\s*'), ''));
+    }
+    block = [];
+  }
+
+  for (var line in text.split(RegExp(r'\r?\n'))) {
+    if (comments) line = RegExp(r'^\s*///? ?(.*)$').firstMatch(line)?[1] ?? '';
+    if (line.trimLeft().startsWith('```')) {
+      end();
+      fenced = !fenced;
+    } else if (fenced || line.startsWith('    ') || line.startsWith('\t')) {
+      block.add(line);
+    } else {
+      end();
+    }
+  }
+  end();
+  return blocks;
+}
 
 void main() {
   group('realProfileRefusal', () {
@@ -111,5 +142,39 @@ void main() {
           .join('\n');
       expect(_profileCalls.firstMatch(code)?[0], isNull, reason: f.path);
     }
+  });
+
+  test('no documented command runs the suite on the real profile', () {
+    final bare = _bareRuns.hasMatch;
+    expect(bare('flutter test integration_test/a.dart -d windows'), isTrue);
+    expect(bare('flutter drive --driver=integration_test/a.dart'), isTrue);
+    expect(bare('flutter test test/a_test.dart'), isFalse);
+    final docs = [
+      for (final f in Directory(
+        '../docs/testing',
+      ).listSync(recursive: true).whereType<File>())
+        if (f.path.endsWith('.md')) f,
+    ];
+    expect(docs, isNotEmpty);
+    var blocks = 0;
+    for (final f in [...docs, ...files]) {
+      for (final block in _commandBlocks(
+        f.readAsStringSync(),
+        comments: f.path.endsWith('.dart'),
+      )) {
+        blocks++;
+        final run = _bareRuns.firstMatch(block);
+        if (run == null) continue;
+        final before = block.substring(0, run.start);
+        for (final name in ['APPDATA', 'LOCALAPPDATA']) {
+          expect(
+            before,
+            contains('\$env:$name = '),
+            reason: '${f.path}: ${run[0]}',
+          );
+        }
+      }
+    }
+    expect(blocks, greaterThanOrEqualTo(6));
   });
 }

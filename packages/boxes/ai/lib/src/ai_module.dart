@@ -424,7 +424,7 @@ class _AiHeader extends StatelessWidget {
                           : live == 1
                           ? '1 chat'
                           : '$live chats';
-                      return Tooltip(
+                      return NotedTooltip(
                         message: 'Connections, approvals and activity',
                         child: InkWell(
                           key: const ValueKey('ai-box-connections'),
@@ -461,7 +461,7 @@ class _AiHeader extends StatelessWidget {
                 ),
               if (showConnect) ...[
                 SizedBox(width: m.space1),
-                Tooltip(
+                NotedTooltip(
                   message: available
                       ? 'Connect a chat'
                       : 'AI connections are not available here',

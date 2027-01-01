@@ -13,6 +13,7 @@ import 'package:noted/src/save_trouble.dart';
 import 'package:noted/src/storage_check.dart';
 import 'package:noted_core/noted_core.dart';
 import 'support/notebook_folder.dart';
+import 'support/real_io.dart';
 
 FileSystemException _err(int code) =>
     FileSystemException('x', 'p', OSError('msg', code));
@@ -58,9 +59,7 @@ void main() {
         b.schedule();
         seen.add(b.delay!);
         final before = ticks;
-        while (ticks == before) {
-          await Future<void>.delayed(const Duration(milliseconds: 5));
-        }
+        await realIoUntil(() => ticks > before, 'the tick');
       }
       expect(seen, [
         const Duration(milliseconds: 20),
@@ -121,11 +120,12 @@ void main() {
       unawaited(
         c.idle.then((_) => idleDone = true),
       ); // captured before the detach
+      // no-fixed-wait: a negative check, idle does not end while a job hangs
       await Future<void>.delayed(const Duration(milliseconds: 10));
       expect(idleDone, isFalse);
       final pages = c.detach();
       expect(pages, {'a': 1, 'c': 1});
-      await Future<void>.delayed(const Duration(milliseconds: 10));
+      await realIoUntil(() => idleDone, 'the waiter on idle to be released');
       expect(
         idleDone,
         isTrue,
@@ -534,7 +534,7 @@ void main() {
       // Nothing else may change the folder under the abandoned job.
       await expectLater(store.transaction((tx) async => 5), throwsA(isA<RecoveryTimeout>()));
       gate.complete();
-      await Future<void>.delayed(const Duration(milliseconds: 20));
+      await realIoUntil(() => !store.hasAbandonedJob, 'the abandoned job to end');
       expect(store.hasAbandonedJob, isFalse);
       expect(await store.transaction((tx) async => 5), 5);
     });
@@ -564,7 +564,7 @@ void main() {
       final newer = await other.write(folder: folder, page: page('three'), baseText: null, time: DateTime.now());
       first.file.writeAsStringSync(newer.file.readAsStringSync());
       release.complete();
-      await Future<void>.delayed(const Duration(milliseconds: 100));
+      await realIoUntil(() => !store.hasAbandonedJob, 'the abandoned write to end');
       expect(first.file.readAsStringSync(), contains('three'), reason: 'the late rename did not happen');
       expect(
         Directory('${dir.path}/recovery').listSync().where((f) => f.path.endsWith('.tmp')),
@@ -582,7 +582,7 @@ void main() {
       store.transactionLimit = const Duration(milliseconds: 100);
       await expectLater(store.delete(e), throwsA(isA<RecoveryTimeout>()));
       release.complete();
-      await Future<void>.delayed(const Duration(milliseconds: 100));
+      await realIoUntil(() => !store.hasAbandonedJob, 'the abandoned delete to end');
       expect(e.file.existsSync(), isTrue);
     });
     for (final held in [false, true]) {
@@ -598,7 +598,7 @@ void main() {
         store.transactionLimit = const Duration(milliseconds: 100);
         await expectLater(store.delete(e), throwsA(isA<RecoveryTimeout>()));
         release.complete();
-        await Future<void>.delayed(const Duration(milliseconds: 200));
+        await realIoUntil(() => !store.hasAbandonedJob, 'the abandoned delete to end');
         expect(e.file.existsSync(), isTrue);
         expect(e.file.readAsBytesSync(), before);
         if (held) expect(canvas.readAsStringSync(), e.pageText);

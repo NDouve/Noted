@@ -3,6 +3,7 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 import 'package:flutter/material.dart';
+import 'package:noted_canvas/noted_canvas.dart' show TooltipAnchor;
 import 'package:noted_core/noted_core.dart';
 
 import 'timeline_painter.dart';
@@ -204,13 +205,15 @@ class TrackerReviewPanel extends StatelessWidget {
             children: [
               TextButton(key: ValueKey('flow-brief-now-${b.id}'), onPressed: on ? () => actions.onBrief(b.id, 'now', null) : null, child: const Text('Now')),
               if (later.length > 1)
-                PopupMenuButton<String>(
-                  key: ValueKey('flow-brief-later-${b.id}'),
-                  tooltip: 'Later: pick a phase',
-                  enabled: on,
-                  onSelected: (p) => actions.onBrief(b.id, 'later', p),
-                  itemBuilder: (_) => [for (final p in later) PopupMenuItem<String>(value: p.id, child: Text(flowOneLine(p.title)))],
-                  child: Padding(padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10), child: Text('Later', style: TextStyle(color: on ? palette.accent : palette.mutedText))),
+                TooltipAnchor(
+                  child: PopupMenuButton<String>(
+                    key: ValueKey('flow-brief-later-${b.id}'),
+                    tooltip: 'Later: pick a phase',
+                    enabled: on,
+                    onSelected: (p) => actions.onBrief(b.id, 'later', p),
+                    itemBuilder: (_) => [for (final p in later) PopupMenuItem<String>(value: p.id, child: Text(flowOneLine(p.title)))],
+                    child: Padding(padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10), child: Text('Later', style: TextStyle(color: on ? palette.accent : palette.mutedText))),
+                  ),
                 )
               else
                 TextButton(key: ValueKey('flow-brief-later-${b.id}'), onPressed: on ? () => actions.onBrief(b.id, 'later', null) : null, child: const Text('Later')),

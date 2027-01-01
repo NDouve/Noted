@@ -8,7 +8,7 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 import 'package:noted_canvas/noted_canvas.dart'
-    show MenuCheckMark, NotedMenuHeading, NotedMenuItem, NotedMetrics, NotedTypography;
+    show MenuCheckMark, NotedMenuHeading, NotedMenuItem, NotedMetrics, NotedTooltip, NotedTypography;
 import 'package:url_launcher/url_launcher.dart';
 
 import 'app_update.dart';
@@ -188,7 +188,7 @@ UpdateBarFit updateBarFit(BuildContext context, AppUpdate update, double width, 
 Widget updateButtonContent(BuildContext context, AppUpdate update, UpdateBarFit fit) {
   final label = updateButtonLabel(update)!;
   if (!fit.short) return Text(label, maxLines: 1, softWrap: false);
-  return Tooltip(
+  return NotedTooltip(
     message: label,
     excludeFromSemantics: true,
     child: update.state == UpdateState.downloading

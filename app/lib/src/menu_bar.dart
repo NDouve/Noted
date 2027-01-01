@@ -28,6 +28,7 @@ import 'update/app_update.dart';
 import 'update/old_copies_ui.dart';
 import 'update/update_ui.dart';
 
+part 'menu_bar_focus_ring.dart';
 part 'menu_bar_update.dart';
 
 /// The height of the menu bar row (`menu-bar-height`, its bottom rule included)
@@ -211,6 +212,7 @@ class AppMenuBar extends StatefulWidget {
     required this.focusCanvas,
     required this.openBox,
     this.contextMenuOpen,
+    this.drawerShown,
     this.settings,
     this.microsoft,
     this.showBrand = true,
@@ -258,6 +260,10 @@ class AppMenuBar extends StatefulWidget {
   /// lone Alt, Alt+letter) then does nothing, so the bar never takes a second
   /// editor focus hold.
   final ValueListenable<bool>? contextMenuOpen;
+
+  /// Whether the page drawer of a narrow window is on screen, also while it
+  /// closes: it hides the bar from screen readers until it has gone.
+  final bool Function()? drawerShown;
 
   @override
   State<AppMenuBar> createState() => AppMenuBarState();
@@ -580,6 +586,13 @@ class AppMenuBarState extends State<AppMenuBar> {
     if (e is PointerDownEvent) _altArmed = false;
   }
 
+  // The drawer says it is open a frame before it is there, and closed while it is
+  // still closing. One that left with the narrow layout still says open: hasDrawer.
+  bool get _drawerCovers {
+    final scaffold = Scaffold.maybeOf(context);
+    return (scaffold != null && scaffold.hasDrawer && scaffold.isDrawerOpen) || (widget.drawerShown?.call() ?? false);
+  }
+
   // The keyboard, before the focus tree sees it (so what is used is consumed): F10
   // and a lone Alt, Alt+letter, the arrows at the bar, and, for a menu opened by
   // pointer (focus unchanged), Escape, Up and Down and the keys that close it.
@@ -589,8 +602,9 @@ class AppMenuBarState extends State<AppMenuBar> {
       _altArmed = false;
       return KeyEventResult.ignored;
     }
-    // A dialog (or any modal route) covers the window: its keys are its own.
-    if (!(ModalRoute.of(context)?.isCurrent ?? true)) {
+    // A dialog (or any modal route), or the narrow window's page drawer, covers
+    // the window: its keys are its own.
+    if (!(ModalRoute.of(context)?.isCurrent ?? true) || _drawerCovers) {
       _altArmed = false;
       return KeyEventResult.ignored;
     }
@@ -808,8 +822,9 @@ class AppMenuBarState extends State<AppMenuBar> {
     if (_holding) _exit(restoreFocus: false);
   }
 
-  /// A press outside the window's client area (the title bar): closes the open
-  /// menus and releases the editor hold, as a click-away does.
+  /// A press outside the window's client area (the title bar), or the page drawer
+  /// opening over the window: closes the open menus and releases the editor hold,
+  /// as a click-away does.
   void closeForNativePress() {
     _closeMenus();
     _outsidePress();
@@ -1317,7 +1332,8 @@ class AppMenuBarState extends State<AppMenuBar> {
                 controller.open();
               }
             },
-            onPressed: () => controller.isOpen ? controller.close() : controller.open(),
+            // A press in the frame in which the drawer opens still arrives here.
+            onPressed: () => controller.isOpen ? controller.close() : (_drawerCovers ? null : controller.open()),
             child: Text(_titles[i]),
           ),
         ),
@@ -1425,71 +1441,6 @@ class AppMenuBarState extends State<AppMenuBar> {
           ),
         ),
       ),
-    );
-  }
-}
-
-/// A solid 2px `accent` outline, inside the bounds, around the button built by
-/// [builder] while that button's own node has keyboard focus. Drawn here rather
-/// than as the button's border, which came out as a 1px pale line at run time
-/// (N7 needs 3:1). [focusNode] is used when given, else one is made.
-class _FocusRing extends StatefulWidget {
-  const _FocusRing({this.focusNode, required this.builder});
-
-  final FocusNode? focusNode;
-  final Widget Function(FocusNode node) builder;
-
-  @override
-  State<_FocusRing> createState() => _FocusRingState();
-}
-
-class _FocusRingState extends State<_FocusRing> {
-  FocusNode? _own;
-
-  FocusNode get _node => widget.focusNode ?? (_own ??= FocusNode(debugLabel: 'menu item'));
-
-  @override
-  void initState() {
-    super.initState();
-    _node.addListener(_changed);
-  }
-
-  @override
-  void didUpdateWidget(_FocusRing old) {
-    super.didUpdateWidget(old);
-    if (old.focusNode != widget.focusNode) {
-      (old.focusNode ?? _own)?.removeListener(_changed);
-      _node.addListener(_changed);
-    }
-  }
-
-  @override
-  void dispose() {
-    _node.removeListener(_changed);
-    _own?.dispose();
-    super.dispose();
-  }
-
-  void _changed() {
-    if (mounted) setState(() {});
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final ringed =
-        _node.hasPrimaryFocus && FocusManager.instance.highlightMode == FocusHighlightMode.traditional;
-    return DecoratedBox(
-      // No key that changes with focus: that would rebuild the button's subtree
-      // (and a submenu's anchor) each time the ring comes and goes.
-
-      position: DecorationPosition.foreground,
-      decoration: BoxDecoration(
-        border: ringed
-            ? Border.fromBorderSide(BorderSide(color: Theme.of(context).colorScheme.primary, width: 2))
-            : null,
-        borderRadius: NotedMetrics.of(context).borderMd,
-      ),
-      child: widget.builder(_node),
     );
   }
 }

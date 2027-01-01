@@ -6,6 +6,7 @@ import 'dart:async';
 
 import 'package:desktop_drop/desktop_drop.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/scheduler.dart';
 import 'package:flutter/foundation.dart' show ValueListenable, listEquals;
 import 'package:flutter/services.dart';
 import 'package:noted_box_encrypted/noted_box_encrypted.dart' show EncryptedModule;
@@ -93,6 +94,8 @@ class _HomeState extends State<Home> {
   final _tree = GlobalKey<PageTreeViewState>();
   final _scaffold = GlobalKey<ScaffoldState>();
   final _menu = GlobalKey<AppMenuBarState>();
+  final _drawer = GlobalKey();
+  bool _narrow = false;
   String? _lastChoice;
 
   /// The open page canvas's command registry (for the menu bar); null with no
@@ -349,6 +352,15 @@ class _HomeState extends State<Home> {
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
+    // A drawer left open by an earlier narrow layout comes back open, and
+    // onDrawerChanged says nothing then.
+    final narrow = isNarrowLayout(context);
+    if (narrow && !_narrow) {
+      SchedulerBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _drawerChanged(_scaffold.currentState?.isDrawerOpen ?? false);
+      });
+    }
+    _narrow = narrow;
     final now = <CloudSync>[?OneDriveScope.maybeOf(context), ?WebDavScope.maybeOf(context)];
     if (listEquals(now, _syncs)) return;
     for (final s in _syncs) {
@@ -587,12 +599,14 @@ class _HomeState extends State<Home> {
         // On a narrow window the sidebar is a drawer (0129).
         drawer: isNarrowLayout(context)
             ? Drawer(
+                key: _drawer,
                 width: NotedMetrics.of(context).sidebarWidth,
                 shape: const RoundedRectangleBorder(),
                 backgroundColor: NotedColors.of(context).bgSidebar,
                 child: _belowTitleBar(_insetsOnDevice(_sidebar(NotedMetrics.of(context)))),
               )
             : null,
+        onDrawerChanged: _drawerChanged,
         body: _insetsOnDevice(
           Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -613,6 +627,15 @@ class _HomeState extends State<Home> {
         ),
       ),
     );
+  }
+
+  // The drawer covers the window, but an open menu or tooltip would float above
+  // it, cut off from its control in the accessibility tree: the Windows engine
+  // refuses that and keeps a stale tree (see TooltipAnchor).
+  void _drawerChanged(bool isOpen) {
+    if (!isOpen) return;
+    _menu.currentState?.closeForNativePress();
+    Tooltip.dismissAllToolTips();
   }
 
   // A press on the title bar (a drag, a button, the window menu): the open
@@ -645,6 +668,7 @@ class _HomeState extends State<Home> {
     },
     canvas: _registry,
     contextMenuOpen: _contextOpen,
+    drawerShown: () => _drawer.currentContext != null,
     panelShown: _panelShown,
     overlayShown: _overlayShown,
     onTogglePanel: _togglePanel,

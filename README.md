@@ -14,7 +14,7 @@ Mobile builds keep notes on the device. iPad and Android can also pull a OneDriv
 ## Builds
 There is no public build yet.
 
-On every push and pull request, CI (`.github/workflows/ci.yml`) runs analyze and tests and builds Windows, and `mac-builds.yml` builds macOS; pushes to `main` also build an Android `.apk` (CI) and an unsigned iOS `.ipa` (`mac-builds.yml`). A manual CI run makes all four. Download them from the run's Artifacts (kept 14 days). A nightly workflow also builds macOS and the `.ipa`.
+On every push and pull request, CI (`.github/workflows/ci.yml`) runs analyze and tests and builds Windows, and `mac-builds.yml` builds macOS; pushes to `main` also build an Android `.apk` (CI) and an unsigned iOS `.ipa` (`mac-builds.yml`). A manual CI run makes all four. The run keeps them as Artifacts for 14 days. A nightly workflow also builds macOS and the `.ipa`.
 
 `.github/workflows/release.yml`, started by hand, makes a draft test release of a commit whose CI is green: a Windows installer and zip, and with the platforms set to `all` also a macOS zip and an Android `.apk`. The Windows and macOS files are not signed. The `.apk` is signed with a debug key. [Try Noted](docs/testing/try-noted.md) says how to install one, what to try and how to remove it.
 

@@ -274,6 +274,22 @@ void main() {
     await f.close(t);
   });
 
+  testWidgets('a second close request during the exit does not call the update off', (t) async {
+    final f = await Fixture.open(t);
+    final answers = <(int, AppExitResponse)>[];
+    f.onClose = () async {
+      unawaited(t.binding.handleRequestAppExit().then((r) => answers.add((1, r))));
+      unawaited(t.binding.handleRequestAppExit().then((r) => answers.add((2, r))));
+    };
+    await t.tap(find.byKey(button));
+    await f.until(t, () => answers.length == 2);
+    expect(answers, [(2, AppExitResponse.cancel), (1, AppExitResponse.exit)]);
+    expect(f.inU('closing'), 'install');
+    expect(f.inU('cancel'), isNull);
+    expect(f.update.state, UpdateState.restarting);
+    await f.close(t);
+  });
+
   testWidgets('an exit question that stays open does not call the update off', (t) async {
     final f = await Fixture.open(t);
     // The close request arrives, and the app's question is left open.

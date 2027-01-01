@@ -6,7 +6,7 @@ import 'dart:math' as math;
 
 import 'package:appflowy_editor/appflowy_editor.dart';
 import 'package:flutter/material.dart';
-import 'package:noted_canvas/noted_canvas.dart' show DesignType, NotedMetrics;
+import 'package:noted_canvas/noted_canvas.dart' show DesignType, NotedMetrics, NotedTooltip;
 import 'package:flutter_math_fork/flutter_math.dart';
 
 import 'note_codec.dart';
@@ -95,7 +95,7 @@ class MathErrorPlaceholder extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
-    return Tooltip(
+    return NotedTooltip(
       message: 'This equation is not valid LaTeX',
       child: Text(
         formula,

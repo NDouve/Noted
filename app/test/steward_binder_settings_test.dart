@@ -459,6 +459,7 @@ void main() {
       await inRead.future;
       nb.questioner = (_, _) async => true;
       final deleting = nb.deleteBinderCopy(binderPath, copyPath);
+      // no-fixed-wait: a negative check, the delete has not happened while the reading is held.
       await realIoPause(300);
       expect(File(copyPath).existsSync(), isTrue, reason: 'the delete waits for the reading');
       release.complete();
@@ -908,11 +909,8 @@ void main() {
         );
         expect(find.text(stewardGuardedText), findsOneWidget);
         expect(find.text(stewardPrivilegedText), findsOneWidget);
-        await t.runAsync(() async {
-          await t.tap(find.byKey(const ValueKey('steward-switch-privileged')));
-          await realIoPause(50);
-        });
-        await t.pump();
+        await t.runAsync(() => t.tap(find.byKey(const ValueKey('steward-switch-privileged'))));
+        await pumpUntil(t, () => nb.binderAiAccess(binderPath) == AiAccess.privileged && find.text(stewardGuardedText).evaluate().isEmpty, 'the switch to Privileged');
         expect(nb.binderAiAccess(binderPath), AiAccess.privileged);
         expect(find.text(stewardGuardedText), findsNothing);
       },
