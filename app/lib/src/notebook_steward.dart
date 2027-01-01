@@ -364,7 +364,13 @@ extension NotebookSteward on Notebook {
       try {
         NotebookSteward.refreshedForTest?.add(path);
         final open = currentId;
-        if (open != null && _loc[open] == path && _stewardBoxWaits(open)) await migrateSteward(path);
+        if (open != null && _loc[open] == path && _stewardBoxWaits(open)) {
+          try {
+            await migrateSteward(path);
+          } on Object catch (e) {
+            debugPrint('Migrating the steward of $path failed: $e'); // it can be shown all the same
+          }
+        }
         final view = await stewardView(path, settle: false);
         if (view != null) await _stewardSettle(path, view);
       } on Object catch (e) {

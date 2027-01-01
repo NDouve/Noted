@@ -318,6 +318,27 @@ void main() {
       expect(st.data.code(k1), isNotNull);
     });
 
+    test('a migration that fails does not keep the view away, and the answers still end with the round', () async {
+      await olderBox();
+      await alwaysLate([binderPath]);
+      var failed = 0;
+      NotebookSteward.filesListedHookForTest = (_) async {
+        if (failed++ == 0) throw const FileSystemException('the migration fails');
+      };
+      addTearDown(() => NotebookSteward.filesListedHookForTest = null);
+      final before = nb.stewardViewOf(binderPath);
+      expect(await nb.prepareStewardSettings(binderPath), isNull);
+      expect(failed, 0);
+      await realIoUntil(() => failed > 0, 'the migration');
+      await settleNotebooks(notebooks: [nb]);
+      expect(savedBinder().hasStewardMember, isFalse);
+      expect(nb.stewardViewOf(binderPath), allOf(isNotNull, isNot(same(before))));
+      await quiet(most: 6);
+      final n = asked.length;
+      expect(await nb.stewardView(binderPath), isNull, reason: 'asked again');
+      expect(asked.length, greaterThan(n));
+    });
+
     test('what settle finds owed is landed in the same round', () async {
       await olderBox();
       await nb.prepareStewardSettings(binderPath);
