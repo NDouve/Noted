@@ -303,11 +303,14 @@ class DownloadRetry extends StatelessWidget {
 /// file's [fileName], a file that is only a placeholder shows "Downloading…",
 /// or "Can't download" (the message as its tooltip), each with "Retry".
 class StillSyncing extends StatelessWidget {
-  const StillSyncing({super.key, required this.name, this.store, this.fileName});
+  const StillSyncing({super.key, required this.name, this.store, this.fileName, this.missingLabel});
 
   final String name;
   final AttachmentStore? store;
   final String? fileName;
+
+  /// Said in place of "Still syncing" when set.
+  final String? missingLabel;
 
   @override
   Widget build(BuildContext context) {
@@ -325,7 +328,7 @@ class StillSyncing extends StatelessWidget {
     final state = s != null && f != null ? s.download(f) : AttachmentDownload.onDevice;
     final label = downloadLabel(state);
     Widget text = Text(
-      label ?? 'Still syncing',
+      label ?? missingLabel ?? 'Still syncing',
       key: ValueKey(switch (state) {
         AttachmentDownload.onDevice => 'still-syncing',
         AttachmentDownload.downloading => 'still-downloading',
@@ -339,7 +342,7 @@ class StillSyncing extends StatelessWidget {
       if (why != null && why.isNotEmpty) text = Tooltip(message: why, child: text);
     }
     return Semantics(
-      label: '${label ?? 'Still syncing'}: $name',
+      label: '${label ?? missingLabel ?? 'Still syncing'}: $name',
       child: Center(
         child: Padding(
           padding: EdgeInsets.all(m.space2),

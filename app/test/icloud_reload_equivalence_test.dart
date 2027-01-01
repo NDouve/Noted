@@ -2708,6 +2708,9 @@ class _Sim {
 
   Future<void> settle() async {
     phase = 'settle';
+    // The looks the last events started ask the folder first (0316): they end, and meet
+    // the first-look fault, before it is healed below.
+    await realIoUntil(() => nb.checkQueueIdleForTest, "the last events' looks");
     for (final p in evicted.keys.toList()) {
       await daemonMaterialize(path: p, told: true); // its own event
     }

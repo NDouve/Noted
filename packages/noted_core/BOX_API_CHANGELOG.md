@@ -8,6 +8,14 @@ version.
 
 Versions are listed newest first.
 
+## 0.35 — 2027-01-01
+- `BoxModule.dataForTypedText(String text)` in noted_canvas (default null) and `CanvasController.takeTypedText(String boxId)`: after a page is named with Enter, typing starts a box of the default module (0318), made with that data; its editor asks for the text once it has the keyboard. The note gives both.
+- Additive: a member with a default and a member of the host's controller class. Under 0.x `canHost` matches the exact version, so every 0.34 module must be rebuilt for 0.35.
+
+Host-only (not the Box API), same change: `CanvasController.offerTypedText`, `dropTypedText`, `newTypedBox`, `withTypedData`, `laidOut` and `addTypedBox`, `PageCanvasState.typeToStart`, `BoxHost.onRequestBounds`, and in noted_core `PageHistory.lastAdded` (the first typing in such a box is one undo step with the box).
+
+Host-only (not the Box API), for the kept page view (0317): `PageCanvas.toolbar` may be null (no toolbar), `PageCanvas.snapshotLabel` names a box without a module by its type, `copySelectedNoteText` in noted_box_note copies what is selected in a note, and `ImageModule.missingLabel` and `FileModule.missingLabel` replace "Still syncing".
+
 ## 0.34 — 2026-12-27
 - `BoxCodec.attachments(data)` (lane data-safety, class 2), default none: every file the box's data refers to, as `BoxAttachment` (`hash`, the checked `file` name, or `bytes` it embeds that match the hash).
 - `BoxCodec.embedAttachment(data, hash, bytes)`, default null: the data with every reference to that hash embedded, everything else kept. Null when there is none, the bytes don't match, or a stored value would be lost.

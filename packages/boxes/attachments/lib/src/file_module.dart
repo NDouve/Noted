@@ -26,7 +26,11 @@ const Size newFileBoxSize = Size(280, 64);
 /// The file box (`noted.file`): any file, shown as an icon with its name and
 /// size; a double-click opens it with the system's default app.
 final class FileModule extends BoxModule<FileData?> {
-  const FileModule();
+  const FileModule({this.missingLabel});
+
+  /// Host only. Said of a file that isn't here in place of "Still syncing"; null
+  /// (also from the function) keeps that.
+  final String? Function()? missingLabel;
 
   @override
   BoxCodec<FileData?> get codec => const FileCodec();
@@ -95,11 +99,11 @@ final class FileModule extends BoxModule<FileData?> {
 
   @override
   Widget buildEditor(BuildContext context, BoxContext<FileData?> box) =>
-      _FileBox(box: box);
+      _FileBox(box: box, missingLabel: missingLabel);
 
   @override
   Widget buildView(BuildContext context, BoxContext<FileData?> box) =>
-      _FileBox(box: box);
+      _FileBox(box: box, missingLabel: missingLabel);
 }
 
 /// The icon for a file with [extension].
@@ -127,9 +131,10 @@ IconData fileIcon(String extension) => switch (extension) {
 };
 
 class _FileBox extends StatefulWidget {
-  const _FileBox({required this.box});
+  const _FileBox({required this.box, this.missingLabel});
 
   final BoxContext<FileData?> box;
+  final String? Function()? missingLabel;
 
   @override
   State<_FileBox> createState() => _FileBoxState();
@@ -375,7 +380,7 @@ class _FileBoxState extends State<_FileBox> {
     final scheme = Theme.of(context).colorScheme;
     final type = NotedTypography.of(context);
     final text = Text(
-      downloadLabel(download) ?? (missing ? 'Still syncing' : formatByteSize(size)),
+      downloadLabel(download) ?? (missing ? widget.missingLabel?.call() ?? 'Still syncing' : formatByteSize(size)),
       key: ValueKey(switch (download) {
         AttachmentDownload.downloading => 'still-downloading',
         AttachmentDownload.failed => 'download-failed',
@@ -472,7 +477,7 @@ class _FileBoxState extends State<_FileBox> {
           : download == AttachmentDownload.downloading
           ? '$label: downloading'
           : missing
-          ? '$label: still syncing'
+          ? '$label: ${widget.missingLabel?.call() ?? 'still syncing'}'
           : 'Double-click to open $label',
       // A click selects the box (the canvas does that); two open the file.
       child: Focus(

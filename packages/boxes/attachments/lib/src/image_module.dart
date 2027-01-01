@@ -59,7 +59,11 @@ const double newImageMaxSide = 480;
 /// from a downscaled display copy in the cache folder (never synced), with
 /// alt text.
 final class ImageModule extends BoxModule<ImageData?> {
-  const ImageModule();
+  const ImageModule({this.missingLabel});
+
+  /// Host only. Said of an image that isn't here in place of "Still syncing"; null
+  /// (also from the function) keeps that.
+  final String? Function()? missingLabel;
 
   @override
   BoxCodec<ImageData?> get codec => const ImageCodec();
@@ -183,11 +187,11 @@ final class ImageModule extends BoxModule<ImageData?> {
 
   @override
   Widget buildEditor(BuildContext context, BoxContext<ImageData?> box) =>
-      _ImageBox(box: box, editable: true);
+      _ImageBox(box: box, editable: true, missingLabel: missingLabel);
 
   @override
   Widget buildView(BuildContext context, BoxContext<ImageData?> box) =>
-      _ImageBox(box: box, editable: false);
+      _ImageBox(box: box, editable: false, missingLabel: missingLabel);
 }
 
 /// The width and height in the IHDR chunk of a PNG in [bytes], read from the
@@ -420,10 +424,11 @@ final class _AltTextEdit implements BoxEdit {
 }
 
 class _ImageBox extends StatefulWidget {
-  const _ImageBox({required this.box, required this.editable});
+  const _ImageBox({required this.box, required this.editable, this.missingLabel});
 
   final BoxContext<ImageData?> box;
   final bool editable;
+  final String? Function()? missingLabel;
 
   @override
   State<_ImageBox> createState() => _ImageBoxState();
@@ -877,6 +882,7 @@ class _ImageBoxState extends State<_ImageBox> {
           name: data.ref.name,
           store: widget.box.attachments,
           fileName: data.ref.file,
+          missingLabel: widget.missingLabel?.call(),
         ),
       );
     } else {

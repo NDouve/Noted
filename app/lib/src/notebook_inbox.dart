@@ -2090,7 +2090,7 @@ extension NotebookInbox on Notebook {
       );
       return p.insertNode(record);
     }).onError<_StewardDenied>(
-      (e, _) => throw NotebookException(denial ?? inboxUnavailableText),
+      (e, _) => throw NotebookException(denial ?? (e is _DriveSilent ? Notebook._stewardBusyText : inboxUnavailableText)),
     );
     if (refusal != null) throw NotebookException(refusal!);
   }
@@ -2143,7 +2143,11 @@ extension NotebookInbox on Notebook {
     if (!tidyInbox) return;
     for (final b in binders.toList()) {
       if (_disposed) return;
-      if (!b.available || b.missing || b.other != null || _isLocked(b.path)) {
+      if (!b.available ||
+          b.missing ||
+          b.other != null ||
+          _gate.isSilent(b.path) ||
+          _isLocked(b.path)) {
         continue;
       }
       await _inboxTidy(b.path);

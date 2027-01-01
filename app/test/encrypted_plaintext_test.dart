@@ -26,6 +26,7 @@ import 'package:noted_core/noted_core.dart';
 import 'package:noted_mcp/noted_mcp.dart';
 
 import 'support/notebook_folder.dart';
+import 'support/real_io.dart';
 import 'support/settle_saves.dart';
 import 'support/shell_world.dart' show shellNote;
 import 'support/trouble_world.dart' show FailStore, accessDenied;
@@ -72,6 +73,7 @@ void main() {
     late Directory elsewhere;
     late Notebook nb;
     late String first;
+    String? savedAtCopy; // the page's file when the copy is made
     late EncryptedAccessService access;
     await t.runAsync(() async {
       dir = await Directory.systemTemp.createTemp('noted_marker');
@@ -93,7 +95,10 @@ void main() {
         bindersFile: File('${dir.path}/binders.json'),
         templatesDirectory: Directory('${dir.path}/templates'),
         recoveryDirectory: Directory('${dir.path}/recovery'),
-        pickFolder: () async => elsewhere.path,
+        pickFolder: () async {
+          savedAtCopy = File('${dir.path}/pages/$first.canvas').readAsStringSync();
+          return elsewhere.path;
+        },
       );
       elsewhere = Directory('${dir.path}/elsewhere')..createSync();
       await nb.loadChecked();
@@ -142,12 +147,26 @@ void main() {
     // is typed is committed first, sealed. The folder is searched below.
     expect(nb.commitTyped(), isTrue);
     final typedPageText = nb.pageText();
-    await t.runAsync(nb.saveCopyElsewhere);
+    final typedFile = writePage(nb.current!.page);
+    // Not awaited in runAsync: the autosave of what was typed asks the drive in the
+    // test's zone, the copy waits for the same answer (0316), and it comes only when
+    // that zone is pumped.
+    var copied = false;
+    unawaited(nb.saveCopyElsewhere().whenComplete(() => copied = true));
+    for (var i = 0; i < 500 && !copied; i++) {
+      // no-fixed-wait: one step of the wait for the copy
+      await t.runAsync(() => realIoPause(10));
+      await t.pump();
+    }
+    expect(copied, isTrue, reason: 'the copy ended');
+    expect(savedAtCopy, isNotNull);
+    expect(savedAtCopy, isNot(typedFile), reason: 'typed and not saved yet');
     expect(elsewhere.listSync().whereType<File>(), hasLength(1));
     expect(await checkBoxForExport(canvas.captureExportTarget(), box.id), isA<ExportBlocked>());
 
     // Autosave.
     await settleSaves(t, nb);
+    expect(File('${dir.path}/pages/$first.canvas').readAsStringSync(), typedFile, reason: 'saved now');
 
     // Page undo of the edit, redo, then lock all.
     c.undo();

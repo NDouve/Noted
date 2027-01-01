@@ -318,6 +318,7 @@ extension NotebookCorrect on Notebook {
     try {
       final st = _storeOf(loc);
       path = st.pathFor(pageId);
+      if (!await _folderAnswers(File(path).parent.path)) return AiLinkResponse.error(AiLinkCode.busy, Notebook._stewardBusyText);
       if (c != null) {
         if (await _checkFile(path)) return AiLinkResponse.error(AiLinkCode.locked);
         if (away() case final a?) return a;

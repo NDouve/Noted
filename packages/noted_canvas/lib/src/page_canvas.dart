@@ -42,6 +42,7 @@ import 'page_find.dart';
 import 'page_issues_dialog.dart';
 import 'toolbar_layout.dart';
 import 'toolbar_placeholders.dart';
+import 'type_to_start.dart';
 
 /// Auto-pan during a tool session: the edge zone, in screen pixels.
 const double autoPanEdge = 40;
@@ -94,6 +95,7 @@ class PageCanvas extends StatefulWidget {
     this.unlockToKeep,
     this.issueSilence,
     this.boxTypeName,
+    this.snapshotLabel,
     this.onCommandsChanged,
     this.sidePanel,
     this.overlayPanel,
@@ -150,6 +152,11 @@ class PageCanvas extends StatefulWidget {
   /// box", or "Box" for a registered type).
   final String? Function(String typeId)? boxTypeName;
 
+  /// Host only. The label over the saved snapshot of a box this canvas has no
+  /// module for, by type; null (also from the function) keeps "Editable on other
+  /// devices".
+  final String? Function(String typeId)? snapshotLabel;
+
   /// The page AI's help with conflicts; null never shows the option.
   final PageAiMerge? aiMerge;
 
@@ -198,7 +205,9 @@ class PageCanvas extends StatefulWidget {
   /// (one of the built-in [ToolbarStyle] layouts; the app passes the one
   /// chosen in the settings). It is built only from this canvas's
   /// [PageCanvasState.commands].
-  final ToolbarArrangement toolbar;
+  ///
+  /// Host only: null shows no toolbar at all (a page that is only read).
+  final ToolbarArrangement? toolbar;
 
   /// Show the page without any way to change it: boxes use their module's
   /// read-only view, with no grip, handles or editing; there is no toolbar
@@ -355,6 +364,7 @@ class PageCanvasState extends State<PageCanvas>
     // The window is behind another one: the focus comes back where it was.
     if (FocusRef.of(now) == _focusSeen || now == FocusManager.instance.rootScope) return;
     if (_handingOver && now == _focus.enclosingScope) return;
+    if (now != _focus) _endTypingUnmade();
     final was = _pageHadFocus;
     _focusSeen = FocusRef.of(now);
     _pageHadFocus = _onPage(now);
@@ -443,12 +453,286 @@ class PageCanvasState extends State<PageCanvas>
   // A new note in the middle of the view, or the nearest free place, open for
   // typing.
   void _insertNote() {
-    final centre = _viewCentre;
-    if (centre == null || _readOnly) return;
-    final at = Bounds(centre.dx - newBoxWidth / 2, centre.dy - newBoxHeight / 2, newBoxWidth, newBoxHeight);
-    final free = _placesFreely ? freePlaceFor(_c.page, at, view: _seenSize) : at;
+    final (at, free) = _newNotePlace();
+    if (at == null || free == null || _readOnly) return;
     final box = _c.createBoxAt(free);
     if (free != at) _panTo(box.id);
+  }
+
+  // Where a new note was meant to go (the middle of the view) and where it goes.
+  (Bounds?, Bounds?) _newNotePlace() {
+    final centre = _viewCentre;
+    if (centre == null) return (null, null);
+    final at = Bounds(centre.dx - newBoxWidth / 2, centre.dy - newBoxHeight / 2, newBoxWidth, newBoxHeight);
+    return (at, _placesFreely ? freePlaceFor(_c.page, at, view: _seenSize) : at);
+  }
+
+  // Typing starts a note (0318) ----------------------------------------------
+
+  // Set from [typeToStart] until the note's editor has what was typed, or the
+  // user went elsewhere; with the page it was typed on.
+  TypeToStart? _typing;
+  CanvasController? _typingOn;
+  AppLifecycleListener? _typingLifecycle;
+
+  // The note made for what is typed, until its editor takes the text.
+  String? _typingBox;
+  bool _makingTyped = false;
+
+  // The note's editor waits for a composition that started before it connected.
+  bool _openAfterComposing = false;
+
+  // What is being composed before there is a note, as the note it will be: shown
+  // as its module shows it, and not in the page.
+  BoxRecord? _typedPreview;
+
+  // A press that made a note of a composition makes no second note.
+  bool _keptByPress = false;
+
+  // The note that press was on, as its preview: a click opens it.
+  String? _pressedPreview;
+
+  bool get _canTypeToStart {
+    final type = _c.modules.defaultTypeId;
+    final module = type == null ? null : _c.modules.moduleFor(type);
+    return module != null &&
+        !_readOnly &&
+        !_focusOn &&
+        _tools.active == null &&
+        module.hostDataForTypedText('') != null &&
+        !_off.contains(type) &&
+        !_c.disallowedTypes.contains(type) &&
+        (ModalRoute.of(context)?.isCurrent ?? true);
+  }
+
+  /// Host only. The page was just named: the canvas has the keyboard, and the
+  /// first character typed makes a note, where Insert > Note would (0318).
+  /// Nothing is added to the page before that. A click, a selection, a tool,
+  /// Escape or the keyboard leaving the canvas ends it; what an input method
+  /// was still composing then becomes a note, except on Escape.
+  void typeToStart() {
+    _endTyping();
+    if (!_canTypeToStart) return;
+    _c.select(null);
+    _focus.requestFocus();
+    final typing = TypeToStart(onText: _typed, onClosed: _endTyping)..attach(context);
+    _typing = typing;
+    _typingOn = _c;
+    // A press anywhere, not only where it moves the focus.
+    GestureBinding.instance.pointerRouter.addGlobalRoute(_pressedWhileTyping);
+    // A window that loses the focus may lose the composition.
+    _typingLifecycle = AppLifecycleListener(
+      onInactive: () {
+        if (_typedPreview != null) _endTyping();
+      },
+    );
+    _placeInput();
+  }
+
+  Object? _typedData(String text) => _c.modules.defaultModule.hostDataForTypedText(text);
+
+  void _typed() {
+    final typing = _typing;
+    if (typing == null) return;
+    final composing = typing.composing;
+    final data = _typedData(typing.text);
+    if (data == null) return _endTyping(keep: false);
+    final id = _typingBox;
+    if (id != null) {
+      // The box holds the text while its editor isn't there yet.
+      _makingTyped = true;
+      _c.commit(id, data);
+      _makingTyped = false;
+      if (composing) {
+        if (!_openAfterComposing && _c.takeAutofocus(id)) _openAfterComposing = true;
+      } else if (_openAfterComposing) {
+        _openAfterComposing = false;
+        openBox(id);
+        _limitTyping(id);
+      }
+      return;
+    }
+    if (!composing && typing.text.isEmpty) return _showPreview(null);
+    if (!_canTypeToStart) return _endTyping(keep: false);
+    var box = _typedPreview;
+    final first = box == null;
+    if (box == null) {
+      final at = _newNotePlace().$2;
+      if (at == null) return _endTyping(keep: false);
+      box = _c.newTypedBox(at, data);
+    } else {
+      box = _c.withTypedData(box, data);
+    }
+    if (composing) {
+      _showPreview(_c.laidOut(box));
+      if (first) _showTyped();
+      return;
+    }
+    _showPreview(null);
+    _makingTyped = true;
+    _c.addTypedBox(box, open: true);
+    _makingTyped = false;
+    final made = box.id;
+    _typingBox = made;
+    _c.offerTypedText(made, () {
+      final text = typing.text;
+      _endTyping(taken: true);
+      return text;
+    });
+    // Until its editor has the keyboard, no key is the canvas's.
+    FocusManager.instance.addEarlyKeyEventHandler(_keyBeforeEditor);
+    if (first) _showTyped(made);
+    _limitTyping(made);
+  }
+
+  void _showPreview(BoxRecord? box) {
+    final on = _typingOn;
+    // A page about to be saved and left takes the composition in first.
+    box == null ? on?.removeEditorCommit(_endTyping) : on?.addEditorCommit(_endTyping);
+    if (box == null && _typedPreview == null) return;
+    setState(() => _typedPreview = box);
+  }
+
+  // Brings the note being typed into view: its left edge, where the text
+  // starts, when it is wider than the view.
+  void _showTyped([String? id]) {
+    SchedulerBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      final bounds = id == null ? _typedPreview?.bounds : _c.page.node(id)?.bounds;
+      if (bounds != null) _panToRect(bounds.rect);
+    });
+    SchedulerBinding.instance.scheduleFrame();
+  }
+
+  // Where the input method shows its candidates: under the note's text.
+  void _placeInput() {
+    SchedulerBinding.instance.addPostFrameCallback((_) {
+      final area = _areaKey.currentContext?.findRenderObject();
+      final v = _view;
+      final at = _typedPreview?.bounds ?? _newNotePlace().$2;
+      if (!mounted || area is! RenderBox || v == null || at == null) return;
+      final height = newBoxHeight * v.scale;
+      _typing?.place(area, v.toScreen(at.rect.bottomLeft) - Offset(0, height) & Size(1, height));
+    });
+  }
+
+  // A measurement of the preview's view.
+  void _measuredPreview(Bounds bounds) {
+    final box = _typedPreview;
+    if (mounted && box != null) setState(() => _typedPreview = box.withBounds(bounds));
+  }
+
+  /// Ends it. With [keep], a composition under way becomes a note on the page it
+  /// was typed on, one undo step; [later] when the tree or a controller's
+  /// listeners are being told.
+  void _endTyping({bool keep = true, bool later = false, bool taken = false}) {
+    final typing = _typing;
+    if (typing == null) return;
+    final on = _typingOn!;
+    final shown = _typedPreview != null;
+    final box = keep && typing.composing ? _typedPreview : null;
+    _typing = null;
+    _typingOn = null;
+    _typedPreview = null;
+    GestureBinding.instance.pointerRouter.removeGlobalRoute(_pressedWhileTyping);
+    FocusManager.instance.removeEarlyKeyEventHandler(_keyBeforeEditor);
+    _typingLifecycle?.dispose();
+    _typingLifecycle = null;
+    on.removeEditorCommit(_endTyping);
+    if (_typingBox != null && !taken) on.dropTypedText();
+    _typingBox = null;
+    _openAfterComposing = false;
+    typing.close();
+    void add() {
+      if (box != null) on.addTypedBox(box, open: false);
+    }
+
+    later ? scheduleMicrotask(add) : add();
+    if (!later && mounted && shown) setState(() {});
+  }
+
+  // Unless the note is already made and its editor about to take over. One that
+  // waits for a composition holds the text, and must not keep the keys.
+  void _endTypingUnmade() {
+    if (_typingBox == null || _openAfterComposing) _endTyping();
+  }
+
+  void _pressedWhileTyping(PointerEvent event) {
+    if (event is! PointerDownEvent) return;
+    final box = _typedPreview;
+    final area = _areaKey.currentContext?.findRenderObject();
+    final v = _view;
+    _keptByPress = box != null;
+    if (box != null && v != null && area is RenderBox) {
+      if (box.bounds.rect.contains(v.toWorld(area.globalToLocal(event.position)))) _pressedPreview = box.id;
+    }
+    _endTypingUnmade();
+  }
+
+  // The editor takes the text within a frame; one that never does must not keep
+  // the keys.
+  void _limitTyping(String id) {
+    final binding = SchedulerBinding.instance;
+    void after(int frames) {
+      binding.addPostFrameCallback((_) {
+        if (frames > 0) return after(frames - 1);
+        if (mounted && _typingBox == id && !_openAfterComposing) _endTyping();
+      });
+      binding.scheduleFrame();
+    }
+
+    after(3);
+  }
+
+  KeyEventResult _keyBeforeEditor(KeyEvent event) {
+    final typing = _typing;
+    if (typing == null) return KeyEventResult.ignored;
+    // The text input's: the input method's keys, text and Enter.
+    final key = event.logicalKey;
+    if (typing.composing ||
+        event is KeyUpEvent ||
+        _isTyping(event) ||
+        key == LogicalKeyboardKey.enter ||
+        key == LogicalKeyboardKey.numpadEnter ||
+        _modifierKeys.contains(key)) {
+      return KeyEventResult.skipRemainingHandlers;
+    }
+    // The caret is at the end.
+    if (key == LogicalKeyboardKey.backspace) typing.deleteBack();
+    return KeyEventResult.handled;
+  }
+
+  static final Set<LogicalKeyboardKey> _modifierKeys = {
+    LogicalKeyboardKey.shiftLeft,
+    LogicalKeyboardKey.shiftRight,
+    LogicalKeyboardKey.controlLeft,
+    LogicalKeyboardKey.controlRight,
+    LogicalKeyboardKey.altLeft,
+    LogicalKeyboardKey.altRight,
+    LogicalKeyboardKey.metaLeft,
+    LogicalKeyboardKey.metaRight,
+    LogicalKeyboardKey.capsLock,
+  };
+
+  // Ends it when the page or the selection no longer is what it was for.
+  void _checkTyping() {
+    if (_typing == null || _makingTyped) return;
+    final id = _typingBox;
+    final gone = id == null
+        ? _c.selectedId != null || _c.multiSelection.isNotEmpty
+        : _c.selectedId != id || _c.page.node(id) == null;
+    if (_readOnly || gone) _endTyping(keep: !_readOnly, later: true);
+  }
+
+  // Whether [event] is text for the note to come, not a key of the canvas:
+  // AltGr (Ctrl+Alt on Windows) and macOS's Option type characters too.
+  static bool _isTyping(KeyEvent event) {
+    final c = event.character;
+    if (c == null || c.isEmpty || c.codeUnitAt(0) < 0x20 || c.codeUnitAt(0) == 0x7f) return false;
+    final k = HardwareKeyboard.instance;
+    if (k.isMetaPressed) return false;
+    if (k.isControlPressed) return k.isAltPressed;
+    return !k.isAltPressed || defaultTargetPlatform == TargetPlatform.macOS;
   }
 
   final Map<String, VoidCallback> _openers = {};
@@ -500,19 +784,24 @@ class PageCanvasState extends State<PageCanvas>
   /// it is larger than the view). The zoom stays.
   void _panTo(String id) {
     SchedulerBinding.instance.addPostFrameCallback((_) {
-      final rect = mounted ? _c.page.node(id)?.bounds?.rect.inflate(canvasChromePadding) : null;
-      if (rect == null || _focusOn) return;
-      double axis(double start, double end, double extent) {
-        if (start < 0 || end - start > extent) return -start;
-        return end > extent ? extent - end : 0;
-      }
-
-      _setView((g, v) {
-        final a = v.toScreen(rect.topLeft), b = v.toScreen(rect.bottomRight);
-        return g.pan(v, Offset(axis(a.dx, b.dx, g.viewport.width), axis(a.dy, b.dy, g.viewport.height)));
-      });
+      final rect = mounted ? _c.page.node(id)?.bounds?.rect : null;
+      if (rect != null) _panToRect(rect);
     });
     SchedulerBinding.instance.scheduleFrame();
+  }
+
+  void _panToRect(Rect box) {
+    if (_focusOn) return;
+    final rect = box.inflate(canvasChromePadding);
+    double axis(double start, double end, double extent) {
+      if (start < 0 || end - start > extent) return -start;
+      return end > extent ? extent - end : 0;
+    }
+
+    _setView((g, v) {
+      final a = v.toScreen(rect.topLeft), b = v.toScreen(rect.bottomRight);
+      return g.pan(v, Offset(axis(a.dx, b.dx, g.viewport.width), axis(a.dy, b.dy, g.viewport.height)));
+    });
   }
 
   @override
@@ -1191,6 +1480,11 @@ class PageCanvasState extends State<PageCanvas>
       _tools.addListener(_toolChanged);
     }
     final disallowedChanged = !setEquals(oldWidget.disallowedTypes, widget.disallowedTypes);
+    // Of the types, only the one typing makes matters to it.
+    final typeGone = disallowedChanged && widget.disallowedTypes.contains(_c.modules.defaultTypeId);
+    if (oldWidget.controller != widget.controller || (widget.readOnly && !oldWidget.readOnly) || typeGone) {
+      _endTyping(keep: !widget.readOnly && !typeGone, later: true);
+    }
     if (disallowedChanged) {
       _hostsRevision++;
       _hostPerBox.clear();
@@ -1234,6 +1528,7 @@ class PageCanvasState extends State<PageCanvas>
     _tools.removeListener(_toolChanged);
     FocusManager.instance.removeListener(_focusMoved);
     _cancelSession();
+    _endTyping(later: true);
     _autoPan?.dispose();
     _multiTouchActive.dispose();
     _transform.dispose();
@@ -1381,6 +1676,7 @@ class PageCanvasState extends State<PageCanvas>
       return;
     }
     _cancelSession();
+    if (_tools.active != null) _endTyping();
     // Picking a tool ends text editing and drops the selection: the tool gets
     // every pointer, and the letters are the tools' (see [_typedAtBox]).
     if (_tools.active != null) {
@@ -1886,6 +2182,7 @@ class PageCanvasState extends State<PageCanvas>
       _pickClose.value = true;
     }
     _syncFocusView();
+    _checkTyping();
     _checkContextTarget();
     _keepFocusOfRemoved();
     _followSelection();
@@ -2232,9 +2529,15 @@ class PageCanvasState extends State<PageCanvas>
     if (d.kind == PointerDeviceKind.touch && _upWasPalm) return;
     // An Alt click that picks among boxes (or finds none) makes no box.
     if (d.kind == PointerDeviceKind.mouse && pickModifierHeld(HardwareKeyboard.instance)) return;
+    if (_pressedPreview case final id?) {
+      _c.select(id);
+      openBox(id);
+      return;
+    }
     final world = v.toWorld(d.localPosition);
     // A click that lands on a box's chrome or snapshot isn't a canvas click.
     if (nodesAtPoint(_c.page, world).isNotEmpty) return;
+    if (_keptByPress) return;
     // A blank click ends a multi-selection first and makes no box.
     if (_c.multiSelection.isNotEmpty) {
       _c.clearMulti();
@@ -2765,6 +3068,11 @@ class PageCanvasState extends State<PageCanvas>
       _openContextFromKeyboard();
       return KeyEventResult.handled;
     }
+    if (_typing != null) {
+      // Left to the text input, so no letter picks a tool.
+      if (_isTyping(event)) return KeyEventResult.ignored;
+      if (event.logicalKey == LogicalKeyboardKey.escape) _endTyping(keep: false);
+    }
     final command = _commands.resolve(
       event,
       // The find bar's text field, and any other (the host's page title), own
@@ -2807,11 +3115,11 @@ class PageCanvasState extends State<PageCanvas>
         children: [
           // The toolbar takes no focus, but a click on it ends a text field
           // outside the page's boxes (the host's page title).
-          Listener(
+          if (widget.toolbar case final layout?) Listener(
             onPointerDown: (_) => _takeIdleFocus(),
             child: CommandToolbar(
               registry: _commands,
-              layout: widget.toolbar,
+              layout: layout,
               readOnly: _readOnly,
               activeTool: _readOnly ? null : _tools.active?.id,
             ),
@@ -2869,6 +3177,31 @@ class PageCanvasState extends State<PageCanvas>
       children: [Expanded(child: covered), _aside(footer)],
     );
   }
+
+  // The note being composed, as its module shows it, above the boxes.
+  Widget _previewHost(BoxRecord box, Offset childOrigin) => Positioned.fill(
+    key: const ValueKey('typed-preview'),
+    child: IgnorePointer(
+      child: ExcludeFocus(
+        child: Stack(
+          clipBehavior: Clip.none,
+          children: [
+            BoxHost(
+              key: ValueKey(box.id),
+              node: box,
+              controller: _c,
+              childOrigin: childOrigin,
+              scaleOf: () => scale,
+              onGripTap: () {},
+              readOnly: true,
+              attachments: widget.attachments,
+              onRequestBounds: _measuredPreview,
+            ),
+          ],
+        ),
+      ),
+    ),
+  );
 
   // The boxes' widgets, kept while nothing they show has changed. Panning and
   // zooming rebuild this widget on every frame, but a BoxHost reads the zoom
@@ -2939,6 +3272,7 @@ class PageCanvasState extends State<PageCanvas>
               attachments: widget.attachments,
               insertFilesBeside: _readOnly ? null : _insertFilesBeside,
               disallowedTypes: _off,
+              snapshotLabel: widget.snapshotLabel,
               onIssueTap: (id) => unawaited(openIssues(onlyBox: id)),
               presentation: presentation,
               fillSize: size,
@@ -2955,7 +3289,11 @@ class PageCanvasState extends State<PageCanvas>
   Widget _canvasArea(ColorScheme scheme) {
     return Listener(
       key: _areaKey,
-      onPointerDown: (_) => _toolLetters = true,
+      onPointerDown: (_) {
+        _toolLetters = true;
+        _keptByPress = false;
+        _pressedPreview = null;
+      },
       child: _canvasLayout(scheme),
     );
   }
@@ -3002,7 +3340,8 @@ class PageCanvasState extends State<PageCanvas>
           final content = fill != null
               ? (Offset(shown!.x, shown.y) & fill).deflate(canvasChromePadding)
               : shown?.rect ?? page ?? _emptied;
-          final area = _sessionArea;
+          // What must be reachable besides the boxes.
+          final area = _sessionArea ?? _typedPreview?.bounds.rect;
           final g = CanvasGeometry.compute(
             content: area == null
                 ? content
@@ -3010,6 +3349,7 @@ class PageCanvasState extends State<PageCanvas>
             viewport: size,
           );
           _geometry = g;
+          if (_typing != null) _placeInput();
           final CanvasView view;
           if (fill != null) {
             view = CanvasView(1, -g.child.topLeft);
@@ -3204,7 +3544,10 @@ class PageCanvasState extends State<PageCanvas>
                               ignoring: tool != null,
                               child: Stack(
                                 clipBehavior: Clip.none,
-                                children: _boxHosts(g.child.topLeft, readOnly, fill),
+                                children: [
+                                  ..._boxHosts(g.child.topLeft, readOnly, fill),
+                                  if (_typedPreview case final box?) _previewHost(box, g.child.topLeft),
+                                ],
                               ),
                             ),
                           ),

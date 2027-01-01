@@ -425,6 +425,8 @@ class _HomeState extends State<Home> {
   // Files dropped on the canvas become boxes where they were dropped. The
   // target (page, store, point) is taken first; a document asks how to import.
   Future<void> _dropped(DropDoneDetails d) async {
+    // Under another screen or a dialog, the page isn't what the user dropped on.
+    if (!(ModalRoute.of(context)?.isCurrent ?? true)) return;
     final canvas = _canvasKey?.currentState;
     // Only the viewport takes drops, not the toolbar, the header, the strip or Details.
     if (canvas == null || !canvas.viewportContains(d.globalPosition)) return;
@@ -949,6 +951,8 @@ class _HomeState extends State<Home> {
     notebook: notebook,
     pageId: current.page.id,
     highlight: _titleHighlight,
+    // Typing on starts a note (0318).
+    onNamed: () => _canvasKey?.currentState?.typeToStart(),
   );
 
   // The save trouble and read-only bands of a page.

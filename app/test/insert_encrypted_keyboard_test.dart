@@ -80,7 +80,8 @@ Future<void> _withEncrypted(
   await t.tap(find.byKey(const ValueKey('enc-ok')));
   await t.pump();
   await whileItIsMade?.call();
-  for (var i = 0; i < 400 && nb.current!.page.nodes.isEmpty; i++) {
+  // Deriving its key takes seconds on a busy machine.
+  for (var i = 0; i < 600 && nb.current!.page.nodes.isEmpty; i++) {
     await pumpFrames(t, 2);
   }
   await pumpFrames(t);

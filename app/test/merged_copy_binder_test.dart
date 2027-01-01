@@ -246,4 +246,47 @@ void main() {
     expect(pageFile(pageId).existsSync(), isFalse);
     expect(await entries(), isEmpty);
   });
+
+  // The user deletes the merged copy's box from the page, now in [pages], and
+  // closes it; then the re-check is due.
+  Future<void> deleteExtraThenDue() async {
+    final file = File('${pages.path}$sep$pageId.canvas');
+    await nb.open(pageId);
+    nb.current!.delete(extra.id);
+    await nb.flush();
+    await nb.open(standalone);
+    expect(readPage(file.readAsStringSync()).node(extra.id), isNull);
+    await due();
+    expect((await nb.pendingRecovery()).entries, isEmpty, reason: 'never a kept edit');
+    expect(readPage(file.readAsStringSync()).node(extra.id), isNull, reason: 'the box stays deleted');
+    expect(await entries(), isEmpty);
+  }
+
+  test('(s) a crash in a move, then the move again: one entry goes along, and a box deleted since stays deleted', () async {
+    await start();
+    nb.syncHook = (point, _) async {
+      if (point != 'move-rekeyed') return;
+      nb.dispose();
+      throw StateError('crash before the page moved');
+    };
+    await expectLater(nb.moveToFolder(pageId, pages.path), throwsA(anything));
+    nb = make();
+    await nb.load();
+    expect(await entries(), hasLength(2), reason: 'the entry and its copy for the new folder');
+    expect(await nb.moveToFolder(pageId, pages.path), isTrue);
+    final moved = await entries();
+    await deleteExtraThenDue();
+    expect(moved, hasLength(1), reason: 'the copy that is there is taken, not written again');
+  });
+
+  test('(t) two files hold the entry of a merged copy: both retire on its mark, and a box deleted since stays deleted', () async {
+    await start();
+    expect(await nb.moveToFolder(pageId, pages.path), isTrue);
+    final e = (await entries()).single;
+    final rec = nb.recoveryStoreForTest!;
+    final twin = await rec.write(folder: e.folder, page: e.page, baseText: e.baseText, time: e.time, freshSlot: true, consumed: e.consumed);
+    expect(twin.gen, e.gen);
+    expect(await entries(), hasLength(2));
+    await deleteExtraThenDue();
+  });
 }

@@ -1105,6 +1105,34 @@ void main() {
       await staysAsLeft((page: k.page, box: k.box, gone: k.gone, last: k.last));
     });
 
+    test('its folder does not answer: nothing is given back until it does', () async {
+      final io = IoLog();
+      await countingIo(io, () async {
+        final k = await kept();
+        final nb = make(backoff: const Duration(milliseconds: 5));
+        await nb.load();
+        final other = await nb.createPage();
+        await nb.open(other);
+        await realIoUntil(() => !nb.backoffScheduledForTest, 'the first tries to end');
+        final reads = <String>[]; // made to give files back
+        io.failRead = (path) {
+          if ('${StackTrace.current}'.contains(RegExp(r'Notebook\._giveBack\b'))) reads.add(path);
+          return false;
+        };
+        final silent = Completer<Object?>();
+        nb.driveGateForTest
+          ..limit = const Duration(milliseconds: 60)
+          ..question = (f) => silent.future;
+        final before = nb.givesBackForTest;
+        reads.clear();
+        await nb.filesChanged(['${pages.path}/${k.page}.assets/other.txt']);
+        await realIoUntil(() => nb.givesBackForTest > before + 1, 'two tries');
+        expect(reads, isEmpty);
+        silent.complete(null);
+        await realIoUntil(() => reads.isNotEmpty, 'the page to be read');
+      });
+    });
+
     test('it is tried until that changes nothing, and again only after a change', () async {
       final k = await kept();
       final nb = make(backoff: const Duration(milliseconds: 5));

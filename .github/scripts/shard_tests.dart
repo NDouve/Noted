@@ -49,6 +49,7 @@ const Map<String, int> slowFiles = {
   'test/export_flow_test.dart': 100,
   'test/sync_race_test.dart': 100,
   'test/settings_save_failed_test.dart': 90,
+  'test/title_then_type_test.dart': 90,
   'test/menu_focus_hold_test.dart': 80,
   'test/tracker_proposals_test.dart': 80,
   'test/alias_lifecycle_test.dart': 70,
@@ -77,6 +78,8 @@ const Map<String, int> slowFiles = {
   'test/steward_ai_level_test.dart': 30,
   'test/steward_binder_settings_test.dart': 30,
   'test/tracker_join_test.dart': 30,
+  'test/drive_gate_actions_test.dart': 30,
+  'test/kept_page_view_test.dart': 30,
 };
 
 /// What any other file counts for: their mean.
