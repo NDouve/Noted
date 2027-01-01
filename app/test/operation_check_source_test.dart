@@ -43,16 +43,13 @@ const _sites = {
   '_moveFolder': ['a folder moved by itself'],
   '_moveFilesOneByOne': ['files moved by themselves'],
   '_savePageAsTemplateNow': ['the save', "the source's sweep"],
-  'saveBinderAsTemplate': ['the save', "the sources' sweeps"],
+  '_saveBinderAsTemplate': ['the save', "the sources' sweeps"],
   '_deleteTemplateNow': ['a delete that is no rollback of a save'],
-  '_instantiateBinder': [
+  '_createFromTemplate': [
     'a new binder in a folder that was chosen',
     "the template's sweeps",
   ],
-  'createBinder': ['the new binder, the making of its folder included'],
-  'createBinderFromTemplateInDefault': [
-    'the new binder, the making of its folder included',
-  ],
+  '_makeBinderFolder': ['a new binder, the making of its folder included'],
   '_listTemplatesNow': ['the scan of one folder'],
   '_landKeptAssetsNow': ['the kept files of one page'],
   '_mergeConflictCopy': [
@@ -74,11 +71,13 @@ const _operations = {
   // A folder of attachments moved.
   '_moveAssetsByRename', '_moveFolder', '_moveFilesOneByOne',
   // Templates, and binders made from one.
-  '_savePageAsTemplateNow', 'saveBinderAsTemplate', '_saveTemplate',
+  '_savePageAsTemplateNow', '_saveBinderAsTemplate', '_saveTemplate',
   '_undoTemplateSave', '_deleteTemplateNow', '_cleanTemplateAssets',
-  '_instantiateBinder', 'createBinderFromTemplateInDefault', 'createBinder',
-  '_listTemplatesNow', 'createBinderFromTemplate', '_newBinderFolder',
-  'addBinder', 'addBinderChecked', '_listBinder', '_openBinder',
+  '_createFromTemplate', '_listTemplatesNow',
+  // A new binder: its folder, its first file, the removal. The claim on the
+  // folder carries the check.
+  '_makeBinderFolder', '_createBinder', '_publishFirst',
+  '_publishBinderFile', '_removeNewFolder', '_openBinder',
   // The copy beside a file, kept files and a merged conflict copy.
   '_publishConflictCopy', '_landKeptAssetsNow', '_landFiles',
   '_removeEmptyDirs', '_mergeConflictCopy', '_mergeOwnCopyRounds',
@@ -101,8 +100,8 @@ const _steps = {
   '_renameStoreFile', '_writeNew', '_restoreText', '_deleteIfUnchanged',
   '_publishConflictCopy', '_putBack', '_removeDir', '_moveFilesOneByOne',
   '_expireRecord', '_expireRecordNow', '_keepAndDeleteCopy',
-  '_newBinderFolder', 'addBinder', 'addBinderChecked', '_listBinder',
-  '_openBinder', 'createBinderFromTemplate', '_instantiateBinder',
+  '_publishFirst', '_publishBinderFile', 'createFolderExclusiveMade',
+  'removeMadeFolderIfIntact', 'removeEmptyFolder',
 };
 
 /// Calls that run a closure given to them once for each of several.
@@ -116,8 +115,10 @@ const _forEach = {
 /// Steps of `TemplateStore(…)`, whose names are too common for [_steps].
 const _templateSteps = {'save', 'delete'};
 
-/// The publish of a binder file, `binders.create(…)`: likewise.
+/// The publish of a binder file, `binders.create(…)` or `store.create(…)`:
+/// likewise.
 const _binderStep = 'create';
+const _binderStores = {'binders', 'store'};
 
 /// A step that takes its own check, by method and step, with the reason.
 const _ownCheck = {
@@ -203,7 +204,7 @@ class _Checks extends RecursiveAstVisitor<void> {
             target.methodName.name == 'TemplateStore') ||
         (name == _binderStep &&
             target is SimpleIdentifier &&
-            target.name == 'binders');
+            _binderStores.contains(target.name));
     if (step &&
         _operations.contains(_method) &&
         !_ownCheck.containsKey((_method, name))) {
@@ -417,16 +418,15 @@ void main() {
 
     test('the makings of a new binder are listed', () {
       for (final (name, call) in [
-        ('createBinder', '_newBinderFolder(n)'),
-        ('createBinder', 'addBinder(p)'),
-        ('createBinderFromTemplateInDefault', '_newBinderFolder(n)'),
-        ('createBinderFromTemplateInDefault', 'createBinderFromTemplate(t, p)'),
-        ('createBinderFromTemplate', '_instantiateBinder(t, p)'),
-        ('_newBinderFolder', 'createFolderCoordinated(d)'),
-        ('_newBinderFolder', 'coordinated(w, f)'),
-        ('addBinder', 'addBinderChecked(p)'),
-        ('addBinderChecked', '_listBinder(p)'),
-        ('_listBinder', '_openBinder(p)'),
+        ('_makeBinderFolder', 'createFolderCoordinated(d)'),
+        ('_makeBinderFolder', 'createFolderExclusiveMade(p)'),
+        ('_createBinder', '_publishFirst(c, b)'),
+        ('_publishFirst', 'store.create(b)'),
+        ('_publishBinderFile', 'store.create(b)'),
+        ('_createFromTemplate', '_publishFirst(c, b)'),
+        ('_createFromTemplate', '_publishBinderFile(c, b)'),
+        ('_removeNewFolder', 'removeMadeFolderIfIntact(m)'),
+        ('_removeNewFolder', 'removeEmptyFolder(p)'),
         ('_openBinder', 'binders.create(b)'),
       ]) {
         expect(
@@ -456,7 +456,7 @@ void main() {
       for (final call in [
         for (final s in _steps) '$s(x)',
         for (final s in _templateSteps) 'TemplateStore(d).$s(x)',
-        'binders.$_binderStep(x)',
+        for (final s in _binderStores) '$s.$_binderStep(x)',
       ]) {
         final arg = call.substring(0, call.length - 1);
         expect(

@@ -356,3 +356,4 @@ One line per entry of `decisions.md`: number, status, title. Generated from `dec
 - 0352 Active: What remembers the keyboard's place holds no box's editor
 - 0353 Active: Paste and clipboard: what is pasted, when Noted's own copy is used, and what a cut may delete
 - 0354 Active: Noted opens with the page last open
+- 0355 Active: What waits for a binder while its folder is away or renamed

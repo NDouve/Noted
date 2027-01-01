@@ -125,6 +125,16 @@ class _BinderCoverState extends State<BinderCover> {
     super.dispose();
   }
 
+  @override
+  void didUpdateWidget(BinderCover old) {
+    super.didUpdateWidget(old);
+    // The binder's folder got another name: what is typed stays, for the new one.
+    if (old.path == widget.path) return;
+    widget.notebook.unregisterCoverTyping(old.path);
+    widget.notebook.registerCoverTyping(widget.path, _typing);
+    _takeExternalChanges();
+  }
+
   void _save() {
     final t = _typing();
     unawaited(

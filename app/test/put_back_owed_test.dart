@@ -19,6 +19,7 @@ import 'package:noted/src/recovery_store.dart';
 import 'package:noted/src/save_trouble.dart';
 import 'package:noted_core/noted_core.dart';
 
+import 'support/busy_retry.dart';
 import 'support/notebook_folder.dart';
 
 class _Refuser implements StorageCoordinator {
@@ -564,7 +565,7 @@ void main() {
       expect(again.assetsSeenForTest, isEmpty, reason: 'a source that can not be read is no verdict');
       storedReadObserver = null; // no file changed
       await again.checkFolders();
-      await until(() => live(a, 1).readAsBytesSync().length == 30 && damagedKeptFiles(a).isNotEmpty, what: 'the repair');
+      await until(() => readNow(live(a, 1).readAsBytesSync)?.length == 30 && damagedKeptFiles(a).isNotEmpty, what: 'the repair');
       expect(live(a, 1).readAsBytesSync(), bytesOf(1));
       expect(damagedKeptFiles(a).single.readAsBytesSync(), bytesOf(2), reason: 'the damaged bytes are kept');
     });
@@ -588,7 +589,7 @@ void main() {
         lock.closeSync();
       }
       await again.checkFolders(); // unlocked; no file changed
-      await until(() => live(a, 1).readAsBytesSync().length == 30 && damagedKeptFiles(a).isNotEmpty, what: 'the repair');
+      await until(() => readNow(live(a, 1).readAsBytesSync)?.length == 30 && damagedKeptFiles(a).isNotEmpty, what: 'the repair');
       expect(live(a, 1).readAsBytesSync(), bytesOf(1));
       expect(damagedKeptFiles(a).single.readAsBytesSync(), bytesOf(2), reason: 'the damaged bytes are kept');
     }, skip: Platform.isWindows ? false : 'a file lock blocks other reads on Windows only');
@@ -602,7 +603,7 @@ void main() {
       expect(again.assetsSeenForTest, isEmpty, reason: 'a refused move aside is no verdict');
       clear(); // no file changed
       await again.checkFolders();
-      await until(() => live(a, 1).readAsBytesSync().length == 30 && damagedKeptFiles(a).isNotEmpty, what: 'the repair');
+      await until(() => readNow(live(a, 1).readAsBytesSync)?.length == 30 && damagedKeptFiles(a).isNotEmpty, what: 'the repair');
       expect(live(a, 1).readAsBytesSync(), bytesOf(1));
     });
 
@@ -811,7 +812,7 @@ void main() {
       };
       addTearDown(() => nb.syncHook = null);
       await nb.checkFile('${pages.path}/$a.canvas');
-      await until(() => live(a, 2).existsSync(), what: 'the put-back');
+      await until(() => live(a, 2).existsSync() && !nb.isBusy(a), what: 'the put-back to end');
       expect(errors, hasLength(2));
       for (final e in errors) {
         expect(e, isA<NotebookException>().having((e) => e.message, 'message', contains('being put back')));
@@ -991,11 +992,11 @@ void main() {
       File('${folder.path}/$b.canvas').writeAsStringSync(text); // the page is back
       nb.dispose();
       opened.remove(nb);
-      folder.renameSync('${root.path}/Work-away');
+      folder.renameSync(awayFrom(folder.path));
       final again = make();
       await again.load(); // the location is away: the scan can't put it back, and says it has more to do
       expect(Directory('${root.path}/Work-away/${assetsFolderName(b)}').existsSync(), isFalse);
-      Directory('${root.path}/Work-away').renameSync(folder.path);
+      Directory(awayFrom(folder.path)).renameSync(folder.path);
       await again.checkFolders();
       await until(() => live(b, 1, folder).existsSync(), what: 'the put-back once the location is back');
     });
@@ -1010,10 +1011,10 @@ void main() {
       final batch = Directory('${trashDir().path}/other')..createSync(recursive: true);
       final aside = Directory('${batch.path}/${assetsFolderName(b)}')..createSync();
       File('${aside.path}/${hashName(3)}').writeAsBytesSync(bytesOf(3));
-      folder.renameSync('${root.path}/Work-away');
+      folder.renameSync(awayFrom(folder.path));
       await nb.checkFolders(); // the location is away; its page is still listed
       expect(File('${aside.path}/${hashName(3)}').existsSync(), isTrue, reason: 'nothing was put back');
-      Directory('${root.path}/Work-away').renameSync(folder.path);
+      Directory(awayFrom(folder.path)).renameSync(folder.path);
       await nb.checkFolders();
       await until(() => live(b, 3, folder).existsSync(), what: 'the put-back once the location is back');
     });

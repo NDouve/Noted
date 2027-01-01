@@ -530,6 +530,6 @@ extension NotebookCorrect on Notebook {
       await history.forget(pageId, boxId, id: kept);
       throw NotebookException(why ?? "This box can't be changed here.");
     }
-    await flush();
+    await _flushSaves();
   }
 }

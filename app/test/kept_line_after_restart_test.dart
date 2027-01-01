@@ -22,7 +22,8 @@ void main() {
   late TroubleWorld w;
   late Notebook nb;
   late String page;
-  String away() => '${w.root.path}/away';
+  // Not beside where it was: there the binder would follow its renamed folder.
+  String away() => '${w.root.path}/elsewhere/away';
 
   // Types on a binder page, takes its folder away, quits and starts again.
   Future<void> restartWithout(WidgetTester t, {bool edited = true}) => t.runAsync(() async {
@@ -34,6 +35,7 @@ void main() {
     page = await first.createPage(binderPath: s.path);
     await first.flush();
     if (edited) first.current!.createBoxAt(const Bounds(40, 40, 0, 0));
+    await Directory(away()).parent.create();
     await w.other.rename(away());
     await first.checkFolders();
     expect(first.heldPagesFor(s.path), edited ? 1 : 0);
@@ -65,7 +67,8 @@ void main() {
     await t.runAsync(w.dispose);
   }
 
-  final line = find.text('Changes to 1 page kept');
+  // It goes on to say where the folder has to be back.
+  final line = find.textContaining('Changes to 1 page kept');
 
   testWidgets('the line shows after a restart without the folder, and goes when the text has landed', (t) async {
     await restartWithout(t);

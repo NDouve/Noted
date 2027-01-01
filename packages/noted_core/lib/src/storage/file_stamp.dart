@@ -78,7 +78,7 @@ Object? publicationIdentity(String path) {
 ///
 /// Returns null when the path is missing, and on any error from the platform
 /// call or on a platform or file system that can't give the four fields (for
-/// example no file id on FAT, or a 32-bit ABI): a null stamp only means "read
+/// example no file id on FAT, or 32-bit Linux): a null stamp only means "read
 /// it".
 FileStamp? fileStamp(String path) {
   if (noFileStampsForTest || stampDoubtForTest) return null;
@@ -97,12 +97,17 @@ final class RawFileInfo {
     required this.isDirectory,
     required this.isLink,
     required this.placeholder,
+    this.reparse = false,
   });
 
   /// Null when the platform or file system can't give a complete stamp.
   final FileStamp? stamp;
   final bool isDirectory;
   final bool isLink;
+
+  /// Windows: the path is a reparse point of any kind (a link, a junction, a
+  /// cloud placeholder or another filter's stub). Always false elsewhere.
+  final bool reparse;
 
   /// The attributes say the data is not on this device (a cloud placeholder,
   /// or `SF_DATALESS` on Apple).
@@ -207,6 +212,7 @@ RawFileInfo rawFileInfoOfWindows(WindowsMetadata m) {
     stamp: stamp,
     isDirectory: m.isDirectory,
     isLink: isLink,
+    reparse: m.isReparse,
     placeholder: m.notDownloaded,
   );
 }

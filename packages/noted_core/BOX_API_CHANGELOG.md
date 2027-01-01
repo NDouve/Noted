@@ -21,7 +21,7 @@ Host-only (not the Box API), same change: `CanvasController.endEditing(String id
 
 Host-only (not the Box API), same change: `CanvasController.placeInserted`, where `insertBox` puts a box (the canvas moves one that a command centred in the view to a free place), and `CanvasController.areaShower`, what `showArea` asks of the canvas. The canvas showing the page sets both; a module leaves them alone.
 
-Host-only (not the Box API), lane folder-access (design `lane-folder-access`): `TemplateStore.save` and `TemplateStore.delete` in noted_core take an optional `expect:`, the caller's `CoordinationCheck` (0189): a check that no longer holds is `StorageBusy`, with nothing published or deleted. No module-facing change, no version bump, no saved format change.
+Host-only (not the Box API), lane folder-access (design `lane-folder-access`): `TemplateStore.save` and `TemplateStore.delete` in noted_core take an optional `expect:`, the caller's `CoordinationCheck` (0189): a check that no longer holds is `StorageBusy`, with nothing published or deleted. `createFolderExclusiveMade`, `removeMadeFolderIfIntact` and `removeEmptyFolder` take the same: nothing is made (`CreateOutcome.busy`) or removed (`StorageBusy`). No module-facing change, no version bump, no saved format change.
 
 ## 0.32 — 2026-12-30
 - `BoxCodec.mergeFrame({base, baseBounds, mine, mineBounds, theirs, theirsBounds, merged, mergedBounds, positionFromLayout})` (lane bugs-files, task 3, data-integrity R-7), default null: the page merge's own choice stands. `mergePage` chooses a box's content and its bounds apart; a type whose data depends on its bounds answers both, fitted to each other. It is called after both are chosen, only for a codec whose `BoxCodec.fitsFrame` (default false, so other types aren't decoded for it) is true and an unsealed box with a base that isn't in conflict, when both sides changed the box (at least one of them its content) and this device decodes every version. Changed data is committed through the codec under a new revision, or makes a conflict when the box's snapshot isn't its codec's; an exception counts as null. While the managed layout still places the box, the host keeps the position it chose and takes the size and the data. The drawing box answers it. With `fitsFrame`, each version of a box in conflict keeps its own frame.
@@ -77,6 +77,22 @@ Host-only (not the Box API), run 2026-12-19-03, task 2 (mobile recovery reservat
 Host-only (not the Box API), lane mcp-code-read, task 1: in noted_core `codeBlockAiText` and `textFileAiText` (`src/format/code_box_text.dart`, exported by both libraries) give the MCP server the text of a code block and a text file box (0282, 0098); `formatByteSize` moved to `src/format/byte_size.dart` and is still exported by `attachments.dart`. In noted_mcp a read-only table (`boxReadOnlyVersions`) lets `boxType` show `noted.code` and `noted.textfile`; they stay out of `boxDataVersions`, so neither is written, decoded for revisions or merged. No module-facing change, no version bump.
 
 Host-only (not the Box API), lane ai-reads, task 1: in noted_core `snapshotAiText` (`src/format/snapshot_box_text.dart`, exported by both libraries) gives the MCP server a Plan or a Map box's stored snapshot as text, and `codeBlockAiText` and `textFileAiText` gain an optional link `filter` (`textFileAiText` also a `cutFilter`, for a preview that may be cut). No module-facing change, no version bump.
+
+Host-only (not the Box API), lane binder-files, task 1 split (ii), all additive, in noted_core:
+- `createFolderExclusiveMade(path, {stillAllowed})` and `CreateOutcome` (`created`, `exists`, `busy`): makes a folder only when nothing is at the path (`CreateDirectoryW` on Windows, `mkdir(2)` elsewhere), one coordinated write on the parent; gives the folder's identity, read inside the coordinated body, and asks `stillAllowed` right before the call. Outside the import graph of `noted_core_read` and the MCP server.
+- `MadeFolder`, `madeFolder(path)`, `madeFolderIntact(made, {allow})` (the same plain folder, empty except for `allow`), `madeFolderSame(made)` (the same plain folder, whatever is in it) and `removeMadeFolderIfIntact(made, {stillAllowed})` (never recursive). `plainFolder(path)` and `removeEmptyFolder(path, {stillAllowed})` ask the same of a folder whoever made it.
+- `CoordinationCheck.also(guard)`: the check, also asking the caller's guard on every `holds`.
+- `BinderStore.create(createFolder:, stillAllowed:)`: false throws for a missing folder instead of making it; `stillAllowed` is asked with the temporary file right before the publish, after `beforeOsCall`.
+- `RawFileInfo.reparse` and the 32-bit Android stat layouts (ARM, x86), not exported.
+No module-facing change, no version bump.
+
+Host-only (not the Box API), lane binder-files, inbox tidy, all additive, in noted_core (`inbox_tidy.dart`; pure, reads and writes nothing):
+- `InboxCopyKind` (`explicit`, `likely`, `other`) and `inboxCopyKindOf(name)`: how surely a file name says that the file is a conflict copy of `Inbox.md`; null for a name that isn't one.
+- `InboxCopyVerdict` and `judgeInboxCopy(kind:, copy:, main:, state:, mixedFolder:)`: what a copy is to this inbox.
+- `inboxHandledAge` (30 days), `inboxHandledTime(stored)` and `inboxDue(destroyed:, state:, now:, filedBoxAt:)`: the entries handled long enough ago to leave `Inbox.md`.
+- `inboxHolds(now:, destroyed:, due:)`: whether every entry of a text that is let go is accounted for. `inboxMissingCount(main:, copy:, withheld:)`: how many entries a copy would add.
+- `InboxTidyPlan` and `planInboxTidy(main:, copies:, due:, withheld:, adopted:)`: the one new text, or null when it can't be made.
+No module-facing change, no version bump.
 
 ## 0.24 — 2026-12-16
 - `CanvasController.recordContentStep(String id, BoxEdit undo)` in noted_canvas (lane text-file-fixes, task 4): records a content undo step for box `id` whose change is already in the page. The page isn't changed and `onChanged` isn't called; it works on a read-only controller. Returns false (nothing recorded) for a box that is gone or not a record. The code editor uses it for a session that was open when the page turned read-only.

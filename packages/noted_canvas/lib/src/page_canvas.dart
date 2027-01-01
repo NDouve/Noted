@@ -1700,6 +1700,11 @@ class PageCanvasState extends State<PageCanvas>
     final field = _field;
     if (start == null) return _place is FocusRef && field != null;
     final place = _place;
+    // A note left empty is removed as a command's dialog takes its focus: that
+    // isn't the user going on, unless they went to something else.
+    if (start.place case final String id when start.saved == '' && _c.page.node(id) == null) {
+      return place != id && place != FocusRef.of(_focus);
+    }
     final box = place is String ? _c.page.node(place) : null;
     return place != start.place ||
         field != start.field ||

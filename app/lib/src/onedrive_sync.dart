@@ -145,6 +145,8 @@ class OneDriveSync extends CloudSync {
           locks: notebook.folderLocks,
           driver: GraphDriver(graph: graph, driveId: driveId, rootItemId: rootItemId),
           clock: clock,
+          // A binder folder is made only while the notebook holds its name for the pull.
+          claimBinderFolder: notebook.claimFolderForPull,
         ),
       ),
     );

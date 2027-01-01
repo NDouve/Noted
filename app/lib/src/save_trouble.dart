@@ -400,6 +400,14 @@ enum UserQuestion {
   /// title is how many pages). They stay kept. True: remove.
   removeWithKeptChanges,
 
+  /// Removing a binder or folder while titles typed for its pages wait for it (the
+  /// title names each in quotes). True: remove, and lose them.
+  removeWithHeldTitles,
+
+  /// Leaving with titles typed for pages whose folder is away, when they couldn't be
+  /// saved on this device either (the title names each in quotes). True: leave, and lose them.
+  leaveTitles,
+
   /// Deleting a page that has an AI write held back (0229, amended). True:
   /// delete it too.
   deleteHeldAiWrite,
@@ -411,6 +419,17 @@ enum UserQuestion {
   /// Deleting an AI write held back, from its row under "Can't open". True:
   /// delete.
   discardHeldAiWrite,
+
+  /// Opening a binder whose folder recovery keeps edits for (the title says so). True: open
+  /// it, which puts them back into it.
+  openWithKeptEdits,
+
+  /// Opening the folder a listed binder is in now, when Noted can't tell it from a copy and
+  /// something waits for the binder (the title says so). True: list it there, with that.
+  openWhereChangesWait,
+
+  /// Discarding all the edits kept for a folder (the title says which). True: discard.
+  discardFolderEdits,
 
   /// Deleting a page save that was never finished, from its row under "Can't
   /// open". The question is given the title in quotes with the date and time,

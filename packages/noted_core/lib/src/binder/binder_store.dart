@@ -690,16 +690,27 @@ class BinderStore {
   /// bytes.
   /// [expect] is the caller's coordination check (t2c): a no is a [StorageBusy]
   /// with nothing published.
+  ///
+  /// With [createFolder] false (host only) a missing folder is never made: it
+  /// throws a [FileSystemException], so a folder that vanished is not re-made.
+  ///
+  /// [stillAllowed] (host only) runs synchronously immediately before the OS
+  /// call that publishes (after [beforeOsCall]), with the temporary file this
+  /// call wrote: false publishes nothing, deletes that temporary file by its
+  /// bytes and throws a [FileSystemException] ("The folder changed").
   Future<BinderCreated> create(
     Binder binder, {
     void Function()? beforePublish,
     void Function()? beforeOsCall,
     CoordinationCheck? expect,
+    bool createFolder = true,
+    bool Function(File tmp)? stillAllowed,
   }) async {
     if (await file.exists() || isDataless(file.path)) return BinderCreated.exists;
     // One coordinated write on the folder that holds it (N4): a refusal is a
     // StorageBusy with nothing made, never a failure to fall back from.
     if (!await directory.exists()) {
+      if (!createFolder) throw FileSystemException('The folder is missing', directory.path);
       await coordinated(
         CoordinatedWrite([CoordinationIntent(folderOf(directory.path), CoordinationKind.write)]),
         () async {
@@ -717,20 +728,26 @@ class BinderStore {
       await writeTemp(tmp, bytes);
       beforePublish?.call();
       final bool published;
+      // Set when [stillAllowed] refused: a platform's publisher may wrap what the hook throws.
+      var refused = false;
+      void lastCheck() {
+        try {
+          hook?.call();
+        } on FileSystemException catch (e) {
+          hookError = e;
+          rethrow;
+        }
+        if (stillAllowed != null && !stillAllowed(tmp)) {
+          refused = true;
+          throw FileSystemException('The folder changed', directory.path);
+        }
+      }
+
       try {
         published = await publishExclusive(
           tmp,
           file.path,
-          beforeOsCall: hook == null
-              ? null
-              : () {
-                  try {
-                    hook();
-                  } on FileSystemException catch (e) {
-                    hookError = e;
-                    rethrow;
-                  }
-                },
+          beforeOsCall: hook == null && stillAllowed == null ? null : lastCheck,
           expect: expect,
         );
       } on StorageBusy {
@@ -738,6 +755,8 @@ class BinderStore {
         rethrow;
       } on FileSystemException catch (e) {
         if (identical(e, hookError)) rethrow;
+        // Nothing was published: the temp goes by its bytes below.
+        if (refused) throw FileSystemException('The folder changed', directory.path);
         throw FileSystemException(
           "This folder's drive can't create a binder safely",
           file.path,
