@@ -233,6 +233,12 @@ final class ModelLoader extends ChangeNotifier {
     _tell();
   }
 
+  // The file may have been repaired after it was read.
+  void _sayDamaged(String words) {
+    _say(ModelLoad.damaged, words);
+    if (_isChanged && state == ModelLoad.damaged) unawaited(_checkAgain());
+  }
+
   // After the frame while one is built.
   void _tell() {
     if (_isDisposed) return;
@@ -297,7 +303,7 @@ final class ModelLoader extends ChangeNotifier {
         if (!isWhole && read.state == ModelLoad.syncing) {
           if (_damaged case final damaged? when damaged.file == key) {
             detail = damaged.detail;
-            return _say(ModelLoad.damaged, damaged.words);
+            return _sayDamaged(damaged.words);
           }
           // Set aside before this view, or this run of the app.
           final Object any = store;
@@ -306,14 +312,17 @@ final class ModelLoader extends ChangeNotifier {
             if (generation != _generation) return;
             if (copy != null) {
               detail = ModelText.keptAs(copy);
-              return _say(ModelLoad.damaged, '${ModelText.damaged}. ${ModelText.keptCopy}');
+              return _sayDamaged('${ModelText.damaged}. ${ModelText.keptCopy}');
             }
           }
           // It may have come after the store looked.
           if (_isChanged) return retry();
         }
         if (read.bytes == null) {
-          if (read.state == ModelLoad.damaged) _damaged = (file: key, words: read.words!, detail: detail);
+          if (read.state == ModelLoad.damaged) {
+            _damaged = (file: key, words: read.words!, detail: detail);
+            return _sayDamaged(read.words!);
+          }
           return _say(read.state, read.words);
         }
         _damaged = null;

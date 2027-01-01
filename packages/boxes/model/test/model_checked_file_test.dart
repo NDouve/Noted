@@ -188,6 +188,56 @@ void main() {
       });
     }
 
+    for (final isHeld in [true, false]) {
+      final how = isHeld ? 'left in place' : 'moved aside';
+      testWidgets('repaired while it is first read loads: $how', (t) async {
+        final data = modelData(folder, bytes), file = _fileOf(data), gate = folder.gate = Completer<void>();
+        folder
+          ..isHeld = isHeld
+          ..files[file] = _spoilt(bytes);
+        final w = await open(t, data);
+        expect(folder.checks, 1);
+        folder.gate = null;
+        folder.arrive(file, bytes);
+        gate.complete();
+        await w.settle();
+        expect(w.control.hasModel, isTrue);
+        expect(folder.checks, 3, reason: 'the first reading, one more check, and the reading');
+        expect(folder.notices, hasLength(1));
+      });
+
+      testWidgets('that stays damaged though the folder changes while it is first read is checked once more: $how', (
+        t,
+      ) async {
+        final data = modelData(folder, bytes), gate = folder.gate = Completer<void>();
+        folder
+          ..isHeld = isHeld
+          ..files[_fileOf(data)] = _spoilt(bytes);
+        final w = await open(t, data);
+        folder.gate = null;
+        folder
+          ..changed()
+          ..changed();
+        gate.complete();
+        await w.settle();
+        await w.settle();
+        shows(w, isHeld ? _inPlace : _aside);
+        expect(folder.checks, 2);
+        expect(folder.notices, hasLength(1));
+      });
+    }
+
+    testWidgets('left in place with nothing changed is checked once', (t) async {
+      final data = modelData(folder, bytes);
+      folder
+        ..isHeld = true
+        ..files[_fileOf(data)] = _spoilt(bytes);
+      final w = await open(t, data);
+      await w.settle();
+      shows(w, _inPlace);
+      expect(folder.checks, 1);
+    });
+
     testWidgets('moved aside loads when its kept copy is finished', (t) async {
       final (w, file) = await damaged(t);
       folder.kept[file] = bytes;
