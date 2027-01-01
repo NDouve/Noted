@@ -4699,14 +4699,14 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   }
 
   // The chains that [m], a page's header as just read, counts with ([chainsAsRead]);
-  // [typeId] is the box type asked for.
-  List<List<PageMeta>> _chainsAsRead(PageMeta m, [String? typeId]) {
+  // [typeId] is the box type asked for. [aboveRead]: the caller judges the pages above by their files too.
+  List<List<PageMeta>> _chainsAsRead(PageMeta m, [String? typeId, bool aboveRead = false]) {
     final to = m.parentId, loc = _loc[m.id] ?? _standalone;
     return chainsAsRead(
       [m, ..._metaChain(m.id).skip(1)],
       moved: to != _metas[m.id]?.parentId,
       listed: to == null || _refusedPagesIn(loc).containsKey(to) || (to == currentId || _metas.containsKey(to)) && _treeOf(_loc[to] ?? _standalone) == _treeOf(loc),
-      there: () => _metaChain(m.id, loc: loc, header: m),
+      there: () => _metaChain(m.id, loc: loc, header: m), inFolder: () => !aboveRead && _pageIdShape.hasMatch(to!) && File(_storeOf(loc).pathFor(to)).existsSync(),
       types: {...switchableBoxTypes, if (typeId != null && modules.isSwitchable(typeId)) typeId},
     );
   }
@@ -4715,7 +4715,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   AiAccess _accessAsRead(PageMeta m) => strictestAccess(_chainsAsRead(m), _aiBinderOf(m.id));
 
   // Whether box type [typeId] is allowed on the page of [m], a header just read.
-  bool _typeAsRead(PageMeta m, String typeId, Binder? binder) => allowedOnAll(typeId, _chainsAsRead(m, typeId), binder);
+  bool _typeAsRead(PageMeta m, String typeId, Binder? binder, {bool aboveRead = false}) => allowedOnAll(typeId, _chainsAsRead(m, typeId, aboveRead), binder);
 
   // Whether [typeId] is allowed above the page of [m] by the files as they are
   // now, read synchronously: for the last checks of a write.
@@ -13366,7 +13366,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   // refuse (0111, 0166).
   bool _typeAllowedOn(NotedPage page, List<PageMeta> chain, Binder? binder, String typeId) =>
       effectiveBoxTypeAllowed(typeId, chain, binder: binder).allowed &&
-      _typeAsRead(page.meta, typeId, _aiBinderOf(page.id));
+      _typeAsRead(page.meta, typeId, _aiBinderOf(page.id), aboveRead: true);
 
   bool _snapAllows(_AiSnap s, String typeId) => _typeAllowedOn(s.page, s.chain, s.binder, typeId);
 

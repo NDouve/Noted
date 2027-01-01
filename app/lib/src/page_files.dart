@@ -176,17 +176,19 @@ PageMeta unlistedParent(String id, Iterable<String> types) =>
 /// with: [known], on the chain above the page as listed, and, when it was
 /// [moved] (it names another parent than the listed header does), the one
 /// [there]. A new parent that isn't [listed] yet allows nothing: [types] are
-/// those that can be off. They are never joined: only a chain's own last page
+/// those that can be off. One that isn't [inFolder] either ends the chain, as in
+/// the page tree (0027). They are never joined: only a chain's own last page
 /// says whether it is whole (0109).
 List<List<PageMeta>> chainsAsRead(
   List<PageMeta> known, {
   required bool moved,
   required bool listed,
   required List<PageMeta> Function() there,
+  required bool Function() inFolder,
   required Iterable<String> types,
 }) => [
   known,
-  if (moved) listed ? there() : [known.first, unlistedParent(known.first.parentId!, types)],
+  if (moved) listed ? there() : [known.first, if (inFolder()) unlistedParent(known.first.parentId!, types)],
 ];
 
 /// The strictest AI access of a page among its [chains], each judged by itself.

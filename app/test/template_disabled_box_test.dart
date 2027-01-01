@@ -225,7 +225,9 @@ void main() {
     }
 
     test('moved on disk under a page not listed yet: a binder\'s template doesn\'t decode its box', () async {
-      moveOnDisk(newId());
+      final to = newId();
+      fileOf(to).writeAsStringSync(writePage(NotedPage.create(PageMeta.create(id: to, title: '', order: 9).withBoxType(spyAi, false))));
+      moveOnDisk(to);
       await spied.saveBinderAsTemplate(binder, name: 'T');
       expect(SpyCalls.of(spyAi, 'decode'), 1, reason: 'only the parent\'s own box');
     });

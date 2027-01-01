@@ -271,6 +271,7 @@ void main() {
         case 'the page it was moved under on disk' || 'its move on disk under a page not listed yet':
           final p = readPage(file.readAsStringSync());
           final to = way.startsWith('its move') ? newId() : strict;
+          if (to != strict) File('$path/$to.canvas').writeAsStringSync(writePage(NotedPage.create(PageMeta.create(id: to, title: '', order: 9).withBoxType(stewardBoxTypeId, false))));
           file.writeAsStringSync(writePage(p.withMeta(p.meta.withParent(to))));
         default:
           final p = readPage(file.readAsStringSync());
@@ -353,7 +354,12 @@ void main() {
           final strict = await nb.createPage(binderPath: binderPath);
           await nb.setBoxType(strict, type, false);
           await nb.flush();
-          moveOnDisk(target, listed ? strict : newId());
+          final arriving = newId();
+          if (!listed) {
+            final m = PageMeta.create(id: arriving, title: '', order: 9).withAiAccess(AiAccess.guarded).withBoxType(type, false);
+            fileOf(arriving).writeAsStringSync(writePage(NotedPage.create(m)));
+          }
+          moveOnDisk(target, listed ? strict : arriving);
           final before = fileOf(target).readAsBytesSync();
           final r = await tool(code, op, {'page_id': target, ...args});
           expect(r, isA<AiLinkError>(), reason: '$r');
@@ -409,7 +415,7 @@ void main() {
     // From the top level.
     expect(asRead(top, null), AiAccess.open);
     expect(asRead(top, guarded), AiAccess.guarded);
-    // Under a page not listed yet.
+    // Under a page that isn't there.
     expect(asRead(underOpen, newId()), AiAccess.guarded);
     // Once the list knows it, the new place alone counts.
     await nb.move(page, parentId: open);
