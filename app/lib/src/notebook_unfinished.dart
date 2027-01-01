@@ -913,7 +913,7 @@ extension NotebookUnfinishedSaves on Notebook {
       final path = st.pathFor(id);
       if (await _read(path) case StoredBytes(:final pageText)) {
         final page = Notebook._tryRead(pageText);
-        if (page != null && isPageMadeOf(page, saved)) return _pageHolds(path, pageText);
+        if (page != null && isPageMadeOf(page, saved, modules.codecs, skipTypes: _typesOffUnder(saved.id, [saved.meta]))) return _pageHolds(path, pageText);
       }
     }
     return null;

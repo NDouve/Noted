@@ -83,16 +83,23 @@ String? ownEditsMissing(NotedPage base, NotedPage mine, NotedPage result) {
 /// and their revisions. The ends of the lines are compared by the boxes that
 /// stand in the same place; all else as it is written, also where it reads like
 /// an id. What can't be told apart is not that page.
-bool isPageMadeOf(NotedPage made, NotedPage saved) {
+///
+/// The data of a box that names a box of [saved] names that one's in [made]
+/// ([withBoxIds]): [codecs] and [skipTypes] are those [made] was written with.
+bool isPageMadeOf(NotedPage made, NotedPage saved, CodecRegistry codecs, {required Set<String> skipTypes}) {
   try {
     if (made.nodes.length != saved.nodes.length) return false;
     if (_without(made.meta.fields, _ownOfPage) != _without(saved.meta.fields, _ownOfPage)) return false;
     if (_without(made.top, _split) != _without(saved.top, _split)) return false;
     final madeIds = <String, String>{}; // by the id in [saved]
     for (final (i, s) in saved.nodes.indexed) {
-      final m = made.nodes[i];
-      if (!_isSameNode(m, s) || madeIds.containsKey(s.id)) return false;
-      madeIds[s.id] = m.id;
+      if (madeIds.containsKey(s.id)) return false;
+      madeIds[s.id] = made.nodes[i].id;
+    }
+    final changed = {for (final MapEntry(:key, :value) in madeIds.entries) if (key != value) key: value};
+    final named = withBoxIds(saved, changed, codecs, skipTypes: skipTypes);
+    for (final (i, s) in named.nodes.indexed) {
+      if (!_isSameNode(made.nodes[i], s)) return false;
     }
     final inMade = madeIds.values.toSet();
     return inMade.length == madeIds.length && _areSameLines(made.top['edges'], saved.top['edges'], madeIds, inMade);
