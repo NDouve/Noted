@@ -34,8 +34,9 @@ void main() {
       '2026-01-01T10:05:00.0000000Z ##[endgroup]\r\n';
   final log = logTimes(const LineSplitter().convert(jobLog));
   check(log['packages/boxes/a'] == 90, 'a package takes its group: $log');
-  // The last line names no file, so the run ends at 01:00 for the files.
-  check(log['test/one_test.dart'] == 30, 'the time to the next line: $log');
+  // The last line names no file: it ends one_test's time, which is 30 s up to
+  // two_test's line and 5 s up to the end.
+  check(log['test/one_test.dart'] == 35, 'the time to the next line: $log');
   check(log['test/sub/two_test.dart'] == 30, 'a file in a folder: $log');
   check(log.length == 3, 'nothing else: $log');
 
@@ -45,6 +46,12 @@ void main() {
     '00:42 +9: /x/packages/b/test/y_test.dart: last',
   ]);
   check(alone['packages/b'] == 42, 'the last time of the run: $alone');
+  final summed = logTimes([
+    '00:00 +0: loading /x/packages/b/test/y_test.dart',
+    '00:42 +9: /x/packages/b/test/y_test.dart: last',
+    '00:50 +10: All tests passed!',
+  ]);
+  check(summed['packages/b'] == 50, 'up to the summary line: $summed');
 
   String suite(int id, String path) => jsonEncode({
         'type': 'suite',

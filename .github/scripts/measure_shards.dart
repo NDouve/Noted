@@ -18,7 +18,8 @@
 // A package's time is from its group line to the next one (without group
 // lines, the last time of its test run). An app file's time is its share of
 // the run: the time from each progress line to the next goes to the file the
-// line names, since test files run side by side.
+// line names, since test files run side by side. A progress line that names no
+// file, as the summary at the end, ends that time and takes none.
 
 import 'dart:convert';
 import 'dart:io';
@@ -39,11 +40,13 @@ String? _keyOf(String text) {
   return m[1] == 'app' ? m[2] : m[1];
 }
 
-/// Adds the time between events, each (seconds, key), to the earlier one's key.
-void _credit(Times into, List<(double, String)> events) {
+/// Adds the time between events, each (seconds, key), to the earlier one's key;
+/// an event without a key only ends that time.
+void _credit(Times into, List<(double, String?)> events) {
   for (var i = 0; i < events.length; i++) {
     final (at, key) = events[i];
     final next = i + 1 < events.length ? events[i + 1].$1 : at;
+    if (key == null) continue;
     into[key] = (into[key] ?? 0) + (next - at);
   }
 }
@@ -52,16 +55,16 @@ void _credit(Times into, List<(double, String)> events) {
 Times logTimes(Iterable<String> lines) {
   final out = <String, double>{};
   final grouped = <String, double>{};
-  var run = <(double, String)>[];
+  var run = <(double, String?)>[];
   String? group;
   DateTime? groupStart;
 
   void endRun() {
     if (run.isEmpty) return;
-    if (run.first.$2.startsWith('test/')) {
+    if (run.first.$2!.startsWith('test/')) {
       _credit(out, run);
     } else {
-      out[run.first.$2] = run.last.$1;
+      out[run.first.$2!] = run.last.$1;
     }
     run = [];
   }
@@ -92,8 +95,9 @@ Times logTimes(Iterable<String> lines) {
     } else {
       final p = _progress.firstMatch(line);
       final key = p == null ? null : _keyOf(p[3]!);
-      if (key == null) continue;
-      run.add((int.parse(p![1]!) * 60.0 + int.parse(p[2]!), key));
+      // A run's first line names a file.
+      if (p == null || (key == null && run.isEmpty)) continue;
+      run.add((int.parse(p[1]!) * 60.0 + int.parse(p[2]!), key));
     }
   }
   endRun();
