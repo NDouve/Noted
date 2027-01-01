@@ -21,6 +21,8 @@ const Set<String> _notBoxes = {
   'noted.steward.rollover.limit.256',
   'noted.steward.rollover.limit.1024',
   'noted.steward.assign',
+  'noted.steward.replaceOthers',
+  'noted.steward.versions',
   // Actions on every encrypted box of the device (0009).
   'noted.encrypted.lockAll',
   'noted.encrypted.forget',

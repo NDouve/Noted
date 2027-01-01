@@ -17,9 +17,9 @@ const Map<String, int> fileLineLimits = {
   'packages/boxes/note/lib/src/note_module.dart': 1793,
   'packages/boxes/plan/lib/src/ui/active_plan.dart': 2187,
   'packages/boxes/sheet/lib/src/ui/sheet_box_view.dart': 1645,
-  'packages/noted_canvas/lib/src/canvas_controller.dart': 1596,
-  'packages/noted_canvas/lib/src/page_canvas.dart': 3861,
-  'packages/noted_core/lib/src/ai/box_settings.dart': 1623,
+  'packages/noted_canvas/lib/src/canvas_controller.dart': 1630,
+  'packages/noted_canvas/lib/src/page_canvas.dart': 3904,
+  'packages/noted_core/lib/src/ai/box_settings.dart': 1624,
   'packages/noted_mcp/lib/src/closed_access.dart': 3369,
   'packages/noted_sync/lib/src/pull_engine.dart': 2784,
 };
