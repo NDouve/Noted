@@ -13,6 +13,8 @@ import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:noted_box_map/map_model.dart';
 import 'package:noted_box_map/noted_box_map.dart';
+import 'package:noted_box_map/src/ui/map_files_store.dart';
+import 'package:noted_box_map/src/ui/map_loader.dart';
 import 'package:noted_box_map/src/ui/map_painting.dart';
 import 'package:noted_box_map/src/ui/map_panel.dart';
 import 'package:noted_box_map/src/ui/map_panel_features.dart';
@@ -72,6 +74,7 @@ Future<MapWorld> _open(
   bool focus = true,
   PickMapPage? pickPage,
   MapData? data,
+  MapLimits? limits,
 }) async {
   final folder = MapFolder();
   final w = MapWorld(
@@ -80,6 +83,7 @@ Future<MapWorld> _open(
     folder: folder,
     panel: panel,
     pickPage: pickPage,
+    limits: limits,
   );
   await w.pump();
   if (focus) await w.enter();
@@ -262,6 +266,101 @@ void main() {
     w.map.cycle();
     await w.settle();
     expect((w.map.selectedFeature, w.map.atPlace.$2), (0, 0));
+  });
+
+  /// A map with the pin over the north plot selected, so two are at the place.
+  Future<MapWorld> overPlot(WidgetTester t, {MapLimits? limits}) async {
+    final w = await _open(t, panel: true, limits: limits);
+    await w.click(_head(w, 'p'));
+    expect((w.map.selectedPin?.id, w.map.atPlace), ('p', (1, 2)));
+    return w;
+  }
+
+  /// Nothing is offered beside the pin, and a step stays on it.
+  Future<void> expectPinAlone(MapWorld w) async {
+    expect(w.map.atPlace.$2, lessThan(2));
+    expect(find.byTooltip('Next feature here'), findsNothing);
+    w.map.cycle();
+    await w.settle();
+    expect((w.map.selectedPin?.id, w.map.selected), ('p', null));
+  }
+
+  testWidgets('a layer hidden here is under no place any more', (t) async {
+    final w = await overPlot(t);
+    w.map.edit((c) => c.showLayer('plots', visible: false));
+    await w.settle();
+    await expectPinAlone(w);
+  });
+
+  testWidgets('a layer another device hid or removed is under no place any more', (t) async {
+    for (final change in [
+      (MapCommands c) => c.showLayer('plots', visible: false),
+      (MapCommands c) => c.removeLayer('plots'),
+    ]) {
+      final w = await overPlot(t);
+      await w.outside((change(MapCommands(w.saved)) as MapChanged).data);
+      await expectPinAlone(w);
+      await t.pumpWidget(const SizedBox());
+    }
+  });
+
+  testWidgets('a layer that got other files is under no place any more', (t) async {
+    final w = await overPlot(t);
+    final track = (w.saved['track']! as MapLayer).json['files'];
+    await w.outside(
+      MapData.read({
+        ...w.saved.json,
+        'layers': [
+          for (final layer in w.saved.layers) layer.id == 'plots' ? {...layer.json, 'files': track} : layer.json,
+        ],
+      }),
+    );
+    expect(w.state.loader.stateOf('plots'), isA<MapLayerReady>());
+    await expectPinAlone(w);
+  });
+
+  testWidgets('a layer that only looks different stays under the place', (t) async {
+    final w = await overPlot(t);
+    w.map.edit((c) => c.renameLayer('plots', 'Fields'));
+    await w.settle();
+    expect(w.map.atPlace, (1, 2));
+    w.map.cycle();
+    await w.settle();
+    expect((w.map.selected?.id, w.map.atPlace), ('plots', (2, 2)));
+  });
+
+  testWidgets('a step passes over a layer that isn\'t held now, which is back with its data', (t) async {
+    const desktop = MapLimits.desktop;
+    final w = await overPlot(
+      t,
+      limits: MapLimits(
+        shpBytes: desktop.shpBytes,
+        dbfBytes: desktop.dbfBytes,
+        kmlBytes: desktop.kmlBytes,
+        zipBytes: desktop.zipBytes,
+        unzippedBytes: desktop.unzippedBytes,
+        vertices: desktop.vertices,
+        mapVertices: desktop.mapVertices,
+        heldBytes: desktop.heldBytes,
+        allHeldBytes: desktop.heldBytes,
+      ),
+    );
+    final files = PageMapFiles(w.folder);
+    // This map was off the screen while another one took all the room.
+    final other = w.module.budget.share(onEvicted: (_) {})..show(onScreen: true, focused: true);
+    w.state.loader.show(w.map.data.shownLayers, files, onScreen: false);
+    expect(other.take('x', (bytes: desktop.heldBytes, features: 1, vertices: 1)), isTrue);
+    w.state.loader.show(w.map.data.shownLayers, files, onScreen: true, focused: true);
+    await w.settle();
+    expect(w.state.loader.scene, isEmpty);
+    await expectPinAlone(w);
+
+    other.dispose();
+    await w.settle();
+    expect(w.map.atPlace, (1, 2));
+    w.map.cycle();
+    await w.settle();
+    expect((w.map.selected?.id, w.map.atPlace), ('plots', (2, 2)));
   });
 
   testWidgets('a touch finds a pin from farther than a mouse', (t) async {

@@ -270,6 +270,7 @@ final class ActiveMap extends ChangeNotifier {
   }
 
   void _take(MapData data) {
+    final was = _data;
     _data = data;
     if (_selected case final id?) {
       final item = data[id];
@@ -278,11 +279,25 @@ final class ActiveMap extends ChangeNotifier {
           : item is MapLayer && item.isVisible;
       if (!isThere) _deselect();
     }
-    // A pin that is gone is under no place any more.
-    if (_hits.any((hit) => hit.feature < 0 && data[hit.id] is! MapPin)) _hits = const [];
+    // What is gone, hidden or read from something else is under no place any
+    // more.
+    if (_hits.any((hit) => !_isStillHit(hit, was))) _hits = const [];
     if (_openLayer case final id? when data[id] is! MapLayer) _openLayer = null;
     _offerRemoval();
   }
+
+  bool _isStillHit(({String id, int feature}) hit, MapData was) => switch (data[hit.id]) {
+    final MapPin pin => hit.feature < 0 && data.shownPins.contains(pin),
+    final MapLayer layer =>
+      hit.feature >= 0 &&
+          layer.isVisible &&
+          data.shownLayers.contains(layer) &&
+          switch (was[hit.id]) {
+            final MapLayer before => MapLayerLoader.isSameData(before, layer),
+            _ => false,
+          },
+    _ => false,
+  };
 
   /// Runs [change] on the page's data and writes what comes of it as one undo
   /// step. Null when it wasn't run: the page has other data, which is shown
@@ -772,8 +787,19 @@ final class ActiveMap extends ChangeNotifier {
   }
 
   /// Which of the features at the clicked place is selected, and how many
-  /// there are.
-  (int, int) get atPlace => (_hit + 1, _hits.length);
+  /// there are. Those of a layer that isn't held now aren't counted until it is
+  /// read again.
+  (int, int) get atPlace {
+    final isDrawn = _drawn();
+    return (_hits.take(_hit).where(isDrawn).length + 1, _hits.where(isDrawn).length);
+  }
+
+  // Whether a hit is on the drawing now. Its pin is, or it would have been
+  // dropped.
+  bool Function(({String id, int feature}) hit) _drawn() {
+    final scene = {for (final layer in loader.scene) layer.id};
+    return (hit) => hit.feature < 0 || scene.contains(hit.id);
+  }
 
   /// A click, a tap or Enter at [at] of the drawing.
   void click(Offset at, {bool isTouch = false}) {
@@ -806,9 +832,15 @@ final class ActiveMap extends ChangeNotifier {
   /// The next pin or feature under the same place, or the one before.
   void cycle({bool back = false}) {
     if (_hits.length < 2) return;
+    // It can take what another device changed, and the hits with it.
     commitText();
-    _hit = (_hit + (back ? -1 : 1)) % _hits.length;
-    _select(_hits[_hit].id, _hits[_hit].feature);
+    final isDrawn = _drawn();
+    for (var step = 1; step < _hits.length; step++) {
+      final next = (_hit + (back ? -step : step)) % _hits.length;
+      if (!isDrawn(_hits[next])) continue;
+      _hit = next;
+      return _select(_hits[next].id, _hits[next].feature);
+    }
   }
 
   /// Selects a feature of the list and shows it.
@@ -844,7 +876,8 @@ final class ActiveMap extends ChangeNotifier {
     _selected = id;
     _feature = feature;
     _tab = MapPanelTab.features;
-    final many = _hits.length > 1 ? ', ${_hit + 1} of ${_hits.length} here' : '';
+    final (place, count) = atPlace;
+    final many = count > 1 ? ', $place of $count here' : '';
     if (selectedPin case final pin?) {
       announce('Selected pin ${mapPinName(pin)}$many');
     } else if (selected case final shown?) {

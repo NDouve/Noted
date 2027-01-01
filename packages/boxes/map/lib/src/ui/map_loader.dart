@@ -161,7 +161,7 @@ final class MapLayerLoader extends ChangeNotifier {
   /// that would otherwise read it a second time.
   MapPreparedLayer? readyFor(MapLayer layer) {
     final entry = _entries[layer.id];
-    if (entry == null || !_isSameData(entry.layer, layer)) return null;
+    if (entry == null || !isSameData(entry.layer, layer)) return null;
     return switch (entry.state) {
       MapLayerReady(layer: final prepared) => prepared,
       _ => null,
@@ -190,7 +190,7 @@ final class MapLayerLoader extends ChangeNotifier {
     };
     for (final id in [..._entries.keys]) {
       final now = visible[id];
-      if (now != null && _isSameData(_entries[id]!.layer, now)) {
+      if (now != null && isSameData(_entries[id]!.layer, now)) {
         _entries[id]!.layer = now;
       } else {
         _entries.remove(id)?.rest();
@@ -204,8 +204,8 @@ final class MapLayerLoader extends ChangeNotifier {
     _pump();
   }
 
-  // What is read from, not how it is drawn.
-  static bool _isSameData(MapLayer a, MapLayer b) =>
+  /// Whether [a] and [b] are read from the same, however they are drawn.
+  static bool isSameData(MapLayer a, MapLayer b) =>
       identical(a.json, b.json) ||
       (a.format == b.format &&
           a.member == b.member &&
