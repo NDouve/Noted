@@ -2784,12 +2784,10 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
 
   String _damagedAiTitle(DamagedAiWrite d) => _titleOrUntitled(_metas[d.pageId]?.title ?? d.title);
 
-  // Names what a delete question asked about (0235).
-  static String _agreedKey(RecoveryEntry e) => e.key;
-
   // What is kept in recovery for the pages [ids] and goes with them when they are
-  // deleted: the edits that wait, and the held AI writes, by [_agreedKey] (one whose
-  // details can't be read by its [DamagedAiWrite.key]).
+  // deleted: the edits that wait, and the held AI writes, by key (one whose
+  // details can't be read by its [DamagedAiWrite.key]). What another binder left
+  // in the folder is not the pages' ([_ofAnother]).
   ({Set<String> edits, Set<String> aiWrites}) _keptOf(List<String> ids, String loc) {
     final rec = _recovery;
     if (rec == null) return (edits: const {}, aiWrites: const {});
@@ -2797,12 +2795,12 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       edits: {
         for (final p in ids)
           for (final e in rec.entriesOfPage(p))
-            if (_waitingEntry(rec, e) && _keptFor(e.folder, _folderKeyOf(p, loc))) _agreedKey(e),
+            if (_waitingEntry(rec, e) && _keptFor(e.folder, _folderKeyOf(p, loc)) && !_ofAnother(e)) e.key,
       },
       aiWrites: {
         for (final p in ids) ...[
           for (final e in rec.entriesOfPage(p))
-            if (_isHeldAi(e) && _keptFor(e.folder, _folderKeyOf(p, loc))) _agreedKey(e),
+            if (_isHeldAi(e) && _keptFor(e.folder, _folderKeyOf(p, loc)) && !_ofAnother(e)) e.key,
           for (final d in rec.damagedAiOfPage(p))
             if (_goesWithPage(d, _folderKeyOf(p, loc))) d.key,
         ],
@@ -2839,7 +2837,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   // has no file of it. A page file that is absent is no evidence of a move (0124):
   // in any doubt the write is of its own folder, and stays (0184).
   bool _goesWithPage(DamagedAiWrite d, String home) {
-    if (_keptFor(d.folder, home)) return true;
+    if (_keptFor(d.folder, home)) return {d.binder, _binderAt(d.folder)}.nonNulls.length < 2;
     if (_damagedMoved[d.key] != home) return false;
     final from = _locOfFolder(d.folder);
     if (from == null || _keyedOnlyHere(from) || _isLocked(from)) return false;
@@ -3942,7 +3940,8 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   List<RecoveryEntry> _entriesIn(RecoveryStore rec, String folder, String id) => [for (final e in rec.entriesFor(folder, id)) if (!_ofAnother(e)) e];
 
   // Whether [e] is of another binder than the one that its folder is listed for, or was last.
-  bool _ofAnother(RecoveryEntry e) => (_keptBinders.idOf(e) ?? _binderAt(e.folder)) != (_binderAt(e.folder) ?? _keptBinders.idOf(e));
+  bool _ofAnother(RecoveryEntry e) => {_keptBinders.idOf(e), _binderAt(e.folder)}.nonNulls.length > 1;
+
   // The id of the binder that [folder] is listed for, or was last.
   String? _binderAt(String folder) => _binderIds[_key(folder)] ?? _removedIds[_key(folder)];
 
@@ -8149,16 +8148,17 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
         pageIds.contains(e.pageId) &&
         !_consumedCopies.containsKey(e.key) &&
         _keptFor(e.folder, folder) &&
-        (agreed.contains(_agreedKey(e)) || (!_waitingEntry(rec, e) && !_isHeldAi(e)));
+        !_ofAnother(e) &&
+        (agreed.contains(e.key) || (!_waitingEntry(rec, e) && !_isHeldAi(e)));
     final gens = {for (final e in rec.indexEntries) if (goes(e)) e.key};
-    if (gens.isNotEmpty) await _deleteGens(rec, gens, null, only: goes, byUser: (e) => agreed.contains(_agreedKey(e)));
+    if (gens.isNotEmpty) await _deleteGens(rec, gens, null, only: goes, byUser: (e) => agreed.contains(e.key));
     // One that is still there (it changed, or can't be read or removed now) is
     // kept, and the user is told. Without the lock the generations are deleted
     // once it is back, if that is before a restart.
     // Edits are replayed at the next start, which writes the page again.
     final left = <String, String>{}, back = <String, String>{}; // by page: its title
     for (final e in rec.indexEntries) {
-      if (!pageIds.contains(e.pageId) || !asked.contains(_agreedKey(e)) || _consumedCopies.containsKey(e.key) || e.isDone) continue;
+      if (!pageIds.contains(e.pageId) || !asked.contains(e.key) || _consumedCopies.containsKey(e.key) || e.isDone) continue;
       if (e.ai == null) {
         back[e.pageId] = e.page.meta.title;
       } else if (_lockProblem() == null) {

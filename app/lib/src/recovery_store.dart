@@ -390,7 +390,7 @@ class RecoveryConsumed {
 /// cleaned up, and its file stays as it is until the user deletes it
 /// ([RecoveryTx.deleteDamagedAi]) or its page.
 class DamagedAiWrite {
-  const DamagedAiWrite._(this.path, this.identity, this.folder, this.pageId, this.title);
+  const DamagedAiWrite._(this.path, this.identity, this.folder, this.binder, this.pageId, this.title);
 
   /// The entry's file.
   final String path;
@@ -398,12 +398,12 @@ class DamagedAiWrite {
   /// The file's content when it was listed.
   final ContentIdentity identity;
 
-  /// The folder the write was kept for, as [RecoveryEntry.folder].
+  /// The folder the write was kept for and the binder it names, as in [RecoveryEntry].
   final String folder;
-  final String pageId;
+  final String? binder;
 
-  /// The page's title in the entry.
-  final String title;
+  /// The page, and its title in the entry.
+  final String pageId, title;
 
   /// Names this file with exactly this content, for as long as the app runs.
   String get key => 'damaged-ai-${contentHash(utf8.encode(jsonEncode([path, identity.length, identity.sha256])))}';
@@ -1498,7 +1498,7 @@ class RecoveryStore {
       return (entry: _entryOf(env, checked(env), stem), damagedAi: null);
     } on _DamagedAiOrigin catch (e) {
       final page = checked(e.env);
-      return (entry: null, damagedAi: DamagedAiWrite._(path, ContentIdentity.ofBytes(bytes), resolveStoredPath(e.env.folder, windows: windows), e.env.id, page.meta.title));
+      return (entry: null, damagedAi: DamagedAiWrite._(path, ContentIdentity.ofBytes(bytes), resolveStoredPath(e.env.folder, windows: windows), e.env.binder, e.env.id, page.meta.title));
     }
   }
 

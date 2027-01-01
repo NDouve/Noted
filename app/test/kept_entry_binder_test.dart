@@ -11,7 +11,7 @@ import 'dart:io';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:noted/main.dart';
 import 'package:noted/src/notebook.dart';
-import 'package:noted/src/recovery_store.dart' show RecoveryLanded;
+import 'package:noted/src/recovery_store.dart' show RecoveryAiOrigin, RecoveryLanded;
 import 'package:noted/src/save_trouble.dart';
 import 'package:noted_canvas/noted_canvas.dart';
 import 'package:noted_core/noted_core.dart';
@@ -298,6 +298,32 @@ void main() {
         expect([for (final f in entries()) readPage(read(f)['page'] as String).meta.title], unorderedEquals(['Theirs', 'Own']));
       }
       expect(readPage(read(e.file)['page'] as String).meta.title, 'Theirs');
+    });
+  }
+
+  for (final own in [false, true]) {
+    test("deleting a page neither names nor deletes what a removed binder left in the folder for its page with the same id${own ? ', and deletes its own' : ''}", () async {
+      final was = readPage(text), store = nb.recoveryStoreForTest!, folder = nb.binders.single.path;
+      NotedPage titled(String t) => was.withMeta(was.meta.withTitle(t));
+      const ai = RecoveryAiOrigin(code: 'c1', hash: 'h1', box: 'b1', mode: 'replace');
+      final edit = titled('Edit'), copy = writePage(titled('Copy'));
+      final left = [
+        await store.write(folder: folder, page: edit, baseText: text, time: DateTime.utc(2026)),
+        await store.write(folder: folder, page: titled('Copy'), baseText: copy, time: DateTime.utc(2026, 2), freshSlot: true, landed: RecoveryLanded.settle(out: copy, superseded: true)),
+        for (final t in ['Held', 'Damaged']) await store.write(folder: folder, page: titled(t), baseText: text, time: DateTime.utc(2026, 3), freshSlot: true, ai: ai),
+      ];
+      left.last.file.writeAsStringSync(jsonEncode({...read(left.last.file), 'ai': 'unreadable'}));
+      await nb.refreshRecoveryIndexForTest();
+      await nb.removeBinder(folder);
+      await swap();
+      await nb.addBinder(work);
+      expect(nb.heldAiWrites, hasLength(2));
+      if (own) await store.write(folder: folder, page: titled('Own'), baseText: text, time: DateTime.utc(2026, 4), freshSlot: true);
+      asked.clear();
+      await nb.delete(page);
+      expect(File('$work/$page.canvas').existsSync(), isFalse);
+      expect([for (final (q, _) in asked) q], own ? [UserQuestion.deleteKept] : isEmpty);
+      expect([for (final f in entries()) readPage(read(f)['page'] as String).meta.title], unorderedEquals(['Edit', 'Copy', 'Held', 'Damaged']));
     });
   }
 
