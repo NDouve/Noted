@@ -22,6 +22,11 @@ import 'storage.dart';
 final class LocalStorage implements ConnectorStorage {
   LocalStorage(this.root, {this.afterRead});
 
+  /// Noted's data folder, where change requests are sent beside a Noted of this
+  /// computer: its lock under another name among the files is never opened, as
+  /// closing it would let go of a lock held here. Set by the server at its start.
+  Directory? notedData;
+
   final String root;
 
   /// Called after each file is read: what another program does meanwhile, in a
@@ -123,10 +128,11 @@ final class LocalStorage implements ConnectorStorage {
   // The files of a folder that count, by name, each read once. Null for one that
   // can't be read now or isn't here: that one isn't fetched.
   Future<Map<String, List<int>?>> _pass(String path) async {
+    final lock = notedData == null ? LockIdentity.none : await LockIdentity.of(notedData!);
     final out = <String, List<int>?>{};
     for (final n in (await _namesIn(path)).entries) {
       final file = '$path${Platform.pathSeparator}${n.key}';
-      final read = n.value ? await readStored(file) : null;
+      final read = n.value && !await lock.isLock(file) ? await readStored(file) : null;
       out[n.key] = read is StoredBytes ? read.bytes : null;
       if (read is StoredBytes) afterRead?.call(file);
     }

@@ -559,6 +559,39 @@ void main() {
       expect(canStart, isFalse);
     }, timeout: const Timeout(Duration(minutes: 3)));
 
+    test('Noted\'s lock among the page files is never opened by the server: it stays held', () async {
+      // The folders as the executable reads them.
+      bench.shipped = true;
+      await bench.restart();
+      final linked = '${trips().path}${Platform.pathSeparator}$upId.canvas';
+      final made = Process.runSync(
+        Platform.isWindows ? 'cmd' : 'ln',
+        Platform.isWindows ? ['/c', 'mklink', '/H', linked, '${noted.path}\\noted-running.lock'] : ['${noted.path}/noted-running.lock', linked],
+      );
+      expect(made.exitCode, 0);
+      Future<bool> canStart() async {
+        final p = await Process.start('dart', ['../noted_mcp/test/lock_holder.dart', '${noted.path}/noted-running.lock', 'keep'], runInShell: Platform.isWindows);
+        final errors = p.stderr.drain<void>();
+        final said = await p.stdout.transform(utf8.decoder).transform(const LineSplitter()).firstWhere((_) => true, orElse: () => '');
+        await p.stdin.close();
+        await errors;
+        await p.exitCode;
+        return said == 'locked';
+      }
+
+      final seen = <RequestStep, bool>{};
+      (String, Object?)? read;
+      bench.server.requests!.writer.onStep = (s) async {
+        // The steps that wait.
+        if (s != RequestStep.locked && s != RequestStep.receipt && s != RequestStep.published) return;
+        if (s == RequestStep.receipt) read = await client.call('read_page', {'page_id': pageId});
+        seen[s] = await canStart();
+      };
+      expect((await change()).$1, 'queued');
+      expect(seen, {RequestStep.locked: false, RequestStep.receipt: false, RequestStep.published: false});
+      expect('${read!.$2}', contains('a note'));
+    }, timeout: const Timeout(Duration(minutes: 3)));
+
     test('the binder\'s files are read once for a check and once for each publication', () async {
       expect((await change(args(id: 'e0'))).$1, 'queued');
       var reads = 0;

@@ -11,6 +11,7 @@ import 'client_metadata.dart';
 import 'consent.dart';
 import 'data_folder.dart';
 import 'derivations.dart';
+import 'local_storage.dart';
 import 'mcp_endpoint.dart';
 import 'owner_sessions.dart';
 import 'server.dart';
@@ -39,6 +40,7 @@ final class Connector {
     Duration bodyTime = maxBodyTime,
     ChangeSwitch? changes,
   }) async {
+    if (storage is LocalStorage) storage.notedData = changes?.notedData;
     final authority = Authority(store, metadata ?? ClientMetadata(), clock, origin: origin);
     final sessions = OwnerSessions(store, clock);
     final grants = ConnectionGrants(store, storage.kind, refusals: () => storage.refusals);
