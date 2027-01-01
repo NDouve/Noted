@@ -1,0 +1,425 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+// The saved text of a box that is worked out from other boxes of its page too,
+// after a merge that combines those of two devices.
+
+import 'package:flutter_test/flutter_test.dart';
+import 'package:noted_core/noted_core.dart';
+
+BoxRecord _box(
+  String id,
+  String type,
+  String data, {
+  String text = '',
+  String rev = 'r0',
+  double x = 0,
+}) => BoxRecord.create(
+  id: id,
+  typeId: type,
+  dataVersion: 1,
+  bounds: Bounds(x, 0, 100, 50),
+  data: RawJson.trusted(data),
+  snapshotText: text,
+  rev: rev,
+);
+
+final BoxRecord _source = _box('s', 'test.source', '{"n":1}', x: 200);
+final BoxRecord _filter = _box('f', 'test.filter', '{"n":1}', x: 400);
+final BoxRecord _note = _box('n', 'test.note', '{"n":1}', x: 600);
+final BoxRecord _chart = _box(
+  'v',
+  'test.chart',
+  '{"of":"s"}',
+  text: 'rows of base',
+);
+
+/// [box] as written after it, by another device.
+BoxRecord _wrote(
+  BoxRecord box,
+  String rev, {
+  String? data,
+  String? text,
+  int at = 1,
+}) => box.withContent(
+  data: data == null ? box.data! : RawJson.trusted(data),
+  dataVersion: 1,
+  snapshotText: text ?? box.snapshotText,
+  newRev: rev,
+  device: 'device-$rev',
+  at: at,
+);
+
+BoxRecord _header(BoxRecord box, String key, String json) {
+  final fields = box.fields.set(
+    'noted',
+    box.noted.set(key, RawJson.trusted(json)).toRaw(),
+  );
+  return BoxRecord.tryRead(fields, fields.toRaw())!;
+}
+
+NotedPage _page(List<CanvasNode> nodes) => NotedPage.fromParts(
+  RawObject.parse('{}'),
+  PageMeta.create(id: 'p', title: 'T', order: 0),
+  nodes,
+);
+
+NotedPage _off(NotedPage page) =>
+    page.withMeta(page.meta.withBoxType('test.chart', false));
+
+final NotedPage _base = _page([_chart, _source, _filter, _note]);
+
+/// A changed the source, B the filter, and each wrote the text it then had.
+final NotedPage _a = _page([
+  _wrote(_chart, 'va', text: 'rows of A', at: 3),
+  _wrote(_source, 'sa', data: '{"n":2}'),
+  _filter,
+  _note,
+]);
+final NotedPage _b = _page([
+  _wrote(_chart, 'vb', text: 'rows of B', at: 2),
+  _source,
+  _wrote(_filter, 'fb', data: '{"n":2}'),
+  _note,
+]);
+
+CodecRegistry _codecs() => CodecRegistry()..register(const _Chart());
+
+BoxRecord _chartOf(NotedPage page) => page.node('v')! as BoxRecord;
+
+PageMerge _copy(NotedPage original, NotedPage copy, [CodecRegistry? codecs]) =>
+    mergeConflictCopy(
+      original,
+      copy,
+      codecs ?? _codecs(),
+      copyTime: 9,
+      topOfChain: true,
+    );
+
+PageMerge _three(NotedPage mine, NotedPage theirs, [CodecRegistry? codecs]) =>
+    mergePage(_base, mine, theirs, codecs ?? _codecs(), theirsTime: 9);
+
+/// Both merges, in both orders.
+List<NotedPage> _merges(NotedPage a, NotedPage b, [CodecRegistry? codecs]) => [
+  for (final (x, y) in [(a, b), (b, a)]) ...[
+    _copy(x, y, codecs).page,
+    _three(x, y, codecs).page,
+  ],
+];
+
+String? _verify(NotedPage merged, NotedPage original, NotedPage copy) =>
+    verifyConflictCopyMerge(
+      merged,
+      original,
+      copy,
+      topOfChain: true,
+      codecs: _codecs(),
+    );
+
+String? _held(NotedPage disk, NotedPage copy) =>
+    consumedCopyHeld(disk, copy, topOfChain: true, codecs: _codecs());
+
+void main() {
+  // The source and the filter have no base to go by in a folder copy: each is the
+  // newer one by its `baseRev`.
+  test('inputs of both sides: the text is the one of the data, under a revision of its own', () {
+    for (final merged in _merges(_a, _b)) {
+      final box = _chartOf(merged);
+      expect((merged.node('s')! as BoxRecord).rev, 'sa');
+      expect((merged.node('f')! as BoxRecord).rev, 'fb');
+      expect((box.snapshotText, box.data), ('Chart', _chart.data));
+      expect(box.rev, isNot(anyOf('r0', 'va', 'vb')));
+      expect(
+        box.baseRev,
+        anyOf('r0', 'va', 'vb'),
+        reason: 'a revision that a file has',
+      );
+      expect(box.hasRecordedConflicts, isFalse);
+    }
+  });
+
+  test('one side unchanged: the other side\'s text stays byte for byte, in its revision', () {
+    for (final side in [_a, _b]) {
+      for (final merged in _merges(side, _base)) {
+        expect(_chartOf(merged).toRaw(), _chartOf(side).toRaw());
+      }
+    }
+  });
+
+  test(
+    'a note the chart does not read changed on the other side: the text stays',
+    () {
+      final other = _page([
+        _chart,
+        _source,
+        _filter,
+        _wrote(_note, 'nb', data: '{"n":2}'),
+      ]);
+      for (final merged in _merges(_a, other)) {
+        expect((merged.node('n')! as BoxRecord).rev, 'nb');
+        expect(_chartOf(merged).toRaw(), _chartOf(_a).toRaw());
+      }
+    },
+  );
+
+  test('only the earlier text fits: it is taken with its stamps, under a revision of its own', () {
+    // Both wrote the chart, and B, whose text is the later, still has the old source.
+    final late = _page([
+      _wrote(_chart, 'vb', text: 'rows of B', at: 9),
+      _source,
+      _filter,
+      _note,
+    ]);
+    for (final merged in _merges(_a, late)) {
+      final box = _chartOf(merged);
+      expect(
+        (box.snapshotText, box.device, box.editedAt),
+        ('rows of A', 'device-va', 3),
+      );
+      expect(box.rev, isNot(anyOf('va', 'vb')));
+    }
+  });
+
+  test(
+    'the source sealed or encrypted on one side: no text of the other source',
+    () {
+      for (final (key, json) in [('seal', '{}'), ('encrypted', 'true')]) {
+        final shut = _page([
+          _chart,
+          _header(_wrote(_source, 'sb'), key, json),
+          _filter,
+          _note,
+        ]);
+        final shown = _b;
+        for (final merged in _merges(shown, shut)) {
+          expect(_chartOf(merged).snapshotText, 'Chart', reason: key);
+        }
+      }
+    },
+  );
+
+  test('the source gone on one side: no text worked out from it', () {
+    final gone = _page([_chart, _filter, _note]);
+    final shown = _b;
+    for (final (x, y) in [(gone, shown), (shown, gone)]) {
+      final merged = _three(x, y).page;
+      expect(merged.node('s'), isNull);
+      expect(_chartOf(merged).snapshotText, 'Chart');
+    }
+  });
+
+  test('left as it is, and not decoded: a type a page disallows, a module that is off, a sealed chart, one without a revision', () {
+    String? text(NotedPage a, NotedPage b, [CodecRegistry? codecs]) =>
+        _chartOf(_copy(a, b, codecs).page).snapshotText;
+    final counting = _Counting();
+    final codecs = CodecRegistry()..register(counting);
+    expect(text(_off(_a), _b, codecs), isNot('Chart'));
+    expect(text(_a, _off(_b), codecs), isNot('Chart'));
+    expect(
+      text(_a, _b, CodecRegistry()..register(counting, enabled: false)),
+      isNot('Chart'),
+    );
+    NotedPage withChart(NotedPage page, BoxRecord Function(BoxRecord) change) =>
+        page.replaceNode(change(_chartOf(page)));
+    expect(
+      text(withChart(_a, (c) => _header(c, 'seal', '{}')), _b, codecs),
+      isNot('Chart'),
+    );
+    expect(
+      text(
+        withChart(_a, (c) => _header(c, 'encrypted', 'true')),
+        withChart(_b, (c) => _header(c, 'encrypted', 'true')),
+        codecs,
+      ),
+      isNot('Chart'),
+    );
+    BoxRecord bare(BoxRecord c) => _header(c, 'rev', 'null');
+    expect(
+      text(withChart(_a, bare), withChart(_b, bare), codecs),
+      isNot('Chart'),
+    );
+    expect(counting.decodes, 0);
+  });
+
+  test('a codec that fails leaves the text', () {
+    expect(
+      _chartOf(_copy(_a, _b, CodecRegistry()..register(const _Failing())).page)
+          .snapshotText,
+      'rows of A',
+    );
+  });
+
+  group('the checks of a merged page', () {
+    void holds(
+      NotedPage original,
+      NotedPage copy, {
+      Set<String> conflicts = const {},
+    }) {
+      final merge = _copy(original, copy);
+      expect(merge.conflictedIds, conflicts);
+      expect(_chartOf(merge.page).snapshotText, 'Chart');
+      final disk = readPage(writePage(merge.page));
+      expect(_verify(disk, original, copy), isNull);
+      expect(_held(disk, copy), isNull);
+      // The copy is still there: merging it again changes nothing.
+      final again = _copy(disk, copy);
+      expect(
+        again.page.nodes.map((n) => n.toRaw()),
+        disk.nodes.map((n) => n.toRaw()),
+      );
+      // Other data than either version is refused as before.
+      final chart = _chartOf(disk);
+      final wrong = disk.replaceNode(
+        chart.withContent(
+          data: const RawJson.trusted('{"of":"x"}'),
+          dataVersion: 1,
+          snapshotText: 'Chart',
+          newRev: 'w',
+        ),
+      );
+      expect(_verify(wrong, original, copy), isNotNull);
+      if (conflicts.isEmpty && copy.node('v') != null) {
+        expect(_held(wrong, copy), isNotNull); // else it is recorded
+      }
+    }
+
+    test('hold for a text that fits neither side', () {
+      holds(_a, _b);
+      holds(_b, _a);
+    });
+
+    test('hold when both changed the chart: the other version stays recorded with its text', () {
+      NotedPage with_(NotedPage page, String data) => page.replaceNode(
+        _wrote(_chartOf(page), 'x${_chartOf(page).rev}', data: data),
+      );
+      final a = with_(_a, '{"of":"s","k":1}'),
+          b = with_(_b, '{"of":"s","k":2}');
+      for (final (o, c) in [(a, b), (b, a)]) {
+        holds(o, c, conflicts: {'v'});
+        expect(
+          _chartOf(_copy(o, c).page).conflicts.single.node,
+          _chartOf(c).toRaw(),
+        );
+      }
+    });
+
+    test(
+      'hold for a chart that only the copy has, also one that landed on a box',
+      () {
+        for (final x in [0.0, 1000.0]) {
+          final without = _page([
+            _wrote(_source, 'sa', data: '{"n":2}'),
+            _filter,
+            _note,
+            _box('o', 'test.note', '{}'),
+          ]);
+          final only = _chart.withBounds(Bounds(x, 0, 100, 50));
+          final copy = _page([
+            only,
+            _source,
+            _wrote(_filter, 'fb', data: '{"n":2}'),
+            _note,
+          ]);
+          holds(without, copy);
+          expect(
+            _chartOf(_copy(without, copy).page).landed,
+            x == 0 ? isNotNull : isNull,
+          );
+        }
+      },
+    );
+
+    test('hold for a chart that only the original has', () {
+      final without = _page([
+        _source,
+        _wrote(_filter, 'fb', data: '{"n":2}'),
+        _note,
+      ]);
+      holds(
+        _page([_chart, _wrote(_source, 'sa', data: '{"n":2}'), _filter, _note]),
+        without,
+      );
+    });
+
+    test('a chart that took a new id keeps its version, so a second merge of the copy adds none', () {
+      final foreign = ForeignNode.read(
+        RawJson.trusted(
+          '{"id":"v","type":"group","x":0,"y":0,"width":1,"height":1}',
+        ),
+        fallbackId: 'v',
+      );
+      final original = _page([
+        foreign,
+        _wrote(_source, 'sa', data: '{"n":2}'),
+        _filter,
+        _note,
+      ]);
+      final once = _copy(original, _b).page;
+      final twice = _copy(once, _b).page;
+      expect(_verify(once, original, _b), isNull);
+      expect(_held(once, _b), isNull);
+      expect(twice.nodes.length, once.nodes.length);
+    });
+  });
+}
+
+/// A chart that reads the source it names and every filter.
+base class _Chart extends BoxCodec<Map<String, Object?>> {
+  const _Chart();
+
+  @override
+  String get typeId => 'test.chart';
+  @override
+  int get dataVersion => 1;
+  @override
+  BoxApiVersion get apiVersion => boxApiVersion;
+  @override
+  BoxSizing get sizing => BoxSizing.fixed;
+  @override
+  Map<String, Object?> create() => {};
+  @override
+  Map<String, Object?> decode(Object? json, int storedVersion) =>
+      (json! as Map).cast();
+  @override
+  Object? encode(Map<String, Object?> data) => data;
+  @override
+  String snapshotText(Map<String, Object?> data) => 'Chart';
+  @override
+  MergeResult<Map<String, Object?>> merge(
+    Map<String, Object?> base,
+    Map<String, Object?> mine,
+    Map<String, Object?> theirs,
+  ) => '$mine' == '$theirs' ? Merged(mine) : Conflicted();
+  @override
+  AiExposure aiExposure(Map<String, Object?> data) => const AiHidden();
+  @override
+  bool get savedTextIsDerived => true;
+  @override
+  bool savedTextReads(
+    Map<String, Object?> data, {
+    required String boxId,
+    required String typeId,
+  }) => boxId == data['of'] || typeId == 'test.filter';
+}
+
+final class _Counting extends _Chart {
+  int decodes = 0;
+
+  @override
+  Map<String, Object?> decode(Object? json, int storedVersion) {
+    decodes++;
+    return super.decode(json, storedVersion);
+  }
+}
+
+final class _Failing extends _Chart {
+  const _Failing();
+
+  @override
+  bool savedTextReads(
+    Map<String, Object?> data, {
+    required String boxId,
+    required String typeId,
+  }) => throw StateError('no');
+}

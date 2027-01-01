@@ -137,6 +137,12 @@ columns); on any other box the width and height change, the position is kept
 and the boxes that would be covered move down or right. The flow box answers
 for a Roadmap and a Flowchart; a module that has no opinion keeps the default.
 
+A type whose saved text Noted works out (`savedTextIsDerived`) from other boxes of
+the page too answers `savedTextReads(data, boxId: …, typeId: …)` (Box API 0.35)
+with true for those. A merge that combines changed ones keeps no text worked out
+from others: it stores `snapshotText(data)`, so that must not claim to be
+complete. A chart's says `Values not worked out yet` until a device shows it.
+
 A type whose data names other boxes of its page answers `withBoxIds(data, ids)`
 (Box API 0.35): the data with each id in `ids` replaced by its new one and
 nothing else changed, or null (the default) when it names none of them. The

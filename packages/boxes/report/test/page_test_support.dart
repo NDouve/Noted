@@ -172,6 +172,7 @@ BoxRecord boxOf(
   Object? data, {
   String text = '',
   String rev = 'r1',
+  String? baseRev,
   bool isEncrypted = false,
 }) => readNode(
   RawJson.trusted(
@@ -183,7 +184,7 @@ BoxRecord boxOf(
       'width': 200,
       'height': 100,
       'text': text,
-      'noted': {'type': type, 'v': 1, 'rev': rev, 'data': data, if (isEncrypted) 'encrypted': true},
+      'noted': {'type': type, 'v': 1, 'rev': rev, 'baseRev': ?baseRev, 'data': data, if (isEncrypted) 'encrypted': true},
     }),
   ),
   fallbackId: id,

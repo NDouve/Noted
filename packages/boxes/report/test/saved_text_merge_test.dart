@@ -51,6 +51,26 @@ Future<(NotedPage, NotedPage, NotedPage)> _twoDevices(
 
 String _text(NotedPage page) => (page.node('v')! as BoxRecord).snapshotText;
 
+/// The two devices merged: as a folder copy and three-way, in both orders.
+List<NotedPage> _merges(NotedPage base, NotedPage a, NotedPage b) => [
+  for (final (x, y) in [(a, b), (b, a)]) ...[
+    mergeConflictCopy(x, y, _codecs(), copyTime: 9, topOfChain: true).page,
+    mergePage(base, x, y, _codecs(), theirsTime: 9).page,
+  ],
+];
+
+/// [page] after a device has shown its chart, and how often that wrote it.
+Future<(NotedPage, int)> _shown(WidgetTester tester, NotedPage page, {bool isSheetAllowed = true}) async {
+  final rig = ReportRig(tester, const []);
+  if (!isSheetAllowed) rig.controller.fileDisallowedTypes = {SheetCodec.id};
+  rig.takeIn(page);
+  rig.watch('v');
+  await rig.wait(1000);
+  final result = (rig.controller.page, rig.commits.length);
+  rig.dispose();
+  return result;
+}
+
 void main() {
   void editA(ReportRig rig) => rig.editSheet([...regions, ['East', 100]]);
   void editB(ReportRig rig) =>
@@ -64,13 +84,84 @@ void main() {
     expect(merged.conflictedIds, isEmpty);
   });
 
-  testWidgets('a three-way merge keeps the rows of the chart', (tester) async {
-    final (base, a, b) = await _twoDevices(tester, editA, editB);
+  testWidgets('another Sheet changed on the other device: the chart keeps its rows, in their revision', (tester) async {
+    final (base, a, b) = await _twoDevices(
+      tester,
+      editA,
+      (rig) => rig.takeIn(rig.controller.page.insertNode(sheet(regions, id: 't'))),
+    );
+    expect(_text(a), contains('100'));
+    for (final merged in _merges(base, a, b)) {
+      expect(merged.node('t'), isNotNull);
+      expect(merged.node('v')!.toRaw(), a.node('v')!.toRaw());
+    }
+  });
+
+  testWidgets('the Sheet encrypted on one device: none of its values stay', (tester) async {
+    void encrypt(ReportRig rig) {
+      final plain = rig.controller.page.node('s')! as BoxRecord;
+      rig.replace(boxOf('s', SheetCodec.id, 'secret', isEncrypted: true, rev: 'enc', baseRev: plain.rev));
+    }
+
+    final (base, a, b) = await _twoDevices(tester, editB, encrypt);
     expect(_text(a), contains('North'));
-    expect(_text(b), contains('North'));
-    final merged = mergePage(base, a, b, _codecs(), theirsTime: 9);
-    expect(merged.conflictedIds, isEmpty);
-    expect(_text(merged.page), contains('North'));
+    for (final merged in _merges(base, a, b)) {
+      expect(isEncryptedBox(merged.node('s')! as BoxRecord), isTrue);
+      expect(_text(merged), isNot(anyOf(contains('North'), contains('East'), contains('Main'))));
+    }
+  });
+
+  testWidgets('two devices that each settled the merged page: no conflict and no further write', (tester) async {
+    final (base, a, b) = await _twoDevices(tester, editA, editB);
+    final merges = _merges(base, a, b);
+    final (one, _) = await _shown(tester, merges.first);
+    final (two, _) = await _shown(tester, merges.last);
+    for (final (x, y) in [(one, two), (two, one), (merges.first, two), (two, merges.first)]) {
+      final merge = mergeConflictCopy(x, y, _codecs(), copyTime: 9, topOfChain: true);
+      expect(merge.conflictedIds, isEmpty);
+      final (shown, _) = await _shown(tester, merge.page);
+      expect(_text(shown), contains('East\t100'));
+      expect((await _shown(tester, shown)).$2, 0);
+    }
+    final settled = mergeConflictCopy(one, two, _codecs(), copyTime: 9, topOfChain: true).page;
+    expect((await _shown(tester, settled)).$2, 0);
+  });
+
+  testWidgets('one device shows rows and the other none: the writes end', (tester) async {
+    final (base, a, b) = await _twoDevices(tester, editA, editB);
+    for (final first in [true, false]) {
+      var page = _merges(base, a, b).first;
+      final commits = <int>[];
+      for (var i = 0; i < 6; i++) {
+        final (next, count) = await _shown(tester, page, isSheetAllowed: i.isEven == first);
+        page = next;
+        commits.add(count);
+      }
+      expect(commits.first, 1);
+      expect(commits.skip(2), everyElement(0));
+      expect(_text(page), 'Column chart');
+    }
+  });
+
+  testWidgets('the checks of the merged page hold', (tester) async {
+    final (_, a, b) = await _twoDevices(tester, editA, editB);
+    for (final (x, y) in [(a, b), (b, a)]) {
+      final merged = mergeConflictCopy(x, y, _codecs(), copyTime: 9, topOfChain: true).page;
+      expect(verifyConflictCopyMerge(merged, x, y, topOfChain: true, codecs: _codecs()), isNull);
+      expect(consumedCopyHeld(merged, y, topOfChain: true, codecs: _codecs()), isNull);
+    }
+  });
+
+  testWidgets('a merge of a Sheet edit and a filter edit keeps no stale value, and a device that shows it puts the rows right', (tester) async {
+    final (base, a, b) = await _twoDevices(tester, editA, editB);
+    expect(_text(a), allOf(contains('South'), contains('100')));
+    expect(_text(b), allOf(contains('East\t7'), isNot(contains('South'))));
+    for (final merged in _merges(base, a, b)) {
+      expect(_text(merged), allOf(contains('Column chart'), isNot(contains('South')), isNot(contains('7'))));
+      final (shown, commits) = await _shown(tester, merged);
+      expect(_text(shown), allOf(contains('East\t100'), isNot(contains('South'))));
+      expect(commits, 1);
+    }
   });
 
   test('only a chart\'s text is derived: the Sheet and the filter keep the conflict', () {

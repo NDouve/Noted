@@ -139,13 +139,17 @@ final class KeptResult {
   final String? note;
 }
 
-final Expando<KeptResult> _kept = Expando();
+final Expando<({KeptResult? result})> _kept = Expando();
 
 /// Keeps [result] beside [data], never in it, so that its snapshot has the rows.
-void keepResult(ReportData data, KeptResult? result) => _kept[data] = result;
+/// Null is a result too: worked out, and there are no rows.
+void keepResult(ReportData data, KeptResult? result) => _kept[data] = (result: result);
 
 /// The result kept beside [data].
-KeptResult? keptResult(ReportData data) => _kept[data];
+KeptResult? keptResult(ReportData data) => _kept[data]?.result;
+
+/// Whether a result of [data] was worked out, rows or none.
+bool isWorkedOut(ReportData data) => _kept[data] != null;
 
 /// Hands the result of [from] on to [to], when it is a result of [to] too.
 void carryResult(ReportData from, ReportData to) {

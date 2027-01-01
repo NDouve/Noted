@@ -11,6 +11,7 @@ import '../model/managed_layout.dart';
 import '../model/page.dart';
 import 'conflict_copy.dart' show recordedForm, sameBoxContent, sameBoxVersion;
 import 'conflict_records.dart';
+import 'derived_text.dart';
 import 'merge_rules.dart';
 import 'page_issues.dart';
 
@@ -58,6 +59,9 @@ final class PageMerge {
 ///
 /// A recorded version has no conflicts of its own: those are combined into the
 /// box's, each version once ([flatRecords]).
+///
+/// A derived saved text that fits neither side is not kept
+/// ([settleDerivedTexts]).
 ///
 /// Nodes this device can't run, and nodes Noted doesn't own, are never
 /// decoded. Anything that ends up unchanged is the original node, so it is
@@ -167,7 +171,7 @@ PageMerge mergePage(
     _sameButOrder(meta.fields, theirs.meta.fields) ? theirs.meta : meta,
     out,
   );
-  return PageMerge(merged, conflicted);
+  return PageMerge(settleDerivedTexts(merged, [mine, theirs], codecs), conflicted);
 }
 
 /// The order of the nodes (their stacking) is a change too: when only theirs
@@ -526,7 +530,8 @@ BoxRecord _committed(BoxRecord m, BoxRecord t, BoxCodec<Object?> codec, Object? 
 
 /// Merges the content of a box both sides changed, through its codec; null
 /// if this device can't or the codec reports a conflict. It has the stamp of
-/// [m], the version written here (0052).
+/// [m], the version written here (0052); with a derived saved text
+/// ([_committed]) that of the text's writer.
 BoxRecord? _mergeContent(BoxRecord? b, BoxRecord m, BoxRecord t, _Versions versions) {
   if (b == null || b.typeId != m.typeId || t.typeId != m.typeId) return null;
   final codec = versions.codecs.codecFor(m.typeId);

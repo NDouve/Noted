@@ -20,10 +20,15 @@ const int reportSnapshotBytes = 8 * 1024;
 
 const String _source = 'Source: ';
 
+/// The last line of a snapshot written without a result, until a device shows the
+/// Visual.
+const String _pending = 'Values not worked out yet';
+
 /// The text snapshot of a Visual (0035): its title, its kind and its source's
 /// name; then, behind a blank line, the header and the first rows of [kept] as
 /// shown, tab between cells, and which values they leave out. A cell stays on its
-/// line and in its column.
+/// line and in its column. Of data that was never worked out it says so, in a
+/// line behind the source's name.
 ///
 /// The name of a Sheet can be a cell's text, so it comes with a result only.
 String visualSnapshot(VisualData data, KeptResult? kept) {
@@ -32,6 +37,7 @@ String visualSnapshot(VisualData data, KeptResult? kept) {
   if (data.title.trim().isNotEmpty) text.writeln(oneLine(data.title, snapshotCellLength));
   text.write(kindName(data.chart.kind));
   if (name.isNotEmpty) text.write('\n$_source$name');
+  if (data.source != null && !isWorkedOut(data)) text.write('\n$_pending');
   final lines = kept?.lines ?? const <String>[];
   final note = kept?.note == null ? '' : '\n${kept!.note}';
   var bytes = utf8Bytes('$text$note') + 2;
@@ -54,9 +60,19 @@ bool snapshotHasRows(String snapshot) => snapshot.contains('\n\n');
 /// Whether a stored snapshot names its source. The kind is always the line
 /// before it, so a title can't be taken for it.
 bool snapshotNamesSource(String snapshot) {
-  final head = snapshot.split('\n\n').first.split('\n');
+  final head = _headOf(snapshot);
+  if (snapshotIsPending(snapshot)) head.removeLast();
   return head.length > 1 && head.last.startsWith(_source);
 }
+
+/// Whether a stored snapshot says that its values aren't worked out. That line is
+/// behind the kind, so a title can't be taken for it, and before the rows.
+bool snapshotIsPending(String snapshot) {
+  final head = _headOf(snapshot);
+  return head.length > 1 && head.last == _pending;
+}
+
+List<String> _headOf(String snapshot) => snapshot.split('\n\n').first.split('\n');
 
 /// What a snapshot of [data] shows of its [result].
 KeptResult resultToKeep(VisualData data, QueryResult result, String sourceName) {
