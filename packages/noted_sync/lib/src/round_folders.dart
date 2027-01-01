@@ -19,6 +19,9 @@ sealed class RoundFolder {
   /// binder's own first.
   Map<String, String> get pending;
 
+  /// What [Journal.unsettled] keeps of it until the round's end.
+  String get mark;
+
   /// The files a re-path brought in, by key: the old key, the record as it was
   /// there, and the bytes that moved.
   final Map<String, (String, FileRecord, ContentIdentity)> movedIn = {};
@@ -43,6 +46,9 @@ class RoundMade extends RoundFolder {
   @override
   final Map<String, String> pending = {};
 
+  @override
+  String get mark => _markOf(folder);
+
   /// The files published here and saved in the journal, by relative path.
   final Set<String> files = {};
 
@@ -63,4 +69,31 @@ class RoundRecognised extends RoundFolder {
 
   @override
   final Map<String, String> pending;
+
+  @override
+  String get mark => '';
+}
+
+String _markOf(MadeFolder f) => f.hasIdentity ? '${f.volume}:${f.fileId}' : '';
+
+extension UnsettledFolders on Journal {
+  /// For a journal just loaded: takes out the records of every [unsettled]
+  /// folder that isn't the one the round made, by its identity and one recorded
+  /// file still [present], so this round recognises or claims it afresh. [abs]
+  /// gives the full path of a relative one.
+  void dropUnproven(String Function(String rel) abs, bool Function(String rel) present) {
+    for (final MapEntry(key: k, value: mark) in unsettled.entries) {
+      bool under(String key, Object _) => key == k || key.startsWith('$k/');
+      final name = folders[k];
+      if (mark.isNotEmpty &&
+          name != null &&
+          _markOf(madeFolder(abs(name))) == mark &&
+          files.entries.any((f) => under(f.key, f) && present(f.value.path))) {
+        continue;
+      }
+      folders.removeWhere(under);
+      files.removeWhere(under);
+    }
+    unsettled.clear();
+  }
 }

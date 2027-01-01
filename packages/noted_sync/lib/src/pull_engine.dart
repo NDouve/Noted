@@ -562,8 +562,9 @@ class PullEngine {
 
   Future<void> _start() async {
     if (_started) return;
-    final loaded = await _store.load();
-    _journal = loaded ?? Journal();
+    final j = await _store.load() ?? Journal();
+    if (claimBinderFolder != null) j.dropUnproven(_abs, (rel) => _exists(_abs(rel)) || _asidePresent(_abs(rel)));
+    _journal = j;
     await stateDir.create(recursive: true);
     if (await _tmpDir.exists()) {
       await for (final e in _tmpDir.list(followLinks: false)) {
@@ -992,13 +993,16 @@ class PullEngine {
   Future<bool> _record(String rel, void Function() put, void Function() takeBack) async {
     if (!_stillMade(rel)) return false;
     final m = _madeOver(rel);
-    final pending = _pendingOf(foldKey(rel.split(_sep).first));
-    if (pending == null) {
+    final k = foldKey(rel.split(_sep).first);
+    final RoundFolder? round = m ?? _recognised[k];
+    if (round == null) {
       put();
       await _save();
       return true;
     }
+    final pending = round.pending;
     final folders = _journal!.folders;
+    _journal!.unsettled[k] = round.mark;
     final added = {
       for (final p in pending.entries)
         if (rel.startsWith('${p.value}$_sep')) p.key: p.value,
@@ -1030,10 +1034,9 @@ class PullEngine {
   /// afresh. All of them are this round's, but for a file a re-path brought in:
   /// its record goes back to what it was while its old file is still there, and
   /// else stays while a recognised folder is the same one (the page's only copy
-  /// is in it).
+  /// is in it). The others are settled ([Journal.unsettled]).
   Future<void> _disown() async {
     final j = _journal!;
-    var changed = false;
     for (final MapEntry(key: k, value: r) in <String, RoundFolder>{..._recognised, ..._made}.entries) {
       if (r is RoundMade ? !_lost(r) : _tops[k] != _Top.held) continue;
       final stay = <String>{};
@@ -1046,22 +1049,19 @@ class PullEngine {
           stay.add(key);
         }
       }
-      bool under(String key, Object _) {
-        final mine =
-            (key == k || key.startsWith('$k$_sep')) &&
-            !stay.any((s) => s == key || s.startsWith('$key$_sep'));
-        changed = changed || mine;
-        return mine;
-      }
-
+      bool under(String key, Object _) =>
+          (key == k || key.startsWith('$k$_sep')) &&
+          !stay.any((s) => s == key || s.startsWith('$key$_sep'));
       j.folders.removeWhere(under);
       j.files.removeWhere(under);
     }
-    if (!changed) return;
+    if (j.unsettled.isEmpty) return;
+    j.unsettled.clear();
     try {
       await _save();
     } on FileSystemException {
-      // Gone from memory; the next save that works writes it.
+      // So in memory; the next save that works writes it, and until then the
+      // journal on disk has the folders as unsettled.
     }
   }
 
