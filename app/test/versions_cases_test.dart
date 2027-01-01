@@ -539,6 +539,23 @@ void main() {
       expect([for (final f in r.findings) (f.finding.kind, f.finding.word)], [(Kind.goneWithBox, word)], reason: r.describe());
     });
 
+    test('the same after a newer box that another device changed, whose own Undo does nothing', () async {
+      final w = await VersionsWorld.start(const Plan(steps: []), devices.make, open: keys.open);
+      addTearDown(w.end);
+      final box = await w.insert(0, BoxKind.encrypted);
+      final word = await w.type(0, box);
+      final newer = await w.insert(0, BoxKind.encrypted);
+      await w.deliver(0);
+      await w.deliver(1);
+      await w.type(1, newer);
+      await w.deliver(1);
+      await w.deliver(0);
+      await w.undo(0);
+      await w.undo(0);
+      final r = await w.verdict(cameToRest: await w.finish());
+      expect([for (final f in r.findings) (f.finding.kind, f.finding.word)], [(Kind.goneWithBox, word)], reason: r.describe());
+    });
+
     // Nothing is lost here, but one person is asked what they answered (the limit
     // in 0348).
     for (final what in [Choice.keepThis, Choice.keepOther]) {

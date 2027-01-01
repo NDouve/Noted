@@ -600,7 +600,6 @@ final class VersionsWorld {
         // Where a whole box went, the one that made it.
         final whole = from.lastIndexWhere((s) => before.containsKey(s.made) && !after.containsKey(s.made));
         final at = what == 'undo' && whole >= 0 ? whole : from.lastIndexWhere(explains);
-        final isLast = at == from.length - 1;
         final step = at < 0 ? null : from[at];
         if (step != null) {
           from.removeRange(at, from.length);
@@ -611,7 +610,7 @@ final class VersionsWorld {
         final its = (what == 'undo' ? step?.added : step?.took) ?? const {};
         // What was typed in an encrypted box since it was made goes with the box,
         // when Redo brings it back.
-        final box = what == 'undo' && whole >= 0 && isLast ? was.box(step!.made!) : null;
+        final box = what == 'undo' && whole >= 0 ? was.box(step!.made!) : null;
         var withBox = <String>{};
         if (box != null && box.type == 'noted.encrypted') {
           withBox = went[box.id]!.difference({...?its[box.id]}).intersection({...?_unstepped[d][box.id]});

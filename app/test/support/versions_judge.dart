@@ -423,7 +423,10 @@ final class VersionsJudge {
       if (!hasKept)
         for (final MapEntry(key: name, value: w) in _words.entries)
           if (offered.contains(name) && !live.contains(name))
-            for (final h in w.homes.values) ...h.removers.where((r) => r.inDialog && lost.contains(r)),
+            for (final h in w.homes.values) ...[
+              ...h.removers.where((r) => r.inDialog && lost.contains(r)),
+              ...h.keepers.where(lost.contains),
+            ],
     };
     for (final MapEntry(key: name, value: w) in _words.entries) {
       final shows = live.contains(name) || offered.contains(name);

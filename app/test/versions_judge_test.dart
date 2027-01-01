@@ -284,6 +284,20 @@ void main() {
     }
   });
 
+  test('the same for both placed, while one of them is only offered again', () {
+    for (final isOpen in [true, false]) {
+      s = _Story();
+      s.typed('A', 'one');
+      s.typed('B', 'two');
+      s.sync('A', 'B');
+      s.sync('B', 'A');
+      s.judge.act('A', chosen: ['one', 'two']);
+      s.judge.crashed('A', live: {'one', if (!isOpen) 'two'}, offered: {if (isOpen) 'two'});
+      s.did('B', chosen: 'two', removed: 'one', inDialog: true);
+      expect(s.all(_on(['two'])), isOpen ? isEmpty : ['gone one']);
+    }
+  });
+
   test('a choice to keep that the same person took back later protects nothing', () {
     s.typed('A', 'one');
     s.sync('A', 'B');
