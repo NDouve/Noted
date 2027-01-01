@@ -57,6 +57,46 @@ void main() {
     ),
   );
 
+  group('the notice names the new record only when that is its name:', () {
+    const unnamed = 'That value was changed or deleted. Your text is in a new record.';
+    const named = 'That value was changed or deleted. Your text is in a new record, "Recovered text".';
+
+    for (final isFirst in [true, false]) {
+      final where = isFirst ? 'the first field' : 'a later field';
+      List<String> fields(String type) => isFirst ? [type, 'checkbox'] : ['checkbox', type];
+
+      testWidgets('a text typed in $where', (t) async {
+        final w = await typing(t, blank(fields('text')));
+        retyped(w, 'text', CollectionFieldType.number);
+        await t.pump();
+        await w.enter();
+        expectRecovered(w, 'text', kept('007'));
+        expect(w.notice, isFirst ? unnamed : named);
+      });
+
+      testWidgets('a choice picked in $where', (t) async {
+        final w = await open(t, blank(fields('choice')));
+        await w.click('r2', 'choice');
+        await w.key(LogicalKeyboardKey.f2);
+        retyped(w, 'choice', CollectionFieldType.text);
+        await t.pump();
+        await t.tap(find.byKey(const ValueKey('collection-choice-saw')), kind: PointerDeviceKind.mouse);
+        await w.settle();
+        expectRecovered(w, 'choice', literal('Saw'));
+        expect(w.notice, isFirst ? unnamed : named);
+      });
+    }
+
+    testWidgets('a text typed in the first field, which was deleted', (t) async {
+      final w = await typing(t, blank(['text', 'longText']));
+      w.outsideEdit((c) => c.deleteField('text'));
+      await t.pump();
+      await w.enter();
+      expect(cellAt(w.saved, w.order.last, 'longText'), literal('007'));
+      expect(w.notice, unnamed);
+    });
+  });
+
   group('007 in a Text field that became a Number is kept as typed', () {
     for (final (how, end) in <(String, Future<void> Function(WidgetTester t, CollectionWorld w))>[
       (

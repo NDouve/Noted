@@ -24,10 +24,13 @@ const String collectionBlockedNotice = "This collection can't be changed now.";
 const String collectionLeftNotice = "The collection can't be changed from here any more, so nothing was changed.";
 
 /// Said when a text went to a new record, because its own cell is gone or was
-/// changed.
+/// changed, and the record's name is [CollectionCommands.recoveredName].
 const String collectionRecoveredNotice =
     'That value was changed or deleted. Your text is in a new record, '
     '"${CollectionCommands.recoveredName}".';
+
+/// Said instead when the text is in the first field: it is the record's name.
+const String collectionRecoveredAsNameNotice = 'That value was changed or deleted. Your text is in a new record.';
 
 /// Said when what a dialog or a menu was opened for is gone.
 const String collectionViewGoneNotice = 'This view was deleted, so nothing was changed.';
@@ -646,13 +649,20 @@ final class CollectionEditor extends ChangeNotifier {
     );
     if (outcome == null || outcome is CollectionRefused) return _Commit.refused;
     _endDraft();
-    if (outcome case CollectionChanged(records: [final id]) when id != draft.record) {
-      _notice = (text: collectionRecoveredNotice, isProblem: false);
+    if (outcome case CollectionChanged(records: [final id], data: final written) when id != draft.record) {
+      _sayRecovered(written.record(id)!);
       _goTo(id);
       return _Commit.recovered;
     }
     notifyListeners();
     return _Commit.written;
+  }
+
+  // Only a record with a value beside the text is named for its being
+  // recovered.
+  void _sayRecovered(CollectionRecord added) {
+    final text = added.values.length > 1 ? collectionRecoveredNotice : collectionRecoveredAsNameNotice;
+    _notice = (text: text, isProblem: false);
   }
 
   /// Writes a value picked for the draft's cell: [cell] over the value the
@@ -672,8 +682,8 @@ final class CollectionEditor extends ChangeNotifier {
     );
     if (outcome == null || outcome is CollectionRefused) return false;
     _endDraft();
-    if (outcome case CollectionChanged(records: [final id]) when id != draft.record) {
-      _notice = (text: collectionRecoveredNotice, isProblem: false);
+    if (outcome case CollectionChanged(records: [final id], data: final written) when id != draft.record) {
+      _sayRecovered(written.record(id)!);
       _goTo(id);
       return false;
     }
