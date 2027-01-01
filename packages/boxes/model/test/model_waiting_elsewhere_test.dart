@@ -1,0 +1,395 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+// An edit that waits for a picture, or a field that is open, while another
+// device changes the same value: both versions are kept.
+
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:noted_box_model/model_model.dart';
+import 'package:noted_canvas/noted_canvas.dart';
+import 'package:noted_core/noted_core.dart' show NotedLink, notedPageLink;
+
+import 'model_ui_support.dart';
+
+const _both = 'The model changed elsewhere too. Both versions are kept.';
+const _dropped = 'A change to a model was dropped: the box can\'t be changed now.';
+const _old = 'https://example.org/old', _mine = 'https://example.org/mine', _theirs = 'https://example.org/theirs';
+const _page = '0123456789abcdef';
+
+class _Host implements NotedLinkHost {
+  @override
+  Future<NotedLinkResult> open(NotedLink link) async => NotedLinkResult.opened;
+
+  @override
+  Future<List<LinkablePage>> pages() async => const [];
+
+  @override
+  Future<List<LinkableBox>> boxesOn(String pageId) async => const [];
+}
+
+/// A box in Focus view, with a link, whose pictures wait to be let through.
+Future<ModelWorld> _open(WidgetTester t, {Map<String, Object?> more = const {}, bool isPageHost = false}) async {
+  if (isPageHost) {
+    notedLinkHost = _Host();
+    addTearDown(() => notedLinkHost = null);
+  }
+  final folder = ModelFolder();
+  final w = ModelWorld(
+    t,
+    folder: folder,
+    fake: FakeRenderers()..holdsPictures = true,
+    data: modelData(folder, rackStl(), more: {'link': _old, ...more}),
+    pickPage: (context, host) async => const LinkablePage(_page, ['Pages', 'Rack']),
+  );
+  await w.pump(window: const Size(1100, 1500));
+  await w.enter();
+  return w;
+}
+
+/// Hides a part, which waits for its picture: what is asked next waits too.
+Future<void> _hide(ModelWorld w) async {
+  w.control.setHidden(['1'], hidden: true);
+  await w.settle();
+  expect(w.control.edits!.isWaiting, isTrue);
+}
+
+Future<void> _end(ModelWorld w, {required bool isFlushed}) async {
+  if (isFlushed) {
+    w.c.commitOpenEditors();
+    await w.settle();
+    // The late pictures write nothing.
+    await w.finishAll(isLate: true);
+  } else {
+    await w.finishAll();
+  }
+}
+
+ModelView _viewOf(ModelTurn turn) => ModelView.tryOf(turn: turn, center: (x: 20, y: 15, z: 5), span: 50)!;
+
+final _field = find.widgetWithText(TextField, 'Web address');
+
+void _keptBoth(ModelWorld w) {
+  expect(w.record.hasRecordedConflicts, isTrue);
+  expect(w.control.notice, _both);
+}
+
+void _plain(ModelWorld w) {
+  expect(w.record.hasRecordedConflicts, isFalse);
+  expect(w.control.notice, isNot(_both));
+}
+
+void main() {
+  final edits =
+      <(String, void Function(ModelWorld), ModelOutcome Function(ModelCommands), Object? Function(ModelData))>[
+        ('title', (w) => w.control.setTitle('Mine'), (c) => c.setTitle('Theirs'), (d) => d.title),
+        ('link', (w) => w.control.setLink(_mine), (c) => c.setLink(_theirs), (d) => d.linkText),
+        (
+          'units',
+          (w) => w.control.setUnits(ModelUnits.inch),
+          (c) => ModelChanged(c.data.change({'units': 'ft'}), null),
+          (d) => d.json['units'],
+        ),
+        (
+          'file unit',
+          (w) => w.control.setFileUnit(ModelFileUnit.inch),
+          (c) => c.setFileUnit(ModelFileUnit.cm),
+          (d) => d.fileUnit,
+        ),
+        (
+          'background',
+          (w) => w.control.setBackground(ModelBackground.dark),
+          (c) => c.setBackground(ModelBackground.light),
+          (d) => d.background,
+        ),
+        (
+          'view',
+          (w) {
+            w.control.viewport.fit(ModelTurn.top);
+            w.control.keepView();
+          },
+          (c) => c.keepView(_viewOf(ModelTurn.front)),
+          (d) => d.view,
+        ),
+      ];
+  for (final isFlushed in [false, true]) {
+    final how = isFlushed ? 'put in by a flush' : 'put in with its picture';
+    for (final (what, mine, theirs, of) in edits) {
+      testWidgets('a waiting $what another device changed, $how: both are kept', (t) async {
+        final w = await _open(t);
+        await _hide(w);
+        mine(w);
+        await w.outside(theirs);
+        final other = of(w.saved);
+        await _end(w, isFlushed: isFlushed);
+        _keptBoth(w);
+        final versions = {
+          of(w.saved),
+          for (final conflict in w.record.conflicts)
+            if (conflict.node?.decode() case {'noted': {'data': final Object data}}) of(ModelData.read(data)),
+        };
+        expect(versions, hasLength(2));
+        expect(versions, contains(other));
+        expect(w.saved.hidden, {'1'});
+      });
+
+      testWidgets('a waiting $what beside another change, $how: a plain edit', (t) async {
+        final w = await _open(t);
+        final before = of(w.saved);
+        await _hide(w);
+        mine(w);
+        await w.outside((c) => c.setHidden(['7'], hidden: true));
+        await _end(w, isFlushed: isFlushed);
+        _plain(w);
+        expect(of(w.saved), isNot(before));
+        w.c.undo();
+        await w.settle();
+        expect(of(w.saved), before);
+      });
+    }
+
+    testWidgets('a value the other device gave too is written once, $how', (t) async {
+      final w = await _open(t);
+      await _hide(w);
+      w.control.setTitle('Same');
+      await w.outside((c) => c.setTitle('Same'));
+      await _end(w, isFlushed: isFlushed);
+      expect(w.saved.title, 'Same');
+      _plain(w);
+    });
+
+    testWidgets('two own links in a row behind a picture are two plain edits, $how', (t) async {
+      final w = await _open(t);
+      await _hide(w);
+      w.control.setLink(_mine);
+      w.control.setLink(_theirs);
+      await _end(w, isFlushed: isFlushed);
+      expect(w.saved.linkText, _theirs);
+      _plain(w);
+      w.c.undo();
+      await w.settle();
+      expect(w.saved.linkText, _mine);
+      w.c.undo();
+      await w.settle();
+      expect(w.saved.linkText, _old);
+    });
+
+    testWidgets('a control pressed there and back behind a picture ends where it began, $how', (t) async {
+      final w = await _open(t);
+      await _hide(w);
+      w.control.setUnits(ModelUnits.inch);
+      w.control.setUnits(ModelUnits.mm);
+      await _end(w, isFlushed: isFlushed);
+      expect(w.saved.units, ModelUnits.mm);
+      _plain(w);
+      w.c.undo();
+      await w.settle();
+      expect(w.saved.units, ModelUnits.inch);
+    });
+
+    testWidgets('Remove behind a picture, over another device\'s address, $how: both are kept', (t) async {
+      final w = await _open(t);
+      await _hide(w);
+      await w.tap(find.text('Remove'));
+      await w.outside((c) => c.setLink(_theirs));
+      await _end(w, isFlushed: isFlushed);
+      _keptBoth(w);
+    });
+
+    testWidgets('a problem behind a picture is removed by what it is, not by its place, $how', (t) async {
+      final w = await _open(
+        t,
+        more: {
+          'measurements': [
+            {'id': 'a', 'later': 1},
+            {'id': 'b', 'later': 2},
+          ],
+        },
+      );
+      await _hide(w);
+      w.control.removeProblem(w.saved.problems.first);
+      await w.outsideData(
+        w.saved.change({
+          'measurements': [
+            {'id': 'b', 'later': 2},
+            {'id': 'a', 'later': 1},
+          ],
+        }),
+      );
+      await _end(w, isFlushed: isFlushed);
+      expect(
+        [for (final entry in w.saved.entries) entry.json],
+        [
+          {'id': 'b', 'later': 2},
+        ],
+      );
+    });
+
+    testWidgets('a problem another device removed takes no other with it, $how', (t) async {
+      final w = await _open(
+        t,
+        more: {
+          'measurements': [
+            {'id': 'a', 'later': 1},
+            {'id': 'b', 'later': 2},
+          ],
+        },
+      );
+      await _hide(w);
+      w.control.removeProblem(w.saved.problems.first);
+      await w.outsideData(
+        w.saved.change({
+          'measurements': [
+            {'id': 'b', 'later': 2},
+          ],
+        }),
+      );
+      await _end(w, isFlushed: isFlushed);
+      expect(w.saved.entries, hasLength(1));
+      expect(w.folder.notices, [_dropped]);
+    });
+  }
+
+  group('Change is opened, then another device gives an address:', () {
+    Future<ModelWorld> changed(WidgetTester t) async {
+      final w = await _open(t, isPageHost: true);
+      await w.tap(find.text('Change'));
+      await w.outside((c) => c.setLink(_theirs));
+      return w;
+    }
+
+    testWidgets('saved untouched, it stays theirs', (t) async {
+      final w = await changed(t);
+      await w.tap(find.text('Save link'));
+      expect(w.saved.linkText, _theirs);
+      _plain(w);
+      expect(_field, findsNothing);
+      expect(w.c.canUndo, isFalse);
+    });
+
+    testWidgets('typed and saved, both are kept', (t) async {
+      final w = await changed(t);
+      await t.enterText(_field, _mine);
+      await w.tap(find.text('Save link'));
+      _keptBoth(w);
+    });
+
+    testWidgets('a page chosen, both are kept', (t) async {
+      final w = await changed(t);
+      await w.tap(find.text('Choose page'));
+      _keptBoth(w);
+    });
+
+    testWidgets('typed and left, both are kept', (t) async {
+      final w = await changed(t);
+      await t.enterText(_field, _mine);
+      await w.leave();
+      _keptBoth(w);
+    });
+
+    testWidgets('left untouched, it stays theirs', (t) async {
+      final w = await changed(t);
+      await w.leave();
+      expect(w.saved.linkText, _theirs);
+      _plain(w);
+    });
+
+    testWidgets('a draft keeps what it replaces while the panel is closed', (t) async {
+      final w = await changed(t);
+      await t.enterText(_field, _mine);
+      w.module.panel.toggle();
+      await w.settle();
+      w.module.panel.toggle();
+      await w.settle();
+      await w.tap(find.text('Save link'));
+      _keptBoth(w);
+    });
+
+    testWidgets('a field closed untouched with the panel is forgotten', (t) async {
+      final w = await changed(t);
+      w.module.panel.toggle();
+      await w.settle();
+      w.module.panel.toggle();
+      await w.settle();
+      expect(_field, findsNothing);
+      await w.tap(find.text('Change'));
+      await t.enterText(_field, _mine);
+      await w.tap(find.text('Save link'));
+      expect(w.saved.linkText, _mine);
+      _plain(w);
+    });
+  });
+
+  for (final isLink in [false, true]) {
+    testWidgets('a ${isLink ? 'link' : 'title'} typed while an own one waits is a plain edit after it', (t) async {
+      final w = await _open(t);
+      await _hide(w);
+      if (isLink) {
+        w.control.setLink(_theirs);
+        await w.tap(find.text('Change'));
+        await t.enterText(_field, _mine);
+      } else {
+        w.control.setTitle('First');
+        await t.enterText(find.widgetWithText(TextField, 'Title'), 'Second');
+      }
+      await w.finishAll();
+      w.c.commitOpenEditors();
+      await w.settle();
+      expect(isLink ? w.saved.linkText : w.saved.title, isLink ? _mine : 'Second');
+      _plain(w);
+      w.c.undo();
+      await w.settle();
+      expect(isLink ? w.saved.linkText : w.saved.title, isLink ? _theirs : 'First');
+    });
+  }
+
+  testWidgets('an untouched field takes the own address that waited', (t) async {
+    final w = await _open(t);
+    await _hide(w);
+    w.control.setLink(_mine);
+    await w.tap(find.text('Change'));
+    await w.finishAll();
+    expect(find.widgetWithText(TextField, _mine), findsOneWidget);
+    await w.tap(find.text('Save link'));
+    expect(w.saved.linkText, _mine);
+  });
+
+  testWidgets('undo and redo close a field nothing was typed in', (t) async {
+    final w = await _open(t);
+    w.control.setLink(_mine);
+    await w.settle();
+    await w.tap(find.text('Change'));
+    w.c.undo();
+    await w.settle();
+    expect(_field, findsNothing);
+    await w.tap(find.text('Change'));
+    w.c.redo();
+    await w.settle();
+    expect(_field, findsNothing);
+    expect(w.saved.linkText, _mine);
+  });
+
+  testWidgets('a field stays open after what is typed in it was committed by a save', (t) async {
+    final w = await _open(t);
+    await w.tap(find.text('Change'));
+    await t.enterText(_field, _mine);
+    w.c.commitOpenEditors();
+    await w.settle();
+    expect(w.saved.linkText, _mine);
+    await t.enterText(_field, '$_mine/2');
+    await t.testTextInput.receiveAction(TextInputAction.done);
+    await w.settle();
+    expect(w.saved.linkText, '$_mine/2');
+    _plain(w);
+  });
+
+  testWidgets('another device\'s page link under an open field isn\'t written over by a typed address', (t) async {
+    final w = await _open(t);
+    await w.tap(find.text('Change'));
+    await w.outside((c) => c.setLink(notedPageLink(_page)));
+    await t.enterText(_field, _mine);
+    await w.tap(find.text('Save link'));
+    _keptBoth(w);
+  });
+}

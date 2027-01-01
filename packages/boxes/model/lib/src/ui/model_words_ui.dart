@@ -50,6 +50,7 @@ abstract final class ModelText {
   static const String dropped = 'A change to a model was dropped: the box can\'t be changed now.';
   static const String replaced = 'A change to a model was dropped: its file was replaced.';
   static const String blocked = 'This model can\'t be changed now.';
+  static const String changedElsewhere = 'The model changed elsewhere too. Both versions are kept.';
 }
 
 /// The name of the file of [data], or a word for one without a name.

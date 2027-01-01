@@ -26,6 +26,8 @@ class ModelLinkSection extends StatefulWidget {
 class _ModelLinkSectionState extends State<ModelLinkSection> {
   late final TextEditingController _text = TextEditingController(text: widget.control.linkDraft);
   late bool _isChanging = widget.control.linkDraft != null;
+  // What the open field was last filled for (ModelControl.linkWas).
+  late String? _filledFor = widget.control.linkWas;
   String? _error;
   final FocusNode _field = FocusNode();
 
@@ -72,7 +74,7 @@ class _ModelLinkSectionState extends State<ModelLinkSection> {
 
   void _submit() {
     final typed = _text.text.trim();
-    if (typed.isNotEmpty && ModelLink.tryParse(typed) == null) {
+    if (typed.isNotEmpty && typed != control.linkWas && ModelLink.tryParse(typed) == null) {
       setState(() => _error = ModelText.badLink);
       return;
     }
@@ -82,11 +84,7 @@ class _ModelLinkSectionState extends State<ModelLinkSection> {
 
   void _close() {
     control.dropLink();
-    setState(() {
-      _isChanging = false;
-      _error = null;
-      _text.clear();
-    });
+    setState(_clear);
     final before = _before;
     _before = null;
     if (before != null && before.context != null) {
@@ -96,11 +94,33 @@ class _ModelLinkSectionState extends State<ModelLinkSection> {
     }
   }
 
+  void _clear() {
+    _isChanging = false;
+    _error = null;
+    _text.clear();
+  }
+
+  // A page's address isn't shown.
+  static String _shownOf(String stored) => ModelLink.tryParse(stored)?.pageId == null ? stored : '';
+
+  // The control closed the field, or what nothing was typed over was replaced
+  // by this box's own edit.
+  @override
+  void didUpdateWidget(ModelLinkSection oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (!_isChanging || control.linkDraft != null || control.linkWas == _filledFor) return;
+    final was = _filledFor = control.linkWas;
+    if (was == null) return _clear();
+    if ((ModelLink.tryParse(_text.text)?.href ?? _text.text) != was) _text.text = _shownOf(was);
+  }
+
   void _change() {
     _before = FocusManager.instance.primaryFocus;
+    control.openLink();
     setState(() {
       _isChanging = true;
-      _text.text = control.data.link?.pageId == null ? control.data.linkText : '';
+      _filledFor = control.linkWas;
+      _text.text = _shownOf(control.data.linkText);
     });
     // The view holds the focus, so `autofocus` alone doesn't take it.
     _field.requestFocus();
@@ -111,7 +131,7 @@ class _ModelLinkSectionState extends State<ModelLinkSection> {
     if (pick == null || host == null) return;
     final page = await pick(context, host);
     if (page == null || !mounted) return;
-    control.setLink(notedPageLink(page.id));
+    control.saveLink(notedPageLink(page.id));
     _close();
   }
 
@@ -125,6 +145,7 @@ class _ModelLinkSectionState extends State<ModelLinkSection> {
 
   @override
   void dispose() {
+    control.leaveLink();
     _text.dispose();
     _field.dispose();
     super.dispose();

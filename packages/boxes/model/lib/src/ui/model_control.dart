@@ -12,11 +12,13 @@ import 'package:flutter/foundation.dart';
 import 'package:noted_box_attachments/noted_box_attachments.dart';
 import 'package:noted_canvas/noted_canvas.dart';
 import 'package:noted_core/foreign_files.dart' show ImportException;
-import 'package:noted_core/noted_core.dart' show BoxRecord, commitBox, mergeLosesRecord, mergePage;
+import 'package:noted_core/noted_core.dart' show BoxRecord;
 
 import '../../model_model.dart';
+import '../model/json_value.dart';
 import '../render/model_renderer.dart';
 import 'model_edits.dart';
+import 'model_field.dart';
 import 'model_loader.dart';
 import 'model_measure.dart';
 import 'model_measure_painter.dart';
@@ -68,6 +70,7 @@ final class ModelControl extends ChangeNotifier {
         say: say,
         notify: _notify,
         isReadOnly: () => isReadOnly,
+        onReplaced: _replaced,
       )..addListener(_tell);
     }
   }
@@ -151,13 +154,28 @@ final class ModelControl extends ChangeNotifier {
     _tell();
   }
 
+  /// An edit that replaces the value of [field]; [was] is what the user saw
+  /// there, when that isn't what is shown now.
+  void _replace(ModelField field, ModelChange change, {String? was}) {
+    if (!canEdit) return;
+    notice = null;
+    edits!.add(change, field: field, was: was ?? field.of(data));
+    _tell();
+  }
+
   /// An edit that changes the picture: it needs the model.
-  void _editLook(ModelChange change) {
+  void _editLook(ModelChange change, {ModelField? field}) {
     final renderer = loader.renderer, description = loader.description;
     if (!canEdit || renderer == null || description == null) return;
     notice = null;
     _noticed = _store();
-    edits!.add(change, file: loader.hash, picture: (after) => _picture(renderer, description, after));
+    edits!.add(
+      change,
+      file: loader.hash,
+      picture: (after) => _picture(renderer, description, after),
+      field: field,
+      was: field?.of(data),
+    );
     _tell();
   }
 
@@ -185,11 +203,34 @@ final class ModelControl extends ChangeNotifier {
   /// view is then as kept as it can be.
   bool isTooDense(ModelData data) => data.look == _denseLook;
 
-  void setTitle(String title) => _edit((c, _) => c.setTitle(title));
-  void setUnits(ModelUnits units) => _edit((c, _) => c.setUnits(units));
-  void setFileUnit(ModelFileUnit unit) => _edit((c, _) => c.setFileUnit(unit));
-  void setBackground(ModelBackground? background) => _edit((c, _) => c.setBackground(background));
-  void removeProblem(ModelProblem problem) => _edit((c, _) => c.removeProblem(problem));
+  void setTitle(String title) => _setTitle(title);
+  void _setTitle(String title, {String? was}) =>
+      _replace(ModelField.title, (c, _) => c.setTitle(title), was: was?.trim());
+  void setUnits(ModelUnits units) => _replace(ModelField.units, (c, _) => c.setUnits(units));
+  void setFileUnit(ModelFileUnit unit) => _replace(ModelField.fileUnit, (c, _) => c.setFileUnit(unit));
+  void setBackground(ModelBackground? background) =>
+      _replace(ModelField.background, (c, _) => c.setBackground(background));
+
+  /// Deletes what [problem] is about: what is stored there now, wherever it is
+  /// by the time the edit is written.
+  void removeProblem(ModelProblem problem) {
+    Object? whole(ModelData data) =>
+        data.json[problem.reason == ModelUnusableReason.hiddenNotAList ? 'hidden' : 'measurements'];
+    final index = problem.index;
+    if (index != null && index >= data.entries.length) return;
+    final seen = index == null ? whole(data) : data.entries[index].json;
+    _edit((c, _) {
+      if (index == null) return jsonEquals(whole(c.data), seen) ? c.removeProblem(problem) : null;
+      final same = [
+        for (final other in c.data.problems)
+          if (other.index case final at? when jsonEquals(c.data.entries[at].json, seen)) other,
+      ];
+      // Of several that are equal the one in its place.
+      final gone = same.where((other) => other.index == index).firstOrNull ?? same.firstOrNull;
+      return gone == null ? null : c.removeProblem(gone);
+    });
+  }
+
   void removeUnwritable() => _edit((c, _) => c.removeUnwritable());
 
   // A measurement placed on one file isn't added to another.
@@ -226,21 +267,63 @@ final class ModelControl extends ChangeNotifier {
     if (_isDisposed) return;
     dropTitle();
     if (typed == null || typed == _titleWas) return;
-    // The field may still hold a space the box left out.
-    if (!_mergedOver(_titleWas!.trim(), typed, (d) => d.title.trim(), (c, v) => c.setTitle(v))) setTitle(typed);
+    _setTitle(typed, was: _titleWas);
   }
 
   /// Links the box to a web address or a page; empty for none.
-  void setLink(String link) => _edit((c, _) => c.setLink(link));
+  void setLink(String link) => _setLink(link);
+
+  // An address left as it is stored isn't written anew.
+  void _setLink(String link, {String? was}) => _replace(
+    ModelField.link,
+    (c, _) => link.trim() == c.data.linkText ? const ModelUnchanged() : c.setLink(link),
+    was: was,
+  );
 
   /// The address that is typed and not yet added: kept here, as the panel is
   /// gone by the time a view that is left is asked for it.
   String? linkDraft;
   CanvasController? _drafting;
+
+  /// The stored address when its field was opened: what a new one replaces.
+  /// Null when the field is closed.
+  String? get linkWas => _linkWas;
   String? _linkWas;
 
+  // The box's revision as the open field knows it.
+  String? _linkRev;
+  String? get _rev => switch (canvas?.page.node(boxId)) {
+    BoxRecord(:final rev) => rev,
+    _ => null,
+  };
+
+  /// The address field was opened.
+  void openLink() {
+    _linkWas = data.linkText;
+    _linkRev = _rev;
+    canvas
+      ?..removeListener(_boxChanged)
+      ..addListener(_boxChanged);
+  }
+
+  /// The panel was closed: what is typed stays, with what it replaces.
+  void leaveLink() {
+    if (linkDraft == null) dropLink();
+  }
+
+  // Undo and redo close a field nothing was typed in: they write the box
+  // without the name of a device, as its own edits and another device's don't.
+  void _boxChanged() {
+    final node = canvas?.page.node(boxId);
+    if (node is! BoxRecord || node.rev == _linkRev) return;
+    _linkRev = node.rev;
+    if (linkDraft != null || node.device != null || (edits?.isCommitting ?? false)) return;
+    dropLink();
+    _tell();
+  }
+
   void draftLink(String text) {
-    if (linkDraft == null) _linkWas = data.linkText;
+    if (_linkWas == null) openLink();
     linkDraft = text;
     if (_drafting != null) return;
     _drafting = canvas;
@@ -248,68 +331,37 @@ final class ModelControl extends ChangeNotifier {
     _drafting?.addEditorCommit(commitLink, boxId: boxId);
   }
 
-  void dropLink() {
-    linkDraft = _linkWas = null;
+  void _dropDraft() {
+    linkDraft = null;
     _drafting?.removeEditorCommit(commitLink);
     _drafting = null;
   }
 
-  /// Adds the typed address, if it is one.
+  void dropLink() {
+    _dropDraft();
+    _linkWas = null;
+    canvas?.removeListener(_boxChanged);
+  }
+
+  /// Adds the typed address, if it is one. Its field may still be open: what is
+  /// typed on replaces this one.
   void commitLink() {
     final typed = linkDraft, was = _linkWas;
-    dropLink();
-    if (typed != null && ModelLink.tryParse(typed) != null) _saveLink(typed, was);
+    _dropDraft();
+    final link = typed == null ? null : ModelLink.tryParse(typed);
+    if (link == null) return;
+    _linkWas = link.href;
+    _setLink(typed!, was: was);
   }
 
-  /// [setLink] for a typed address.
-  void saveLink(String link) => _saveLink(link, _linkWas);
+  /// [setLink] for an address given in the open field.
+  void saveLink(String link) => _setLink(link, was: _linkWas);
 
-  void _saveLink(String link, String? was) {
-    if (was == null || !_mergedOver(was, link, (d) => d.linkText, (c, v) => c.setLink(v))) setLink(link);
-  }
-
-  // Another device gave the value [of] a new one while [typed] was typed over
-  // [was]: the typed one is merged with it (0020), so the box holds both. It
-  // isn't an undo step. False when nothing changed elsewhere.
-  bool _mergedOver(
-    String was,
-    String typed,
-    String Function(ModelData data) of,
-    ModelOutcome Function(ModelCommands commands, String value) set,
-  ) {
-    final waiting = edits;
-    if (waiting == null) return false;
-    if (waiting.current case final seen? when of(seen) == was) return false;
-    // What waits for a picture goes in first.
-    waiting.flush();
-    final now = waiting.current, c = canvas;
-    if (now == null || c == null || of(now) == was) return false;
-    final newer = set(ModelCommands(now), typed);
-    if (newer is! ModelChanged) return false;
-    var older = set(ModelCommands(now), was);
-    if (older is ModelRefused) older = set(ModelCommands(now), '');
-    final page = c.page, record = page.node(boxId)! as BoxRecord, codec = module.codec;
-    // Stamped as the controller stamps an edit here.
-    final time = DateTime.now().millisecondsSinceEpoch, device = c.deviceName;
-    final base = commitBox(record, codec, older is ModelChanged ? older.data : now);
-    final mine = commitBox(base, codec, newer.data, device: device, at: device == null ? null : time);
-    final basePage = page.replaceNode(base), minePage = page.replaceNode(mine);
-    final merged = mergePage(
-      basePage,
-      minePage,
-      page,
-      c.modules.codecs,
-      theirsTime: record.editedAt ?? time,
-      markLanded: false,
-    ).page;
-    // A recorded version this build can't read stays (invariant 2).
-    if (mergeLosesRecord(base: basePage, mine: minePage, theirs: page, merged: merged) != null) {
-      say(ModelText.blocked);
-      return true;
-    }
-    c.applyExternal(merged);
-    say('The model changed elsewhere too. Both versions are kept.');
-    return true;
+  // An edit of this box made [to] of [from]: a field that showed it replaces
+  // that now.
+  void _replaced(ModelField field, Object? from, Object? to) {
+    if (field == ModelField.title && titleDraft != null && _titleWas?.trim() == from) _titleWas = to as String;
+    if (field == ModelField.link && _linkWas == from) _linkWas = to as String;
   }
 
   void removeMeasurement(String id) => _edit((c, _) => c.removeMeasurement(id));
@@ -328,10 +380,10 @@ final class ModelControl extends ChangeNotifier {
             span: camera.span,
             aspect: camera.width / camera.height,
           );
-    if (view != null) _editLook((c, picture) => c.keepView(view, picture: picture));
+    if (view != null) _editLook((c, picture) => c.keepView(view, picture: picture), field: ModelField.view);
   }
 
-  void fitOnPage() => _editLook((c, picture) => c.forgetView(picture: picture));
+  void fitOnPage() => _editLook((c, picture) => c.forgetView(picture: picture), field: ModelField.view);
 
   void setHidden(Iterable<String> keys, {required bool hidden}) {
     final parts = keys.toList();
@@ -442,7 +494,7 @@ final class ModelControl extends ChangeNotifier {
     // A page that is left ends the reading.
     unawaited(_adding?.dispose());
     module.removeLive(this);
-    _drafting?.removeEditorCommit(commitLink);
+    dropLink();
     _titling?.removeEditorCommit(commitTitle);
     edits?.dispose();
     loader.dispose();

@@ -9,16 +9,19 @@ import 'package:noted_canvas/noted_canvas.dart';
 import 'package:noted_core/noted_core.dart';
 
 import '../../model_model.dart';
+import '../model/json_value.dart';
+import 'model_field.dart';
 import 'model_words_ui.dart';
 
 /// An edit of a model's data, with the picture of what it shows when it has one.
-typedef ModelChange = ModelOutcome Function(ModelCommands commands, ModelPicture? picture);
+/// Null when what it is about is gone.
+typedef ModelChange = ModelOutcome? Function(ModelCommands commands, ModelPicture? picture);
 
 /// Makes the picture of a model that holds [after]; null when it can't.
 typedef ModelPictureMaker = Future<ModelPicture?> Function(ModelData after);
 
 final class _Waiting {
-  _Waiting(this.change, this.picture, this.done, this.file);
+  _Waiting(this.change, this.picture, this.done, this.file, this.field, this.was);
 
   final ModelChange change;
 
@@ -28,6 +31,13 @@ final class _Waiting {
   /// The content hash of the file the picture's edit was asked for: its keys
   /// mean nothing on another.
   final String? file;
+
+  /// What it replaces; null for an edit that isn't a replacement.
+  final ModelField? field;
+
+  /// The value of [field] the user saw when they acted, or an edit of this box
+  /// made of it since.
+  Object? was;
 
   /// Told once, when it leaves the queue; with whether it was written.
   final void Function(bool written)? done;
@@ -45,7 +55,12 @@ final class ModelEdits extends ChangeNotifier {
     required this.say,
     required this.notify,
     required this.isReadOnly,
+    required this.onReplaced,
   });
+
+  /// Told that an edit made [to] of the value [from] of a field: who saw [from]
+  /// hasn't been overtaken by another device.
+  final void Function(ModelField field, Object? from, Object? to) onReplaced;
 
   /// Whether the box as it is shown takes no edit.
   final bool Function() isReadOnly;
@@ -64,6 +79,10 @@ final class ModelEdits extends ChangeNotifier {
   bool _isWorking = false;
   bool _isDisposed = false;
   int _flushes = 0;
+
+  /// Whether an edit is being written now.
+  bool get isCommitting => _isCommitting;
+  bool _isCommitting = false;
 
   bool get isWaiting => _queue.isNotEmpty;
 
@@ -101,9 +120,19 @@ final class ModelEdits extends ChangeNotifier {
   /// An edit with a [file], by its content hash, is for that file, and one with
   /// only a [picture] for a box that has none: it is dropped if the box has
   /// another by then.
-  void add(ModelChange change, {ModelPictureMaker? picture, String? file, void Function(bool written)? done}) {
+  ///
+  /// An edit that replaces the value of [field] says what the user saw there in
+  /// [was]. When another device gave it a new one by then, both are kept (0020).
+  void add(
+    ModelChange change, {
+    ModelPictureMaker? picture,
+    String? file,
+    ModelField? field,
+    Object? was,
+    void Function(bool written)? done,
+  }) {
     if (_isDisposed) return done?.call(false);
-    _queue.add(_Waiting(change, picture, done, file));
+    _queue.add(_Waiting(change, picture, done, file, field, was));
     if (_queue.length == 1) {
       // Without a picture to wait for it goes in at once.
       _takeReady();
@@ -125,23 +154,98 @@ final class ModelEdits extends ChangeNotifier {
     final next = _queue.removeAt(0);
     var written = false;
     final data = current;
-    if (data == null) {
-      notify(ModelText.dropped);
-    } else if ((next.picture != null || next.file != null) && data.fileHash != next.file) {
-      notify(ModelText.replaced);
-    } else {
-      switch (next.change(ModelCommands(data), picture)) {
-        case ModelChanged(data: final changed, :final undo, :final note):
-          written = canvas.editBox(boxId, changed, undo: undo) != null;
-          if (!written) say(ModelText.blocked);
-          if (note != null) say(note);
-        case ModelRefused(:final message):
-          say(message);
-        case ModelUnchanged():
-          break;
+    _isCommitting = true;
+    try {
+      if (data == null) {
+        notify(ModelText.dropped);
+      } else if ((next.picture != null || next.file != null) && data.fileHash != next.file) {
+        notify(ModelText.replaced);
+      } else {
+        switch (_outcomeOf(next, data, picture)) {
+          case final ModelChanged changed:
+            written = _write(next, data, changed);
+          case ModelRefused(:final message):
+            say(message);
+          case ModelUnchanged():
+            // The other device gave it the same value.
+            if (next.field case final field? when !_isAsItWas(next, field, data)) {
+              _replaced(field, next.was, field.of(data));
+            }
+          case null:
+            notify(ModelText.dropped);
+        }
       }
+    } finally {
+      _isCommitting = false;
     }
     next.done?.call(written);
+  }
+
+  // What [next] makes of [data]. One that leaves what the user saw leaves
+  // another device's value too.
+  ModelOutcome? _outcomeOf(_Waiting next, ModelData data, ModelPicture? picture) {
+    final field = next.field;
+    if (field != null && !field.isIn(data, next.was) && _isAsItWas(next, field, data)) return const ModelUnchanged();
+    return next.change(ModelCommands(data), picture);
+  }
+
+  // Whether [next] leaves the value the user saw.
+  bool _isAsItWas(_Waiting next, ModelField field, ModelData data) =>
+      next.change(ModelCommands(field.put(data, next.was)), null) is ModelUnchanged;
+
+  bool _write(_Waiting next, ModelData data, ModelChanged changed) {
+    final field = next.field, after = changed.data;
+    if (field != null && !field.isIn(data, next.was) && !field.isIn(data, field.of(after))) {
+      final was = next.was, to = field.of(after);
+      final seen = field.put(data, was);
+      // What can't be saved can't be merged with.
+      if (!_merge(seen.isWritable ? seen : field.put(data, null), after)) return false;
+      if (current case final now? when field.isIn(now, to)) _replaced(field, was, to);
+      return true;
+    }
+    if (canvas.editBox(boxId, after, undo: changed.undo) == null) {
+      say(ModelText.blocked);
+      return false;
+    }
+    if (changed.note case final note?) say(note);
+    if (field != null) _replaced(field, field.of(data), field.of(after));
+    return true;
+  }
+
+  // The user's own edit is no change from elsewhere to what they did after it.
+  void _replaced(ModelField field, Object? from, Object? to) {
+    for (final waiting in _queue) {
+      if (waiting.field == field && jsonEquals(waiting.was, from)) waiting.was = to;
+    }
+    onReplaced(field, from, to);
+  }
+
+  // Another device changed the value that an edit made of [older] the one of
+  // [newer]: the two are merged (0020), so the box holds both. It isn't an undo
+  // step.
+  bool _merge(ModelData older, ModelData newer) {
+    final page = canvas.page, record = page.node(boxId)! as BoxRecord;
+    // Stamped as the controller stamps an edit here.
+    final time = DateTime.now().millisecondsSinceEpoch, device = canvas.deviceName;
+    final base = commitBox(record, codec, older);
+    final mine = commitBox(base, codec, newer, device: device, at: device == null ? null : time);
+    final basePage = page.replaceNode(base), minePage = page.replaceNode(mine);
+    final merged = mergePage(
+      basePage,
+      minePage,
+      page,
+      canvas.modules.codecs,
+      theirsTime: record.editedAt ?? time,
+      markLanded: false,
+    ).page;
+    // A recorded version this build can't read stays (invariant 2).
+    if (mergeLosesRecord(base: basePage, mine: minePage, theirs: page, merged: merged) != null) {
+      say(ModelText.blocked);
+      return false;
+    }
+    canvas.applyExternal(merged);
+    say(ModelText.changedElsewhere);
+    return true;
   }
 
   /// Puts in all that waits, in order, without pictures.
@@ -174,7 +278,7 @@ final class ModelEdits extends ChangeNotifier {
   // What a picture is to be made of; null when there is nothing to draw, as the
   // box refuses the edit or has it. One it has without a picture, as after an
   // edit that didn't wait for it, is drawn.
-  ModelData? _drawnAfter(_Waiting next, ModelData data) => switch (next.change(ModelCommands(data), null)) {
+  ModelData? _drawnAfter(_Waiting next, ModelData data) => switch (_outcomeOf(next, data, null)) {
     ModelChanged(data: final after) => after,
     ModelUnchanged() when data.picture == null && data.file != null => data,
     _ => null,

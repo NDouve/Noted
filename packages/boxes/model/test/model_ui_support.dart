@@ -461,6 +461,31 @@ class ModelWorld {
     await settle();
   }
 
+  /// Gives the page what [change] makes of the box, as sync does.
+  Future<void> outside(ModelOutcome Function(ModelCommands commands) change) =>
+      outsideData((change(ModelCommands(saved)) as ModelChanged).data);
+
+  /// Gives the box [data] as another device saved it.
+  Future<void> outsideData(ModelData data) async {
+    c.applyExternal(
+      c.page.replaceNode(commitBox(record, module.codec, data, device: 'other', at: 1900000000000)),
+      save: false,
+    );
+    await settle();
+  }
+
+  /// Answers every picture that is asked for, until nothing waits; with
+  /// [isLate] those that nothing waits for any more.
+  Future<void> finishAll({bool isLate = false}) async {
+    for (var i = 0; i < 10 && (control.edits!.isWaiting || (isLate && i == 0)); i++) {
+      for (final picture in fake.made.expand((worker) => worker.pictures).toList()) {
+        if (!picture.isCompleted) picture.complete(testPicture(90));
+      }
+      await settle();
+    }
+    expect(control.edits!.isWaiting, isFalse);
+  }
+
   Future<void> key(LogicalKeyboardKey key, {String? character}) async {
     await t.sendKeyEvent(key, character: character);
     await settle();

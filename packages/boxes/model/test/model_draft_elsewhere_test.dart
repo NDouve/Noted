@@ -7,7 +7,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:noted_box_model/model_model.dart';
-import 'package:noted_core/noted_core.dart' show commitBox, notedPageLink;
+import 'package:noted_core/noted_core.dart' show notedPageLink;
 
 import 'model_ui_support.dart';
 
@@ -20,16 +20,6 @@ void main() {
     await w.pump(window: const Size(1100, 1500));
     await w.enter();
     return w;
-  }
-
-  /// Gives the page what [change] makes of the box, as sync does.
-  Future<void> outside(ModelWorld w, ModelOutcome Function(ModelCommands commands) change) async {
-    final data = (change(ModelCommands(w.saved)) as ModelChanged).data;
-    w.c.applyExternal(
-      w.c.page.replaceNode(commitBox(w.record, w.module.codec, data, device: 'other', at: 1900000000000)),
-      save: false,
-    );
-    await w.settle();
   }
 
   Future<void> typeLink(ModelWorld w) async {
@@ -52,7 +42,7 @@ void main() {
     testWidgets('a $what another device changed while one was typed: both are kept', (t) async {
       final w = await open(t);
       await type(w);
-      await outside(w, theirs);
+      await w.outside(theirs);
       w.c.commitOpenEditors();
       await w.settle();
       expect(w.record.hasRecordedConflicts, isTrue);
@@ -64,7 +54,7 @@ void main() {
     final w = await open(t);
     await t.enterText(find.widgetWithText(TextField, 'Title'), 'Mine');
     await w.settle();
-    await outside(w, (c) => c.setLink('https://example.org/theirs'));
+    await w.outside((c) => c.setLink('https://example.org/theirs'));
     w.c.commitOpenEditors();
     await w.settle();
     expect((w.saved.title, w.saved.linkText), ('Mine', 'https://example.org/theirs'));
@@ -91,7 +81,7 @@ void main() {
     final w = await open(t);
     await typeLink(w);
     await w.tap(find.text('Cancel'));
-    await outside(w, (c) => c.setLink(notedPageLink('0123456789abcdef')));
+    await w.outside((c) => c.setLink(notedPageLink('0123456789abcdef')));
     // A page's address isn't shown, so the field is empty: saving it removes the link.
     await w.tap(find.text('Change'));
     await w.tap(find.text('Save link'));
