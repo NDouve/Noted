@@ -12,6 +12,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:noted_box_model/model_model.dart';
 import 'package:noted_box_model/noted_box_model.dart';
 import 'package:noted_box_model/src/ui/model_controls.dart';
+import 'package:noted_canvas/noted_canvas.dart';
 
 import 'model_ui_support.dart';
 
@@ -277,4 +278,27 @@ void main() {
       isWhole();
     });
   });
+
+  for (final brightness in Brightness.values) {
+    testWidgets('a choice of the panel has the focus ring: ${brightness.name}', (t) async {
+      final folder = ModelFolder();
+      final w = ModelWorld(t, folder: folder, data: modelData(folder, rackStl()));
+      await w.pump(window: const Size(1100, 1500), brightness: brightness);
+      await w.enter();
+      final chip = find.widgetWithText(ChoiceChip, 'mm');
+      BorderSide side() {
+        final material = find.descendant(of: chip, matching: find.byType(Material)).first;
+        return (t.widget<Material>(material).shape! as OutlinedBorder).side;
+      }
+
+      final plain = side();
+      Focus.of(t.element(find.text('mm'))).requestFocus();
+      await w.settle();
+      final accent = (brightness == Brightness.dark ? DesignColors.dark : DesignColors.light).accent;
+      expect(side(), BorderSide(color: accent, width: 2));
+      FocusManager.instance.primaryFocus!.unfocus();
+      await w.settle();
+      expect(side(), plain);
+    });
+  }
 }

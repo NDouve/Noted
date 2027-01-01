@@ -336,6 +336,9 @@ class ModelPanel extends StatelessWidget {
             selected: value == selected,
             showCheckmark: false,
             selectedColor: colors.secondaryContainer,
+            side: WidgetStateBorderSide.resolveWith(
+              (states) => states.contains(WidgetState.focused) ? BorderSide(color: colors.primary, width: 2) : null,
+            ),
             onSelected: onSelected == null ? null : (_) => onSelected(value),
           ),
       ],
