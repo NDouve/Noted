@@ -1041,6 +1041,7 @@ extension NotebookSteward on Notebook {
   /// owed).
   Future<StewardView?> prepareStewardSettings(String binderPath) =>
       _track('steward settings of $binderPath', () async {
+        binderPath = _whereNow(binderPath);
         await migrateSteward(binderPath);
         return stewardView(binderPath);
       }());
@@ -1536,7 +1537,7 @@ extension NotebookSteward on Notebook {
     String boxId,
     Object? Function(Object? data) change,
   ) async {
-    if (_current?.page.id == pageId) await flush();
+    if (_current?.page.id == pageId) await _flushSaves();
     bool? changed;
     final published = await _stewardPublishPage(loc, pageId, (p) {
       changed = null;
@@ -1570,7 +1571,7 @@ extension NotebookSteward on Notebook {
     NotedPage? Function(NotedPage p) change, {
     AiLinkCode? Function()? authorize,
   }) async {
-    if (_current?.page.id == pageId) await flush();
+    if (_current?.page.id == pageId) await _flushSaves();
     final published = await _updateClosedPage(
       loc,
       pageId,
@@ -1854,7 +1855,7 @@ extension NotebookSteward on Notebook {
       throw const NotebookException('No page here allows the steward inbox.');
     }
     final page = target;
-    if (_current?.page.id == page) await flush();
+    if (_current?.page.id == page) await _flushSaves();
     final made = await _updateClosedPage(binderPath, page, (p) {
       var bottom = 0.0;
       for (final b in p.nodes.whereType<BoxRecord>()) {
@@ -2037,7 +2038,7 @@ extension NotebookSteward on Notebook {
     String entryId, {
     String? page,
     String? box,
-  }) async {
+  }) => holdingFolderNames(() async {
     final view = await stewardView(binderPath, settle: false);
     final entry = view?.inbox?.data.findEntry(entryId);
     if (entry == null) {
@@ -2205,7 +2206,7 @@ extension NotebookSteward on Notebook {
           ? null
           : d.finishFiled(entryId, t.page, t.box),
     );
-  }
+  });
 
   /// "Keep this one" with two inboxes: the other's entries, as one saved
   /// snapshot of it, are carried in by the inbox merge; the other box is then
@@ -2274,7 +2275,7 @@ extension NotebookSteward on Notebook {
           "The entries couldn't be carried over, so both inboxes were kept.",
         );
       }
-      if (_current?.page.id == op) await flush();
+      if (_current?.page.id == op) await _flushSaves();
       var changed = false;
       var notHeld = false;
       final samePage = op == page;
@@ -2534,7 +2535,7 @@ extension NotebookSteward on Notebook {
 
   /// "Assign to the steward" on box [boxId] of the open page. Throws a
   /// [NotebookException] saying why when it could not be assigned.
-  Future<void> assignStewardOrphan(String boxId) async {
+  Future<void> assignStewardOrphan(String boxId) => holdingFolderNames(() async {
     final c = _current;
     final path = c == null ? null : binderOfPage(c.page.id);
     if (c == null || path == null) {
@@ -2548,14 +2549,14 @@ extension NotebookSteward on Notebook {
             : "Couldn't assign it: ${r.skipped.first.reason}.",
       );
     }
-  }
+  });
 
   /// Assigns every orphaned box of page [pageId] (null: of binder
   /// [binderPath]) to the steward; the text to show for what it did.
   Future<String> assignStewardOrphansIn(
     String binderPath, {
     String? pageId,
-  }) async {
+  }) => holdingFolderNames(() async {
     final r = await reassignStewardOrphans(binderPath, page: pageId);
     if (r.assigned == 0 && r.skipped.isEmpty) {
       return 'No box was waiting for the steward.';
@@ -2564,7 +2565,7 @@ extension NotebookSteward on Notebook {
     return left == 0
         ? 'Assigned ${r.assigned} to the steward.'
         : 'Assigned ${r.assigned} to the steward. $left skipped: ${r.skipped.map((k) => k.reason).toSet().join('; ')}.';
-  }
+  });
 
   /// The warning before revoking [codeId] of binder [binderPath]: how many
   /// note, flow and AI boxes resolve to the steward ([atLeast] when a page
@@ -2650,7 +2651,7 @@ extension NotebookSteward on Notebook {
     String? onlyBox,
     List<StewardSkip> skipped,
   ) async {
-    if (_current?.page.id == pageId) await flush();
+    if (_current?.page.id == pageId) await _flushSaves();
     final done = <String>[];
     final skips = <StewardSkip>[];
     try {
@@ -2745,7 +2746,7 @@ extension NotebookSteward on Notebook {
   /// flow box of the binder that stores no level for a live code (never AI,
   /// drawing, image or file boxes); confirmed on this machine. Returns how
   /// many boxes changed.
-  Future<int> applyStewardDefaultLevel(String binderPath) async {
+  Future<int> applyStewardDefaultLevel(String binderPath) => holdingFolderNames(() async {
     final s = _stewardWritable(binderPath);
     final st = s.saved?.steward;
     if (st == null) return 0;
@@ -2805,7 +2806,7 @@ extension NotebookSteward on Notebook {
       }
     }
     return changed;
-  }
+  });
 
   // The link (N7, B6) ---------------------------------------------------------------
 
@@ -2982,7 +2983,7 @@ extension NotebookSteward on Notebook {
         throw const NotebookException('That box is not there any more.');
       }
       c.delete(box);
-      await flush();
+      await _flushSaves();
     }
     await markStewardEntryHandled(binderPath, entryId);
   }

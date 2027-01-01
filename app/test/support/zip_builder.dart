@@ -70,10 +70,17 @@ Uint8List buildZip(
 
 const String _w = 'xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"';
 
-/// A `.docx` with [body] as the content of `w:body`, and optional numbering.
-Uint8List buildDocx(String body, {String? numbering, bool store = false}) => buildZip({
+/// A `.docx` with [body] as the content of `w:body`, and optional numbering and
+/// other [parts] by name (`styles`).
+Uint8List buildDocx(
+  String body, {
+  String? numbering,
+  Map<String, String> parts = const {},
+  bool store = false,
+}) => buildZip({
   'word/document.xml': '<?xml version="1.0"?><w:document $_w><w:body>$body</w:body></w:document>',
   'word/numbering.xml': ?(numbering == null ? null : '<w:numbering $_w>$numbering</w:numbering>'),
+  for (final MapEntry(:key, :value) in parts.entries) 'word/$key.xml': '<w:$key $_w>$value</w:$key>',
 }, store: store);
 
 /// A `w:p` of plain runs.

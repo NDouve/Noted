@@ -438,6 +438,99 @@ void main() {
     });
   });
 
+  group('an older file put back by sync (ReplacedVersions):', () {
+    /// [mine], whose saved file is [newer], takes in [older], which [newer] replaced.
+    NotedPage putBack(NotedPage older, NotedPage newer, [NotedPage? mine]) {
+      final replaced = ReplacedVersions()..saved(older, newer);
+      return replaced.merge(newer, mine ?? newer, older, a.c.modules.codecs, theirsTime: 5).page;
+    }
+
+    /// Every stroke of [from] is where it is there, inside the box.
+    void asIn(NotedPage out, NotedPage from) {
+      expect(_ink(out), _ink(from));
+      expect(_box(out).bounds.rect, _box(from).bounds.rect);
+      _ink(out).forEach((id, r) {
+        expect(_contains(_box(out).bounds.rect, r), isTrue, reason: 'stroke $id is clipped');
+      });
+    }
+
+    for (final (side, from, to) in [
+      ('left', const Offset(120, 150), const Offset(64, 150)),
+      ('up', const Offset(150, 120), const Offset(150, 64)),
+      ('right', const Offset(250, 150), const Offset(336, 150)),
+      ('down', const Offset(150, 250), const Offset(150, 336)),
+    ]) {
+      test('grown $side since: the ink stays and is inside the box', () {
+        a.draw(from, to);
+        asIn(putBack(base, a.page), a.page);
+      });
+    }
+
+    test('grown and cropped since: the ink stays, and the crop', () {
+      a.draw(const Offset(120, 150), const Offset(64, 150));
+      a.setBounds(const Rect.fromLTRB(60, 100, 300, 220));
+      final out = putBack(base, a.page);
+      expect(_ink(out), _ink(a.page));
+      expect(_box(out).bounds.rect, a.rect);
+    });
+
+    test('moved and drawn in since: the ink stays where the newer version has it', () {
+      a.move(const Offset(200, 50));
+      a.draw(const Offset(320, 200), const Offset(264, 200));
+      asIn(putBack(base, a.page), a.page);
+    });
+
+    test('only moved since: the older place, the ink with the box, as before', () {
+      a.move(const Offset(200, 50));
+      final out = putBack(base, a.page);
+      expect(_box(out).bounds.rect, _box(base).bounds.rect);
+      expect(_box(out).data, _box(a.page).data);
+    });
+
+    test('a move made here and not saved yet is kept', () {
+      a.draw(const Offset(120, 150), const Offset(64, 150));
+      final newer = a.page;
+      a.move(const Offset(200, 50));
+      asIn(putBack(base, newer, a.page), a.page);
+    });
+
+    test('a stroke drawn here and not saved yet stays where it was drawn', () {
+      a.draw(const Offset(120, 150), const Offset(64, 150));
+      final newer = a.page;
+      a.draw(const Offset(280, 250), const Offset(336, 250));
+      asIn(putBack(base, newer, a.page), a.page);
+    });
+
+    test('the result saved: it and the other device are at rest', () {
+      a.draw(const Offset(120, 150), const Offset(64, 150));
+      final newer = a.page;
+      NotedPage read(NotedPage p) => readPage(writePage(p));
+      final here = ReplacedVersions()..saved(base, newer);
+      final codecs = a.c.modules.codecs;
+      final file = read(here.merge(newer, newer, base, codecs, theirsTime: 5).page);
+      asIn(file, newer);
+      // The same older file again before that save changes nothing more.
+      final once = here.merge(newer, newer, base, codecs, theirsTime: 5).page;
+      expect(writePage(here.merge(base, once, base, codecs, theirsTime: 5).page), writePage(once));
+      here.saved(base, file);
+      expect(writePage(here.merge(file, file, file, codecs, theirsTime: 5).page), writePage(file));
+      // Another device that had the newer file takes the result, and has nothing to save.
+      final there = ReplacedVersions()..saved(base, newer);
+      expect(writePage(there.merge(newer, newer, file, codecs, theirsTime: 6).page), writePage(file));
+    });
+
+    test('managed page: the layout places the box, and the grown drawing keeps its frame', () {
+      final layout = BoxLayout(area: LayoutArea.side, order: 'm');
+      base = _basePage(layout: layout, bounds: Bounds(LayoutArea.side.x, 0, LayoutArea.side.width, 200));
+      a = _Device(base);
+      a.draw(const Offset(850, 180), const Offset(850, 236));
+      final out = putBack(base, a.page);
+      expect(_box(out).layout, layout);
+      asIn(out, a.page);
+      expect(reflowManaged(out), same(out));
+    });
+  });
+
   group('managed page:', () {
     final layout = BoxLayout(area: LayoutArea.side, order: 'm');
     final column = Bounds(LayoutArea.side.x, 0, LayoutArea.side.width, 200);

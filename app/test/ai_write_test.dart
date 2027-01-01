@@ -103,6 +103,18 @@ class _Module extends BoxModule<Map<String, Object?>> {
   Widget buildView(BuildContext context, BoxContext<Map<String, Object?>> box) => Text('${box.data['text']}');
 }
 
+/// An editor's undo step: puts [text] back.
+class _PutText implements BoxEdit {
+  const _PutText(this.text);
+  final String text;
+
+  @override
+  (Object?, BoxEdit) apply(Object? data) {
+    final d = data! as Map<String, Object?>;
+    return ({...d, 'text': text}, _PutText(d['text']! as String));
+  }
+}
+
 /// A store whose reads of a page fail with [failReads] once armed, after
 /// [allow] reads have gone through.
 class _ReadFailStore extends PageStore {
@@ -513,6 +525,44 @@ void main() {
       c.redo();
       expect(dataOf(t.nb, 'ba')['text'], 'new text');
     });
+
+    for (final how in ['a write', 'a replace of a revision', 'an append with an entry id']) {
+      test('$how to a box being edited: the typing is an undo step below it', () async {
+        TestWidgetsFlutterBinding.ensureInitialized();
+        final t = await withBox();
+        final c = t.nb.current!;
+        // An open session, as the note editor of an AI box holds one: its text
+        // is in the page, its undo step is recorded when it ends.
+        c.commit('ba', {'by': null, 'text': 'old typed'});
+        late final VoidCallback end;
+        end = () {
+          c.removeEditorCommit(end);
+          c.recordContentStep('ba', const _PutText('old'));
+        };
+        c.addEditorCommit(end, boxId: 'ba');
+        await t.nb.flush();
+        final revision = boxContentRevision((c.page.node('ba')! as BoxRecord).data!.decode());
+
+        final r = await t.nb.handleAiLink(
+          AiLinkWriteBox(
+            code: t.code,
+            session: 's1',
+            app: 'Claude Code',
+            box: 'ba',
+            mode: how.startsWith('an append') ? AiLinkMode.append : AiLinkMode.replace,
+            content: ' ai',
+            expectRevision: how.contains('revision') ? revision : null,
+            entryId: how.contains('entry') ? 'entry-1' : null,
+          ),
+        );
+        expect(r, isA<AiLinkWritten>());
+        expect(dataOf(t.nb, 'ba')['text'], contains(' ai'));
+        c.undo();
+        expect(dataOf(t.nb, 'ba')['text'], 'old typed');
+        c.undo();
+        expect(dataOf(t.nb, 'ba')['text'], 'old');
+      });
+    }
 
     test('append adds to the text', () async {
       final t = await withBox();
@@ -1562,7 +1612,7 @@ void main() {
         final h = holdLookup(t.nb);
         final a = t.nb.handleAiLink(req('ba', t.code, content: 'A'));
         final b = t.nb.handleAiLink(req('ba', t.code, content: 'B', mode: AiLinkMode.append));
-        await settle();
+        await h.reached; // A is decided, under the setting before the change
         await service.setAskBeforeWrite('ba', turnOn);
         h.hold.complete();
         final ra = await a;
@@ -1771,7 +1821,7 @@ void main() {
         final reading = t.nb.handleAiLink(
           AiLinkAccess(code: other, session: 'o1', app: 'B', action: AiLinkAction.readBox, target: 'ba'),
         );
-        await settle();
+        await until(() => asked.any((r) => r.label == 'Other')); // its question is open
         final write = codeOf(t.nb, req('ba', t.code, content: 'late'));
         await Future<void>.delayed(const Duration(milliseconds: 1000));
         gate.complete(true);
@@ -5128,27 +5178,28 @@ void main() {
     test('22b. Retry pressed while a replay of the page runs still starts the backoff, which ends in the unlandable preview', () async {
       final t = await kept(backoff: const Duration(milliseconds: 20));
       t.store.failWrites = const FileSystemException('denied');
-      await folderBack(t.nb, t.file, t.bytes);
-      await t.nb.createPage();
-      await t.nb.open(t.a);
-      expect(t.nb.trouble.kind, TroubleKind.preview);
-      await replayAll(t.nb, retires: false);
-      t.nb.cancelBackoffForTest();
-      expect(t.nb.backoffScheduledForTest, isFalse);
-      // A replay of the page is running (here held open) when Retry is pressed; it fails and schedules nothing.
+      // The first replay fails and starts the backoff by itself, so the one after it is held open: Retry is pressed
+      // while that runs, before the write has failed for as long as the offer takes.
       final gate = Completer<void>();
       addTearDown(() {
         if (!gate.isCompleted) gate.complete();
       });
+      var failed = false;
       var reached = false;
+      t.store.beforeWrite = () => failed = true;
       t.nb.syncHook = (point, path) async {
-        if (point == 'recover-reread' && !reached) {
+        if (point == 'recover-reread' && failed && !reached) {
           reached = true;
           await gate.future;
         }
       };
-      unawaited(t.nb.recoverNowForTest());
+      final back = folderBack(t.nb, t.file, t.bytes);
       await until(() => reached && t.nb.isBusy(t.a), what: 'the replay to start');
+      await t.nb.createPage();
+      await t.nb.open(t.a);
+      expect(t.nb.trouble.kind, TroubleKind.preview);
+      t.nb.cancelBackoffForTest();
+      expect(t.nb.backoffScheduledForTest, isFalse);
       // Earlier ticks must not have made it discardable already, so the end state below comes from the press's wait.
       expect(t.nb.trouble.canDiscardKept, isFalse);
 
@@ -5156,6 +5207,7 @@ void main() {
 
       expect(t.nb.backoffScheduledForTest, isTrue, reason: 'the press leaves a wait running');
       gate.complete();
+      await back;
       t.nb.syncHook = null;
       await until(() => t.nb.trouble.canDiscardKept, what: 'Discard kept changes', within: const Duration(seconds: 30) * realIoScale);
       t.store.failWrites = null;
@@ -6810,6 +6862,96 @@ void main() {
         expect(asked.where((a) => a.perWrite), hasLength(1), reason: 'the retry is asked');
         expect(copies(savedText(t.a)), 1);
       });
+    }
+
+    // The same at each wait between the decision and the change to the file or
+    // the screen, placed by a hook and never by a delay. `queue`: behind a write
+    // to another box (open page only: a decision that reads the saved files
+    // waits for that write's save). `read`: a page read after the lookup. `row`:
+    // the entry log's write. `temp file`: the last wait, under the folder lock.
+    for (final (kind, points) in [
+      ('open', ['lookup', 'queue']),
+      ('open, entry_id', ['lookup', 'queue', 'read', 'row']),
+      ('open conditional', ['check-start', 'temp file']),
+      ('open conditional, entry_id', ['check-start', 'row', 'temp file']),
+      ('closed', ['lookup', 'read', 'closed-reread', 'closed-before-write', 'temp file']),
+      ('closed, entry_id', ['read', 'row', 'closed-reread', 'closed-before-write', 'temp file']),
+      ('closed conditional', ['read', 'closed-reread', 'closed-before-write', 'temp file']),
+      ('closed conditional, entry_id', ['read', 'closed-reread', 'closed-before-write', 'row', 'temp file']),
+    ]) {
+      for (final point in points) {
+        test('ask turned on while a write decided without a question waits ($kind; $point): never written unasked', () async {
+          final store = _SyncingStore(pages);
+          final t = await page(kind.startsWith('closed'), store: store);
+          final id = kind.contains('entry_id') ? 'e1' : null;
+          final read = kind.contains('conditional') ? savedRevision(t.a) : null;
+          var turned = false;
+          void turnOn() {
+            if (turned) return;
+            turned = true;
+            service.store.setAskBeforeWrite('ba', true);
+          }
+
+          // Another box's write holds the queue until Ask is on.
+          Future<AiLinkResponse>? ahead;
+          final release = Completer<void>();
+          if (point == 'queue') {
+            final other = await issue('bb', label: 'Other chat');
+            final holding = Completer<void>();
+            store.pauseBeforeWrite = () {
+              holding.complete();
+              return release.future;
+            };
+            ahead = t.nb.handleAiLink(req('bb', other, content: 'first'));
+            await holding.future;
+          }
+          // Armed at the lookup, which comes after the decision not to ask.
+          final watch = _EntryLockWatch();
+          final looked = Completer<void>();
+          t.nb.aiLookupHook = (_) async {
+            t.nb.aiLookupHook = null;
+            expect(service.store.askBeforeWrite('ba'), isFalse);
+            switch (point) {
+              case 'lookup':
+                turnOn();
+              case 'read':
+                store.onRead = turnOn;
+              case 'row':
+                unawaited(watch.tried.future.then((_) => turnOn()));
+              case 'temp file':
+                store.pauseBeforeWrite = () async => turnOn();
+              case 'check-start' || 'closed-reread' || 'closed-before-write':
+                t.nb.syncHook = (p, _) async {
+                  if (p == point) turnOn();
+                };
+            }
+            looked.complete();
+          };
+
+          final sent = IOOverrides.runWithIOOverrides(() => append(t.nb, t.code, id: id, expect: read), watch);
+          await looked.future;
+          if (point == 'queue') {
+            turnOn();
+            release.complete();
+            expectWritten(await ahead!);
+          }
+          final r = await sent;
+          store.onRead = null;
+          t.nb.syncHook = null;
+
+          expect(turned, isTrue, reason: 'the write reached the wait');
+          expect(r, isA<AiLinkError>(), reason: 'written unasked');
+          expect((r as AiLinkError).message, aiAskChangedText);
+          expect(asked.where((a) => a.perWrite), isEmpty);
+          expect(savedText(t.a), 'old');
+          if (kind.startsWith('open')) expect(dataOf(t.nb, 'ba')['text'], 'old');
+          expect(states(), anyOf(isEmpty, ['started', 'void']));
+
+          expectWritten(await append(t.nb, t.code, id: id, expect: read));
+          expect(asked.where((a) => a.perWrite), hasLength(1), reason: 'the retry is asked');
+          expect(copies(savedText(t.a)), 1);
+        });
+      }
     }
 
     // Rule 6: a failure before the last check said yes voids the try; the retry

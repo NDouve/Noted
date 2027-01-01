@@ -696,12 +696,13 @@ void main() {
       expect(find.byType(AppFlowyEditor), findsOneWidget);
       expect(find.textContaining('alpha one', findRichText: true), findsOneWidget);
 
-      // Come back: the same editor state, with its history.
+      // Come back: the same editor state; its history became a page step.
       await t.tapAt(at('a'));
       await frames(t, 12);
       editor = editorOf(t);
       expect(identical(editor, firstState), isTrue);
-      expect(editor.undoManager.undoStack.isEmpty, isFalse);
+      expect(editor.undoManager.undoStack.isEmpty, isTrue);
+      expect(c.canUndo, isTrue);
       // Ctrl+Z undoes the edit made before leaving.
       await t.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
       await t.sendKeyEvent(LogicalKeyboardKey.keyZ);

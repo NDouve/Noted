@@ -163,8 +163,11 @@ void main() {
         await frames();
         expect(c.page.node(id), isNotNull);
 
-        // In Focus view the box's context menu still deletes it.
+        // In Focus view the box's context menu still deletes it. A note opens
+        // for typing there, with the text's own menu: the focus goes back first.
         expect(c.enterFocusView(id), isTrue);
+        await frames();
+        key.currentState!.focusCanvas();
         await frames();
         await t.tapAt(
           t.getCenter(find.byKey(PageCanvas.overlayKey)),

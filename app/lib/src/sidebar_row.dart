@@ -57,6 +57,8 @@ class SidebarRow extends StatelessWidget {
     this.selected = false,
     this.highlight = false,
     this.disabled = false,
+    this.muted = false,
+    this.subtitle,
     this.status,
     this.conflict = false,
     this.conflictKey,
@@ -78,7 +80,14 @@ class SidebarRow extends StatelessWidget {
   final bool highlight;
   final bool disabled;
 
-  /// A `small` line under the title: "On another device".
+  /// The text is `text-muted`: a row that is not a page but has actions.
+  final bool muted;
+
+  /// A second line in the title's style, cut with an ellipsis.
+  final String? subtitle;
+
+  /// A `small` line under the title: "On another device". Under a [subtitle] it
+  /// is never cut: it wraps.
   final String? status;
   final bool conflict;
   final Key? conflictKey;
@@ -106,6 +115,8 @@ class SidebarRow extends StatelessWidget {
     final type = NotedTypography.of(context);
     final titleStyle = disabled
         ? type.body.copyWith(color: colors.textDisabled)
+        : muted
+        ? type.body.copyWith(color: scheme.onSurfaceVariant)
         : selected
         ? type.bodyStrong.copyWith(color: scheme.primary)
         : type.body.copyWith(color: scheme.onSurface);
@@ -142,11 +153,20 @@ class SidebarRow extends StatelessWidget {
                           overflow: TextOverflow.ellipsis,
                           style: titleStyle,
                         ),
+                        if (subtitle != null)
+                          Text(
+                            subtitle!,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: titleStyle,
+                          ),
                         if (status != null)
                           Text(
                             status!,
-                            overflow: TextOverflow.ellipsis,
-                            style: type.small.copyWith(color: colors.textDisabled),
+                            overflow: subtitle == null ? TextOverflow.ellipsis : null,
+                            style: type.small.copyWith(
+                              color: muted ? scheme.onSurfaceVariant : colors.textDisabled,
+                            ),
                           ),
                       ],
                     ),

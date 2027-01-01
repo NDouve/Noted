@@ -51,6 +51,10 @@ abstract final class CanvasCommands {
     LayoutArea.side => layoutSide,
   };
 
+  /// Adds an empty note in the middle of the view and opens it, as a click on
+  /// empty canvas does at the point clicked.
+  static const String insertNote = 'canvas.insertNote';
+
   /// Shows the selected box over the whole canvas area, or leaves Focus view.
   static const String focusView = 'canvas.focusView';
 
@@ -146,6 +150,9 @@ List<Command> buildCanvasCommands(CanvasCommandTarget t) {
   final c = t.controller;
   final tools = t.tools;
   final both = Listenable.merge([c, tools]);
+  // The editor's own steps come before the page's, as for Ctrl+Z in it.
+  final editor = c.editorHistory;
+  final history = Listenable.merge([c, editor]);
   return [
     Command(
       id: CanvasCommands.select,
@@ -176,9 +183,9 @@ List<Command> buildCanvasCommands(CanvasCommandTarget t) {
         if (_isMacOS) const SingleActivator(LogicalKeyboardKey.keyZ, meta: true),
       ],
       // An open editing session or draft is committed by undo(), so it counts.
-      enabled: () => !t.isReadOnly && (c.canUndo || c.hasOpenEditorCommits),
-      listenable: c,
-      invoke: c.undo,
+      enabled: () => !t.isReadOnly && (editor.canUndo || c.canUndo || c.hasOpenEditorCommits),
+      listenable: history,
+      invoke: () => editor.canUndo ? editor.undo() : c.undo(),
     ),
     Command(
       id: CanvasCommands.redo,
@@ -196,9 +203,9 @@ List<Command> buildCanvasCommands(CanvasCommandTarget t) {
       ],
       // Off while an editor holds a session: its step would clear the redo
       // history. Undo (or leaving the editor) ends it.
-      enabled: () => !t.isReadOnly && c.canRedo && !c.hasOpenEditorCommits,
-      listenable: c,
-      invoke: c.redo,
+      enabled: () => !t.isReadOnly && (editor.canRedo || (c.canRedo && !c.hasOpenEditorCommits)),
+      listenable: history,
+      invoke: () => editor.canRedo ? editor.redo() : c.redo(),
     ),
     Command(
       id: CanvasCommands.delete,

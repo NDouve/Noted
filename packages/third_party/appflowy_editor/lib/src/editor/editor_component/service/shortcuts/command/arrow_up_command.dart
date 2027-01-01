@@ -44,7 +44,8 @@ CommandShortcutEventHandler _moveCursorUpCommandHandler = (editorState) {
 final CommandShortcutEvent moveCursorTopSelectCommand = CommandShortcutEvent(
   key: 'move cursor to start of file and select all',
   getDescription: () => AppFlowyEditorL10n.current.cmdMoveCursorTopSelect,
-  command: 'ctrl+shift+arrow up',
+  // Noted patch: and with Home.
+  command: 'ctrl+shift+arrow up,ctrl+shift+home',
   macOSCommand: 'cmd+shift+arrow up',
   handler: _moveCursorTopSelectCommandHandler,
 );
@@ -90,7 +91,14 @@ CommandShortcutEventHandler _moveCursorTopCommandHandler = (editorState) {
     return KeyEventResult.ignored;
   }
 
-  final position = result.$2.start(result.$1);
+  // Noted patch: a note that starts with a table: into its first cell, not on
+  // the table as a whole.
+  final cell = result.$1.type == TableBlockKeys.type
+      ? result.$1.children.firstOrNull?.children.firstOrNull
+      : null;
+  final position = cell == null
+      ? result.$2.start(result.$1)
+      : Position(path: cell.path);
   editorState.scrollService?.jumpToTop();
   editorState.updateSelectionWithReason(
     Selection.collapsed(position),

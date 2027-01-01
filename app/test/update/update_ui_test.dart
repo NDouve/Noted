@@ -80,6 +80,8 @@ class Fixture {
   /// Pumps until [done].
   Future<void> until(WidgetTester t, bool Function() done) async {
     for (var i = 0; i < 200 && !done(); i++) {
+      // no-fixed-wait: one step of the poll, in the real time files need; the expect comes after the loop.
+      await t.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 5)));
       await t.pump(const Duration(milliseconds: 100));
     }
     expect(done(), isTrue);

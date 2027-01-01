@@ -348,3 +348,12 @@ One line per entry of `decisions.md`: number, status, title. Generated from `dec
 - 0344 Active: An encrypted box that Focus view hides holds nothing readable
 - 0345 Active: A box marked encrypted is closed to AI in the app too
 - 0346 Active: The Sheet box: names, commands and pastes while sync changes the box
+- 0347 Active: Merging: a box's frame goes with its content, and a text from outside is never merged away
+- 0348 Active: An older file put back on the open page doesn't replace newer text
+- 0349 Active: Saving: when autosave runs, open titles, unfinished saves and kept edits
+- 0350 Active: A note's editing session is one page undo step
+- 0351 Active: Keyboard, focus and caret: opening and adding boxes with keys, and the page follows the caret
+- 0352 Active: What remembers the keyboard's place holds no box's editor
+- 0353 Active: Paste and clipboard: what is pasted, when Noted's own copy is used, and what a cut may delete
+- 0354 Active: Noted opens with the page last open
+- 0355 Active: What waits for a binder while its folder is away or renamed
