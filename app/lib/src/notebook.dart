@@ -31244,18 +31244,27 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   }
 
   // Starts the watcher of the folder with the key [k], if it is still wanted. What
-  // changed since the folder was listed was seen by nobody, so it is looked at once.
+  // changed since the folder was listed was seen by nobody, so what its events would
+  // have started runs once: a look at its files, discovery where it looks in the
+  // folder, and the open page's attachments when the page is there.
   void _watchLate(String k) {
     final folders = _foldersToWatch();
+    var started = false;
     for (final MapEntry(key: loc, value: dir) in folders.entries) {
       if (_key(dir) != k || _watchers.containsKey(loc)) continue;
       _watchFolder(loc, dir);
-      if (_watchers.containsKey(loc)) unawaited(_lookOver(loc, dir));
+      if (!_watchers.containsKey(loc)) continue;
+      started = true;
+      unawaited(_lookOver(loc, dir));
+      final open = _attachments?.pageFolder.path;
+      if (open != null && _key(open) == k) unawaited(_assetsChanged());
     }
     final root = _rootsToWatch(folders)[k];
-    if (root == null || _rootWatchers.containsKey(k)) return;
-    _watchRoot(k, root);
-    if (_rootWatchers.containsKey(k)) unawaited(discoverBinders());
+    if (root != null && !_rootWatchers.containsKey(k)) {
+      _watchRoot(k, root);
+      started = started || _rootWatchers.containsKey(k);
+    }
+    if (started && _discoveryRoots().any((r) => _key(r) == k)) unawaited(discoverBinders());
   }
 
   // Every file in the folder [dir], and every page listed there, as if each had
