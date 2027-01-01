@@ -369,6 +369,21 @@ void main() {
     expect(folders(), ['Garden 0', 'Garden 1', 'Planner', 'Source']);
   });
 
+  test('a binder made from a template gets the title the template holds, not the template\'s name', () async {
+    final nb = await started();
+    final src = await shelved(nb, 'Work');
+    await nb.createPage(binderPath: src.path);
+    await nb.setDefaultBinderFolder(at(''));
+    final t = await nb.saveBinderAsTemplate(src.path, name: 'Team');
+    for (final expected in ['Work 2', 'Work 3']) {
+      await nb.createBinderFromTemplateInDefault(t);
+      await settled(nb);
+      expect(folders(), contains(expected));
+      expect(folders(), isNot(contains('Team')), reason: 'renamed, not copied');
+    }
+    expect(folders(), ['Work', 'Work 2', 'Work 3']);
+  });
+
   test('a title that is a default name itself renames nothing', () async {
     var nb = await started();
     final b = await shelved(nb, 'New binder 7');
