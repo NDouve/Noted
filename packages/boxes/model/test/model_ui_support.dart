@@ -463,13 +463,14 @@ class ModelWorld {
   }
 
   /// Gives the page what [change] makes of the box, as sync does.
-  Future<void> outside(ModelOutcome Function(ModelCommands commands) change) =>
-      outsideData((change(ModelCommands(saved)) as ModelChanged).data);
+  Future<void> outside(ModelOutcome Function(ModelCommands commands) change, {bool isUndo = false}) =>
+      outsideData((change(ModelCommands(saved)) as ModelChanged).data, isUndo: isUndo);
 
-  /// Gives the box [data] as another device saved it.
-  Future<void> outsideData(ModelData data) async {
+  /// Gives the box [data] as another device saved it; its undo names no device.
+  Future<void> outsideData(ModelData data, {bool isUndo = false}) async {
+    final device = isUndo ? null : 'other', at = isUndo ? null : 1900000000000;
     c.applyExternal(
-      c.page.replaceNode(commitBox(record, module.codec, data, device: 'other', at: 1900000000000)),
+      c.page.replaceNode(commitBox(record, module.codec, data, device: device, at: at)),
       save: false,
     );
     await settle();

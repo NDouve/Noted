@@ -312,13 +312,25 @@ final class ModelControl extends ChangeNotifier {
     if (linkDraft == null) dropLink();
   }
 
+  // The field that waits for a page to be picked.
+  Object? _linkHolder;
+
+  /// [holder] waits for what replaces the address: its field stays open.
+  void holdLink(Object holder) => _linkHolder = holder;
+
+  void releaseLink(Object holder) {
+    if (identical(_linkHolder, holder)) _linkHolder = null;
+  }
+
   // Undo and redo close a field nothing was typed in: they write the box
   // without the name of a device, as its own edits and another device's don't.
+  // Another device's undo does too, so a field that is waited for stays.
   void _boxChanged() {
     final node = canvas?.page.node(boxId);
     if (node is! BoxRecord || node.rev == _linkRev) return;
     _linkRev = node.rev;
-    if (linkDraft != null || node.device != null || (edits?.isCommitting ?? false)) return;
+    if (linkDraft != null || _linkHolder != null) return;
+    if (node.device != null || (edits?.isCommitting ?? false)) return;
     dropLink();
     _tell();
   }

@@ -5,9 +5,12 @@
 // An edit that waits for a picture, or a field that is open, while another
 // device changes the same value: both versions are kept.
 
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:noted_box_model/model_model.dart';
+import 'package:noted_box_model/noted_box_model.dart';
 import 'package:noted_canvas/noted_canvas.dart';
 import 'package:noted_core/noted_core.dart' show NotedLink, notedPageLink;
 
@@ -30,7 +33,12 @@ class _Host implements NotedLinkHost {
 }
 
 /// A box in Focus view, with a link, whose pictures wait to be let through.
-Future<ModelWorld> _open(WidgetTester t, {Map<String, Object?> more = const {}, bool isPageHost = false}) async {
+Future<ModelWorld> _open(
+  WidgetTester t, {
+  Map<String, Object?> more = const {},
+  bool isPageHost = false,
+  PickModelPage? pickPage,
+}) async {
   if (isPageHost) {
     notedLinkHost = _Host();
     addTearDown(() => notedLinkHost = null);
@@ -41,7 +49,7 @@ Future<ModelWorld> _open(WidgetTester t, {Map<String, Object?> more = const {}, 
     folder: folder,
     fake: FakeRenderers()..holdsPictures = true,
     data: modelData(folder, rackStl(), more: {'link': _old, ...more}),
-    pickPage: (context, host) async => const LinkablePage(_page, ['Pages', 'Rack']),
+    pickPage: pickPage ?? (context, host) async => const LinkablePage(_page, ['Pages', 'Rack']),
   );
   await w.pump(window: const Size(1100, 1500));
   await w.enter();
@@ -473,6 +481,89 @@ void main() {
         expect(w.saved.linkText, notedPageLink(_page));
       });
     }
+  });
+
+  group('while a page is picked,', () {
+    late Completer<LinkablePage?> picked;
+
+    Future<ModelWorld> picking(WidgetTester t, {String? typed}) async {
+      picked = Completer();
+      final w = await _open(t, isPageHost: true, pickPage: (context, host) => picked.future);
+      await w.tap(find.text('Change'));
+      if (typed != null) await t.enterText(_field, typed);
+      await w.tap(find.text('Choose page'));
+      return w;
+    }
+
+    Future<void> answer(ModelWorld w, LinkablePage? page) async {
+      picked.complete(page);
+      await w.settle();
+    }
+
+    const page = LinkablePage(_page, ['Pages', 'Rack']);
+
+    testWidgets('another device\'s undo gives an address: both are kept', (t) async {
+      final w = await picking(t);
+      await w.outside((c) => c.setLink(_theirs), isUndo: true);
+      await answer(w, page);
+      _keptBoth(w);
+      expect(_field, findsNothing);
+    });
+
+    testWidgets('another device\'s undo gives an address, and none is picked: it stays', (t) async {
+      final w = await picking(t);
+      await w.outside((c) => c.setLink(_theirs), isUndo: true);
+      final record = w.record;
+      await answer(w, null);
+      expect(w.record, same(record));
+      expect(w.saved.linkText, _theirs);
+      // Nothing is held any more: the next undo closes the field.
+      await w.outside((c) => c.setLink(_old), isUndo: true);
+      expect(_field, findsNothing);
+    });
+
+    testWidgets('a picker that fails holds nothing', (t) async {
+      picked = Completer();
+      Future<LinkablePage?> fails(BuildContext context, NotedLinkHost host) async {
+        await picked.future;
+        throw StateError('no picker');
+      }
+
+      final w = await _open(t, isPageHost: true, pickPage: fails), errors = <Object>[];
+      await w.tap(find.text('Change'));
+      final choose = t.widget<OutlinedButton>(find.widgetWithText(OutlinedButton, 'Choose page'));
+      runZonedGuarded(() => choose.onPressed!(), (error, _) => errors.add(error));
+      await answer(w, null);
+      expect(errors.single, isStateError);
+      expect(_field, findsOneWidget);
+      await w.outside((c) => c.setLink(_theirs), isUndo: true);
+      expect(_field, findsNothing);
+      expect(w.saved.linkText, _theirs);
+    });
+
+    testWidgets('the own typed address is saved: the page replaces it, a plain edit', (t) async {
+      final w = await picking(t, typed: _mine);
+      w.c.commitOpenEditors();
+      await w.settle();
+      expect(w.saved.linkText, _mine);
+      await answer(w, page);
+      expect(w.saved.linkText, notedPageLink(_page));
+      _plain(w);
+    });
+
+    testWidgets('the panel is closed: nothing is written, and nothing is held', (t) async {
+      final w = await picking(t);
+      w.module.panel.toggle();
+      await w.settle();
+      w.module.panel.toggle();
+      await w.settle();
+      await w.tap(find.text('Change'));
+      await w.outside((c) => c.setLink(_theirs), isUndo: true);
+      expect(_field, findsNothing);
+      final record = w.record;
+      await answer(w, page);
+      expect(w.record, same(record));
+    });
   });
 
   testWidgets('another device\'s page link under an open field isn\'t written over by a typed address', (t) async {

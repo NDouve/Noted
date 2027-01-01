@@ -130,9 +130,15 @@ class _ModelLinkSectionState extends State<ModelLinkSection> {
   }
 
   Future<void> _pick() async {
-    final pick = control.module.pickPage, host = notedLinkHost;
+    final control = this.control, pick = control.module.pickPage, host = notedLinkHost;
     if (pick == null || host == null) return;
-    final page = await pick(context, host);
+    control.holdLink(this);
+    final LinkablePage? page;
+    try {
+      page = await pick(context, host);
+    } finally {
+      control.releaseLink(this);
+    }
     if (page == null || !mounted) return;
     control.saveLink(notedPageLink(page.id));
     _close();
@@ -148,6 +154,7 @@ class _ModelLinkSectionState extends State<ModelLinkSection> {
 
   @override
   void dispose() {
+    control.releaseLink(this);
     control.leaveLink();
     _text.dispose();
     _field.dispose();
