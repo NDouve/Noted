@@ -12,6 +12,7 @@ import 'package:desktop_drop/desktop_drop.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:noted/src/import/import_flow.dart';
+import 'package:noted/src/page_attachments.dart';
 import 'package:noted_canvas/noted_canvas.dart';
 import 'package:noted_core/noted_core.dart';
 
@@ -65,6 +66,20 @@ void main() {
     await _until(t, () => _drawn.evaluate().isNotEmpty, 'the model');
     expect(file.readAsBytesSync(), _stl);
     expect(find.text('Still syncing'), findsNothing);
+    await w.close(t);
+  });
+
+  testWidgets('a damaged file that is repaired at the same length loads in the open page', (t) async {
+    final (w, file, id) = await _imported(t);
+    file.writeAsBytesSync(_spoilt);
+    await _select(t, w, id);
+    await _until(t, () => _damaged.evaluate().isNotEmpty, 'damaged');
+    await w.settle(t);
+    expect(file.existsSync(), isFalse, reason: 'moved aside');
+    file.writeAsBytesSync(_stl);
+    (w.canvas(t).widget.attachments! as PageAttachments).filesChanged();
+    await _until(t, () => _drawn.evaluate().isNotEmpty, 'the model');
+    expect(_damaged, findsNothing);
     await w.close(t);
   });
 }

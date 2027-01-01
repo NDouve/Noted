@@ -80,6 +80,11 @@ final class ModelLoader extends ChangeNotifier {
   // The folder changed while the file was asked for.
   bool _isChanged = false;
 
+  // The generation whose damaged file is being checked again, and whether the
+  // folder changed since that check began.
+  int? _checking;
+  bool _isCheckDue = false;
+
   bool get isReady => state == ModelLoad.ready;
 
   /// Takes the box's [data] and its folder. With [wanted] the file is read, if
@@ -165,11 +170,45 @@ final class ModelLoader extends ChangeNotifier {
         retry();
       case ModelLoad.loading:
         _isChanged = true;
-      case ModelLoad.damaged || ModelLoad.tooLarge:
+      case ModelLoad.damaged:
+        unawaited(_checkAgain());
+      case ModelLoad.tooLarge:
         unawaited(_retryIfResized());
       case _:
         break;
     }
+  }
+
+  /// Asks the store whether the damaged file is good now. It stays damaged
+  /// meanwhile, and the changes during a check make one more due.
+  Future<void> _checkAgain() async {
+    final ref = AttachmentRef.fromJson(_data?.file), file = ref?.file, store = _store, generation = _generation;
+    if (ref == null || file == null || store is! VerifyingAttachmentStore || !_isChecked(ref, store)) {
+      return _retryIfResized();
+    }
+    _isCheckDue = true;
+    if (_checking == generation) return;
+    _checking = generation;
+    while (_isCheckDue) {
+      _isCheckDue = false;
+      final found = await _try(() => store.verify(file, size: ref.size));
+      if (generation != _generation) return;
+      if (found?.state == AttachmentState.ok) return retry();
+      final kept = found?.keptAs ?? found?.leftAt;
+      if (found?.state != AttachmentState.damaged || kept == null || ModelText.keptAs(kept) == detail) continue;
+      final words = _sayKept(ref, store, kept);
+      _damaged = (file: _keyOf(ref), words: words, detail: detail);
+      _say(ModelLoad.damaged, words);
+    }
+    _checking = null;
+  }
+
+  static String _keyOf(AttachmentRef ref) => '${ref.hash}|${ref.file}';
+
+  // Says where the damaged file of [ref] is, in full; gives the box's words.
+  String _sayKept(AttachmentRef ref, AttachmentStore store, String kept) {
+    store.notify('"${ref.name}": ${detail = ModelText.keptAs(kept)}');
+    return '${ModelText.damaged}. ${ModelText.keptCopy}';
   }
 
   Future<void> _retryIfResized() async {
@@ -246,7 +285,7 @@ final class ModelLoader extends ChangeNotifier {
         final length = await store.length(file);
         if (generation != _generation) return;
         _length = length;
-        final key = '${ref.hash}|$file';
+        final key = _keyOf(ref);
         final isWhole = length != null && length >= ref.size;
         // The store that checks puts a kept copy back where a file is missing.
         final isAsked = isWhole || _isChecked(ref, store);
@@ -328,11 +367,10 @@ final class ModelLoader extends ChangeNotifier {
       final found = await store.readVerified(ref.file!, size: ref.size);
       if (found.state == AttachmentState.damaged) {
         final kept = found.keptAs ?? found.leftAt;
-        final words = kept == null ? '${ModelText.damaged}. It was left where it is.' : ModelText.keptAs(kept);
+        if (kept != null) return (bytes: null, state: ModelLoad.damaged, words: _sayKept(ref, store, kept));
+        const words = '${ModelText.damaged}. It was left where it is.';
         store.notify('"${ref.name}": $words');
-        if (kept == null) return (bytes: null, state: ModelLoad.damaged, words: words);
-        detail = words;
-        return (bytes: null, state: ModelLoad.damaged, words: '${ModelText.damaged}. ${ModelText.keptCopy}');
+        return (bytes: null, state: ModelLoad.damaged, words: words);
       }
       return _found(found.state, found.bytes);
     }

@@ -10,6 +10,7 @@ import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:noted_box_model/model_model.dart';
+import 'package:noted_box_model/src/ui/model_loader.dart';
 import 'package:noted_canvas/noted_canvas.dart';
 import 'package:noted_core/noted_core.dart';
 
@@ -17,6 +18,7 @@ import 'model_ui_support.dart';
 
 const _syncing = 'Still syncing';
 const _tooLarge = 'Too large for this device';
+const _inPlace = 'The file is damaged. It was left where it is.';
 const _aside = 'The file is damaged. A copy is kept in the page\'s folder.';
 
 /// A folder that checks as the app's does: a damaged file is moved aside, and a
@@ -159,6 +161,159 @@ void main() {
       gate.complete();
       await w.settle();
       expect(w.control.hasModel, isTrue);
+    });
+  });
+
+  group('a damaged file', () {
+    Future<(ModelWorld, String)> damaged(WidgetTester t, {bool isHeld = false}) async {
+      final data = modelData(folder, bytes), file = _fileOf(data);
+      folder
+        ..isHeld = isHeld
+        ..files[file] = _spoilt(bytes);
+      final w = await open(t, data);
+      shows(w, isHeld ? _inPlace : _aside);
+      await w.settle();
+      folder.notices.clear();
+      folder.asked.clear();
+      return (w, file);
+    }
+
+    for (final isHeld in [true, false]) {
+      testWidgets('repaired at the same length loads: ${isHeld ? 'left in place' : 'moved aside'}', (t) async {
+        final (w, file) = await damaged(t, isHeld: isHeld);
+        folder.arrive(file, bytes);
+        await w.settle();
+        expect(w.control.hasModel, isTrue);
+        expect(folder.notices, isEmpty);
+      });
+    }
+
+    testWidgets('moved aside loads when its kept copy is finished', (t) async {
+      final (w, file) = await damaged(t);
+      folder.kept[file] = bytes;
+      folder.changed();
+      await w.settle();
+      expect(w.control.hasModel, isTrue);
+    });
+
+    testWidgets('is checked again once for all the changes during a check, and says damaged meanwhile', (t) async {
+      final (w, file) = await damaged(t, isHeld: true);
+      final gate = folder.gate = Completer<void>();
+      folder.changed();
+      await w.settle();
+      shows(w, _inPlace);
+      folder
+        ..changed()
+        ..changed()
+        ..changed();
+      await w.settle();
+      expect(folder.checks, 1, reason: 'one at a time');
+      shows(w, _inPlace);
+      // The running check looked before this.
+      folder.arrive(file, bytes);
+      folder.gate = null;
+      gate.complete();
+      await w.settle();
+      expect(w.control.hasModel, isTrue);
+      expect(folder.checks, 3, reason: 'one more check, and the reading');
+    });
+
+    testWidgets('that stays damaged is said once however often the folder changes', (t) async {
+      final (w, _) = await damaged(t);
+      for (var i = 0; i < 3; i++) {
+        folder.changed();
+        await w.settle();
+      }
+      expect(folder.checks, 3);
+      expect(folder.notices, isEmpty);
+      shows(w, _aside);
+    });
+
+    testWidgets('left in place is said once however often the folder changes', (t) async {
+      final (w, _) = await damaged(t, isHeld: true);
+      for (var i = 0; i < 3; i++) {
+        folder.changed();
+        await w.settle();
+      }
+      expect(folder.checks, 3);
+      expect(folder.notices, isEmpty);
+      shows(w, _inPlace);
+    });
+
+    testWidgets('that is damaged in another way is said once, with the new copy\'s name', (t) async {
+      final (w, file) = await damaged(t);
+      folder.arrive(file, _spoilt(bytes, 2));
+      await w.settle();
+      folder.changed();
+      await w.settle();
+      expect(folder.aside, hasLength(2));
+      expect(folder.notices.single, contains(folder.aside.last));
+      shows(w, _aside);
+      await w.enter();
+      expect(find.textContaining(folder.aside.last), findsOneWidget);
+      // Remembered too, for the next time the box is opened.
+      await w.leave();
+      await w.deselect();
+      await w.select();
+      shows(w, _aside);
+      await w.enter();
+      expect(find.textContaining(folder.aside.last), findsOneWidget);
+      expect(folder.notices, hasLength(1));
+    });
+
+    testWidgets('of a box that is let go of drops its check', (t) async {
+      final (w, file) = await damaged(t, isHeld: true);
+      final gate = folder.gate = Completer<void>();
+      folder.changed();
+      await w.settle();
+      await w.deselect();
+      folder
+        ..gate = null
+        ..files[file] = bytes;
+      gate.complete();
+      final asked = folder.asked.length;
+      await w.settle();
+      expect(folder.asked, hasLength(asked), reason: 'nothing is read for a box that wants nothing');
+      expect(w.control.loader.state, ModelLoad.idle);
+    });
+
+    testWidgets('of a box that got another file drops its check', (t) async {
+      final (w, _) = await damaged(t, isHeld: true);
+      final gate = folder.gate = Completer<void>();
+      folder.changed();
+      await w.settle();
+      folder.gate = null;
+      await w.outsideData(modelData(folder, partsStl()));
+      await w.settle();
+      expect(w.control.hasModel, isTrue);
+      final asked = folder.asked.length;
+      gate.complete();
+      await w.settle();
+      expect(w.control.hasModel, isTrue);
+      expect(folder.asked, hasLength(asked));
+    });
+
+    testWidgets('named by another hash goes by its length', (t) async {
+      final data = modelData(folder, bytes, isThere: false);
+      final other = '${contentHash(_spoilt(bytes))}.stl';
+      folder.files[other] = _spoilt(bytes);
+      final w = await open(t, ModelData.read({...data.json, 'file': {...data.file!, 'file': other}}));
+      shows(w, 'The file is damaged.');
+      folder.notices.clear();
+      folder.changed();
+      await w.settle();
+      expect(folder.checks, 0);
+      expect(folder.notices, isEmpty);
+    });
+
+    testWidgets('too large for this device still goes by its length', (t) async {
+      final data = modelData(folder, bytes);
+      final w = await open(t, data, limits: _smallStl(bytes.length - 1));
+      shows(w, _tooLarge);
+      folder.changed();
+      await w.settle();
+      expect(folder.checks, 0);
+      shows(w, _tooLarge);
     });
   });
 }
