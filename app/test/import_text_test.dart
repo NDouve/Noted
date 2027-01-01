@@ -152,6 +152,9 @@ void main() {
       'png': [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0, 0, 0, 0x0D],
       'utf-32': [0xFF, 0xFE, 0, 0, 0x61, 0, 0, 0],
       'utf-16 without a mark': [0xFC, 0, 0x61, 0],
+      // Also valid UTF-8.
+      'utf-16 without a mark, ascii': [0x41, 0, 0x42, 0],
+      'utf-8 with a NUL': [...utf8.encode('Łódź'), 0, 0x78],
     };
     files.forEach((what, bytes) {
       final data = Uint8List.fromList(bytes);

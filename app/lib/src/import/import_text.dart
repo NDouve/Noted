@@ -15,11 +15,11 @@ import 'import_limits.dart';
 /// a file that has more of those than of other bytes: that one is UTF-8 with
 /// some damage, as is one with UTF-8's own mark.
 ///
-/// Throws an [ImportException] for a file that isn't text: it isn't UTF-8 and
-/// has a NUL character.
+/// Throws an [ImportException] for a file that isn't text: it has a NUL
+/// character, in whatever encoding it is read.
 ({String text, String? notice}) decodeImportText(String name, Uint8List bytes) {
   final (:text, :encoding) = _decode(bytes);
-  if (encoding != _Encoding.utf8 && text.contains('\x00')) throw const ImportException('is not a text file');
+  if (text.contains('\x00')) throw const ImportException('is not a text file');
   return (
     text: text,
     notice: switch (encoding) {
