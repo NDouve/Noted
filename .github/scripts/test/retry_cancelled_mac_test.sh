@@ -83,6 +83,14 @@ run
 check 'no runner: exit code' 0 "$code"
 check 'no runner: re-runs' 'run rerun 7 --failed --repo o/r' "$reruns"
 
+# A manual CI run calls mac-builds.yml: its jobs carry the caller's name first.
+jobs "$ok" "$(job 2 'Mac builds / macOS release build' cancelled '' '[]')" \
+  "$(job 3 'Mac builds / iOS build' cancelled '' '[]')"
+annotate 2 "$starved"
+annotate 3 "$starved"
+run
+check 'called jobs, no runner: re-runs' 'run rerun 7 --failed --repo o/r' "$reruns"
+
 for reason in "$by_hand" "$by_push" "$capacity"; do
   jobs "$ok" "$mac"
   annotate 2 "$reason"

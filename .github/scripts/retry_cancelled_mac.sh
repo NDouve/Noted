@@ -32,7 +32,8 @@ while IFS=$'\t' read -r id name conclusion runner steps; do
     success|skipped|neutral) continue ;;
   esac
   case "$name" in
-    macOS*|iOS*)
+    # The last two: called by a CI run by hand, named "<caller> / <job>".
+    macOS*|iOS*|*' / macOS'*|*' / iOS'*)
       if [ "$conclusion" = "cancelled" ]; then
         # A timeout, a hand cancel and a newer push also end cancelled. Only
         # GitHub's annotation says that no runner took the job; its check run

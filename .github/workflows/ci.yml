@@ -1,6 +1,6 @@
 # Continuous integration: static checks and tests on every push and pull
 # request, plus release builds of the Windows and Android apps. The macOS and
-# iOS builds are in mac-builds.yml.
+# iOS builds are in mac-builds.yml; a run by hand calls it too.
 #
 # Not run here: app/integration_test, except integration_test/android, which
 # the android-emulator job below runs on an emulator. The rest drive the real
@@ -32,6 +32,14 @@ env:
   PACKAGE_SHARDS: 3
 
 jobs:
+  # A run by hand makes every build (decisions 0093 and 0129): this one calls
+  # mac-builds.yml for the macOS and iOS builds, which run by themselves on a
+  # push or a pull request.
+  mac-builds:
+    name: Mac builds
+    if: github.event_name == 'workflow_dispatch'
+    uses: ./.github/workflows/mac-builds.yml
+
   # Resolves main's revision once per workflow run. Every shard of a run/*
   # push merges this one revision, so a commit landing on main while the run is
   # in progress cannot shift the sorted test files between shards (some would

@@ -49,6 +49,7 @@ void main() {
       'the merge step merges "\$BASE_SHA"');
 
   checkFlutterVersions();
+  checkManualRunBuildsApple(text);
 
   if (failures > 0) exit(1);
   stdout.writeln('ci_base_test: ok');
@@ -91,4 +92,36 @@ void checkFlutterVersions() {
       }
     }
   }
+}
+
+/// A run of CI by hand makes the macOS and iOS builds too (decisions 0093 and
+/// 0129): one job, only for such a run, calls mac-builds.yml.
+void checkManualRunBuildsApple(String ci) {
+  final mac = File('.github/workflows/mac-builds.yml')
+      .readAsStringSync()
+      .replaceAll('\r\n', '\n');
+  final jobs = ci.replaceAll('\r\n', '\n').split(RegExp(r'^jobs:\n', multiLine: true)).last;
+  final calls = [
+    for (final job in jobs.split(RegExp(r'^(?=  [\w-]+:\n)', multiLine: true)))
+      if (RegExp(r'^    uses: \./\.github/workflows/mac-builds\.yml$', multiLine: true)
+          .hasMatch(job))
+        job,
+  ];
+  check(calls.length == 1, 'one job of ci.yml calls mac-builds.yml');
+  check(
+      calls.every((job) => RegExp(
+              r"^    if: github\.event_name == 'workflow_dispatch'$",
+              multiLine: true)
+          .hasMatch(job)),
+      'the call of mac-builds.yml is for manual runs only');
+  check(RegExp(r'^on:\n(  .*\n)*?  workflow_call:', multiLine: true).hasMatch(mac),
+      'mac-builds.yml can be called');
+  // In a called workflow `github` is the caller's, so only the prefix keeps
+  // the two concurrency groups apart.
+  String? group(String text) =>
+      RegExp(r'^concurrency:\n(?:  #.*\n)*  group: (.*)$', multiLine: true)
+          .firstMatch(text.replaceAll('\r\n', '\n'))
+          ?[1];
+  check(group(ci) != null && group(mac) != null && group(ci) != group(mac),
+      'mac-builds.yml has its own concurrency group');
 }

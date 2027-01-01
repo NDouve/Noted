@@ -1,12 +1,14 @@
 # Release builds of the macOS and iOS apps on every push and pull request.
-# Apart from CI, so that a missing Mac runner does not make CI look red;
-# retry-cancelled-mac.yml re-runs this one.
+# Apart from CI, so that a missing Mac runner does not make CI look red (a run
+# of CI by hand calls this one, and is the exception);
+# retry-cancelled-mac.yml re-runs either.
 name: Mac builds
 
 on:
   push:
   pull_request:
   workflow_dispatch:
+  workflow_call: # a CI run by hand
 
 permissions:
   contents: read

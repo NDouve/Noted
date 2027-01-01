@@ -1,9 +1,10 @@
 # Re-runs a run whose only problem is that GitHub had no Mac runner free (the
 # macOS/iOS jobs show as cancelled, with GitHub's annotation that no runner took
-# them): a "Mac builds" run, or a CI run of a branch that still has those jobs in
-# ci.yml. Never re-runs a run with a real failure, a cancelled non-Mac job, a Mac
-# job someone cancelled, or one a newer push has replaced. At most
-# three automatic retries per run (run_attempt 1..3 may retry; 4 may not).
+# them): a "Mac builds" run, a CI run by hand (which calls that workflow), or a CI
+# run of a branch that still has those jobs in ci.yml. Never re-runs a run with a
+# real failure, a cancelled non-Mac job, a Mac job someone cancelled, or one a
+# newer push has replaced. At most three automatic retries per run (run_attempt
+# 1..3 may retry; 4 may not).
 #
 # workflow_run only fires for workflow files on the default branch.
 name: Retry cancelled Mac jobs
