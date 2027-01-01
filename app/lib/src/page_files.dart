@@ -76,6 +76,9 @@ class PagePaths extends TrackedMap {
 
   /// The key [id] is registered at, if any.
   String? keyOf(String id) => _keys[id]?.first;
+
+  /// Every key [id] is registered at.
+  Iterable<String> keysOf(String id) => _keys[id] ?? const {};
 }
 
 /// The pages that count as unreadable for the pages under them (0109) though a
@@ -162,6 +165,59 @@ class UnreadPages {
     _headers[id] = (text, m = m?.id == id ? m : null);
     return m;
   }
+}
+
+/// The header that stands for page [id] above another, which isn't listed yet:
+/// Guarded, as an unreadable one (0109), with [types] off.
+PageMeta unlistedParent(String id, Iterable<String> types) =>
+    types.fold(PageMeta.create(id: id, title: '', order: 0).withAiAccess(AiAccess.guarded), (m, t) => m.withBoxType(t, false));
+
+/// The chains that the header first in [known], a page's as just read, counts
+/// with: [known], on the chain above the page as listed, and, when it was
+/// [moved] (it names another parent than the listed header does), the one
+/// [there]. A new parent that isn't [listed] yet allows nothing: [types] are
+/// those that can be off. They are never joined: only a chain's own last page
+/// says whether it is whole (0109).
+List<List<PageMeta>> chainsAsRead(
+  List<PageMeta> known, {
+  required bool moved,
+  required bool listed,
+  required List<PageMeta> Function() there,
+  required Iterable<String> types,
+}) => [
+  known,
+  if (moved) listed ? there() : [known.first, unlistedParent(known.first.parentId!, types)],
+];
+
+/// The strictest AI access of a page among its [chains], each judged by itself.
+AiAccess strictestAccess(Iterable<List<PageMeta>> chains, Binder? binder) =>
+    chains.map((c) => effectiveAiAccess(c, binder: binder).value).reduce(AiAccess.strictest);
+
+/// Whether box type [typeId] is allowed on every one of a page's [chains].
+bool allowedOnAll(String typeId, Iterable<List<PageMeta>> chains, Binder? binder) =>
+    chains.every((c) => effectiveBoxTypeAllowed(typeId, c, binder: binder).allowed);
+
+/// The pages whose file was refused for a field that is there twice, by id, each
+/// with the headers it can be read with (maybe none): those on screen ([shown]), and of
+/// [rows] by file path. A refused file beside a page that is [listed], read from
+/// another one, is a copy: it holds nothing.
+Map<String, List<PageMeta>> refusedPages(
+  Map<String, List<PageMeta>> shown,
+  Map<String, List<PageMeta>> rows, {
+  required bool Function(String id) listed,
+}) {
+  final out = {...shown};
+  for (final MapEntry(key: path, value: headers) in rows.entries) {
+    final name = path.split(RegExp(r'[\\/]')).last;
+    final ids = {
+      for (final h in headers) h.id,
+      if (name.endsWith('.canvas')) name.substring(0, name.length - '.canvas'.length),
+    };
+    for (final id in ids) {
+      if (!listed(id)) (out[id] = [...?out[id]]).addAll(headers);
+    }
+  }
+  return out;
 }
 
 /// [chain] of page [id], tightened when a page above it can't be read, or was

@@ -276,18 +276,7 @@ extension NotebookSteward on Notebook {
         case final StoredBytes r:
           try {
             final page = readPage(r.pageText);
-            final chain = [page.meta, ..._metaChain(page.id).skip(1)];
-            out.add(
-              StewardPageFile.read(
-                e.path,
-                page,
-                stewardTypeAllowed: effectiveBoxTypeAllowed(
-                  stewardBoxTypeId,
-                  chain,
-                  binder: binder,
-                ).allowed,
-              ),
-            );
+            out.add(StewardPageFile.read(e.path, page, stewardTypeAllowed: _typeAsRead(page.meta, stewardBoxTypeId, binder)));
           } on Object {
             out.add(StewardPageFile.unreadable(e.path, mayBe: {?m?.group(1)}));
           }
@@ -1543,12 +1532,7 @@ extension NotebookSteward on Notebook {
       changed = null;
       final b = p.node(boxId);
       if (b is! BoxRecord || blocksAiWrite(b) || b.isSealed || isEncryptedBox(b)) return null;
-      if (!effectiveBoxTypeAllowed(b.typeId, [
-        p.meta,
-        ..._metaChain(p.id).skip(1),
-      ], binder: _binderOf(p.id)).allowed) {
-        return null;
-      }
+      if (!_typeAsRead(p.meta, b.typeId, _binderOf(p.id))) return null;
       final r = modules.codecs.resolve(b);
       if (r is! LiveBox) return null;
       final next = change(r.data);
@@ -1719,8 +1703,7 @@ extension NotebookSteward on Notebook {
 
   // The migrated box of [b] as [page] of [loc] holds it.
   List<StewardBoxSeen> _stewardMigratedIn(String loc, NotedPage page, Binder? b) {
-    final metas = [page.meta, ..._metaChain(page.id).skip(1)];
-    final allowed = effectiveBoxTypeAllowed(stewardBoxTypeId, metas, binder: b).allowed;
+    final allowed = _typeAsRead(page.meta, stewardBoxTypeId, b);
     final file = StewardPageFile.read(_storeOf(loc).pathFor(page.id), page, stewardTypeAllowed: allowed);
     return [
       for (final x in stewardBoxesIn([file]))
@@ -1799,11 +1782,7 @@ extension NotebookSteward on Notebook {
   // Whether box type [typeId] is available on page [p] as saved (its own
   // header, its parents' and the binder's; 0166). A box of a type that isn't
   // is never decoded here (invariant 2).
-  bool _stewardTypeAllowedOn(NotedPage p, String typeId) =>
-      effectiveBoxTypeAllowed(typeId, [
-        p.meta,
-        ..._metaChain(p.id).skip(1),
-      ], binder: _binderOf(p.id)).allowed;
+  bool _stewardTypeAllowedOn(NotedPage p, String typeId) => _typeAsRead(p.meta, typeId, _binderOf(p.id));
 
   // The steward inbox [boxId] on saved page [p], decoded only when its type is
   // available there, of the version this build reads and not conflicted;
@@ -2446,8 +2425,7 @@ extension NotebookSteward on Notebook {
     final codec = modules.codecs.codecFor(b.typeId);
     if (codec == null) return 'this box type is switched off';
     if (b.dataVersion > codec.dataVersion) return 'set up by a newer version of Noted';
-    final chain = [meta, ..._metaChain(pageId).skip(1)];
-    return effectiveBoxTypeAllowed(b.typeId, chain, binder: _binderOf(pageId)).allowed ? null : 'this box type is switched off here';
+    return _typeAsRead(meta, b.typeId, _binderOf(pageId)) ? null : 'this box type is switched off here';
   }
 
   String? _stewardOrphanSkip(BoxRecord b, StewardOwnership o, String pageId) {
@@ -2511,10 +2489,7 @@ extension NotebookSteward on Notebook {
     final o = stewardOwnershipOf(n, ref, available: _stewardAvailable(c.page.id, c.page.meta));
     return o == StewardOwnership.orphan &&
         _stewardOrphanSkip(n, o, c.page.id) == null &&
-        effectiveBoxTypeAllowed(n.typeId, [
-          c.page.meta,
-          ..._metaChain(c.page.id).skip(1),
-        ], binder: _binderOf(c.page.id)).allowed;
+        _typeAsRead(c.page.meta, n.typeId, _binderOf(c.page.id));
   }
 
   /// A signal that changes when a page file of binder [binderPath] changes
@@ -2675,10 +2650,7 @@ extension NotebookSteward on Notebook {
             skips.add(StewardSkip(pageId, b.id, skip));
             continue;
           }
-          if (!effectiveBoxTypeAllowed(b.typeId, [
-            p.meta,
-            ..._metaChain(p.id).skip(1),
-          ], binder: _binderOf(p.id)).allowed) {
+          if (!_typeAsRead(p.meta, b.typeId, _binderOf(p.id))) {
             skips.add(
               StewardSkip(pageId, b.id, 'this box type is switched off here'),
             );
