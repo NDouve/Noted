@@ -3,6 +3,7 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 import 'dart:async';
+import 'dart:io';
 import 'dart:ui' show AppExitResponse, AppExitType;
 
 import 'package:flutter/services.dart';
@@ -76,5 +77,29 @@ void main() {
     }
     expect(ended, [(2, AppExitResponse.cancel), (1, AppExitResponse.exit)]);
     await w.close(t);
+  });
+
+  test('the Windows runner hands WM_CLOSE over before the engine sees it', () {
+    final source = File(
+      'windows/runner/flutter_window.cpp',
+    ).readAsStringSync().replaceAll(RegExp(r'//[^\r\n]*'), '');
+    expect(
+      source,
+      matches(RegExp(r'method == "takeClose"\) \{\s*dart_takes_close_ = true;')),
+      reason: 'takeClose turns the handover on',
+    );
+    final start = source.indexOf('FlutterWindow::MessageHandler(');
+    expect(start, isNonNegative);
+    final handler = source.substring(start);
+    final close = handler.indexOf(
+      RegExp(
+        r'if \(message == WM_CLOSE && dart_takes_close_ && window_channel_\) \{\s*'
+        r'window_channel_->InvokeMethod\("closeRequested", nullptr\);\s*return 0;\s*\}',
+      ),
+    );
+    final engine = handler.indexOf('HandleTopLevelWindowProc(');
+    expect(close, isNonNegative, reason: 'the WM_CLOSE branch is missing');
+    expect(engine, isNonNegative);
+    expect(close, lessThan(engine), reason: 'the engine would take WM_CLOSE first');
   });
 }
