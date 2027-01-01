@@ -49,6 +49,61 @@ Map<String, String> _pagePartsOf(NotedPage page) => {
 NotedPage asCopied(NotedPage saved, CodecRegistry codecs, Set<String> off) =>
     withoutCopiedSettings(saved, codecs, skipTypes: off, dropTypes: const {stewardBoxTypeId, stewardInboxTypeId});
 
+/// What two saves of a page are compared by: the hash of the whole text, and
+/// [textHashWithoutRevs].
+({String whole, String bare}) textsOf(NotedPage page) =>
+    (whole: textHash(writePage(page)), bare: textHashWithoutRevs(page));
+
+/// [saved] as the entry of Keep both holds it, beside the page that is [page]
+/// now (null: there is none). The merge takes one version of a box for older
+/// where `rev` and `baseRev` say so, and its text is then gone. So each box not
+/// sealed takes those of the page's box of the same content, or the `rev` under
+/// which the page records that content, or else one of its own and no base.
+NotedPage forKeepBoth(NotedPage saved, NotedPage? page) {
+  BoxRecord kept(BoxRecord box) {
+    final there = page?.node(box.id);
+    if (there is BoxRecord) {
+      if (sameBoxContent(there, box)) return _withRevs(box, there.rev, there.baseRev);
+      for (final record in there.conflictsAtEveryDepth) {
+        final version = _versionOf(record);
+        if (version != null && sameBoxContent(version, box)) return _withRevs(box, version.rev, null);
+      }
+    }
+    // From the whole box: the same save gives the same entry.
+    return _withRevs(box, textHash(box.toRaw().text).substring(0, 16), null);
+  }
+
+  return NotedPage.fromParts(saved.top, saved.meta, [
+    for (final node in saved.nodes) node is BoxRecord && !node.isSealed ? kept(node) : node,
+  ]);
+}
+
+/// The hash of the whole text of [page] without its boxes' `rev` and `baseRev`,
+/// all that [forKeepBoth] changes: what a save and its entry have the same.
+String textHashWithoutRevs(NotedPage page) => textHash(
+  writePage(
+    NotedPage.fromParts(page.top, page.meta, [
+      for (final node in page.nodes)
+        node is BoxRecord ? node.withLayoutRestored(node.rawLayout, rev: null, baseRev: null) : node,
+    ]),
+  ),
+);
+
+BoxRecord _withRevs(BoxRecord box, String? rev, String? baseRev) =>
+    box.rev == rev && box.baseRev == baseRev
+    ? box
+    : box.withLayoutRestored(box.rawLayout, rev: rev, baseRev: baseRev);
+
+BoxRecord? _versionOf(BoxConflict record) {
+  final node = record.node;
+  if (node == null || !node.isObject) return null;
+  try {
+    return BoxRecord.tryRead(RawObject.parse(node.text), node);
+  } on FormatException {
+    return null;
+  }
+}
+
 /// Whether [saved] holds a title, a line or another page field that [page] has
 /// not. The merge keeps the page's own, and only the AI access of both.
 bool hasMoreThanBoxes(NotedPage saved, NotedPage page) {

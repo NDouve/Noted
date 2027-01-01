@@ -83,7 +83,7 @@ typedef _Unfinished = ({
   ContentIdentity identity,
   String pageId,
   String title,
-  String text,
+  ({String whole, String bare}) text,
 });
 
 // What the last read of a page file or a page temp found. Kept while the file's
@@ -95,7 +95,7 @@ typedef _SeenPage = ({
   ContentIdentity? identity,
   String? pageId,
   String? title,
-  String? text,
+  ({String whole, String bare})? text,
   Set<String>? parts,
 });
 
@@ -380,7 +380,7 @@ extension NotebookUnfinishedSaves on Notebook {
           identity: identity,
           pageId: page?.id,
           title: page?.meta.title,
-          text: page == null ? null : textHash(writePage(page)),
+          text: page == null ? null : textsOf(page),
           parts: page == null ? null : partsOf(page),
         );
     try {
@@ -534,7 +534,7 @@ extension NotebookUnfinishedSaves on Notebook {
     final id = u.pageId;
     if (_recovery
             ?.entriesOfPage(id)
-            .any((e) => textHash(e.pageText) == u.text) ??
+            .any((e) => textHashWithoutRevs(e.page) == u.text.bare) ??
         false) {
       return true;
     }
@@ -670,7 +670,7 @@ extension NotebookUnfinishedSaves on Notebook {
       // While it can't be read it may hold what the entry holds.
       if (seen.state == _Seen.notNow) return wait();
       final u = _unfinishedOf(path, loc, seen);
-      if (u == null || u.text != textHash(e.pageText)) continue;
+      if (u == null || u.text.bare != textHashWithoutRevs(e.page)) continue;
       if (!await _deleteTemp(u, stillRedundant: () => entryStands(e))) {
         return wait();
       }
@@ -717,7 +717,7 @@ extension NotebookUnfinishedSaves on Notebook {
 
   /// "Keep both": what the unfinished save at [path] holds is added to its page,
   /// as a copy of the page from another device would be: a box only one of them
-  /// has is kept, and one that differs gets both versions.
+  /// has is kept, one that differs gets both versions, edited from it or not.
   ///
   /// The text is always in the file or in recovery: the entry is written and read
   /// back, the file is deleted while the entry holds its text, and only then is
@@ -792,12 +792,12 @@ extension NotebookUnfinishedSaves on Notebook {
       if (_current?.page.id == id) _disposeCurrent();
     }
     try {
-      final beside = await _keepBesidePage(u, page);
+      final (kept, beside) = await _keepBesidePage(u, page);
       final folder = _normalizePath(_storeOf(_loc[id] ?? u.loc).directory.path);
       final written = await rec.transaction(
         (tx) => tx.write(
           folder: folder,
-          page: page,
+          page: kept,
           baseText: null,
           time: DateTime.fromMicrosecondsSinceEpoch(u.micros),
           freshSlot: true,
@@ -850,20 +850,20 @@ extension NotebookUnfinishedSaves on Notebook {
     }
   }
 
-  // Where [saved] holds a title, a line or a page field its page has not: a new
-  // page of it beside that page, with its files, since the merge adds only boxes.
-  // Made as a page from a template is: new ids, and nothing it grants an AI.
-  // Returns whether the new file still holds it; null: none is needed.
-  Future<bool Function()?> _keepBesidePage(_Unfinished u, NotedPage saved) async {
+  // The entry's page of [saved] ([forKeepBoth]). Where that holds a title, line or
+  // field its page has not: a new page of it beside that page, with its files, as
+  // the merge adds only boxes. Made as from a template: new ids, no AI grant.
+  // Second: whether the new file still holds it; null: none is needed.
+  Future<(NotedPage, bool Function()?)> _keepBesidePage(_Unfinished u, NotedPage saved) async {
     final id = u.pageId;
     final loc = _loc[id] ?? u.loc;
     switch (await _read(_storeOf(loc).pathFor(id))) {
       case StoredMissing():
-        return null; // the page is made again, with all of it
+        return (forKeepBoth(saved, null), null); // the page is made again, with all of it
       case StoredBytes(:final pageText):
         final now = readPage(pageText);
-        if (!hasMoreThanBoxes(saved, now)) return null;
-        return _makeBesidePage(saved, now, loc, u.loc);
+        final kept = forKeepBoth(saved, now);
+        return (kept, hasMoreThanBoxes(saved, now) ? await _makeBesidePage(kept, now, loc, u.loc) : null);
       default:
         throw const NotebookException(
           "The page's file can't be read right now. Try again in a moment.",

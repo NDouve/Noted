@@ -16,6 +16,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:noted/main.dart';
 import 'package:noted/src/notebook.dart';
+import 'package:noted/src/page_parts.dart' show forKeepBoth;
 import 'package:noted/src/recovery_lock.dart';
 import 'package:noted/src/recovery_store.dart' show RecoveryAiOrigin;
 import 'package:noted/src/save_trouble.dart';
@@ -760,11 +761,12 @@ void main() {
       ', of a box with another version kept': [adding('"conflicts":[{"node":${_note(note, 'other')},"at":1}]')],
       ', of a Flow box with a tracker history': [from, flow],
       ', of a page with a steward box': [from, steward],
+      ', of a box the page holds otherwise, with no revision': [_note(note, 'first')],
     };
     for (final MapEntry(key: what, value: nodes) in copied.entries) {
       test('a page made beside the original is not made twice, over a restart$what', () async {
         final text = _page(nodes);
-        page().writeAsStringSync(text);
+        page().writeAsStringSync(what.contains('otherwise') ? _page([_note(note, 'now')]) : text);
         temp().writeAsStringSync(text.replaceFirst('"Plan"', '"Plan B"'));
         var nb = await start();
         final reached = Completer<void>(), never = Completer<void>();
@@ -1107,7 +1109,7 @@ void main() {
       final rec = nb.recoveryStoreForTest!;
       final ai = await rec.write(
         folder: w.pages.path,
-        page: readPage(temp().readAsStringSync()),
+        page: forKeepBoth(readPage(temp().readAsStringSync()), readPage(_old)),
         baseText: null,
         time: DateTime.fromMicrosecondsSinceEpoch(_begun),
         ai: const RecoveryAiOrigin(code: 'c', hash: 'h', box: '00000000000000b1', mode: 'replace'),
@@ -1142,6 +1144,152 @@ void main() {
       expect(temp().readAsStringSync(), other);
       expect(page().readAsStringSync(), _old);
       expect(w.recFiles(), isEmpty);
+    });
+  });
+
+  group('Keep both keeps two versions:', () {
+    const a = '00000000000000a1', r0 = '00000000000000c0', r1 = '00000000000000c1', r2 = '00000000000000c2', r3 = '00000000000000c3';
+
+    String version(String text, String rev, [String? base, String? records]) {
+      var node = _note(a, text, rev: rev);
+      if (base != null) node = node.replaceFirst('"rev":"$rev",', '"rev":"$rev","baseRev":"$base",');
+      if (records != null) {
+        node = node.replaceFirst('"rev":"$rev",', '"rev":"$rev","conflicts":[{"node":$records,"at":1}],');
+      }
+      return node;
+    }
+
+    BoxRecord box() => onDisk().node(a)! as BoxRecord;
+    List<String> texts() => [
+      box().data!.text,
+      for (final c in box().conflicts) BoxRecord.tryRead(RawObject.parse(c.node!.text), c.node!)!.data!.text,
+    ];
+    String data(String text) => '{"text":"$text"}';
+
+    Future<Notebook> keep(String there, String saved, {Future<void> Function()? between}) async {
+      page().writeAsStringSync(there);
+      temp().writeAsStringSync(saved);
+      final nb = await start();
+      nb.syncHook = (p, _) async {
+        if (p == 'unfinished-kept') await between?.call();
+      };
+      await nb.keepUnfinishedSave(temp().path);
+      expect(temp().existsSync(), isFalse);
+      expect(w.recFiles(), isEmpty);
+      expect(nb.unfinishedSaves, isEmpty);
+      return nb;
+    }
+
+    test('where the page is one step newer', () async {
+      await keep(_page([version('now', r2, r1)]), _page([version('then', r1)]));
+      expect(texts(), [data('now'), data('then')]);
+    });
+
+    test('where the save is one step newer', () async {
+      await keep(_page([version('then', r1)]), _page([version('now', r2, r1)]));
+      expect(texts(), [data('then'), data('now')]);
+    });
+
+    for (final (what, there, saved) in [
+      ('another revision', version('same', r2), version('same', r1)),
+      ('both naming another base', version('same', r3, r1), version('same', r2, r0)),
+    ]) {
+      test('but one box for equal content of $what', () async {
+        // With a box only the save has, so it is listed.
+        await keep(_page([there]), _page([saved, _note('00000000000000b1', 'only in the save')]));
+        expect(box().hasRecordedConflicts, isFalse);
+        expect(box().rev, RegExp(r'"rev":"(\w+)"').firstMatch(there)![1]);
+      });
+    }
+
+    test('where the page is then edited from the revision of the save', () async {
+      await keep(
+        _old.replaceFirst(a, '00000000000000d1'),
+        _page([version('then', r1)]),
+        between: () async => page().writeAsStringSync(_page([version('now', r2, r1)])),
+      );
+      expect(texts(), [data('now'), data('then')]);
+    });
+
+    test('and no second record where the page records the version already', () async {
+      final saved = _page([version('then', r1)]);
+      var nb = await keep(_page([version('now', r2, r1, version('then', r1))]), saved);
+      expect(texts(), [data('now'), data('then')]);
+      temp().writeAsStringSync(saved);
+      nb = await restart(nb);
+      await nb.keepUnfinishedSave(temp().path);
+      expect(texts(), [data('now'), data('then')]);
+    });
+
+    test('once, when the same save is kept twice', () async {
+      final saved = _page([version('then', r1)]);
+      var nb = await keep(_page([version('now', r2, r1)]), saved);
+      temp().writeAsStringSync(saved);
+      nb = await restart(nb);
+      expect(nb.unfinishedSaves, hasLength(1), reason: 'control');
+      await nb.keepUnfinishedSave(temp().path);
+      expect(texts(), [data('now'), data('then')]);
+    });
+
+    for (final point in ['unfinished-kept', 'unfinished-removed']) {
+      test('once, cut short at $point', () async {
+        page().writeAsStringSync(_page([version('now', r2, r1)]));
+        temp().writeAsStringSync(_page([version('then', r1)]));
+        var nb = await start();
+        final reached = Completer<void>(), never = Completer<void>();
+        nb.syncHook = (p, _) async {
+          if (p != point) return;
+          reached.complete();
+          await never.future;
+        };
+        unawaited(nb.keepUnfinishedSave(temp().path).catchError((Object _) {}));
+        await reached.future;
+        nb = await restart(nb);
+        never.complete();
+        expect(texts(), [data('now'), data('then')]);
+        expect(temp().existsSync(), isFalse);
+        expect(w.recFiles(), isEmpty);
+        expect(nb.unfinishedSaves, isEmpty);
+      });
+    }
+
+    test('and does not list a save whose entry still waits', () async {
+      page().writeAsStringSync(_page([version('now', r2, r1)]));
+      temp().writeAsStringSync(_page([version('then', r1)]));
+      var nb = await start();
+      final reached = Completer<void>();
+      nb.syncHook = (p, _) async {
+        if (p != 'unfinished-kept') return;
+        reached.complete();
+        await Completer<void>().future;
+      };
+      unawaited(nb.keepUnfinishedSave(temp().path).catchError((Object _) {}));
+      await reached.future;
+      w.crash(nb);
+      nb = await start(lock: _HeldElsewhere(File('${w.rec.path}.held')));
+      expect(temp().existsSync(), isTrue, reason: 'control');
+      expect(w.recFiles(), isNotEmpty, reason: 'control');
+      expect(nb.unfinishedSaves, isEmpty);
+    });
+
+    test('and changes only the revisions of a box it cannot read, none of a sealed one', () {
+      final other = _sealed.replaceFirst('U0VBTEVELUJPRFk=', 'T1RIRVI=').replaceFirst('00000000000000e1', r1);
+      final saved = readPage(_page([other]));
+      final kept = forKeepBoth(saved, readPage(_page([_sealed]))).nodes.single as BoxRecord;
+      expect(kept.rev, isNot(r1));
+      expect(kept.baseRev, isNull);
+      expect(kept.data!.text, (saved.nodes.single as BoxRecord).data!.text);
+      expect(kept.toRaw().text.replaceFirst(kept.rev!, r1), saved.nodes.single.toRaw().text);
+      final sealed = readPage(_page([other.replaceFirst('"v":1,', '"v":1,"seal":{},')]));
+      expect(identical(forKeepBoth(sealed, null).nodes.single, sealed.nodes.single), isTrue);
+    });
+
+    // A sync client's copy is merged as before: there the older form goes.
+    test('while the sync copy of the same two versions takes the newer one', () async {
+      page().writeAsStringSync(_page([version('then', r1)]));
+      File('${w.pages.path}/$_id-DESKTOP-4QK2N8L.canvas').writeAsStringSync(_page([version('now', r2, r1)]));
+      await start();
+      expect(texts(), [data('now')]);
     });
   });
 

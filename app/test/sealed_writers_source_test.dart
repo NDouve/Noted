@@ -66,6 +66,10 @@ const Map<String, (int, String)> _callers = {
     2,
     'the declaration, and spliceBoxLabel, whose change is withLabel (a sealed record throws SealedBoxError)',
   ),
+  'app/lib/src/page_parts.dart|withLayoutRestored': (
+    2,
+    '_withRevs: forKeepBoth leaves a sealed box as it is; textHashWithoutRevs: only hashed, never written',
+  ),
   'packages/noted_core/lib/src/model/page.dart|withLayoutRestored': (
     2,
     'the declaration, and withLayoutChange, which keeps a sealed record\'s rev (the layout is geometry, the seal certifies the rev)',
