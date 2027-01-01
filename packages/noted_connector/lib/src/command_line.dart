@@ -5,6 +5,8 @@
 import 'dart:async';
 import 'dart:io';
 
+import 'package:noted_mcp/noted_mcp.dart' show aiRunningLockFileName;
+
 import 'clients.dart';
 import 'connector.dart';
 import 'data_folder.dart';
@@ -18,10 +20,14 @@ import 'store.dart';
 
 /// How to start the connector.
 const String usage = '''
-noted_connector --data-dir DIR --binder-root DIR --public-origin ORIGIN [--listen ADDRESS] [--port PORT]
+noted_connector --data-dir DIR --binder-root DIR --public-origin ORIGIN [--change-requests=NOTEDDATA|no-noted-here] [--listen ADDRESS] [--port PORT]
     Serves the binders in the folder to the AIs the owner allows. ORIGIN is the
     https:// address a proxy or tunnel gives it. It listens on 127.0.0.1:8787
     unless told otherwise.
+    With --change-requests an AI you allow it to can ask for changes to AI boxes,
+    which wait in the binder's folder until Noted applies them (no Noted does yet).
+    NOTEDDATA is the data folder of the Noted on this computer; nothing is sent
+    while it runs. no-noted-here says that no Noted runs on this computer.
 noted_connector --data-dir DIR --storage onedrive --public-origin ORIGIN [--onedrive-filing [--onedrive-filing-account MARK]] [--listen ADDRESS] [--port PORT]
     The same with binders on OneDrive. NOTED_MS_CLIENT_ID is the id of your app
     registration at Microsoft. With --onedrive-filing an AI you allow it to can add
@@ -58,7 +64,11 @@ Future<int> runConnector(
     final rest = arguments.skip(command == null ? 0 : 1).toList();
     // The one option without a value.
     final isFilingOn = command == null && rest.remove(OneDriveStorage.filingOption);
-    final options = _options(rest);
+    const requests = '--change-requests=';
+    final options = _options([
+      for (final a in rest)
+        if (a.startsWith(requests)) ...['--change-requests', a.substring(requests.length)] else a,
+    ]);
     switch (command) {
       case final String owner when owner == 'init' || owner == 'replace-owner':
         final path = options.remove('data-dir');
@@ -143,6 +153,7 @@ Future<int> _serve(
   final data = options.remove('data-dir') ?? '', root = options.remove('binder-root');
   final kind = options.remove('storage');
   final filingFor = options.remove(OneDriveStorage.filingAccountOption.substring(2));
+  final changes = options.remove('change-requests');
   final origin = _originOf(options.remove('public-origin') ?? '');
   final address = InternetAddress.tryParse(options.remove('listen') ?? '127.0.0.1');
   final port = int.tryParse(options.remove('port') ?? '8787') ?? -1;
@@ -153,6 +164,15 @@ Future<int> _serve(
   }
   if (root != null && !Directory(root).existsSync()) {
     err.writeln('There is no binder folder there.');
+    return 1;
+  }
+  if (changes != null && (changes.isEmpty || root == null)) {
+    if (changes.isEmpty) throw const _Usage();
+    err.writeln('Change requests are only for binder folders on this computer\'s disk, not for OneDrive.');
+    return 1;
+  }
+  if (changes == noNotedHere && _hasNoted(environment)) {
+    err.writeln('Noted\'s data folder is on this computer. Name it with --change-requests, so that nothing is sent while Noted runs.');
     return 1;
   }
   final binders = root == null ? null : Directory(root).resolveSymbolicLinksSync();
@@ -191,12 +211,16 @@ Future<int> _serve(
       storage: storage,
       origin: origin,
       problem: (text) => err.writeln(text),
+      changes: changes == null ? null : ChangeSwitch(binderRoot: binders!, notedData: changes == noNotedHere ? null : Directory(changes).absolute),
       address: address.address,
       port: port,
     );
     err
       ..writeln('Data folder: ${folder.path}')
       ..writeln(binders == null ? 'Binders: on OneDrive, filing to inboxes $filing' : 'Binder folder: $binders')
+      ..write(
+        changes == null ? '' : 'Change requests: ${changes == noNotedHere ? 'on, with no Noted on this computer' : 'on, never while Noted runs'}\n',
+      )
       ..writeln('Listening on ${address.address} port ${connector.port}. Set up at $origin/setup');
     await (stop ?? signals!.first);
     return 0;
@@ -208,6 +232,18 @@ Future<int> _serve(
       signals?.cancel();
     }
   }
+}
+
+/// The value of `--change-requests` that says no Noted runs on this computer.
+const String noNotedHere = 'no-noted-here';
+
+// Whether Noted's usual data folder here has the lock file Noted leaves.
+bool _hasNoted(Map<String, String> environment) {
+  final sep = Platform.pathSeparator;
+  final folder = Platform.isWindows && environment['APPDATA'] != null
+      ? '${environment['APPDATA']}${sep}Noted'
+      : '${environment['HOME'] ?? '.'}$sep.noted';
+  return FileSystemEntity.typeSync('$folder$sep$aiRunningLockFileName', followLinks: false) != FileSystemEntityType.notFound;
 }
 
 // An https origin: nothing after the host and port, and no user.

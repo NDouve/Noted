@@ -6,6 +6,7 @@ import 'package:noted_mcp/noted_mcp.dart';
 
 import 'access_log.dart';
 import 'authority.dart';
+import 'change_requests.dart';
 import 'client_metadata.dart';
 import 'consent.dart';
 import 'data_folder.dart';
@@ -22,7 +23,7 @@ import 'web.dart' show maxBodyTime;
 /// sign-in may touch stays in [Authority] and [OwnerSessions]: the tools get the
 /// grants, the folders, the inboxes and the log, and nothing else.
 final class Connector {
-  Connector._(this.authority, this.sessions, this._files, this._storage, this._derivations, this._endpoint, this._server);
+  Connector._(this.authority, this.sessions, this.requests, this._files, this._storage, this._derivations, this._endpoint, this._server);
 
   static Future<Connector> start({
     required StoreFiles files,
@@ -42,7 +43,19 @@ final class Connector {
     final sessions = OwnerSessions(store, clock);
     final grants = ConnectionGrants(store, storage.kind, refusals: () => storage.refusals);
     final derivations = derive == null ? Derivations() : Derivations(derive);
-    final log = AccessLog(files, clock);
+    final log = AccessLog(files, clock, requests: changes == null ? const {} : ChangeRequests.names);
+    final requests = changes == null
+        ? null
+        : ChangeRequests(
+            changes,
+            store: store,
+            grants: grants,
+            storage: storage,
+            derivations: derivations,
+            log: log,
+            clock: clock,
+            isStopping: () => files.isStopping,
+          );
     bool mayFile(InboxRequest r) => !files.isStopping && grants.revisionOf(r.connectionId) == r.revision;
     final tools = RemoteTools(
       grants,
@@ -59,6 +72,7 @@ final class Connector {
       tools.call,
       log.refused,
       canFile: () => storage.canFile,
+      requests: requests,
     );
     // What was allowed in another storage's binders isn't in this one's.
     Future<FoundBinders> discover() async => switch (store.state.storage) {
@@ -77,11 +91,14 @@ final class Connector {
       port: port,
       bodyTime: bodyTime,
     );
-    return Connector._(authority, sessions, files, storage, derivations, endpoint, server);
+    return Connector._(authority, sessions, requests, files, storage, derivations, endpoint, server);
   }
 
   final Authority authority;
   final OwnerSessions sessions;
+
+  /// Null without `--change-requests`.
+  final ChangeRequests? requests;
   final StoreFiles _files;
   final ConnectorStorage _storage;
   final Derivations _derivations;
