@@ -8,6 +8,7 @@ import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:noted_core/noted_core_read.dart';
+import 'package:noted_core/src/storage/dataless.dart' show debugDatalessPaths, debugMarkDataless, stubNameOf;
 import 'package:noted_core/src/storage/drop_verified.dart' show noStampsHere;
 import 'package:noted_core/src/storage/exclusive_publish.dart' show debugFileIdError, debugPublishAsAndroid, nonLinkPublisher;
 import 'package:noted_mcp/noted_mcp.dart';
@@ -722,6 +723,12 @@ void main() {
         f.writeAsStringSync(Binder.parse(f.readAsStringSync()).withBoxType(aiBoxTypeId, false).write());
       },
     };
+    // A file that isn't downloaded says nothing, and is not asked for.
+    final unread = <String, void Function()>{
+      'a page above, not downloaded': () => debugMarkDataless(pagePath(parent)),
+      'a page above, only its stub there': () => File(pagePath(parent)).renameSync('$trips/${stubNameOf('$parent.canvas')}'),
+      'the binder, not downloaded': () => debugMarkDataless('$trips/$binderFileName'),
+    };
     late int decoded;
     setUp(() {
       decoded = 0;
@@ -729,11 +736,14 @@ void main() {
       File(pagePath(parent)).writeAsStringSync(writePage(page(parent, 'Parent', ai: 'open')));
       replaceArchive((p) => p.withMeta(p.meta.withPlacement(parentId: parent, order: 1)));
     });
-    tearDown(() => archiveDecodeHookForTest = null);
+    tearDown(() {
+      archiveDecodeHookForTest = null;
+      debugDatalessPaths = null;
+    });
 
     // Turns the type off by [way] and counts the decodes from then on.
     void turnOff(String way) {
-      ways[way]!();
+      (ways[way] ?? unread[way])!();
       archiveDecodeHookForTest = (_) => decoded++;
     }
 
@@ -755,7 +765,7 @@ void main() {
       }
     }
 
-    for (final way in ways.keys) {
+    for (final way in [...ways.keys, ...unread.keys]) {
       test('$way, right before the live file is replaced: nothing leaves the live box', () async {
         final before = File(pagePath(livePage)).readAsBytesSync();
         final out = await roll(seam: (step, w) async => step == 'live-writer' ? turnOff(way) : null);

@@ -8,13 +8,17 @@ import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:noted_core/noted_core.dart';
+import 'package:noted_core/src/storage/dataless.dart' show debugDatalessPaths, debugMarkDataless, stubNameOf;
 
 const _type = 'noted.ai';
 
 void main() {
   late Directory dir;
   setUp(() => dir = Directory.systemTemp.createTempSync('noted_above'));
-  tearDown(() => dir.deleteSync(recursive: true));
+  tearDown(() {
+    debugDatalessPaths = null;
+    dir.deleteSync(recursive: true);
+  });
 
   String pathOf(String name) => '${dir.path}/$name.canvas';
   PageMeta meta(String id, {String? parent}) => PageMeta.create(id: id, title: id, order: 0, parentId: parent);
@@ -58,6 +62,10 @@ void main() {
     'a page above holds another id': () => put(meta('other'), name: 'top'),
     'the pages above loop': () => put(meta('top', parent: 'mid')),
     'the page is above itself': () => put(meta('top', parent: 'page')),
+    'a page above is not downloaded': () => debugMarkDataless(pathOf('top')),
+    'only the stub of a page above is there': () => File(pathOf('top')).renameSync('${dir.path}/${stubNameOf('top.canvas')}'),
+    'the binder file is not downloaded': () => debugMarkDataless('${dir.path}/$binderFileName'),
+    'only the stub of the binder file is there': () => File('${dir.path}/$binderFileName').renameSync('${dir.path}/${stubNameOf(binderFileName)}'),
     'the binder file is missing': () => File('${dir.path}/$binderFileName').deleteSync(),
     'the binder file can\'t be read': () => File('${dir.path}/$binderFileName').writeAsStringSync('{'),
   };

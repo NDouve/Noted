@@ -276,7 +276,7 @@ extension NotebookSteward on Notebook {
         case final StoredBytes r:
           try {
             final page = readPage(r.pageText);
-            out.add(StewardPageFile.read(e.path, page, stewardTypeAllowed: _typeAsRead(page.meta, stewardBoxTypeId, binder)));
+            out.add(StewardPageFile.read(e.path, page, stewardTypeAllowed: _typeAsRead(page.meta, stewardBoxTypeId, binder, at: s.path)));
           } on Object {
             out.add(StewardPageFile.unreadable(e.path, mayBe: {?m?.group(1)}));
           }

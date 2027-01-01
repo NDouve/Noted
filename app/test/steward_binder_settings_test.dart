@@ -305,6 +305,27 @@ void main() {
   });
 
   group('rule 3 and rule 4', () {
+    // A file the notebook lists nowhere is judged in the folder it was read from.
+    for (final off in [false, true]) {
+      test('a page file not listed yet, with a copy of the box, ${off ? 'under a page not listed either: the type is off, the box says nothing' : 'whose parent is in no folder: its revocation counts'}', () async {
+        await nb.insertSteward();
+        final box = boxOf(stewardBoxTypeId)!, page = nb.currentId!;
+        final code = await nb.connectSteward(box, 'Mine');
+        expect((await tool(code, 'steward_info')).ok, isTrue);
+        await nb.flush();
+        final b = readPage(pageFile(page).readAsStringSync()).node(box)! as BoxRecord;
+        final d = StewardBoxData.decode(b.data!.decode()).withRevoked([parseAiToken(code)!.id]);
+        final copy = newId(), above = newId();
+        if (off) pageFile(above).writeAsStringSync(writePage(NotedPage.create(PageMeta.create(id: above, title: '', order: 9).withBoxType(stewardBoxTypeId, false))));
+        pageFile(copy).writeAsStringSync(
+          writePage(
+            NotedPage.create(PageMeta.create(id: copy, title: '', order: 8, parentId: above)).insertNode(b.withContent(data: RawJson.encode(d.json), dataVersion: 1, snapshotText: '', newRev: 'rv')),
+          ),
+        );
+        expect((await tool(code, 'steward_info')).ok, off);
+      });
+    }
+
     test('a revocation an older build wrote in the box is honoured without being copied', () async {
       final (box, k1, _) = await olderBox();
       await nb.prepareStewardSettings(binderPath);

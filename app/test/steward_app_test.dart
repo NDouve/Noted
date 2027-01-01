@@ -385,6 +385,61 @@ void main() {
       expect((r as AiLinkError).code, AiLinkCode.noBox);
       expect(fileOf(target).readAsBytesSync(), before);
     });
+
+    // What the notebook can't rule out counts as a page that allows nothing; only
+    // a page that is surely in no folder ends the chain (0027).
+    group('under a page not listed yet: a tracker is off', () {
+      late String target, to;
+      setUp(() => to = newId());
+
+      // What the notebook says of a tracker on [target], moved under [to] on disk.
+      bool trackers() => nb.aiMergeTypeAllowed(
+        target,
+        flowTypeId,
+        page: NotedPage.create(readPage(File(nb.pageFileForTest(target)!).readAsStringSync()).meta.withParent(to)),
+      );
+
+      final ways = <String, void Function(String path)>{
+        'its file is there': (path) => File(path).writeAsStringSync(writePage(NotedPage.create(PageMeta.create(id: to, title: '', order: 9)))),
+        'only its stub is there, not downloaded': (path) => File('${File(path).parent.path}/${stubNameOf('$to.canvas')}').writeAsStringSync(''),
+        'something that is no file is there': (path) => Directory(path).createSync(),
+        // A look at it fails (too many links), which says nothing of the page.
+        if (!Platform.isWindows) 'its file can\'t be looked at': (path) => Link(path).createSync(path),
+      };
+      for (final MapEntry(key: way, value: put) in ways.entries) {
+        test('$way, in the binder', () async {
+          target = await nb.createPage(binderPath: binderPath, parentId: await nb.createPage(binderPath: binderPath));
+          await nb.flush();
+          expect(trackers(), isTrue, reason: 'in no folder yet: the chain ends');
+          put('$binderPath/$to.canvas');
+          expect(trackers(), isFalse);
+        });
+
+        test('$way, in another folder of pages in no binder', () async {
+          final other = await Directory('${root.path}/Other').create();
+          await nb.addStandaloneFolder(other.path);
+          target = await nb.createPage(parentId: await nb.createPage());
+          await nb.flush();
+          expect(trackers(), isTrue, reason: 'in no folder yet: the chain ends');
+          put('${other.path}/$to.canvas');
+          expect(trackers(), isFalse);
+        });
+      }
+
+      test('another folder of pages in no binder can\'t be looked in', () async {
+        final other = await Directory('${root.path}/Other').create();
+        await nb.addStandaloneFolder(other.path);
+        target = await nb.createPage(parentId: await nb.createPage());
+        final inBinder = await nb.createPage(binderPath: binderPath, parentId: await nb.createPage(binderPath: binderPath));
+        await nb.flush();
+        expect(trackers(), isTrue);
+        other.renameSync('${root.path}/Away');
+        expect(trackers(), isFalse);
+        // A binder's pages are in its own folder only.
+        target = inBinder;
+        expect(trackers(), isTrue);
+      });
+    });
   });
 
   // Each chain is judged by itself: joined, one's Open top would stand for the other.

@@ -6,6 +6,7 @@
 // pages under a page whose file can't be read (0109).
 
 import 'dart:collection';
+import 'dart:io';
 
 import 'package:noted_core/noted_core.dart';
 
@@ -172,11 +173,34 @@ class UnreadPages {
 PageMeta unlistedParent(String id, Iterable<String> types) =>
     types.fold(PageMeta.create(id: id, title: '', order: 0).withAiAccess(AiAccess.guarded), (m, t) => m.withBoxType(t, false));
 
+/// Whether [folder] may hold the file of page [id]: always when that can't be
+/// told. Only a folder that is there and surely has no such file says no: a page
+/// not downloaded (its stub), one that can't be looked at and a folder that
+/// can't be looked in (null: one that isn't available) say nothing.
+bool mayHoldPage(String? folder, String id) {
+  if (folder == null) return true;
+  final path = '$folder${Platform.pathSeparator}$id${PageStore.extension}';
+  if (hasStub(path)) return true;
+  try {
+    File(path).lengthSync();
+    return true;
+  } on PathNotFoundException {
+    return !Directory(folder).existsSync() || FileSystemEntity.typeSync(path, followLinks: false) != FileSystemEntityType.notFound;
+  } on FileSystemException {
+    return true;
+  }
+}
+
+/// Whether one of [folders] ([mayHoldPage]), by location, may hold page [id];
+/// [besides]: a location the caller looks in itself.
+bool mayHoldPageIn(Map<String, String?> folders, String id, {String? besides}) =>
+    folders.entries.any((f) => f.key != besides && mayHoldPage(f.value, id));
+
 /// The chains that the header first in [known], a page's as just read, counts
 /// with: [known], on the chain above the page as listed, and, when it was
 /// [moved] (it names another parent than the listed header does), the one
 /// [there]. A new parent that isn't [listed] yet allows nothing: [types] are
-/// those that can be off. One that isn't [inFolder] either ends the chain, as in
+/// those that can be off. One that surely isn't [inFolder] ends the chain, as in
 /// the page tree (0027). They are never joined: only a chain's own last page
 /// says whether it is whole (0109).
 List<List<PageMeta>> chainsAsRead(

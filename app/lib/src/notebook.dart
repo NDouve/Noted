@@ -4699,14 +4699,14 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   }
 
   // The chains that [m], a page's header as just read, counts with ([chainsAsRead]);
-  // [typeId] is the box type asked for. [aboveRead]: the caller judges the pages above by their files too.
-  List<List<PageMeta>> _chainsAsRead(PageMeta m, [String? typeId, bool aboveRead = false]) {
-    final to = m.parentId, loc = _loc[m.id] ?? _standalone;
+  // [typeId]: the box type asked for; [at]: the folder it was read from, if not the listed one; [aboveRead]: the caller reads the pages above beside it too.
+  List<List<PageMeta>> _chainsAsRead(PageMeta m, {String? typeId, String? at, bool aboveRead = false}) {
+    final to = m.parentId, loc = at ?? _loc[m.id] ?? _standalone;
+    final folders = _isStandaloneLoc(loc) ? {_standalone: store.directory.path, for (final f in _folders.values) f.path: f.available ? f.path : null} : {loc: loc};
     return chainsAsRead(
-      [m, ..._metaChain(m.id).skip(1)],
-      moved: to != _metas[m.id]?.parentId,
+      [m, ..._metaChain(m.id).skip(1)], moved: to != _metas[m.id]?.parentId,
       listed: to == null || _refusedPagesIn(loc).containsKey(to) || (to == currentId || _metas.containsKey(to)) && _treeOf(_loc[to] ?? _standalone) == _treeOf(loc),
-      there: () => _metaChain(m.id, loc: loc, header: m), inFolder: () => !aboveRead && _pageIdShape.hasMatch(to!) && File(_storeOf(loc).pathFor(to)).existsSync(),
+      there: () => _metaChain(m.id, loc: loc, header: m), inFolder: () => _pageIdShape.hasMatch(to!) && mayHoldPageIn(folders, to, besides: aboveRead ? loc : null),
       types: {...switchableBoxTypes, if (typeId != null && modules.isSwitchable(typeId)) typeId},
     );
   }
@@ -4715,7 +4715,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   AiAccess _accessAsRead(PageMeta m) => strictestAccess(_chainsAsRead(m), _aiBinderOf(m.id));
 
   // Whether box type [typeId] is allowed on the page of [m], a header just read.
-  bool _typeAsRead(PageMeta m, String typeId, Binder? binder, {bool aboveRead = false}) => allowedOnAll(typeId, _chainsAsRead(m, typeId, aboveRead), binder);
+  bool _typeAsRead(PageMeta m, String typeId, Binder? binder, {String? at, bool aboveRead = false}) => allowedOnAll(typeId, _chainsAsRead(m, typeId: typeId, at: at, aboveRead: aboveRead), binder);
 
   // Whether [typeId] is allowed above the page of [m] by the files as they are
   // now, read synchronously: for the last checks of a write.
