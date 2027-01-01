@@ -126,7 +126,10 @@ final class CollectionWorld {
     CollectionLimits limits = const CollectionLimits(),
   }) {
     module = CollectionModule(
-      clock: () => now,
+      clock: () {
+        clockReads++;
+        return time;
+      },
       codec: codec,
       limits: limits,
       pickPage: pickPage,
@@ -154,6 +157,10 @@ final class CollectionWorld {
   late final String id;
   final GlobalKey<PageCanvasState> canvas = GlobalKey();
   String? clipboard;
+
+  /// What the box takes for the time, and how often it looked.
+  DateTime time = now;
+  int clockReads = 0;
 
   /// The web addresses opened.
   final List<String> opened = [];

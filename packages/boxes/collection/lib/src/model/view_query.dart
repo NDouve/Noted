@@ -97,6 +97,16 @@ CollectionRuleProblem? ruleProblem(CollectionData data, CollectionRule rule) {
   return _testOf(field, operator, rule.value, 0) == null ? CollectionRuleProblem.noValue : null;
 }
 
+/// Whether what [view] shows changes with the day: a rule that isn't ignored
+/// is about days from today.
+bool isAboutToday(CollectionData data, CollectionView view) =>
+    view.filter?.rules.any(
+      (rule) =>
+          (rule.op == CollectionOperator.nextDays.key || rule.op == CollectionOperator.pastDays.key) &&
+          ruleProblem(data, rule) == null,
+    ) ??
+    false;
+
 typedef _Test = bool Function(CollectionCell cell);
 
 /// The test of one rule; null when [value] isn't one for it. A value that a

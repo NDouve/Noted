@@ -9,7 +9,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/scheduler.dart';
 import 'package:flutter/services.dart';
 import 'package:noted_canvas/noted_canvas.dart';
-import 'package:noted_core/noted_core.dart' show Bounds, BoxRecord, RawJson, hasEncryptionMark, newId;
+import 'package:noted_core/noted_core.dart' show Bounds, BoxRecord, RawJson, flowDayOf, hasEncryptionMark, newId;
 
 import '../../collection_model.dart';
 import 'collection_module.dart';
@@ -293,6 +293,24 @@ final class CollectionEditor extends ChangeNotifier {
   /// Whether the view's order isn't the saved one.
   bool get isSorted => view?.sort.any((sort) => _data.field(sort.field)?.type != null) ?? false;
 
+  // The day the shown records were worked out for.
+  int _day = 0;
+
+  /// Whether the shown records change with the day.
+  bool get isAboutDay => switch (view) {
+    null => false,
+    final view => isAboutToday(_data, view),
+  };
+
+  /// Works the shown records out again when they are another day's.
+  void checkDay() {
+    if (!isAboutDay || flowDayOf(module.clock()) == _day) return;
+    // What is typed in stays in sight.
+    if (_draft case final draft?) _staying = {..._staying, draft.record};
+    _query();
+    notifyListeners();
+  }
+
   void _query() {
     if (_viewId == null || this.view == null) {
       _viewId = module.shownView(_data, boxId)?.id;
@@ -311,11 +329,12 @@ final class CollectionEditor extends ChangeNotifier {
       queries++;
       if (_staying.isNotEmpty) _staying = {..._staying.where((id) => _data.placeOf(id) >= 0)};
       _fields = _data.fieldsIn(view);
-      final previous = _ungrouped;
+      final previous = _ungrouped, today = module.clock();
+      _day = flowDayOf(today);
       _records = _ungrouped = shownRecords(
         _data,
         view,
-        today: module.clock(),
+        today: today,
         search: _search,
         staying: _staying,
         // Unsorted, a record stays where it is saved.

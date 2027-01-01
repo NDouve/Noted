@@ -89,6 +89,9 @@ class CollectionBoxViewState extends State<CollectionBoxView>
   final GlobalKey<CollectionHeaderState> _headerKey = GlobalKey();
   final ValueNotifier<int> _highlight = ValueNotifier(-1);
 
+  late final AppLifecycleListener _lifecycle;
+  Timer? _midnight;
+
   bool _active = false;
   String? _focusView;
 
@@ -116,6 +119,8 @@ class CollectionBoxViewState extends State<CollectionBoxView>
     _editor.addListener(_edited);
     _editor.text.addListener(_typed);
     _cellField.addListener(_cellFieldChanged);
+    _lifecycle = AppLifecycleListener(onResume: _checkDay);
+    _watchDay();
     if (widget.editable && widget.box.autofocus) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (mounted) _grid.requestFocus();
@@ -182,12 +187,35 @@ class CollectionBoxViewState extends State<CollectionBoxView>
     _leaveCanvas();
     final active = widget.module.active;
     SchedulerBinding.instance.addPostFrameCallback((_) => active.leave(this));
+    _midnight?.cancel();
+    _lifecycle.dispose();
     _editor.dispose();
     _highlight.dispose();
     _cellField.dispose();
     _grid.dispose();
     _root.dispose();
     super.dispose();
+  }
+
+  // Waits for the next midnight while the shown records change with the day.
+  // The clock may be set, or the device sleep, until then: the day is asked.
+  void _watchDay() {
+    if (!_editor.isAboutDay) {
+      _midnight?.cancel();
+      _midnight = null;
+      return;
+    }
+    if (_midnight != null) return;
+    final now = widget.module.clock();
+    final next = (now.isUtc ? DateTime.utc : DateTime.new)(now.year, now.month, now.day + 1);
+    _midnight = Timer(next.difference(now), _checkDay);
+  }
+
+  void _checkDay() {
+    _midnight?.cancel();
+    _midnight = null;
+    _editor.checkDay();
+    _watchDay();
   }
 
   void _afterFrame(VoidCallback run) {
@@ -216,6 +244,7 @@ class CollectionBoxViewState extends State<CollectionBoxView>
     }
     setState(() {});
     widget.module.active.changed(this);
+    _watchDay();
     _sayCell();
   }
 
