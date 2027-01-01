@@ -879,22 +879,35 @@ void main() {
       expect(box.data!.text, contains('proposal-1'));
     });
 
-    test('the save stays when its entry is replaced by an older, done one before the delete', () async {
-      page().writeAsStringSync(_old);
-      temp().writeAsStringSync(_more);
-      final nb = await start();
-      nb.syncHook = (p, _) async {
-        if (p != 'unfinished-kept') return;
-        final f = w.recFiles().single;
-        final envelope = (jsonDecode(f.readAsStringSync()) as Map).cast<String, Object?>();
-        envelope['time'] = DateTime.fromMicrosecondsSinceEpoch(_begun - 1000000).toUtc().toIso8601String();
-        envelope['landed'] = {'done': true};
-        f.writeAsStringSync(jsonEncode(envelope));
-      };
-      await expectLater(nb.keepUnfinishedSave(temp().path), throwsA(isA<NotebookException>()));
-      expect(temp().existsSync(), isTrue);
-      expect(temp().readAsStringSync(), _more);
-    });
+    // The entry must still be the one Keep both wrote: another may not hold the
+    // box after its replay.
+    final replaced = <String, void Function(Map<String, Object?>)>{
+      'an older one': (e) => e['time'] = DateTime.fromMicrosecondsSinceEpoch(_begun - 1000000).toUtc().toIso8601String(),
+      'a done one': (e) => e['landed'] = {'done': true},
+      'one with a settle mark': (e) => e['landed'] = {'out': _old, 'theirs': null, 'copy': null, 'superseded': true},
+      'one based on the page': (e) => e['base'] = _old,
+      'one of another text': (e) => e['page'] = _old,
+      'one of another folder': (e) => e['folder'] = '${e['folder']}/other',
+      'an AI write': (e) => e['ai'] = const RecoveryAiOrigin(code: 'c', hash: 'h', box: '00000000000000b1', mode: 'replace').toJson(),
+      'a merged copy': (e) => e['consumed'] = <String, Object?>{},
+    };
+    for (final MapEntry(key: what, value: change) in replaced.entries) {
+      test('the save stays when its entry is replaced by $what before the delete', () async {
+        page().writeAsStringSync(_old);
+        temp().writeAsStringSync(_more);
+        final nb = await start();
+        nb.syncHook = (p, _) async {
+          if (p != 'unfinished-kept') return;
+          final f = w.recFiles().single;
+          final envelope = (jsonDecode(f.readAsStringSync()) as Map).cast<String, Object?>();
+          change(envelope);
+          f.writeAsStringSync(jsonEncode(envelope));
+        };
+        await expectLater(nb.keepUnfinishedSave(temp().path), throwsA(isA<NotebookException>()));
+        expect(temp().existsSync(), isTrue);
+        expect(temp().readAsStringSync(), _more);
+      });
+    }
 
     test('a save with only another box makes no second page', () async {
       page().writeAsStringSync(_old);

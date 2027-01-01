@@ -144,17 +144,20 @@ bool _areSameLines(RawJson? made, RawJson? saved, Map<String, String> madeIds, S
   return true;
 }
 
-/// Whether the file of [e] still holds that entry, and it is not done: the same
-/// text put there by an older write, already landed, is no copy of a save. Read
-/// right before a save is deleted for it.
-bool entryStands(RecoveryStore rec, RecoveryEntry e) {
-  if (!rec.entryHoldsText(e)) return false;
+/// Whether the file of [e] is still that generation, by folder, time, base and
+/// text, and holds no `landed`, `ai` or `consumed` key: another one may not be
+/// replayed with all of a save's boxes. Read right before a save is deleted for
+/// it.
+bool entryStands(RecoveryEntry e) {
   final read = readStoredSync(e.file.path);
   if (read is! StoredBytes) return false;
   try {
     final now = jsonDecode(read.pageText) as Map;
-    return (now['landed'] as Map?)?['done'] != true &&
-        DateTime.parse(now['time'] as String).microsecondsSinceEpoch == e.time.microsecondsSinceEpoch;
+    return !const ['landed', 'ai', 'consumed'].any(now.containsKey) &&
+        now['folder'] == e.storedFolder &&
+        DateTime.parse(now['time'] as String).microsecondsSinceEpoch == e.time.microsecondsSinceEpoch &&
+        now['base'] == e.baseText &&
+        now['page'] == e.pageText;
   } on Object {
     return false;
   }
