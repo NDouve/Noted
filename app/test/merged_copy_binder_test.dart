@@ -246,4 +246,67 @@ void main() {
     expect(pageFile(pageId).existsSync(), isFalse);
     expect(await entries(), isEmpty);
   });
+
+  group('a move that died after its entries were copied, made again', () {
+    late Directory there;
+
+    // The app dies once the move has copied the entry, before the page is renamed;
+    // it starts again, and the page is at its old place with the entry at both.
+    Future<void> crashedMove() async {
+      await start();
+      there = await Directory('${root.path}${sep}Elsewhere').create();
+      final dying = nb;
+      dying.syncHook = (point, _) async {
+        if (point != 'move-rekeyed') return;
+        dying.dispose();
+        throw StateError('the app died');
+      };
+      await expectLater(dying.moveToFolder(pageId, there.path), throwsA(anything));
+      nb = make();
+      await nb.load();
+      expect(pageFile(pageId).existsSync(), isTrue, reason: 'the page was not moved');
+      expect(await entries(), hasLength(2), reason: 'the entry and its copy for the new place');
+    }
+
+    NotedPage moved() => readPage(File('${there.path}$sep$pageId.canvas').readAsStringSync());
+
+    Future<void> deleteExtra() async {
+      await nb.open(pageId);
+      nb.current!.delete(extra.id);
+      await nb.flush();
+      await nb.open(standalone);
+    }
+
+    test('the entry is there once, and never a kept edit once it is retired', () async {
+      await crashedMove();
+      await nb.moveToFolder(pageId, there.path);
+      expect(await entries(), hasLength(1), reason: 'the copy of the first move is the copy of the second');
+      clock = clock.add(const Duration(hours: 2));
+      await nb.recheckConsumedCopiesForTest();
+      expect((await nb.pendingRecovery()).entries, isEmpty, reason: 'nothing is left that reads as an edit not saved');
+      expect(moved().node(extra.id), isNotNull);
+    });
+
+    test('a box of the copy deleted after the second move stays deleted', () async {
+      await crashedMove();
+      await nb.moveToFolder(pageId, there.path);
+      await deleteExtra();
+      await due();
+      await due();
+      expect(moved().node(extra.id), isNull, reason: 'the entry was never replayed');
+      expect(await entries(), isEmpty);
+    });
+
+    test('a box of the copy deleted between the two moves stays deleted, also after a restart', () async {
+      await crashedMove();
+      await deleteExtra();
+      await nb.moveToFolder(pageId, there.path);
+      expect(await entries(), hasLength(1));
+      await restart();
+      await due();
+      await due();
+      expect(moved().node(extra.id), isNull, reason: 'the entry was never replayed');
+      expect(await entries(), isEmpty);
+    });
+  });
 }
