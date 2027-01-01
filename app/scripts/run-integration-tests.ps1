@@ -19,7 +19,9 @@
   files, without any android folder) and `--long` options, which are passed to
   every run. An argument is never the value of the option before it: write
   `--plain-name=<value>` (a bare option that needs a value, a bare `--`,
-  --device-id, --help and --version are refused, exit 2). integration_test/android,
+  --device-id, --help and --version are refused, exit 2). So are --machine and
+  any --reporter but `expanded`, whose lines the verdicts are read from: add
+  `--file-reporter=<name>:<file>` for another format. integration_test/android,
   in any spelling (slashes, case, `.` and `..` parts), is refused by name
   (exit 2). Any other argument that starts with a single dash is refused
   (exit 2): PowerShell would take `-d` for an abbreviation of -DryRun and the
@@ -55,8 +57,8 @@
   Every run keeps a log folder (its path is printed at the start and at the
   end) with one file per test file: the whole output and the exit code. It is
   never removed. It is made under the temp folder, or under
-  NOTED_IT_LOG_DIR when that is set. `--reporter=expanded` is passed unless a
-  --reporter is given, so the output names each test as it starts.
+  NOTED_IT_LOG_DIR when that is set. `--reporter=expanded` is always passed, so the
+  output names each test as it starts.
 
   While flutter runs, a watcher (a background thread of this process, so it
   ends with it) records every noted.exe of this app's build folder in
@@ -81,7 +83,7 @@
                      after a full pass too
     TEST FAILED      every test completed and one failed
     NOT STARTED      no test started
-    UNKNOWN          anything else, such as a --reporter without these lines,
+    UNKNOWN          anything else, such as flutter's 0 with no test read,
                      or a pass when neither the app's end nor the Windows
                      Application log could be read
   The summary gives each file's verdict, the last test started, noted.exe's
@@ -520,6 +522,8 @@ function Get-RunVerdict($Code, $End, $Watch, $Errors, $LogProblem) {
   if (-not $complete -and $End.CloseRequested) { return 'APP CLOSED' }
   # What is left ended after the results: only a normal end is no crash.
   if (@($byItself | Where-Object { $_.Code -ne 0 }).Count -gt 0) { return 'CRASH' }
+  # A pass without a test in the output can't be read.
+  if ($Code -eq 0 -and $null -ne $Code -and -not $End.LastTest) { return 'UNKNOWN' }
   if ($Code -eq 0 -and $null -ne $Code -and $End.Passed -and $complete -and -not $End.Failed) {
     # Nobody saw how the app ended: a crash as it closed would look like a pass.
     if ($LogProblem -and $ended.Count -eq 0) { return 'UNKNOWN' }
@@ -645,6 +649,7 @@ function Invoke-IntegrationRun([string[]]$TestArgs, [bool]$DryRun) {
       elseif ($bare -eq 'device-id') { $msg = 'the device is always windows' }
       elseif ($bare -eq 'help' -or $bare -eq 'version') { $msg = "'$a' would be passed to every run and no test would run; use Get-Help for this script" }
       elseif ($null -eq $val -and ($valueOptions -contains $bare -or $bare -match '^local-(engine|web-sdk)')) { $msg = "an option's value is part of it: write $name=<value>" }
+      elseif ($bare -eq 'machine' -or ($bare -eq 'reporter' -and $val -cne 'expanded')) { $msg = 'the verdicts are read from the expanded reporter; for another format add --file-reporter=<name>:<file>' }
       if ($a.Contains('"')) { $msg = 'a double quote cannot be passed on safely; leave it out (a value with a space needs no quotes inside the argument)' }
       if ($msg) { [Console]::Error.WriteLine("Refused '$a': $msg."); return 2 }
       if ($val -and (& $isAndroid $val)) { & $refuseAndroid $a; return 2 }

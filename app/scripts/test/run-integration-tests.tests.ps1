@@ -165,6 +165,39 @@ function Invoke-InProcess([switch]$NoFlutter, [string[]]$RunArgs = @()) {
   }
 }
 
+# Invoke-IntegrationRun in this process, in a fake app folder, with a fake
+# `flutter` function that prints a pass. Returns the code, what flutter was
+# given, one line per run, and what went to stderr. No program is started.
+function Invoke-FakeRun([string[]]$RunArgs) {
+  foreach ($fn in $script:runFunctions) { Get-Fn $fn }
+  function global:Start-AppWatch { 'not in this test' }
+  $dir = New-FakeApp
+  $oldLog = $env:NOTED_IT_LOG_DIR
+  $oldError = [Console]::Error
+  $words = New-Object IO.StringWriter
+  $global:fakeRuns = New-Object Collections.Generic.List[string]
+  function global:flutter {
+    $global:fakeRuns.Add(($args | ForEach-Object { "$_" }) -join ' ')
+    '00:01 +0: a test'
+    '00:02 +1: All tests passed!'
+    $global:LASTEXITCODE = 0
+  }
+  function global:Get-WinEvent { Write-Error -Message 'No events were found.' -ErrorId 'NoMatchingEventsFound' -ErrorAction Stop }
+  try {
+    $env:NOTED_IT_LOG_DIR = Join-Path $dir 'logs'
+    [Console]::SetError($words)
+    Push-Location (Join-Path $dir 'app')
+    try { $code = @(Invoke-IntegrationRun $RunArgs $false 6>$null)[-1] } finally { Pop-Location }
+    [pscustomobject]@{ Code = $code; Runs = $global:fakeRuns.ToArray(); Err = $words.ToString() }
+  } finally {
+    [Console]::SetError($oldError)
+    $env:NOTED_IT_LOG_DIR = $oldLog
+    Remove-Item -Path function:flutter, function:Get-WinEvent
+    Remove-Variable -Name fakeRuns -Scope Global
+    Remove-Item -Recurse -Force $dir -ErrorAction SilentlyContinue
+  }
+}
+
 Describe 'run-integration-tests' {
   # The script in a child process: exit codes and output of its argument handling.
   function Invoke-Script([string[]]$ScriptArgs) {
@@ -472,6 +505,26 @@ Describe 'run-integration-tests' {
   }
 }
 
+Describe 'the reporter of a run' {
+  foreach ($p in '--reporter=json', '--reporter=compact', '--reporter=github', '--reporter=silent', '--reporter=EXPANDED', '--reporter=', '--Reporter=json', '--machine', '--machine=true', '--MACHINE') {
+    It "refuses $p, names --file-reporter and runs nothing" {
+      $r = Invoke-FakeRun @('--reporter=expanded', $p, '--no-machine')
+      $r.Code | Should Be 2
+      $r.Runs.Count | Should Be 0
+      $r.Err | Should Match ([regex]::Escape("Refused '$p': ") + '.*--file-reporter=<name>:<file>')
+    }
+  }
+
+  It 'runs with --reporter=expanded, --no-machine and --file-reporter' {
+    foreach ($p in '--reporter=expanded', '--no-machine', '--file-reporter=json:out.json') {
+      $r = Invoke-FakeRun @($p)
+      $r.Err | Should Be ''
+      $r.Runs.Count | Should Be 3
+      $r.Runs[0] | Should Match " $p -d windows"
+    }
+  }
+}
+
 # What `flutter test --reporter=expanded` prints when the app dies during the
 # second of three tests: test_core 0.6.18 (flutter 3.47.8) starts the rest on
 # the closed channel, then lists every unfinished test, oldest first
@@ -555,6 +608,10 @@ Describe 'the verdict of a file' {
     @{ n = 'a failed build'; lines = @('Error: Build process failed.'); code = 1; watch = (New-Watch); want = 'NOT STARTED' }
     @{ n = 'a suite that never loaded'; lines = @('00:00 +0: loading C:/a_test.dart', '00:09 +0 -1: loading C:/a_test.dart [E]', '00:09 +0 -1: Some tests failed.'); code = 1; watch = (New-Watch $tool); want = 'NOT STARTED' }
     @{ n = 'no test of that name'; lines = @('00:00 +0: loading C:/a_test.dart', 'No tests ran.'); code = 79; watch = (New-Watch $tool); want = 'NOT STARTED' }
+    @{ n = 'a pass in a format it cannot read'; lines = @('{"success":true,"type":"done","time":9}'); code = 0; watch = (New-Watch $tool); want = 'UNKNOWN' }
+    @{ n = 'exit 0 with no output'; lines = @(); code = 0; watch = (New-Watch); want = 'UNKNOWN' }
+    @{ n = '"All tests passed!" with no test read'; lines = @($passed[0], $passed[2]); code = 0; watch = (New-Watch $tool); want = 'UNKNOWN' }
+    @{ n = 'no flutter exit and no test'; lines = @(); code = $null; watch = (New-Watch); want = 'NOT STARTED' }
     @{ n = 'flutter ended part way'; lines = $cut; code = 1; watch = (New-Watch @(, $null)); want = 'UNKNOWN' })
   foreach ($row in $rows) {
     It "is $($row.want) for $($row.n)" {
@@ -775,9 +832,9 @@ Describe 'the log of a run' {
     $r.Log | Should Not Match 'Last test started'
   }
 
-  It 'asks for the expanded reporter, unless a reporter is given' {
+  It 'asks for the expanded reporter, unless it is given' {
     (Invoke-FakeFile @() 0).Args | Should Be 'test a_test.dart -d windows --reporter=expanded'
-    (Invoke-FakeFile @() 0 -Options '--reporter=compact').Args | Should Be 'test a_test.dart --reporter=compact -d windows'
+    (Invoke-FakeFile @() 0 -Options '--reporter=expanded').Args | Should Be 'test a_test.dart --reporter=expanded -d windows'
   }
 
   It 'on any non-zero exit names the last test started, the code and the events of noted.exe, whatever the output says' {
