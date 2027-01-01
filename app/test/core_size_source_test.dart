@@ -54,6 +54,9 @@ const _mutators = {
   'updateAll',
 };
 
+/// Getters that give an element, or the elements, of a collection.
+const _elementGetters = {'first', 'last', 'single', 'firstOrNull', 'lastOrNull', 'singleOrNull', 'values'};
+
 /// Properties of a list that change it when assigned.
 const _listSetters = {'first', 'last', 'length'};
 
@@ -331,6 +334,12 @@ class _Writes extends RecursiveAstVisitor<void> {
   void _held(Expression expression) {
     final e = _unwrap(expression);
     if (e is IndexExpression) return _held(e.realTarget);
+    if (e is PropertyAccess && _elementGetters.contains(e.propertyName.name)) {
+      return _held(e.realTarget);
+    }
+    if (e is PrefixedIdentifier && _elementGetters.contains(e.identifier.name)) {
+      return _held(e.prefix);
+    }
     _field(e);
   }
 
@@ -734,6 +743,14 @@ void main() {
         ])
           '_f.$m(x);',
         '_f.first = x;',
+        '_f.first.clear();',
+        'this._f.last.add(x);',
+        '_f.single[0] = 1;',
+        '_f.firstOrNull?.clear();',
+        '_f.lastOrNull?.add(x);',
+        '_f.singleOrNull?.add(x);',
+        '_f.values.first.add(x);',
+        '_f.first.first = x;',
         '_f.last = x;',
         'this._f.first = x;',
         'this._f.last = x;',
