@@ -2,6 +2,8 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
+import 'dart:math';
+
 import 'package:flutter_test/flutter_test.dart';
 import 'package:noted_box_note/noted_box_note.dart';
 import 'package:noted_core/noted_core.dart';
@@ -573,6 +575,89 @@ void main() {
         codec.merge(withKey(1), withKey(2), withKey(3)),
         isA<Conflicted<NoteData>>(),
       );
+    });
+  });
+
+  group('a first block that has grown, with an equal block further down', () {
+    test('is merged with an appended paragraph', () {
+      final base = [para('a'), para('a')];
+      final m = [para('pre a'), para('a')];
+      final t = [...base, para('c')];
+      expect(texts(merge(base, m, t)), ['pre a', 'a', 'c']);
+      expect(texts(merge(base, t, m)), ['pre a', 'a', 'c']);
+    });
+
+    test('is a conflict where two blocks could be the grown one', () {
+      final base = [para('a'), para('a')];
+      conflicts(base, [para('x a'), para('y a'), para('a')], [...base, para('c')]);
+    });
+
+    test('random edits: no block is lost, no word added twice, and both devices agree', () {
+      List<String> words(List<String> blocks) => [for (final b in blocks) ...b.split(' ').where((w) => w.isNotEmpty)];
+      Map<String, int> count(Iterable<String> w) {
+        final n = <String, int>{};
+        for (final x in w) {
+          n[x] = (n[x] ?? 0) + 1;
+        }
+        return n;
+      }
+
+      final random = Random(121);
+      var merged = 0;
+      for (var round = 0; round < 20000; round++) {
+        // Few words, so that equal blocks are common.
+        String any(List<String> of) => of[random.nextInt(of.length)];
+        final base = [for (var i = 1 + random.nextInt(4); i > 0; i--) any(['a', 'a', 'b', 'a a', ''])];
+        var token = 0;
+        List<String> side(String name) {
+          final out = [...base];
+          if (random.nextBool()) out[0] = '$name${token++} ${out[0]}';
+          if (random.nextBool()) out[out.length - 1] = '${out.last} $name${token++}';
+          for (var i = random.nextInt(3); i > 0; i--) {
+            out.insert(random.nextInt(out.length + 1), random.nextBool() ? any(base) : '$name${token++}');
+          }
+          // Now and then also a delete, a split or a join.
+          final at = random.nextInt(out.length), parts = out[at].split(' ');
+          switch (random.nextInt(8)) {
+            case 0 when out.length > 1:
+              out.removeAt(at);
+            case 1 when parts.length > 1:
+              out.replaceRange(at, at + 1, [parts.first, parts.skip(1).join(' ')]);
+            case 2 when at + 1 < out.length:
+              out.replaceRange(at, at + 2, ['${out[at]} ${out[at + 1]}']);
+          }
+          return out;
+        }
+
+        final m = side('m'), t = side('t');
+        List<Map<String, Object?>> paras(List<String> blocks) => [for (final b in blocks) para(b)];
+        final one = merge(paras(base), paras(m), paras(t)), other = merge(paras(base), paras(t), paras(m));
+        final what = 'round $round: $base, $m, $t';
+        expect(other.runtimeType, one.runtimeType, reason: what);
+        if (one is! Merged<NoteData>) continue;
+        merged++;
+        final got = words(texts(one));
+        final n = count(got), nb = count(words(base)), nm = count(words(m)), nt = count(words(t));
+        expect(count(words(texts(other))), n, reason: what);
+        for (final w in {...nm.keys, ...nt.keys, ...n.keys}) {
+          final inM = nm[w] ?? 0, inT = nt[w] ?? 0;
+          expect(n[w] ?? 0, inInclusiveRange(max(inM, inT), inM + inT - (nb[w] ?? 0)), reason: '$what: "$w" in $got');
+        }
+        // Each device's blocks are there, whole or grown.
+        for (final block in [...m, ...t]) {
+          if (block.isEmpty) continue;
+          expect(texts(one).any((r) => ' $r '.contains(' $block ')), isTrue, reason: '$what: "$block" in ${texts(one)}');
+        }
+        // Each device's words stay in its order.
+        for (final own in [words(m), words(t)]) {
+          var at = 0;
+          for (final w in got) {
+            if (at < own.length && own[at] == w) at++;
+          }
+          expect(at, own.length, reason: '$what: $got');
+        }
+      }
+      expect(merged, greaterThan(5000));
     });
   });
 

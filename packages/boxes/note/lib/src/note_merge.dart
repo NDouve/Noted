@@ -26,7 +26,9 @@
 ///    key of its `data` other than `delta`, and every base run (a run's
 ///    attributes included) are unchanged. Typing at the end of a run that
 ///    has the same attributes lengthens that run; that is still an append.
-///    A block of one side may be extended at one end only, not both.
+///    A block of one side may be extended at one end only, not both. Where a
+///    later block equals the first one as it was, the grown one is found only
+///    if one block alone can be it.
 /// 3. A trailing empty paragraph (no text, no children, no attributes: the
 ///    blank line a new box starts with, and the one a closed-app AI append
 ///    drops, `applyAiWrite`) is ignored for the comparison and put back
@@ -191,10 +193,35 @@ final class _Side {
 
   /// Null if [side] is not [base] with only additions (see [mergeNoteJson]).
   static _Side? parse(List<Object?> base, List<Object?> side) {
+    final plain = _align(base, side);
+    if (plain != null || base.length < 2) return plain;
+    // A block further down equal to the first one may have been taken for it,
+    // when the first one had grown. Only the blocks above that one can then be
+    // the grown first one, and if the rest fits below a later one of them it
+    // fits below every earlier one: so two tries show whether it is one alone.
+    final exact = side.indexWhere((s) => _eq(s, base.first));
+    final grown = [
+      for (var k = 0; k < exact; k++)
+        if (_Ext.of(base.first, side[k], atEnd: false) != null) k,
+    ];
+    if (grown.isEmpty) return null;
+    if (grown.length > 1 && _align(base, side, grown: grown[1]) != null) return null;
+    return _align(base, side, grown: grown.first);
+  }
+
+  /// With [grown], the first base block is the one that grew into that block of
+  /// [side]; otherwise each is the first that fits.
+  static _Side? _align(List<Object?> base, List<Object?> side, {int? grown}) {
     final gaps = <List<Object?>>[];
     final ext = <int, _Ext>{};
     var i = 0;
     for (var p = 0; p < base.length; p++) {
+      if (p == 0 && grown != null) {
+        gaps.add(side.sublist(0, grown));
+        ext[0] = _Ext.of(base[0], side[grown], atEnd: false)!;
+        i = grown + 1;
+        continue;
+      }
       // The base block itself, unchanged: the first equal block from here.
       var j = -1;
       for (var k = i; k < side.length; k++) {
