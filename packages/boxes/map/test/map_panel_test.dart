@@ -4,9 +4,8 @@
 
 // The panel's layers: every change one undo step, and import.
 
-import 'dart:convert';
-
 import 'dart:async';
+import 'dart:convert';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -269,6 +268,59 @@ void main() {
     expect(layer.system.id, 'EPSG:32625');
     expect(layer.summary.bounds!.west, closeTo(was.west + 6, 1e-6));
     await undoes(w, before);
+  });
+
+  group('a system another device chose while one was picked here stays', () {
+    const words = 'This layer\'s coordinate system was changed meanwhile. Choose again to replace it.';
+    MapData taken(MapData data) =>
+        (MapCommands(data).changeLayerSystem('s', 'EPSG:32626', name: 'Zone 26N', bounds: null) as MapChanged).data;
+
+    Future<void> expectTheirs(MapWorld w, Map<String, Object?> theirs) async {
+      await w.t.pumpAndSettle();
+      await w.settle();
+      expect(w.saved.json, theirs);
+      expect(w.map.notice?.text, words);
+    }
+
+    testWidgets('with the question open', (t) async {
+      final folder = MapFolder();
+      final w = MapWorld(t, sparMap(folder), folder: folder, panel: true);
+      await w.pump();
+      await w.enter();
+      await pickSystem(t, w, '32625');
+      final theirs = taken(w.saved);
+      await w.outside(theirs);
+      await w.tap(find.text('Change'));
+      await expectTheirs(w, theirs.json);
+    });
+
+    testWidgets('while the answer is checked', (t) async {
+      final folder = MapFolder();
+      Completer<void>? held;
+      final w = MapWorld(
+        t,
+        sparMap(folder),
+        folder: folder,
+        panel: true,
+        runner: (work) async {
+          await held?.future;
+          return work();
+        },
+      );
+      await w.pump();
+      await w.enter();
+      await pickSystem(t, w, '32625');
+      // What was seen was seen for other data, so it is read again.
+      await w.outside((MapCommands(w.saved).renameLayer('s', 'Reef') as MapChanged).data);
+      held = Completer<void>();
+      await w.tap(find.text('Change'));
+      await t.pump(const Duration(milliseconds: 400));
+      final theirs = taken(w.saved);
+      await w.outside(theirs);
+      held.complete();
+      held = null;
+      await expectTheirs(w, theirs.json);
+    });
   });
 
   testWidgets('a system the coordinates don\'t fit can\'t be taken', (t) async {

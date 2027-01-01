@@ -11,6 +11,7 @@ import 'package:noted_core/noted_core.dart'
     show BoxCodec, BoxRecord, NotedLinkKind, RawJson, commitBox, mergeLosesRecord, mergePage, notedPageLink, parseNotedLink;
 
 import '../../map_model.dart';
+import '../model/json_value.dart';
 import 'imagery_gate.dart';
 import 'imagery_text.dart';
 import 'import/map_import_flow.dart' show MapPlacement;
@@ -574,9 +575,20 @@ final class ActiveMap extends ChangeNotifier {
   /// files are read with it before it is taken, to show where it puts them and
   /// to refuse one that doesn't fit.
   Future<void> changeSystem(String id) async {
-    final context = _context(), layer = data[id];
-    if (context == null || layer is! MapLayer || _isReadOnly) return;
+    final context = _context();
+    if (context == null || data[id] is! MapLayer || _isReadOnly) return;
     commitText();
+    final layer = data[id];
+    if (layer is! MapLayer) return;
+    // The answer is to the system the question named: another one isn't
+    // replaced unseen.
+    bool isReplaced() {
+      final now = data[id];
+      if (now is! MapLayer || jsonEquals(now.json['crs'], layer.json['crs'])) return false;
+      refuse('This layer\'s coordinate system was changed meanwhile. Choose again to replace it.');
+      return true;
+    }
+
     // What the answer was last seen to do, and to which data.
     (MapData, String, MapBounds?)? seen;
     final entry = await askMapSystem(
@@ -591,7 +603,7 @@ final class ActiveMap extends ChangeNotifier {
         return placement;
       },
     );
-    if (entry == null || _isDisposed) return;
+    if (entry == null || _isDisposed || isReplaced()) return;
     MapOutcome change(MapCommands c, MapBounds? bounds) =>
         c.changeLayerSystem(id, entry.id, name: entry.name, bounds: bounds);
     MapBounds? bounds;
@@ -600,7 +612,7 @@ final class ActiveMap extends ChangeNotifier {
     } else {
       say('Checking the coordinates…');
       final placement = await _place(id, entry);
-      if (_isDisposed) return;
+      if (_isDisposed || isReplaced()) return;
       if (placement.problem case final why?) return refuse('The system wasn\'t changed. $why');
       bounds = placement.bounds;
     }
@@ -1011,9 +1023,11 @@ final class ActiveMap extends ChangeNotifier {
 
   /// Asks for a page and links the selected pin to it.
   Future<void> linkPin() async {
-    final context = _context(), host = notedLinkHost, pick = pickPage, pin = selectedPin;
-    if (_isLinking || !canLink || context == null || host == null || pick == null || pin == null) return;
+    final context = _context(), host = notedLinkHost, pick = pickPage, id = selectedPin?.id;
+    if (_isLinking || !canLink || context == null || host == null || pick == null || id == null) return;
     commitText();
+    final was = data[id];
+    if (was is! MapPin) return;
     _isLinking = true;
     LinkablePage? page;
     try {
@@ -1024,8 +1038,19 @@ final class ActiveMap extends ChangeNotifier {
       _isLinking = false;
     }
     // The map, the pin or the right to edit may be gone by now.
-    if (page == null || _isDisposed || _isReadOnly || data[pin.id] is! MapPin) return;
-    edit((c) => c.linkPin(pin.id, notedPageLink(page!.id)), done: 'Page linked');
+    if (page == null || _isDisposed || _isReadOnly) return;
+    final pin = data[id], link = notedPageLink(page.id);
+    if (pin is! MapPin) return;
+    // The answer was given to the link the pin had: another one isn't replaced
+    // unseen.
+    if (!jsonEquals(pin.json['href'], was.json['href']) && pin.href != link) {
+      return refuse(
+        pin.json['href'] == null
+            ? 'This pin\'s link was removed meanwhile. Choose again to link it.'
+            : 'This pin was linked to another page meanwhile. Choose again to replace it.',
+      );
+    }
+    edit((c) => c.linkPin(id, link), done: 'Page linked');
   }
 
   void unlinkPin() {

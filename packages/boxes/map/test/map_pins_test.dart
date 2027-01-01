@@ -5,6 +5,7 @@
 // Pins: what the user drops, sees, moves, names, links and deletes. The places
 // are invented, in open sea.
 
+import 'dart:async';
 import 'dart:ui' as ui;
 
 import 'package:flutter/gestures.dart';
@@ -660,6 +661,84 @@ void main() {
     await w.tap(find.byKey(mapUnlinkPinKey));
     expect(_saved(w, 'q').href, isNull);
     expect(find.byKey(mapOpenPinKey), findsNothing);
+  });
+
+  group('a pin whose link changed while a page was picked', () {
+    const other = 'fedcba9876543210', meanwhile = 'This pin was linked to another page meanwhile.';
+
+    /// The mooring, linked to [href], with the picker open. What comes back
+    /// picks the page.
+    Future<(MapWorld, Future<void> Function())> picking(WidgetTester t, {String? href}) async {
+      _host();
+      final picked = Completer<LinkablePage?>();
+      final w = await _open(
+        t,
+        panel: true,
+        pins: [_pin('q', seaLon + 0.0042, seaLat + 0.0035, name: 'Mooring', href: href)],
+        pickPage: (context, of) => picked.future,
+      );
+      await w.click(_head(w, 'q'));
+      await w.tap(find.byKey(mapLinkPinKey));
+      return (
+        w,
+        () async {
+          picked.complete(const LinkablePage(_page, ['Page']));
+          await w.settle();
+        },
+      );
+    }
+
+    Future<void> outside(MapWorld w, MapOutcome Function(MapCommands c) change) =>
+        w.outside((change(MapCommands(w.saved)) as MapChanged).data);
+
+    testWidgets('keeps the other page', (t) async {
+      for (final href in [null, notedPageLink('00000000000000ff')]) {
+        final (w, pick) = await picking(t, href: href);
+        await outside(w, (c) => c.linkPin('q', notedPageLink(other)));
+        final before = w.record!.data!.text;
+        await pick();
+        expect(w.record!.data!.text, before);
+        expect(w.map.notice?.text, '$meanwhile Choose again to replace it.');
+        await t.pumpWidget(const SizedBox());
+      }
+    });
+
+    testWidgets('stays without one that was removed', (t) async {
+      final (w, pick) = await picking(t, href: notedPageLink(other));
+      await outside(w, (c) => c.linkPin('q', null));
+      await pick();
+      expect(_saved(w, 'q').href, isNull);
+      expect(w.map.notice?.text, 'This pin\'s link was removed meanwhile. Choose again to link it.');
+    });
+
+    testWidgets('keeps what an undo here brought back', (t) async {
+      _host();
+      final picked = Completer<LinkablePage?>();
+      final w = await _open(
+        t,
+        panel: true,
+        pins: [_pin('q', seaLon + 0.0042, seaLat + 0.0035, href: notedPageLink(other))],
+        pickPage: (context, of) => picked.future,
+      );
+      await w.click(_head(w, 'q'));
+      await w.tap(find.byKey(mapUnlinkPinKey));
+      expect(_saved(w, 'q').href, isNull);
+      await w.tap(find.byKey(mapLinkPinKey));
+      w.c.undo();
+      await w.settle();
+      picked.complete(const LinkablePage(_page, ['Page']));
+      await w.settle();
+      expect(_saved(w, 'q').href, notedPageLink(other));
+      expect(w.map.notice?.text, startsWith(meanwhile));
+    });
+
+    testWidgets('is linked when only something else changed', (t) async {
+      final (w, pick) = await picking(t, href: notedPageLink(other));
+      await outside(w, (c) => c.renamePin('q', 'Anchorage'));
+      await pick();
+      expect((_saved(w, 'q').name, _saved(w, 'q').href), ('Anchorage', notedPageLink(_page)));
+      expect(w.map.notice, isNull);
+    });
   });
 
   testWidgets('a canceled picker, or one that fails, links nothing', (t) async {
