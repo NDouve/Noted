@@ -96,7 +96,8 @@ class ModelPanel extends StatelessWidget {
           DropdownButton<ModelFileUnit>(
             value: data.fileUnit,
             isExpanded: true,
-            onChanged: control.canEdit ? (unit) => control.setFileUnit(unit!) : null,
+            onTap: control.openFileUnit,
+            onChanged: control.canEdit ? (unit) => control.setFileUnit(unit!, was: control.fileUnitWas) : null,
             items: [
               for (final unit in ModelFileUnit.values) DropdownMenuItem(value: unit, child: Text(modelUnitName(unit))),
             ],

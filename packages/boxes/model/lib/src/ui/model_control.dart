@@ -160,7 +160,7 @@ final class ModelControl extends ChangeNotifier {
 
   /// An edit that replaces the value of [field]; [was] is what the user saw
   /// there, when that isn't what is shown now.
-  void _replace(ModelField field, ModelChange change, {String? was}) {
+  void _replace(ModelField field, ModelChange change, {Object? was}) {
     if (!canEdit) return;
     notice = null;
     edits!.add(change, field: field, was: was ?? field.of(data));
@@ -211,7 +211,17 @@ final class ModelControl extends ChangeNotifier {
   void _setTitle(String title, {String? was}) =>
       _replace(ModelField.title, (c, _) => c.setTitle(title), was: was?.trim());
   void setUnits(ModelUnits units) => _replace(ModelField.units, (c, _) => c.setUnits(units));
-  void setFileUnit(ModelFileUnit unit) => _replace(ModelField.fileUnit, (c, _) => c.setFileUnit(unit));
+  void setFileUnit(ModelFileUnit unit, {Object? was}) =>
+      _replace(ModelField.fileUnit, (c, _) => c.setFileUnit(unit), was: was);
+
+  /// The stored unit of the file when its menu was opened: what a choice there
+  /// replaces.
+  Object? get fileUnitWas => _fileUnitWas;
+  Object? _fileUnitWas;
+
+  /// The menu of the file's unit was opened.
+  void openFileUnit() => _fileUnitWas = ModelField.fileUnit.of(data);
+
   void setBackground(ModelBackground? background) =>
       _replace(ModelField.background, (c, _) => c.setBackground(background));
 
@@ -389,6 +399,7 @@ final class ModelControl extends ChangeNotifier {
   void _replaced(ModelField field, Object? from, Object? to) {
     if (field == ModelField.title && titleDraft != null && _titleWas?.trim() == from) _titleWas = to as String;
     if (field == ModelField.link && _linkWas == from) _linkWas = to as String;
+    if (field == ModelField.fileUnit && jsonEquals(_fileUnitWas, from)) _fileUnitWas = to;
   }
 
   void removeMeasurement(String id) => _edit((c, _) => c.removeMeasurement(id));

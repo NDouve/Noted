@@ -78,6 +78,9 @@ ModelView _viewOf(ModelTurn turn) => ModelView.tryOf(turn: turn, center: (x: 20,
 
 final _field = find.widgetWithText(TextField, 'Web address');
 
+// The open menu of a dropdown.
+final _menu = find.byWidgetPredicate((widget) => widget.runtimeType.toString().startsWith('_DropdownMenu<'));
+
 void _keptBoth(ModelWorld w) {
   expect(w.record.hasRecordedConflicts, isTrue);
   expect(w.control.notice, _both);
@@ -563,6 +566,63 @@ void main() {
       final record = w.record;
       await answer(w, page);
       expect(w.record, same(record));
+    });
+  });
+
+  group('while the menu of the file\'s unit is open,', () {
+    Future<ModelWorld> opened(WidgetTester t, {bool isWaiting = false}) async {
+      final w = await _open(t);
+      if (isWaiting) {
+        await _hide(w);
+        w.control.setFileUnit(ModelFileUnit.cm);
+      }
+      await w.tap(find.byType(DropdownButton<ModelFileUnit>));
+      expect(_menu, findsOneWidget);
+      return w;
+    }
+
+    testWidgets('another device gives one: both are kept', (t) async {
+      final w = await opened(t);
+      await w.outside((c) => c.setFileUnit(ModelFileUnit.cm));
+      await w.tap(find.text('Inches').last);
+      _keptBoth(w);
+    });
+
+    testWidgets('the own one that waited is saved: the choice is a plain edit', (t) async {
+      final w = await opened(t, isWaiting: true);
+      w.c.commitOpenEditors();
+      await w.settle();
+      expect(w.saved.fileUnit, ModelFileUnit.cm);
+      await w.tap(find.text('Inches').last);
+      expect(w.saved.fileUnit, ModelFileUnit.inch);
+      _plain(w);
+      await w.finishAll(isLate: true);
+    });
+
+    testWidgets('another device gives one, and none is chosen: it stays', (t) async {
+      final w = await opened(t);
+      await w.outside((c) => c.setFileUnit(ModelFileUnit.cm));
+      final record = w.record;
+      await t.tapAt(const Offset(5, 5));
+      await t.pump();
+      await t.pump(const Duration(milliseconds: 400));
+      await w.settle();
+      expect(_menu, findsNothing);
+      expect(w.record, same(record));
+      // The next menu starts from what is there now.
+      await w.tap(find.byType(DropdownButton<ModelFileUnit>));
+      await w.tap(find.text('Inches').last);
+      expect(w.saved.fileUnit, ModelFileUnit.inch);
+      _plain(w);
+    });
+
+    testWidgets('another device gives the one that is chosen: no conflict', (t) async {
+      final w = await opened(t);
+      await w.outside((c) => c.setFileUnit(ModelFileUnit.inch));
+      final record = w.record;
+      await w.tap(find.text('Inches').last);
+      expect(w.record, same(record));
+      _plain(w);
     });
   });
 
