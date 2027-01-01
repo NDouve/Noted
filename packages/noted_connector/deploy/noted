@@ -994,6 +994,18 @@ drop_files() {
 }
 
 not_ours() { warn "This isn't the file that was written here, so it isn't deleted. Don't restore it, and move it away: $(pwd -P)/$1"; }
+unproven() { warn "This file can't be shown to be from a backup made here, so it isn't deleted. It may hold your OneDrive sign-in. Move or delete it before the next backup: $(pwd -P)/$1"; }
+
+# Once neither name holds the recorded part (it is gone, or it is the backup now), its number is
+# forgotten: a file system gives a number out again. Never before that: a stop in between leaves
+# the number for the next command, which forgets it.
+forget_written() {
+  _made=$(cat -- "$WRITTEN" 2> /dev/null) || return 0
+  for _found in "$PART" "$PROBE"; do
+    [ -z "$_made" ] || [ "$(stat -c %i -- "$_found" 2> /dev/null)" != "$_made" ] || return 0
+  done
+  rm -f -- "$WRITTEN" 2> /dev/null || :
+}
 
 # Deletes what a stop left of a backup: an empty file, and the part whose number
 # [open_part] kept. Another file of these names stays, and is said.
@@ -1005,10 +1017,11 @@ drop_left() {
       && { [ ! -s "$_found" ] || { [ -n "$_made" ] && [ "$(stat -c %i -- "$_found" 2> /dev/null)" = "$_made" ]; }; }; then
       drop_files "$_found" || _others=1
     else
-      not_ours "$_found"
+      unproven "$_found"
       _others=1
     fi
   done
+  forget_written
   return $_others
 }
 
@@ -1074,6 +1087,7 @@ make_backup() {
     _whole=yes
   fi
   drop_part || NOTHING_LEFT=
+  forget_written
   sync
   # The last look, right before it is called verified.
   if [ -n "$_whole" ] && ! is_part "$BACKUPS/$BACKUP"; then

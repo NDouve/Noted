@@ -118,6 +118,7 @@ is_whole() {
   is_set key shown
   must 'no server is being tried' is_gone "$FAKE/containers/noted-next"
   must 'no part of a backup is left' is_equal "$(find "$STATE" -name '*.part' -o -name 'noted.link' | wc -l | tr -d ' ')" 0
+  must 'no number of a part is kept' is_gone "$STATE/part-number"
   must 'the server has the volume of the settings' is_equal "$(sed -n 5p "$FAKE/containers/noted")" "$(setting volume)"
   must 'the server has the image of the settings' is_equal "$(sed -n 4p "$FAKE/containers/noted")" "$(setting image)"
 }
@@ -1401,7 +1402,8 @@ folder_changes_meanwhile() {
       # A later command doesn't take it for a part that a stop left.
       noted check
       ends 1
-      says "This isn't the file that was written here, so it isn't deleted."
+      says "This file can't be shown to be from a backup made here, so it isn't deleted."
+      never_says 'was written here'
       must 'a later command leaves it' is_equal "$(cat "$STATE/backups/noted.part" 2> /dev/null)" 'other bytes'
       # The right folder comes back. The other one keeps its file.
       mv "$STATE/backups" "$T/other"
@@ -1502,6 +1504,17 @@ file_before_the_part() {
     must "the server was not stopped ($command)" is_equal "$(count 'stop ')" 0
     rm -f "$STATE/backups/noted.part"
   done
+}
+# A part of a backup whose number isn't there: left by an older deploy/noted, or the number
+# got lost.
+part_without_a_number() {
+  installed part-unnumbered
+  echo 'a sign-in' > "$STATE/backups/noted.part"
+  noted check
+  ends 1
+  says "This file can't be shown to be from a backup made here, so it isn't deleted. It may hold your OneDrive sign-in. Move or delete it before the next backup: $(cd "$STATE/backups" && pwd -P)/noted.part"
+  never_says 'was written here'
+  must 'it was left' is_equal "$(cat "$STATE/backups/noted.part")" 'a sign-in'
 }
 # The part is moved to another name while it is written: nobody can say that it is gone.
 part_is_moved() {
@@ -1669,6 +1682,7 @@ part_goes_with_the_next_command() {
       [ ! -e "$STATE/backups/noted.part" ] || seen=$((seen + 1))
       noted check
       must "$command: no part is left after a stop before step $at" is_equal "$(find "$STATE/backups" -name 'noted.*' | wc -l | tr -d ' ')" 0
+      must "$command: no number is kept after a stop before step $at" is_gone "$STATE/part-number"
       file=$(a_backup)
       [ -z "$file" ] || must "what has a name is whole ($at)" tar -tf "$file" > /dev/null
       [ $FAILED = 0 ] || return
@@ -1905,7 +1919,7 @@ changes_a_value a_new_token port_is_taken disk_is_full settings_cannot_be_writte
 server_that_says_nothing checks checks_each_part nothing_is_installed filing_needs_the_pass probe_fails
 probe_is_stopped probe_of_another_account account_changes_and_back probe_ends_filing check_says_what_runs account_changes backs_up
 backup_that_others_could_open backup_of_a_stopped_server backup_with_a_full_disk backup_the_disk_does_not_take backup_that_reads_back_wrong
-backup_never_over_a_file restores restore_of_no_backup restore_without_a_volume replaces_the_owner_key updates
+backup_never_over_a_file part_without_a_number restores restore_of_no_backup restore_without_a_volume replaces_the_owner_key updates
 update_goes_back update_cannot_be_built update_with_a_full_disk image_is_gone removes removes_data_by_name
 check_after_a_stop filing_starts_the_server commands_without_a_volume docs_have_the_options pages_name_what_is_there states_are_as_the_script
 docker_does_not_say what_stays_is_said_or_not data_after_a_stopped_remove server_that_does_not_start_again

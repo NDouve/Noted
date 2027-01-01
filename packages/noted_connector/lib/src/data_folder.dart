@@ -180,6 +180,7 @@ final class DataFolder {
         if (at.path == real) rethrow;
         // A folder above that this account can't list may still be a binder: its
         // binder file, or the stub of one only in the cloud, is asked for by name.
+        // Such a folder that holds only pages, with no binder file, isn't noticed.
         names = [
           for (final n in const [binderFileName, '.$binderFileName.icloud'])
             if (FileSystemEntity.typeSync('${at.path}/$n', followLinks: false) != FileSystemEntityType.notFound) n,
