@@ -61,6 +61,7 @@ void main() {
       pageId: 'p',
       storage: () => AttachmentStorage.folder,
       cacheDirectory: Directory('${root.path}/cache'),
+      recoveryDirectory: Directory('${root.path}/recovery'),
       onNotice: notices.add,
       opener: (_) async {},
       workingCopies: testCopies(root),
@@ -83,6 +84,24 @@ void main() {
     final loader = await shown();
     expect(loader.stateOf('a'), isA<MapLayerReady>());
     expect(asset(name).readAsBytesSync(), good);
+    expect(notices, isEmpty);
+  });
+
+  test('a map shows the recovery copy of a file that is too short', () async {
+    final part = Uint8List.sublistView(good, 0, 20);
+    asset(name).writeAsBytesSync(part);
+    final copy = File('${root.path}/recovery/p.assets/$name')
+      ..createSync(recursive: true)
+      ..writeAsBytesSync(good);
+    expect((await shown()).stateOf('a'), isA<MapLayerReady>());
+    expect(asset(name).readAsBytesSync(), part);
+    expect(names(), [name]);
+    expect(copy.readAsBytesSync(), good);
+    expect(notices, isEmpty);
+    // Without the copy it is still arriving.
+    copy.deleteSync();
+    expect((await shown()).stateOf('a'), isA<MapLayerMissing>());
+    expect(names(), [name]);
     expect(notices, isEmpty);
   });
 

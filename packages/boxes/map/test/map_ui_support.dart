@@ -109,6 +109,12 @@ final class CheckedMapFolder extends MapFolder implements VerifyingAttachmentSto
   /// Files whose damaged copy can't be set aside; a kept copy is used for them.
   final Set<String> stuck = {};
 
+  /// The copies kept for recovery: used where the folder has no good file.
+  final Map<String, Uint8List> recovery = {};
+
+  @override
+  Future<int?> length(String fileName) async => await super.length(fileName) ?? recovery[fileName]?.length;
+
   @override
   Future<VerifiedAttachment> verify(String fileName, {required int size}) {
     asked.add('verify $fileName');
@@ -130,6 +136,7 @@ final class CheckedMapFolder extends MapFolder implements VerifyingAttachmentSto
     }
     final bytes = files[file];
     if (bytes == null || bytes.length < size || moving.contains(file)) {
+      if (recovery[file] case final copy? when isGood(copy)) return VerifiedAttachment(AttachmentState.ok, bytes: copy);
       return const VerifiedAttachment(AttachmentState.syncing);
     }
     if (isGood(bytes)) return VerifiedAttachment(AttachmentState.ok, bytes: bytes);

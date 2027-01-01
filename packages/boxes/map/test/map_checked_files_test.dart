@@ -130,6 +130,47 @@ void main() {
     expect(folder.notices, isEmpty);
   });
 
+  test('a good copy kept for recovery is shown while the folder\'s file is too short', () async {
+    final ref = folder.add('a.kml', _kml()), file = ref['file']! as String;
+    final part = Uint8List.sublistView(_kml(), 0, 20);
+    folder
+      ..files[file] = part
+      ..recovery[file] = _kml();
+    final load = loader();
+    expect(await shown(load, dataOf(ref)), isA<MapLayerReady>());
+    expect(load.reads, 1);
+    expect(folder.files, {file: part});
+    expect(folder.notices, isEmpty);
+  });
+
+  test('a layer that can\'t be read from a recovery copy is read again only when the short file changes', () async {
+    final bytes = utf8.encode('<kml><Placemark>');
+    final ref = folder.add('a.kml', bytes), file = ref['file']! as String;
+    folder
+      ..files[file] = Uint8List.sublistView(bytes, 0, 5)
+      ..recovery[file] = bytes;
+    final load = loader();
+    expect(await shown(load, dataOf(ref)), isA<MapLayerDamaged>());
+    expect(await changed(load), isA<MapLayerDamaged>());
+    expect(load.reads, 1);
+    folder.arrive(file, Uint8List.sublistView(bytes, 0, 9));
+    await Future<void>.delayed(const Duration(milliseconds: 2));
+    await settled(load);
+    expect(load.reads, 2);
+  });
+
+  test('a short file without a good copy is still arriving', () async {
+    final ref = folder.add('a.kml', _kml()), file = ref['file']! as String;
+    folder.files[file] = Uint8List.sublistView(_kml(), 0, 20);
+    final load = loader();
+    expect(await shown(load, dataOf(ref)), isA<MapLayerMissing>());
+    expect(folder.files.keys, [file]);
+    expect(folder.notices, isEmpty);
+    folder.arrive(file, _kml());
+    await settled(load);
+    expect(load.stateOf('a'), isA<MapLayerReady>());
+  });
+
   test('a good copy beside a damaged file that stays is used, and said once', () async {
     final ref = folder.add('a.kml', _kml()), file = ref['file']! as String;
     folder.files[file] = _kml('-41');

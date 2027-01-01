@@ -439,29 +439,32 @@ final class MapLayerLoader extends ChangeNotifier {
       final lengths = <String, int>{};
       for (final key in keys) {
         final ref = layer.files[key]!;
-        final int length;
-        if (ref['data'] is String) {
-          length = _savedLength(ref);
-        } else {
+        final saved = _savedLength(ref);
+        var length = saved;
+        if (ref['data'] is! String) {
           final file = ref['file']! as String;
           var size = await store?.length(file);
           if (!_isWanted(entry)) return const MapLayerWaiting();
-          if (size == null && checked != null) {
-            // The check reads a kept copy whole: not one over a cap. What was
-            // saved doesn't change with the folder.
+          var isGood = false;
+          if (checked != null && (size == null || size < saved)) {
+            // Gone or too short, but there can be a good copy, which the check
+            // reads whole: not one over a cap. What was saved doesn't change
+            // with the folder.
             entry.lengths = const {};
             _checkLengths(layer, {for (final key in keys) key: _savedLength(layer.files[key]!)});
             entry.lengths = null;
-            final found = await checked.verify(file, size: ref['size']! as int);
+            final found = await checked.verify(file, size: saved);
             _tell(checked, ref, found);
             if (!_isWanted(entry)) return const MapLayerWaiting();
             if (found.state == AttachmentState.damaged) return _damaged(entry, ref);
+            isGood = found.state == AttachmentState.ok;
             size = await checked.length(file);
             if (!_isWanted(entry)) return const MapLayerWaiting();
           }
           // Shorter than it was saved: still arriving.
-          if (size == null || size < (ref['size']! as int)) return _notHere(entry, ref, checked);
-          length = size;
+          if (size == null || (size < saved && !isGood)) return _notHere(entry, ref, checked);
+          // The good copy is as long as it was saved, whatever the folder's is.
+          if (size > saved) length = size;
           inFolder[file] = size;
         }
         lengths[key] = length;
