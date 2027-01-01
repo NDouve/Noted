@@ -443,7 +443,9 @@ function Reset-Machine {
 function Assert-Installed([string]$Name) {
   $lines = @([IO.File]::ReadAllLines((Join-Path $installed 'installed-files.txt')))
   Assert ($lines[0] -match '^# Noted \d+\.\d+\.\d+\.\d+$') "the list starts with its version ($($lines[0]))"
-  $gone = @($lines | Select-Object -Skip 1 | Where-Object { $_ -and -not (Test-Path -LiteralPath (Join-Path $installed $_)) })
+  $names = @($lines | Select-Object -Skip 2)
+  Assert ($lines[1] -ceq "# sha256 $(Get-InstalledFileListHash $names)") "its second line matches the rest ($($lines[1]))"
+  $gone = @($names | Where-Object { $_ -and -not (Test-Path -LiteralPath (Join-Path $installed $_)) })
   Assert ($gone.Count -eq 0) "every listed file is there $($gone -join ', ')"
   $target = (New-Object -ComObject WScript.Shell).CreateShortcut($shortcut).TargetPath
   Assert ($target -eq (Join-Path $installed 'noted.exe')) "the shortcut points at noted.exe in A ($target)"
@@ -1263,12 +1265,15 @@ function Assert-KeptWhole($Before, [string]$Text) {
 }
 
 $foreignList = "holiday.txt`r`nphotos\one.txt`r`n"
+# What a right second line of that list would be.
+$foreignHash = "# sha256 $(Get-InstalledFileListHash 'holiday.txt', 'photos\one.txt')"
 $foreignFiles = @{ 'holiday.txt' = 'the user''s holiday'; 'photos\one.txt' = 'the user''s photo'; 'other.txt' = 'the user''s other file' }
 foreach ($case in @(
     @{ Name = '22 with an unrelated installed-files.txt'; More = @{ 'installed-files.txt' = $foreignList } },
     @{ Name = '22b with a list, .setup-complete and unins000.dat of its own'; More = @{ 'installed-files.txt' = $foreignList; '.setup-complete' = 'the user''s mark'; 'unins000.dat' = 'the user''s data' } },
     @{ Name = '22c with a list and .update-trial of its own'; More = @{ 'installed-files.txt' = $foreignList; '.update-trial' = 'the user''s trial' } },
-    @{ Name = '22d with a list whose first line is only nearly Noted''s'; More = @{ 'installed-files.txt' = "# Noted 1.0.0`r`n$foreignList" } },
+    @{ Name = '22d with a list whose first line is only nearly Noted''s'; More = @{ 'installed-files.txt' = "# Noted 1.0.0`r`n$foreignHash`r`n$foreignList" } },
+    @{ Name = '22h with a list that has Noted''s first line and no second'; More = @{ 'installed-files.txt' = "# Noted 1.0.0.0`r`n$foreignList" } },
     @{ Name = '22e with .setup-complete and unins000.dat and no list'; More = @{ '.setup-complete' = 'the user''s mark'; 'unins000.dat' = 'the user''s data' } },
     @{ Name = '22f with no list'; More = @{} })) {
   Row "$($case.Name): a folder Noted didn't make is kept whole" {
@@ -1334,6 +1339,21 @@ Row '24 an unfinished version whose list isn''t Noted''s is kept whole when the 
   Assert ($r.Code -eq 0) 'it installs'
   Assert-Installed $newerName
   Assert-KeptWhole $before $r.Text
+}
+
+Row '24b an installed Noted whose list got a line of the user''s is kept whole' {
+  Install $Shipped
+  Add-File $installed @{ 'my-notes.txt' = 'the user''s notes' }
+  [IO.File]::AppendAllText((Join-Path $installed 'installed-files.txt'), "my-notes.txt`r`n")
+  $before = Get-Tree $installed
+  $r = Invoke-Setup $Newer
+  Assert ($r.Code -eq 0) 'it installs'
+  Assert-Installed $newerName
+  Assert-KeptWhole $before $r.Text
+  $kept = Join-Path $programs (@(Get-Beside)[0])
+  Assert ([IO.File]::ReadAllText((Join-Path $kept 'my-notes.txt')) -ceq 'the user''s notes') 'the user''s file is as it was'
+  Assert ([IO.File]::ReadAllText((Join-Path $kept 'installed-files.txt')).EndsWith("`r`nmy-notes.txt`r`n")) 'the edited list is as it was'
+  Assert-NotedWindow (Start-Noted $installed)
 }
 
 # ---- Update mode, installer only ----

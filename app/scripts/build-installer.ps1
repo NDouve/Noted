@@ -115,11 +115,24 @@ function New-InstallerPayload([string]$Stage, [string]$Payload, [string]$License
   Write-InstalledFileList (Join-Path $Payload 'installed-files.txt') $listed $FileVersion
 }
 
+# The SHA-256 on the list's second line: of every later line, each followed by
+# one LF, in ASCII. noted.iss and old-copies.ps1 compute the same.
+function Get-InstalledFileListHash([string[]]$Names) {
+  $sha = [Security.Cryptography.SHA256]::Create()
+  try {
+    $bytes = [Text.Encoding]::ASCII.GetBytes((@($Names | ForEach-Object { "$_`n" }) -join ''))
+    [BitConverter]::ToString($sha.ComputeHash($bytes)).Replace('-', '').ToLowerInvariant()
+  } finally { $sha.Dispose() }
+}
+
 # The list of what an installed version is made of: '# Noted <file version>',
-# then one relative path a line, itself and the marker included. noted.iss
-# reads both parts. UTF-8 without a BOM.
+# '# sha256 <hash of the rest>', then one relative path a line, itself and the
+# marker included. Setup and old-copies.ps1 take a list whose hash doesn't
+# match for the user's. Throws for a name that isn't ASCII.
 function Write-InstalledFileList([string]$Path, [string[]]$Names, [string]$FileVersion) {
-  $text = (@("# Noted $FileVersion") + $Names) -join "`r`n"
+  $odd = @($Names | Where-Object { $_ -cmatch '[^\x20-\x7E]' })
+  if ($odd.Count) { throw "The list of installed files holds ASCII names only, not $($odd -join ', ')" }
+  $text = (@("# Noted $FileVersion", "# sha256 $(Get-InstalledFileListHash $Names)") + $Names) -join "`r`n"
   [IO.File]::WriteAllText($Path, $text + "`r`n", (New-Object Text.UTF8Encoding($false)))
 }
 

@@ -171,6 +171,14 @@ function New-DirectoryLink([string]$Path, [string]$Target) {
 
 function Get-Bytes([string]$Ascii) { , [Text.Encoding]::ASCII.GetBytes($Ascii) }
 
+# An installed-files.txt with a right second line, whatever its first line is.
+function Get-FileList([string]$First, [string[]]$Names) {
+  $sha = [Security.Cryptography.SHA256]::Create()
+  $hash = @($sha.ComputeHash((Get-Bytes (($Names -join "`n") + "`n"))) | ForEach-Object { $_.ToString('x2') }) -join ''
+  $sha.Dispose()
+  (@($First, "# sha256 $hash") + $Names -join "`r`n") + "`r`n"
+}
+
 # The start of each build output an old copy can hold, as the tools write it.
 function Get-BuildOutputs {
   $zeros = New-Object byte[] 64
@@ -180,7 +188,7 @@ function Get-BuildOutputs {
     'desktop_drop_plugin.dll'                     = Get-ImageBytes
     'data\app.so'                                 = [byte[]](@(0x7F, 0x45, 0x4C, 0x46, 2, 1, 1) + $zeros)
     'data\icudtl.dat'                             = [byte[]](@(0x20, 0, 0xDA, 0x27, 0x14, 0, 0, 0, 0, 0, 2, 0) + (Get-Bytes 'CmnD') + $zeros)
-    'installed-files.txt'                         = "# Noted 0.1.0.7`r`nnoted.exe`r`ndata\app.so`r`n"
+    'installed-files.txt'                         = Get-FileList '# Noted 0.1.0.7' 'noted.exe', 'data\app.so'
     '.setup-complete'                             = '0.1.0.7'
     'noted_mcp.version'                           = '0.7.0'
     "$assets\NOTICES.Z"                           = [byte[]](@(0x1F, 0x8B, 8, 0) + $zeros)
@@ -224,7 +232,7 @@ function New-World {
   $w.P = Join-Path $w.Local 'Noted-app'
   New-Image (Join-Path $w.A 'noted.exe')
   New-File (Join-Path $w.A 'flutter_windows.dll')
-  New-File (Join-Path $w.A 'installed-files.txt') "# Noted 9.9.9.1`r`nnoted.exe`r`ndata\only-in-this-list.bin`r`n"
+  New-File (Join-Path $w.A 'installed-files.txt') (Get-FileList '# Noted 9.9.9.1' 'noted.exe', 'data\only-in-this-list.bin')
   $w.Roots = New-OldRoots -LocalAppData $w.Local -Desktop $w.Desktop -Programs $w.Programs -Taskbar $w.Taskbar -ClassesKey $w.ClassesKey -SetupMutex $w.Mutexes -ClientConfig $w.Configs -Self $w.A
   $global:OldTestRegistry = @{}
   $w
@@ -415,6 +423,35 @@ Describe 'what is removed from an old copy' {
     [IO.File]::ReadAllText((In-Copy 'data\only-in-this-list.bin')) | Should Be 'mine!!'
   }
 
+  It 'leaves a file the user added to A''s installed-files.txt, the same in A and in the copy' {
+    $list = Join-Path $script:w.A 'installed-files.txt'
+    [IO.File]::AppendAllText($list, "my-notes.txt`r`n")
+    New-File (Join-Path $script:w.A 'my-notes.txt') 'my notes'
+    New-File (In-Copy 'my-notes.txt') 'my notes'
+    Get-Why (Invoke-ListAndMove $script:w) $script:d | Should Be 'files'
+    [IO.File]::ReadAllText((In-Copy 'my-notes.txt')) | Should Be 'my notes'
+  }
+
+  foreach ($ending in @(@{ name = 'CRLF'; text = "`r`n" }, @{ name = 'LF'; text = "`n" })) {
+    It "removes an installed-files.txt the build script wrote, with $($ending.name), and leaves one with a line added" {
+      Import-ScriptFunction (Join-Path $scripts 'build-installer.ps1') 'Get-InstalledFileListHash', 'Write-InstalledFileList'
+      $list = In-Copy 'installed-files.txt'
+      Write-InstalledFileList $list @('noted.exe', 'data\app.so', 'installed-files.txt', '.setup-complete') '0.1.0.7'
+      $genuine = [IO.File]::ReadAllText($list).Replace("`r`n", $ending.text)
+      New-File $list $genuine
+      @((Invoke-ListAndMove $script:w).removed).Count | Should Be 1
+
+      $d = New-Copy $script:w
+      $edited = $genuine + 'my-notes.txt' + $ending.text
+      New-File $list $edited
+      New-File (In-Copy 'my-notes.txt') 'my notes'
+      Get-Why (Invoke-ListAndMove $script:w) $d | Should Be 'files'
+      [IO.File]::Exists($list) | Should Be $true
+      [IO.File]::ReadAllText($list) | Should Be $edited
+      [IO.File]::ReadAllText((In-Copy 'my-notes.txt')) | Should Be 'my notes'
+    }
+  }
+
   foreach ($name in @((Get-BuildOutputs).Keys | Sort-Object)) {
     It "removes $name as a build makes it, and leaves a user's file of that name" {
       New-File (In-Copy $name) (Get-BuildOutputs)[$name]
@@ -436,7 +473,8 @@ Describe 'what is removed from an old copy' {
   # Close to the real thing, and still someone else's.
   foreach ($case in @(
       @{ name = 'installed-files.txt'; mine = "Inventory of the shed`r`n# Noted 0.1.0.7`r`n" },
-      @{ name = 'installed-files.txt'; mine = "# Noted things to buy`r`nmilk`r`n" },
+      @{ name = 'installed-files.txt'; mine = (Get-FileList '# Noted things to buy' 'milk') },
+      @{ name = 'installed-files.txt'; mine = "# Noted 0.1.0.7`r`nnoted.exe`r`n" },
       @{ name = '.setup-complete'; mine = "0.1.0.7`r`nand my note" },
       @{ name = 'noted_mcp.version'; mine = '0.7.0 was the good one' },
       @{ name = 'desktop_drop_plugin.dll'; mine = 'MZ mine, which is a text and as long as the header of a program is, and then some' },
