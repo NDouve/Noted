@@ -6,6 +6,8 @@ import 'dart:convert';
 
 import 'package:noted_core/noted_core.dart';
 
+import 'recovery_store.dart';
+
 /// The hash of [text] that [partsOf] and the unfinished saves compare by.
 String textHash(String text) => contentHash(utf8.encode(text));
 
@@ -140,4 +142,20 @@ bool _areSameLines(RawJson? made, RawJson? saved, Map<String, String> madeIds, S
     }
   }
   return true;
+}
+
+/// Whether the file of [e] still holds that entry, and it is not done: the same
+/// text put there by an older write, already landed, is no copy of a save. Read
+/// right before a save is deleted for it.
+bool entryStands(RecoveryStore rec, RecoveryEntry e) {
+  if (!rec.entryHoldsText(e)) return false;
+  final read = readStoredSync(e.file.path);
+  if (read is! StoredBytes) return false;
+  try {
+    final now = jsonDecode(read.pageText) as Map;
+    return (now['landed'] as Map?)?['done'] != true &&
+        DateTime.parse(now['time'] as String).microsecondsSinceEpoch == e.time.microsecondsSinceEpoch;
+  } on Object {
+    return false;
+  }
 }

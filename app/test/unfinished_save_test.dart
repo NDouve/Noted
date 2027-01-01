@@ -6,6 +6,7 @@
 // unfinished save. It never lands by itself: the user keeps both or deletes it.
 
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter/gestures.dart' show PointerDeviceKind;
@@ -837,6 +838,23 @@ void main() {
       await nb.keepUnfinishedSave(temp().path);
       final box = readPage(beside().single.readAsStringSync()).nodes.single as BoxRecord;
       expect(box.data!.text, contains('proposal-1'));
+    });
+
+    test('the save stays when its entry is replaced by an older, done one before the delete', () async {
+      page().writeAsStringSync(_old);
+      temp().writeAsStringSync(_more);
+      final nb = await start();
+      nb.syncHook = (p, _) async {
+        if (p != 'unfinished-kept') return;
+        final f = w.recFiles().single;
+        final envelope = (jsonDecode(f.readAsStringSync()) as Map).cast<String, Object?>();
+        envelope['time'] = DateTime.fromMicrosecondsSinceEpoch(_begun - 1000000).toUtc().toIso8601String();
+        envelope['landed'] = {'done': true};
+        f.writeAsStringSync(jsonEncode(envelope));
+      };
+      await expectLater(nb.keepUnfinishedSave(temp().path), throwsA(isA<NotebookException>()));
+      expect(temp().existsSync(), isTrue);
+      expect(temp().readAsStringSync(), _more);
     });
 
     test('a save with only another box makes no second page', () async {

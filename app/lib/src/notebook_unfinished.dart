@@ -671,7 +671,7 @@ extension NotebookUnfinishedSaves on Notebook {
       if (seen.state == _Seen.notNow) return wait();
       final u = _unfinishedOf(path, loc, seen);
       if (u == null || u.text != textHash(e.pageText)) continue;
-      if (!await _deleteTemp(u, stillRedundant: () => rec.entryHoldsText(e))) {
+      if (!await _deleteTemp(u, stillRedundant: () => entryStands(rec, e))) {
         return wait();
       }
     }
@@ -815,8 +815,8 @@ extension NotebookUnfinishedSaves on Notebook {
       await syncHook?.call('unfinished-kept', path);
       if (!await _deleteTemp(
         u,
-        stillRedundant: () =>
-            rec.entryHoldsText(entry) && (beside?.call() ?? true),
+        // That entry itself, not done (see [entryStands]).
+        stillRedundant: () => entryStands(rec, entry) && (beside?.call() ?? true),
       )) {
         // Not both: the entry goes again, only while the file holds the text at
         // the unlink.
