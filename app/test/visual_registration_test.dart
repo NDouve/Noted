@@ -165,7 +165,7 @@ void main() {
       await t.pump();
       final row = find.byKey(const ValueKey('settings-type-noted.visual'));
       expect(find.descendant(of: row, matching: find.text('Charts')), findsOneWidget);
-      expect(find.textContaining('of a chart'), findsOneWidget);
+      expect(find.textContaining('of a chart, the name of its source and up to 20 of its rows.'), findsOneWidget);
       expect((boxTypeName(VisualCodec.id), boxTypeSingularName(VisualCodec.id)), ('Charts', 'Chart'));
     });
   });

@@ -72,10 +72,12 @@ String? boxTypeNote(String typeId) => switch (typeId) {
   'noted.sheet' => 'Search finds only the first 60 rows and 20 columns of a sheet.',
   // A cut list says so in the snapshot (plan_snapshot.dart).
   'noted.plan' => 'Search finds the names and labels of a floor plan, of a very large one only the first.',
-  // Its snapshot has no more (visual_snapshot.dart).
-  'noted.visual' => 'Search finds the title of a chart, the name of its source and its first 20 rows.',
-  // Its snapshot's words (slicer_data.dart).
-  'noted.slicer' => 'Search finds a chart filter by "chart filter", its title, its field and what is picked.',
+  // Its snapshot has no more, and fewer when they are long (visual_snapshot.dart).
+  'noted.visual' => 'Search finds the title of a chart, the name of its source and up to 20 of its rows.',
+  // Its snapshot's words, which cut a long pick (slicer_data.dart).
+  'noted.slicer' =>
+    'Search finds a chart filter by "chart filter", its title, its field and what is picked, '
+        'of a long list only the first part.',
   _ => null,
 };
 
