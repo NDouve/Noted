@@ -17,6 +17,7 @@ import 'package:noted_connector/src/storage.dart';
 import 'package:noted_core/noted_core_read.dart';
 import 'package:noted_core/src/storage/exclusive_move.dart' show debugNoReplaceErrno;
 import 'package:noted_core/src/storage/exclusive_publish.dart' show debugLinkErrno, folderIdentity;
+import 'package:noted_core/src/storage/replace_if_unchanged.dart' show debugBeforeCompare, debugSharingAsWindows, debugSharingRetryDelays;
 
 const String binder = 'b1';
 const String month = 'noted-requests-2027-01.jsonl';
@@ -716,6 +717,114 @@ void main() {
     expect(w.files, {...others, month: w.text});
   });
 
+  group('a file another program holds', () {
+    FileSystemException held([int code = 32]) => FileSystemException('Held.', 'x', OSError('Held.', code));
+
+    // A world as on Windows, whose pauses are counted and not waited.
+    (World, List<int>) windows() {
+      debugSharingAsWindows = true;
+      debugSharingRetryDelays = const [];
+      addTearDown(() {
+        debugSharingAsWindows = null;
+        debugSharingRetryDelays = null;
+      });
+      final w = World(), pauses = <int>[];
+      w.writer.pause = (attempt) async => pauses.add(attempt);
+      return (w, pauses);
+    }
+
+    // Each place of a send: [hold] makes it fail [times] times from now on.
+    final places = <String, ({bool onFile, void Function(World, void Function()) hold})>{
+      'a read under the lock': (
+        onFile: true,
+        hold: (w, fail) {
+          var isLocked = false;
+          w.writer.onStep = (s) => isLocked = isLocked || s == RequestStep.locked;
+          w.writer.debugBeforeRead = (_) {
+            if (isLocked) fail();
+          };
+        },
+      ),
+      'making a temporary file': (onFile: true, hold: (w, fail) => w.writer.debugHold = (p) => p == 'stage' ? fail() : null),
+      'the probe of the drive': (onFile: true, hold: (w, fail) => w.writer.debugHold = (p) => p == 'probe' ? fail() : null),
+      'publishing the header': (onFile: false, hold: (w, fail) => w.writer.onStep = (s) => s == RequestStep.header ? fail() : null),
+      'the compare': (
+        onFile: true,
+        hold: (w, fail) {
+          debugBeforeCompare = (target) {
+            if (target.endsWith(month)) fail();
+          };
+          addTearDown(() => debugBeforeCompare = null);
+        },
+      ),
+      'the move aside': (onFile: true, hold: (w, fail) => w.writer.onStep = (s) => s == RequestStep.movingAside ? fail() : null),
+      'the read of the file set aside': (onFile: true, hold: (w, fail) => w.writer.onStep = (s) => s == RequestStep.movedAside ? fail() : null),
+      'the publication': (onFile: true, hold: (w, fail) => w.writer.onStep = (s) => s == RequestStep.publishing ? fail() : null),
+    };
+
+    for (final MapEntry(key: name, value: place) in places.entries) {
+      test('$name: looked at again, and told as it is when it stays held', () async {
+        for (final code in [5, 32, 33]) {
+          final (w, pauses) = windows();
+          if (place.onFile) await w.send('e0');
+          var left = 1;
+          place.hold(w, () {
+            if (left-- > 0) throw held(code);
+          });
+          expect((await w.send('e1')).status, 'queued', reason: '$code');
+          expect(w.count('e1'), 1, reason: '$code');
+          expect(w.count('e0'), place.onFile ? 1 : 0, reason: '$code');
+        }
+        final (w, pauses) = windows();
+        if (place.onFile) await w.send('e0');
+        place.hold(w, () => throw held());
+        final answer = await w.send('e1');
+        expect((answer.status, answer.data), ('not_queued', RequestWriter.heldByAnother));
+        expect(pauses, isNotEmpty);
+        expect(pauses.length, lessThanOrEqualTo(RequestWriter.tries));
+        expect(w.count('e1'), 0);
+        expect(w.count('e0'), place.onFile ? 1 : 0);
+        // And the same call again queues it once.
+        w.writer = w.writerOf(w.receipts);
+        debugBeforeCompare = null;
+        expect((await w.send('e1')).status, 'queued');
+        expect(w.count('e1'), 1);
+      });
+    }
+
+    test('putting a set-aside file back: held is not "interrupted"', () async {
+      final (w, _) = windows();
+      final aside = File('${w.trips.path}/$month.1-a-b.cas-old')..writeAsStringSync(header);
+      var left = 1;
+      w.writer.debugHold = (p) {
+        if (p == 'putBack' && left-- > 0) throw held();
+      };
+      expect((await w.send('e1')).status, 'queued');
+      w.file.renameSync(aside.path);
+      w.writer.debugHold = (p) => p == 'putBack' ? throw held() : null;
+      expect((await w.send('e2')).data, RequestWriter.heldByAnother);
+    });
+
+    test('the limit of the lock holds through the looking', () async {
+      final (w, _) = windows();
+      await w.send('e0');
+      var waited = Duration.zero;
+      w.writer.debugHeldFor = () => waited;
+      w.writer.pause = (_) async => waited = const Duration(seconds: 6);
+      w.writer.debugHold = (p) => p == 'stage' ? throw held() : null;
+      expect((await w.send('e1')).data, RequestWriter.heldTooLong);
+      expect(w.count('e1'), 0);
+    });
+
+    test('off Windows an error is what it was', () async {
+      final w = World();
+      await w.send('e0');
+      w.writer.debugHold = (p) => p == 'stage' ? throw held(13) : null;
+      expect((await w.send('e1')).data, RequestWriter.cantWrite);
+      expect(w.writer.debugError, isA<FileSystemException>());
+    });
+  });
+
   group('after the review', () {
     const copyName = r'^noted-requests-2027-01-recovered-[0-9a-f]{8}\.jsonl$';
     const aside = '$month.1-a-b.cas-old';
@@ -970,8 +1079,17 @@ void main() {
       final said = await Future.wait([
         for (final who in ['a', 'b', 'c', 'd']) Isolate.run(() => _manySends(binders, identity, who)),
       ]);
-      for (final answer in said.expand((a) => a)) {
-        expect(answer, isNot(anyOf(RequestWriter.noExclusive, RequestWriter.setAsideStays, RequestWriter.cantWrite)));
+      // What another writer holds is answered as that (`heldByAnother`), which is
+      // true then. `cantWrite` is for what no writer should cause, so it fails
+      // here, and the exception the writer met is shown.
+      final all = w.files.entries.where((f) => !f.key.endsWith('.tmp'));
+      for (final (:id, :status, :data, :error) in said.expand((a) => a)) {
+        expect(data, isNot(anyOf(RequestWriter.noExclusive, RequestWriter.setAsideStays, RequestWriter.cantWrite)), reason: 'the writer met: $error');
+        final inMonth = '"id":"$id"'.allMatches(w.files[month] ?? '').length;
+        expect(inMonth, lessThanOrEqualTo(1), reason: 'doubled; the writer met: $error');
+        if (status == 'queued') {
+          expect(all.any((f) => f.value.contains('"id":"$id"')), isTrue, reason: 'lost; the writer met: $error');
+        }
       }
     }, timeout: const Timeout(Duration(minutes: 3)));
 
@@ -1032,10 +1150,10 @@ void main() {
 }
 
 // Runs in an isolate: sends one request after another to the folder, beside
-// others doing the same. The answers' data.
-Future<List<String>> _manySends(String binders, String identity, String who) async {
+// others doing the same. What each was answered, and what the writer last met.
+Future<List<({String id, String status, String data, String? error})>> _manySends(String binders, String identity, String who) async {
   final writer = RequestWriter(ChangeSwitch(binderRoot: binders), Receipts(), now: () => DateTime.utc(2027, 1, 1, 10));
-  final said = <String>[];
+  final said = <({String id, String status, String data, String? error})>[];
   for (var i = 0; i < 40; i++) {
     final id = requestId(who, 'e$i');
     final answer = await writer.send(
@@ -1053,7 +1171,8 @@ Future<List<String>> _manySends(String binders, String identity, String who) asy
         check: () async => (refusal: null, stands: () => true, unchanged: () => true),
       ),
     );
-    said.add('${answer.data}');
+    said.add((id: id, status: answer.status, data: '${answer.data}', error: writer.debugError?.toString()));
+    writer.debugError = null;
   }
   return said;
 }

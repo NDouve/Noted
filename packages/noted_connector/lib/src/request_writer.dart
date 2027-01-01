@@ -18,7 +18,7 @@ import 'package:noted_core/src/storage/exclusive_publish.dart' show isFolderOfId
 // ignore: implementation_imports
 import 'package:noted_core/src/storage/replace_if_unchanged.dart';
 // ignore: implementation_imports
-import 'package:noted_core/src/storage/stored_read.dart' show StoredBytes, StoredMissing, readStored;
+import 'package:noted_core/src/storage/stored_read.dart' show StoredBytes, StoredFailed, StoredMissing, readStored;
 import 'package:noted_mcp/noted_mcp.dart' show LockClass, LockGate, LockIdentity;
 
 import 'storage.dart';
@@ -130,7 +130,7 @@ final class RequestOrder {
 
 /// The queue files of a folder, as read at one time.
 final class QueueView {
-  QueueView._(this.requests, this.results, this.months, this.setAside, this.leftovers, this.unreadable, this.unjudged);
+  QueueView._(this.requests, this.results, this.months, this.setAside, this.leftovers, this.unreadable, this.unjudged, {this.isHeld = false});
 
   final Map<String, QueuedRequest> requests;
   final Map<String, RequestResult> results;
@@ -148,6 +148,9 @@ final class QueueView {
   /// Whether a queue file or the folder can't be read, so that it isn't known
   /// what they hold.
   final bool unreadable;
+
+  /// Whether it is [unreadable] because another program holds a file of it.
+  final bool isHeld;
 
   /// Why a queue file can't be judged, so that a request it holds may not be
   /// seen; null when all were.
@@ -183,6 +186,17 @@ final class RequestWriter {
   /// A test seam, called before each queue file is read. Null in production.
   void Function(String path)? debugBeforeRead;
 
+  /// A test seam, called where a temporary file is made (`stage`), where the
+  /// drive is probed (`probe`) and where a set-aside file is put back
+  /// (`putBack`). Null in production.
+  void Function(String place)? debugHold;
+
+  /// A test seam: the exception a send last met. Null in production until then.
+  Object? debugError;
+
+  /// The wait before another look at what another program holds.
+  Future<void> Function(int attempt) pause = (attempt) => Future.delayed(Duration(milliseconds: 20 << attempt));
+
   /// How often a request is tried while others change the file.
   static const int tries = 5;
 
@@ -210,6 +224,8 @@ final class RequestWriter {
   static const String changing = 'The queue file kept changing. Call again with the same entry_id.';
   static const String withdrawn = 'What this server may do, or the binder, changed before the request was sent, so it wasn\'t sent. Call again.';
   static const String cantWrite = 'The binder\'s queue file can\'t be written now. Call again later with the same entry_id.';
+  static const String heldByAnother =
+      'A queue file is held by another program, or may not be changed now, so the request wasn\'t queued. Calling again with the same entry_id is safe.';
   static const String heldTooLong = 'Sending took longer than Noted\'s lock may be held, so the request wasn\'t sent. Call again with the same entry_id.';
   static const String waiting = 'The change waits for Noted to apply it. No Noted applies requests yet, so it stays waiting until one does.';
   static const String unsure = 'It can\'t be told whether the request was queued. Call again with the same entry_id.';
@@ -270,15 +286,23 @@ final class RequestWriter {
   /// Reads the queue files of the folder [folder] for the binder [binderId].
   /// Nothing is written.
   Future<QueueView> read(String folder, String binderId) async {
-    // A file gone between the listing and the read is another writer's change.
+    // A file gone between the listing and the read, or held by another, is
+    // another writer's work.
+    var isHeld = false;
     for (var i = 0; i < tries; i++) {
-      if (await _readOnce(folder, binderId) case final view?) return view;
+      try {
+        return await _readOnce(folder, binderId);
+      } on FileSystemException catch (e) {
+        debugError = e;
+        isHeld = _isHeld(e);
+        if (isHeld) await pause(i);
+      }
     }
-    return QueueView._(const {}, const {}, const {}, const {}, const {}, true, null);
+    return QueueView._(const {}, const {}, const {}, const {}, const {}, true, null, isHeld: isHeld);
   }
 
-  // Null: a listed file was gone when it was to be read.
-  Future<QueueView?> _readOnce(String folder, String binderId) async {
+  // Throws where a listed file was gone when it was to be read, or is held.
+  Future<QueueView> _readOnce(String folder, String binderId) async {
     final requests = <ChangeRequest>[], results = <RequestResult>[];
     final months = <String, ({Uint8List bytes, QueueFile<ChangeRequest> file})>{};
     final asides = <String, List<String>>{};
@@ -312,7 +336,8 @@ final class RequestWriter {
         Uint8List? bytes;
         if (length <= requestFileMaxBytes) {
           final stored = await readStored(e.path);
-          if (stored is StoredMissing) return null;
+          if (stored is StoredMissing) throw PathNotFoundException(e.path, const OSError());
+          if (stored case StoredFailed(:final error) when _isHeld(error)) throw error;
           if (stored is! StoredBytes) {
             unreadable = true;
             continue;
@@ -338,9 +363,9 @@ final class RequestWriter {
           months[name] = (bytes: bytes ?? Uint8List(0), file: file ?? QueueFile.requests(Uint8List(requestFileMaxBytes + 1), binderId: binderId));
         }
       }
-    } on PathNotFoundException {
-      return null;
-    } on FileSystemException {
+    } on FileSystemException catch (e) {
+      if (_isOthers(e)) rethrow;
+      debugError = e;
       unreadable = true;
     }
     return QueueView._(
@@ -405,16 +430,27 @@ final class RequestWriter {
       }
       try {
         await _step(RequestStep.locked);
+        var isHeld = false;
         for (var i = 0; i < tries; i++) {
-          final answer = await _try(send);
-          if (answer != null) return answer;
+          try {
+            final answer = await _try(send);
+            if (answer != null) return answer;
+            isHeld = false;
+          } on FileSystemException catch (e) {
+            // Nothing of this try is recorded: it is looked at anew.
+            if (!_isOthers(e)) rethrow;
+            debugError = e;
+            isHeld = _isHeld(e);
+            await pause(i);
+          }
         }
-        return _not(changing);
+        return _not(isHeld ? heldByAnother : changing);
       } finally {
         limit?.cancel();
         await release?.call();
       }
-    } on Object {
+    } on Object catch (e) {
+      debugError = e;
       return _not(cantWrite);
     }
   }
@@ -453,7 +489,8 @@ final class RequestWriter {
     if (receipt.isLanded && (result == null || receipt.done != null)) return;
     try {
       _receipts.keep(connectionId, requestId, receipt.landed(result == null ? receipt.done : _now().millisecondsSinceEpoch));
-    } on Object {
+    } on Object catch (e) {
+      debugError = e;
       // The next call finds the line again.
     }
   }
@@ -462,7 +499,8 @@ final class RequestWriter {
   void _tryKeep(RequestOrder o, RequestReceipt receipt) {
     try {
       _receipts.keep(o.connectionId, o.requestId, receipt);
-    } on Object {
+    } on Object catch (e) {
+      debugError = e;
       // The next call finds the line again.
     }
   }
@@ -514,7 +552,7 @@ final class RequestWriter {
       view = await read(folder, o.binderId);
     }
     await _step(RequestStep.putRight);
-    if (view.unreadable) return _not(unreadableQueue);
+    if (view.unreadable) return _not(view.isHeld ? heldByAnother : unreadableQueue);
     // Set-aside files that differ from the first look are another writer's at
     // work: looked at anew.
     if (view.setAside.isNotEmpty) {
@@ -561,13 +599,24 @@ final class RequestWriter {
       } finally {
         _drop(tmp);
       }
-      month = (await read(folder, o.binderId)).months[name];
+      final made = await read(folder, o.binderId);
+      if (made.isHeld) return _not(heldByAnother);
+      month = made.months[name];
       if (month == null) return null;
       if (_refusedFile(month.file) case final why?) return _not(why);
     }
     // 7: the file and the line, over the bytes read.
     return _append(send, receipt, name, month.bytes, line, holds, stands);
   }
+
+  // Whether [e] is what another writer's work on a file looks like: the file is
+  // gone, or, on Windows, another process holds it (32, 33) or it is being
+  // deleted or replaced (5, which is also what a missing permission gives).
+  static bool _isOthers(Object e) => e is PathNotFoundException || _isHeld(e);
+
+  static bool _isHeld(Object e) =>
+      e is FileSystemException &&
+      (isSharingViolation(e, windows: debugSharingAsWindows) || (debugSharingAsWindows ?? Platform.isWindows) && e.osError?.errorCode == 5);
 
   static String _asidesOf(QueueView view) => (view.setAside.values.expand((a) => a).toList()..sort()).join('/');
 
@@ -627,13 +676,20 @@ final class RequestWriter {
         );
       } on _Withdrawn {
         return _not(_gone(send));
-      } on PublishNotInstalled {
+      } on PublishNotInstalled catch (e) {
+        debugError = e;
         unrecord();
+        // Never there. Where another program held it, that is looked at anew.
+        if (_isHeld(e)) rethrow;
         return _not(cantWrite);
       } on Object catch (e) {
         // Whether it was published is what the file shows.
-        // A file that isn't where it was is another writer's change.
-        if (!isRecorded) return e is PathNotFoundException ? null : _not(cantWrite);
+        debugError = e;
+        if (!isRecorded) {
+          // Another writer's work: the caller looks again.
+          if (_isOthers(e)) rethrow;
+          return _not(cantWrite);
+        }
         return await _readBack(send, receipt);
       }
       if (result.refused) {
@@ -671,14 +727,16 @@ final class RequestWriter {
 
   // A new temporary file for [name] holding [bytes], flushed. Its name is no
   // queue file's.
-  static File _stage(String folder, String name, Uint8List bytes) {
+  File _stage(String folder, String name, Uint8List bytes) {
+    debugHold?.call('stage');
     final file = File('$folder$_sep.$name.noted_connector-$pid-${newId()}.tmp')..createSync(exclusive: true);
     _inUse.add(file.path);
     final raf = file.openSync(mode: FileMode.writeOnlyAppend);
     try {
       raf.writeFromSync(bytes);
       raf.flushSync();
-    } on Object {
+    } on Object catch (e) {
+      debugError = e;
       raf.closeSync();
       _drop(file);
       rethrow;
@@ -714,13 +772,16 @@ final class RequestWriter {
 
   // Whether the folder's drive publishes without replacing: asked before
   // anything is moved there.
-  static Future<bool> _canPublish(String folder) async {
+  Future<bool> _canPublish(String folder) async {
     final tmp = _stage(folder, 'noted-requests', Uint8List(0));
     final probe = File('${tmp.path.substring(0, tmp.path.length - 4)}-probe.tmp');
     _inUse.add(probe.path);
     try {
+      debugHold?.call('probe');
       return (await replaceIfUnchanged(tmp, probe.path, null)).replaced;
-    } on FileSystemException {
+    } on FileSystemException catch (e) {
+      if (_isOthers(e)) rethrow;
+      debugError = e;
       return false;
     } finally {
       _drop(tmp);
@@ -734,8 +795,11 @@ final class RequestWriter {
     final from = File('$folder$_sep$aside'), to = '$folder$_sep$name';
     try {
       if (hasStub(to) || !await _isPlain(from.path)) return false;
+      debugHold?.call('putBack');
       return (await replaceIfUnchanged(from, to, null, stillAllowed: stands)).replaced;
-    } on FileSystemException {
+    } on FileSystemException catch (e) {
+      if (_isOthers(e)) rethrow;
+      debugError = e;
       return false;
     }
   }
