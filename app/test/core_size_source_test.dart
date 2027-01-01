@@ -61,11 +61,11 @@ const _elementGetters = {'first', 'last', 'single', 'firstOrNull', 'lastOrNull',
 const _listSetters = {'first', 'last', 'length'};
 
 /// Whether [path] (from the repository root, forward slashes) is a Dart source
-/// the size limit is about: not a test or test support, not generated
-/// (`*.g.dart`), not third-party, not a build output or in a hidden folder.
+/// the size limit is about: not a test or test support, not third-party, not a
+/// build output or in a hidden folder. Generated ones: [_isGenerated].
 /// [roots] are the package folders ([_roots]).
 bool _isCounted(String path, Set<String> roots) {
-  if (!path.endsWith('.dart') || path.endsWith('.g.dart')) return false;
+  if (!path.endsWith('.dart')) return false;
   if (path.startsWith('packages/third_party/')) return false;
   if (path.startsWith('.github/') && !path.startsWith('.github/scripts/')) {
     return false;
@@ -77,6 +77,12 @@ bool _isCounted(String path, Set<String> roots) {
   }
   return true;
 }
+
+/// Whether [path], holding [text], is a generator's output and so exempt. The
+/// name alone isn't enough. One that isn't there is not generated yet.
+bool _isGenerated(String path, String? text) =>
+    path.endsWith('.g.dart') &&
+    (text == null || text.toUpperCase().contains('GENERATED'));
 
 /// Whether nothing in the folder [name] under [prefix] is counted.
 bool _isSkipped(String prefix, String name, Set<String> roots) {
@@ -108,18 +114,21 @@ CompilationUnit _parse(String path, String text) =>
     parseString(content: text, path: null).unit;
 
 /// The files of the notebook library in [files]: `notebook.dart` and the parts
-/// it names, generated ones (`*.g.dart`) aside: they are exempt ([_isCounted]).
+/// it names, generated ones aside ([_isGenerated]).
 List<String> _libraryFiles(Map<String, String> files) {
   final text = files[_library];
   if (text == null) return const [];
-  return [
-    _library,
+  final parts = [
     for (final part in _parse(
       _library,
       text,
     ).directives.whereType<PartDirective>())
-      if (!part.uri.stringValue!.endsWith('.g.dart'))
-        Uri.parse(_library).resolve(part.uri.stringValue!).path,
+      Uri.parse(_library).resolve(part.uri.stringValue!).path,
+  ];
+  return [
+    _library,
+    for (final path in parts)
+      if (!_isGenerated(path, files[path])) path,
   ];
 }
 
@@ -127,7 +136,8 @@ List<String> _checkSizes(Map<String, String> files, Map<String, int> limits) {
   final roots = _roots(files);
   final counts = {
     for (final MapEntry(:key, :value) in files.entries)
-      if (_isCounted(key, roots)) key: _lineCount(value),
+      if (_isCounted(key, roots) && !_isGenerated(key, value))
+        key: _lineCount(value),
   };
   for (final part in _libraryFiles(files).skip(1)) {
     counts[_library] = counts[_library]! + counts.remove(part)!;
@@ -615,11 +625,19 @@ void main() {
     });
 
     test('a generated part of the notebook library is exempt from both checks', () {
-      final files = {
-        _library: "part 'notebook.g.dart';\nclass Notebook extends ChangeNotifier {}",
-      };
-      expect(check(files), isEmpty);
-      expect(_checkOwnership(files, const [], 0), isEmpty);
+      const part = 'app/lib/src/notebook.g.dart';
+      const library = "part 'notebook.g.dart';\nclass Notebook extends ChangeNotifier { var _f; void a() { _f = 0; } }";
+      const more = 'extension X on Notebook { void b() { _f = 1; } }';
+      for (final text in [null, '// GENERATED CODE - DO NOT MODIFY BY HAND\n$more\n${_lines(1501)}']) {
+        final files = {_library: library, part: ?text};
+        expect(check(files), isEmpty);
+        expect(_checkOwnership(files, const [], 0), isEmpty);
+      }
+      // One written by hand under such a name isn't.
+      final byHand = {_library: library, part: '$more\n${_lines(1501)}'};
+      expect(check(byHand), hasLength(1));
+      expect(_checkOwnership(byHand, const [], 0), isNotEmpty);
+      expect(check({'packages/noted_canvas/lib/src/a.g.dart': _lines(1501)}), hasLength(1));
     });
 
     const pubspecs = {
@@ -637,7 +655,6 @@ void main() {
           'app/integration_test/a.dart',
           'app/test_driver/a.dart',
           'packages/y/test/a.dart',
-          'packages/noted_canvas/lib/src/a.g.dart',
           'packages/third_party/x/lib/a.dart',
           'app/build/a.dart',
           'build/a.dart',
