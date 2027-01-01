@@ -70,7 +70,7 @@ abstract final class VisualCommands {
     final next = _with(data, {'source': source.json, 'fields': List<Object?>.unmodifiable(fields)});
     if (keepsAll) return next;
     final ids = {for (final field in next.fields) field.id};
-    final shown = usedFields(data.chart);
+    final shown = usedFields(data);
     final keepsChart = shown.isNotEmpty && ids.containsAll(shown);
     if (!keepsChart) {
       // The fields are in the order of the columns.
@@ -125,10 +125,20 @@ abstract final class VisualCommands {
 
   static VisualData setY(VisualData data, String? id) => _setField(data, 'y', id);
 
-  /// Shows the fields [ids] row by row in a table; none for groups.
-  static VisualData setColumns(VisualData data, List<String> ids) => ids.any((id) => data.field(id) == null)
-      ? data
-      : _withChart(data, {'columns': ids.isEmpty ? null : List<Object?>.unmodifiable(ids)});
+  /// Shows the fields [ids] row by row in a table; none for groups. A sort that
+  /// rows, or groups, can't have goes, but for what isn't known of it.
+  static VisualData setColumns(VisualData data, List<String> ids) {
+    if (ids.any((id) => data.field(id) == null)) return data;
+    final chart = data.chart, by = chart.sort?.by;
+    final keepsSort = ids.isEmpty
+        ? by == null || chart.measures.any((measure) => measure.id == by)
+        : data.field(by) != null;
+    final sort = changedJson(mapAt(_chart(data), 'sort') ?? const {}, const {'by': null, 'direction': null});
+    return _withChart(data, {
+      'columns': ids.isEmpty ? null : List<Object?>.unmodifiable(ids),
+      if (!keepsSort) 'sort': sort.isEmpty ? null : sort,
+    });
+  }
 
   /// Adds a value: the rows counted, or [field] summed up.
   static VisualData addMeasure(VisualData data, {String? field, Aggregation aggregation = Aggregation.count}) =>

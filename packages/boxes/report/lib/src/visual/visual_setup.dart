@@ -495,7 +495,7 @@ class _VisualSetupPanelState extends State<VisualSetupPanel> {
   // Order ---------------------------------------------------------------------
 
   List<Widget> _sort({required bool showsRows}) {
-    final sort = _chart.sort, by = _data.field(_chart.dimension);
+    final sort = usedSort(_data), by = _data.field(_chart.dimension);
     if (!showsRows && by == null) return const [];
     final choices = showsRows
         ? _choices(none: 'Order of the source')
@@ -505,8 +505,9 @@ class _VisualSetupPanelState extends State<VisualSetupPanel> {
       const SetupHeading('Order'),
       _pick('sort', 'Sort by', value, choices, (now, id) {
         if (showsRows && id == null) return VisualCommands.clearSort(now);
+        final old = usedSort(now);
         // The largest first, as a list of values is mostly read.
-        final descending = now.chart.sort?.by == null ? !showsRows && id != null : now.chart.sort!.descending;
+        final descending = old?.by == null ? !showsRows && id != null : old!.descending;
         return VisualCommands.setSort(now, by: id, descending: descending);
       }),
       if (!showsRows || value.isNotEmpty)
@@ -516,7 +517,7 @@ class _VisualSetupPanelState extends State<VisualSetupPanel> {
           value: sort?.descending ?? false,
           choices: const {false: 'Ascending', true: 'Descending'},
           onChosen: (value) =>
-              _edits.change((now) => VisualCommands.setSort(now, by: now.chart.sort?.by, descending: value)),
+              _edits.change((now) => VisualCommands.setSort(now, by: usedSort(now)?.by, descending: value)),
         ),
     ];
   }

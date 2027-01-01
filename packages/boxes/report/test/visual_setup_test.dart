@@ -179,6 +179,35 @@ void main() {
     expect(w.saved.chart.dimension, 'r');
   });
 
+  testWidgets('a table goes from sorted groups to every row, and back', (t) async {
+    final w = await open(t, data: _json({'kind': 'table'}));
+    await w.choose('sort', 'Sum of Amount');
+    await w.choose('rows', 'Every row');
+    expect(w.saved.chart.sort, isNull);
+    expect(t.widget<Text>(find.byKey(visualStatusKey)).data, 'Main');
+    expect(w.snapshot, contains('North\t2026-01-05\t10\t4'));
+
+    await w.choose('sort', 'Amount');
+    await w.choose('direction', 'Descending');
+    await w.choose('rows', 'Groups');
+    expect(w.saved.chart.sort, isNull);
+    expect(t.widget<SetupMenu<bool>>(w.control('direction')).value, isFalse);
+  });
+
+  testWidgets('the direction of groups with a stored sort by a field is that of what they are shown by', (t) async {
+    final w = await open(
+      t,
+      data: _json({
+        'kind': 'table',
+        'sort': {'by': 'a', 'direction': 'descending'},
+      }),
+    );
+    expect(t.widget<SetupMenu<bool>>(w.control('direction')).value, isFalse);
+    await w.choose('direction', 'Descending');
+    expect((w.saved.chart.sort!.by, w.saved.chart.sort!.descending), (null, true));
+    expect(w.snapshot, contains('South\t20\nNorth\t40'));
+  });
+
   testWidgets('sorting by a value starts with the highest, and top N keeps the highest', (t) async {
     final w = await open(t);
     await w.choose('sort', 'Sum of Amount');

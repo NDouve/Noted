@@ -550,6 +550,60 @@ void main() {
     });
   });
 
+  for (final by in ['m', 'nobody', null]) {
+    reportTest(
+      'a table of rows that is stored with a sort by ${by ?? 'its groups'} shows them in the order of the source',
+      [
+        sheet(regions),
+        visual(
+          'v',
+          sumJson(
+            chart: {
+              'kind': 'table',
+              'columns': ['r', 'a'],
+              'sort': {'by': ?by, 'direction': 'descending'},
+            },
+          ),
+        ),
+      ],
+      (rig) async {
+        final reader = rig.read('v');
+        await rig.wait();
+        expect(rowsOf(reader.state), [
+          ['North', 1.0],
+          ['South', 2.0],
+          ['North', 3.0],
+        ]);
+      },
+    );
+  }
+
+  reportTest(
+    'a table of rows sorted by a field that the source lost names it',
+    [
+      sheet([
+        ['Region', 'Weight'],
+        ['North', 1],
+      ]),
+      visual(
+        'v',
+        sumJson(
+          chart: {
+            'kind': 'table',
+            'columns': ['r'],
+            'sort': {'by': 'a', 'direction': 'ascending'},
+          },
+        ),
+      ),
+    ],
+    (rig) async {
+      final reader = rig.read('v');
+      await rig.wait();
+      expect(reader.state, isA<FieldMissing>());
+      expect(reader.state!.text, contains('“Amount”'));
+    },
+  );
+
   group('a file', () {
     final file = fileJson(_csv), name = file['file']! as String;
     final bytes = bytesOf(_csv);

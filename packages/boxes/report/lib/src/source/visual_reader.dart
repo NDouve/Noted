@@ -86,7 +86,7 @@ final class VisualReader extends SourceReader<VisualData, VisualState> {
     RunToken run,
   ) async {
     final slicers = (question as _Question).slicers;
-    for (final id in usedFields(data.chart)) {
+    for (final id in usedFields(data)) {
       final field = data.field(id);
       if (field == null) return const CannotDraw('The chart shows a field that it doesn\'t have.');
       if (field.columnIn(table) == null) return FieldMissing.of(field, table);

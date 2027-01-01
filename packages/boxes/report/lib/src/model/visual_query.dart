@@ -18,9 +18,21 @@ List<VisualMeasure> usedMeasures(VisualChart chart) => switch (chart.kind) {
   _ => chart.measures,
 };
 
-/// The ids of the fields that the kind of [chart] reads, in the order they are
+/// The sort of [data] when what it shows can be sorted so: rows by a field,
+/// groups by a value they have or by themselves. Another one is left over from
+/// before a switch or a merge, and isn't asked for.
+({String? by, bool descending})? usedSort(VisualData data) {
+  final chart = data.chart, sort = chart.sort, by = sort?.by;
+  final fits = chart.kind == ChartKind.table && chart.columns.isNotEmpty
+      ? data.field(by) != null
+      : by == null || usedMeasures(chart).any((measure) => measure.id == by);
+  return fits ? sort : null;
+}
+
+/// The ids of the fields that the chart of [data] reads, in the order they are
 /// asked for.
-List<String> usedFields(VisualChart chart) {
+List<String> usedFields(VisualData data) {
+  final chart = data.chart;
   final measured = [for (final measure in usedMeasures(chart)) ?measure.field];
   return switch (chart.kind) {
     null => const [],
@@ -28,7 +40,7 @@ List<String> usedFields(VisualChart chart) {
     ChartKind.histogram => [?chart.x],
     ChartKind.kpi => measured,
     ChartKind.pie || ChartKind.donut => [?chart.dimension, ...measured],
-    ChartKind.table when chart.columns.isNotEmpty => [...chart.columns, ?chart.sort?.by],
+    ChartKind.table when chart.columns.isNotEmpty => [...chart.columns, ?usedSort(data)?.by],
     _ => [?chart.dimension, if (chart.dimension != null) ?chart.series, ...measured],
   };
 }
@@ -52,12 +64,9 @@ DateBucket? bucketOf(VisualData data) =>
 ChartQuery chartQuery(VisualData data, {List<Filter> filters = const [], List<double> bins = const []}) {
   final chart = data.chart, kind = chart.kind;
   if (kind == null) throw const ReportRefusal.query('Pick a chart first.');
-  final measures = usedMeasures(chart), sort = chart.sort, top = chart.top;
+  final measures = usedMeasures(chart), sort = usedSort(data), top = chart.top;
   bool isUsed(String id) => measures.any((measure) => measure.id == id);
-  final showsRows = kind == ChartKind.table && chart.columns.isNotEmpty;
   final isGrouped = chart.dimension != null;
-  final by = sort?.by;
-  final sorts = sort != null && (showsRows ? by != null : by == null || isUsed(by));
   return ChartQuery(
     kind: kind,
     fields: data.fields,
@@ -68,7 +77,7 @@ ChartQuery chartQuery(VisualData data, {List<Filter> filters = const [], List<do
     measures: [
       for (final measure in measures) Measure(id: measure.id, field: measure.field, aggregation: measure.aggregation),
     ],
-    sort: sorts ? QuerySort(by: by, descending: sort.descending) : null,
+    sort: sort == null ? null : QuerySort(by: sort.by, descending: sort.descending),
     top: top != null && isGrouped && isUsed(top.measure) ? TopGroups(top.n, top.measure) : null,
     columns: chart.columns,
     x: chart.x,

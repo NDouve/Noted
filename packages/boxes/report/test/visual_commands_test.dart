@@ -123,7 +123,7 @@ void main() {
       final id = data.chart.measures.single.id;
       data = VisualCommands.setKind(data, ChartKind.kpi);
       data = VisualCommands.setAggregation(VisualCommands.setMeasureField(data, id, null), id, Aggregation.count);
-      expect(usedFields(data.chart), isEmpty);
+      expect(usedFields(data), isEmpty);
       expect(picked({'Region': _text, 'Amount': _number, 'New': _text}, data).json['chart'], data.json['chart']);
       expect(picked({'Region': _text, 'Amount': _number}, data, 'other').json['chart'], isNot(data.json['chart']));
     });
@@ -275,7 +275,7 @@ void main() {
     });
 
     test('names the fields it reads', () {
-      List<String?> used(VisualData data) => [for (final id in usedFields(data.chart)) nameOf(data, id)];
+      List<String?> used(VisualData data) => [for (final id in usedFields(data)) nameOf(data, id)];
       data = VisualCommands.setSeries(data, idOf(data, 'Region'));
       expect(used(data), ['Day', 'Region', 'A']);
       expect(used(VisualCommands.setKind(data, ChartKind.pie)), ['Day', 'A']);
