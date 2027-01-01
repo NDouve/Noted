@@ -503,6 +503,19 @@ void main() {
     expect(pageIn(w.pages, id).existsSync(), isTrue);
   });
 
+  test('a file stored where one that is not whole stays is not taken for right: the next check puts it there', () async {
+    final id = await apart();
+    final a = await start('a', id);
+    beside(id, picture, pages: [w.pages, binder]);
+    final half = fileIn(w.pages, id, picture)..writeAsBytesSync(picture.sublist(0, 5));
+    await attach(a, picture);
+    expect(half.readAsBytesSync(), picture.sublist(0, 5), reason: 'set-up: the good bytes went beside it');
+    await a.flush();
+    await a.checkFolders();
+    beside(id, picture, pages: [w.pages]);
+    expect(a.heldFileBytesForTest, 0);
+  });
+
   test("nothing is stored once the folder's coordination has changed", () async {
     final (a, id) = await pageOnA();
     final b = await start('b', id);

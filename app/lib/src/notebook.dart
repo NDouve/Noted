@@ -10310,10 +10310,9 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   final Map<String, FileStamp> _rightFiles = {};
 
   void _holdStored(String loc, String id, String name, Uint8List bytes) {
-    if (_disposed) return;
-    final path = '${_assetsPath(loc, id)}${Platform.pathSeparator}$name';
-    if (fileStamp(path) case final s?) _rightFiles[_key(path)] = s;
-    if (bytes.length > heldFilesLimit) return;
+    // Not marked as right: the good bytes may have gone beside what has the name,
+    // or to the recovery folder. [_lookAtFile] reads what is there.
+    if (_disposed || bytes.length > heldFilesLimit) return;
     final files = _heldFiles.remove(id) ?? {};
     _heldFiles[id] = files; // the last page to store one goes last
     files.remove(name);
