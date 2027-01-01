@@ -244,3 +244,15 @@ void insertSheetBox(CanvasController c, Offset? centre) {
   final box = createBox(const SheetCodec(), Bounds(x, y, size.width, size.height), device: c.deviceName);
   c.insertBox(box, autofocus: true);
 }
+
+/// Whether [event] is macOS's Focus view key (Cmd+Shift+Enter), which the
+/// canvas takes: Enter must not end a draft or a name with it.
+bool leavesToFocusView(KeyEvent event) {
+  final keys = HardwareKeyboard.instance;
+  return defaultTargetPlatform == TargetPlatform.macOS &&
+      event.logicalKey == LogicalKeyboardKey.enter &&
+      keys.isMetaPressed &&
+      keys.isShiftPressed &&
+      !keys.isControlPressed &&
+      !keys.isAltPressed;
+}

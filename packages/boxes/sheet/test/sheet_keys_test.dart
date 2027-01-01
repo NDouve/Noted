@@ -11,6 +11,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:noted_box_sheet/noted_box_sheet.dart';
 import 'package:noted_box_sheet/src/ui/sheet_painter.dart';
+import 'package:noted_box_sheet/src/ui/sheet_tabs.dart' show sheetNameFieldKey;
 import 'package:noted_canvas/noted_canvas.dart';
 
 import 'model_test_support.dart';
@@ -343,6 +344,45 @@ void main() {
       await w.key(LogicalKeyboardKey.delete);
       expect(w.c.page.node(w.id), isNull);
     });
+
+    testWidgets('macOS: Cmd+Shift+Enter passes a cell or a name being typed', (t) async {
+      Future<void> shortcut() async {
+        await t.sendKeyDownEvent(LogicalKeyboardKey.metaLeft);
+        await t.sendKeyDownEvent(LogicalKeyboardKey.shiftLeft);
+        await t.sendKeyEvent(LogicalKeyboardKey.enter);
+        await t.sendKeyUpEvent(LogicalKeyboardKey.shiftLeft);
+        await t.sendKeyUpEvent(LogicalKeyboardKey.metaLeft);
+      }
+
+      Future<void> settle() async {
+        await t.pump();
+        await t.pump();
+      }
+
+      final w = await open(t, numbers(3, 3));
+      await w.type('half');
+      await shortcut();
+      await settle();
+      expect((w.c.focusViewId, w.selected, w.draftText, w.cell('B2')), (w.id, 'B2', 'half', '11'));
+      await shortcut();
+      await settle();
+      expect((w.c.focusViewId, w.draftText), (null, 'half'));
+      await w.key(LogicalKeyboardKey.escape);
+
+      // Before the cell's field has the keyboard, and before a name's has.
+      await t.sendKeyEvent(LogicalKeyboardKey.f2);
+      await shortcut();
+      await settle();
+      expect((w.c.focusViewId, w.selected, w.draftText), (w.id, 'B2', '11'));
+      await shortcut();
+      await settle();
+      await w.key(LogicalKeyboardKey.escape);
+      w.commands[SheetTool.renameSheet.id]!.run();
+      await shortcut();
+      expect(w.c.focusViewId, w.id);
+      await settle();
+      expect(find.byKey(sheetNameFieldKey), findsOneWidget);
+    }, variant: TargetPlatformVariant.only(TargetPlatform.macOS));
 
     testWidgets('an open cell editor keeps the keyboard, in and out', (t) async {
       final w = await open(t, numbers(3, 3));

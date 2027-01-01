@@ -611,7 +611,7 @@ class SheetBoxViewState extends State<SheetBoxView> with SingleTickerProviderSta
   static bool get _mac => defaultTargetPlatform == TargetPlatform.macOS || defaultTargetPlatform == TargetPlatform.iOS;
 
   KeyEventResult _onKey(FocusNode node, KeyEvent event) {
-    if (event is KeyUpEvent || !widget.editable) return KeyEventResult.ignored;
+    if (event is KeyUpEvent || !widget.editable || leavesToFocusView(event)) return KeyEventResult.ignored;
     if (_name.shut) return KeyEventResult.handled;
     final keys = HardwareKeyboard.instance;
     final command = _mac ? keys.isMetaPressed : keys.isControlPressed;
