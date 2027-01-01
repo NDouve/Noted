@@ -214,9 +214,11 @@ void insertModelBox(ModelModule module, CanvasController canvas, Offset? center)
       y = beside.bottom + gap;
     }
   }
-  final blank = createBox(module.codec, Bounds(x, y, size.width, size.height), device: canvas.deviceName);
+  // One time for the box and its content, and none without a device (0052).
+  final device = canvas.deviceName, at = device == null ? null : DateTime.now().millisecondsSinceEpoch;
+  final blank = createBox(module.codec, Bounds(x, y, size.width, size.height), device: device, at: at);
   final units = module.newUnits?.call() ?? ModelUnits.mm;
-  final box = commitBox(blank, module.codec, ModelData.empty(units), device: canvas.deviceName);
+  final box = commitBox(blank, module.codec, ModelData.empty(units), device: device, at: at);
   if (module.pickFile != null) module.wantsFile.add(box.id);
   canvas.insertBox(box, autofocus: true);
 }

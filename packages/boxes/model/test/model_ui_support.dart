@@ -323,6 +323,7 @@ class ModelWorld {
     this.store,
     String pageId = 'p',
     int boxes = 1,
+    String? deviceName,
   }) : folder = folder ?? ModelFolder(),
        fake = fake ?? FakeRenderers() {
     module = ModelModule(
@@ -343,7 +344,7 @@ class ModelWorld {
       ids.add(box.id);
       page = page.insertNode(box);
     }
-    c = CanvasController(page, ModuleRegistry()..register(module, isDefault: true));
+    c = CanvasController(page, ModuleRegistry()..register(module, isDefault: true), deviceName: deviceName);
     addTearDown(c.dispose);
   }
 

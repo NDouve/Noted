@@ -462,5 +462,17 @@ void main() {
       await w.settle();
       expect(w.c.page.nodes, isEmpty);
     });
+
+    for (final device in ['here', null]) {
+      testWidgets('Insert says when and where the box was made: ${device ?? 'no device'}', (t) async {
+        final before = DateTime.now().millisecondsSinceEpoch;
+        final w = ModelWorld(t, boxes: 0, deviceName: device);
+        await w.pump();
+        w.canvas.currentState!.commands[ModelCommandIds.insert]!.run();
+        final box = w.c.page.nodes.single as BoxRecord;
+        expect(box.device, device);
+        expect(box.editedAt, device == null ? isNull : inInclusiveRange(before, DateTime.now().millisecondsSinceEpoch));
+      });
+    }
   });
 }
