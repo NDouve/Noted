@@ -43,7 +43,7 @@ class _Device {
   AppSettings settings() =>
       AppSettings(settingsFile, profileMarker: bindersFile, profileData: pages, profileBinders: binders);
 
-  Notebook notebook(AppSettings settings) => Notebook(
+  Notebook notebook(AppSettings settings, {BinderStore Function(Directory)? stores}) => Notebook(
     PageStore(pages),
     buildModules(),
     saveDelay: Duration.zero,
@@ -51,6 +51,7 @@ class _Device {
     bindersFile: bindersFile,
     cacheDirectory: Directory('${root.path}${_sep}cache'),
     folderCheckInterval: Duration.zero,
+    binderStoreFactory: stores ?? BinderStore.new,
   );
 }
 
@@ -58,6 +59,19 @@ class _BadBundle extends CachingAssetBundle {
   @override
   Future<ByteData> load(String key) async =>
       key == gettingStartedAsset ? ByteData.sublistView(Uint8List.fromList(List.filled(64, 7))) : rootBundle.load(key);
+}
+
+// Runs [onRead] before each read of a binder file.
+class _SwapStore extends BinderStore {
+  _SwapStore(super.directory, this.onRead);
+
+  final void Function(File file) onRead;
+
+  @override
+  Future<BinderRead> read() {
+    onRead(file);
+    return super.read();
+  }
 }
 
 // The folder at [path] is there but can't be listed (tests may run as root,
@@ -148,13 +162,18 @@ void main() {
   late Notebook nb;
   late AppSettings settings;
 
-  Future<void> start(WidgetTester t, {Size size = const Size(1280, 800), AssetBundle? bundle}) async {
+  Future<void> start(
+    WidgetTester t, {
+    Size size = const Size(1280, 800),
+    AssetBundle? bundle,
+    BinderStore Function(Directory)? stores,
+  }) async {
     t.view.physicalSize = size;
     t.view.devicePixelRatio = 1;
     addTearDown(t.view.reset);
     await t.runAsync(() async {
       settings = device.settings();
-      nb = device.notebook(settings);
+      nb = device.notebook(settings, stores: stores);
       await nb.loadChecked();
     });
     final app = NotedApp(notebook: nb, settings: settings);
@@ -551,6 +570,28 @@ void main() {
     expect(nb.binders, isEmpty);
     expect(binderFolders(), ['Getting started', 'Mine']);
     expect(contents(device.binders.path), before);
+    await close(t);
+  });
+
+  testWidgets('a folder that changed after it was found is refused and left as it is', (t) async {
+    File? swap; // the binder file to replace, once the notebook reads it
+    const other = 'cccccccccccccccc';
+    var text = '';
+    await start(t, stores: (d) => _SwapStore(d, (file) {
+      if (swap?.path != file.path) return;
+      swap = null;
+      text = file.readAsStringSync().replaceAll(gettingStartedBinderId, other);
+      file.writeAsStringSync(text);
+    }));
+    final first = await openSample(t);
+    await removeSample(t, first);
+    swap = File('${first.path}$_sep$binderFileName');
+
+    await openSaying(t, "The binder in that folder has changed or can't be read now. Try again.");
+    expect(swap, isNull, reason: 'the folder changed');
+    expect(nb.binders, isEmpty);
+    expect(File('${first.path}$_sep$binderFileName').readAsStringSync(), text);
+    expect(binderFolders(), ['Getting started']);
     await close(t);
   });
 

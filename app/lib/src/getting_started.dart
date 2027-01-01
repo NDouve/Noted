@@ -119,9 +119,11 @@ Future<String?> _earlierCopy(String parent) async {
 }
 
 // Adds [path] back as Open binder… does: nothing of it is replaced, and the
-// user's edits and AI access stay.
+// user's edits and AI access stay. Refused if the folder no longer holds the
+// sample.
 Future<String> _addBack(Notebook notebook, String path) async {
-  final section = (await notebook.addBinderChecked(path)).section;
+  final section =
+      (await notebook.addBinderChecked(path, create: false, expectId: gettingStartedBinderId)).section;
   if (!section.available) throw NotebookException(section.reason ?? "The binder in $path couldn't be opened.");
   notebook.showCover(section.path);
   return 'Opened "${section.title}".';
