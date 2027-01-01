@@ -165,7 +165,8 @@ List<String> _checkSizes(Map<String, String> files, Map<String, int> limits) {
 
 /// The ways `Notebook`'s class clause lets a field leave the count without an
 /// owner: a mixin, a superclass other than [_superclass], or a [_superclass]
-/// the library declares itself.
+/// the library declares itself. Also each class of the library that extends
+/// `Notebook`: its writes of inherited fields would not be counted.
 List<String> _checkClause(Map<String, String> files) {
   final declarations = [
     for (final path in _libraryFiles(files))
@@ -185,8 +186,20 @@ List<String> _checkClause(Map<String, String> files) {
       _ => false,
     },
   );
-  if (superclass == _superclass && mixins.isEmpty && !own) return const [];
+  final problems = [
+    for (final d in declarations)
+      if (switch (d) {
+            ClassDeclaration() => d.extendsClause?.superclass,
+            ClassTypeAlias() => d.superclass,
+            _ => null,
+          }?.name.lexeme ==
+          'Notebook')
+        '${d is ClassDeclaration ? d.namePart.typeName.lexeme : (d as ClassTypeAlias).name.lexeme}: '
+            'no class may extend Notebook in its own library, or its writes of a field are not counted.',
+  ];
+  if (superclass == _superclass && mixins.isEmpty && !own) return problems;
   return [
+    ...problems,
     'Notebook: may only be `class Notebook extends $_superclass`, with no `with` '
         'and no $_superclass of its own library; found extends $superclass, with '
         '[${mixins.map((m) => m.name.lexeme).join(', ')}]'
@@ -904,6 +917,20 @@ void main() {
           _checkOwnership({_library: source}, const [], 0).single,
           contains('owner in its own library file'),
           reason: source,
+        );
+      }
+    });
+
+    test('a subclass of Notebook in its library fails', () {
+      for (final more in [
+        'class Child extends Notebook { void b() { _f = 2; } }',
+        'class Child = Notebook with M;',
+      ]) {
+        final files = _notebook('var _f; void a() { _f = 1; }', more);
+        expect(
+          _checkOwnership(files, const [], 0).single,
+          contains('Child: no class may extend Notebook'),
+          reason: more,
         );
       }
     });
