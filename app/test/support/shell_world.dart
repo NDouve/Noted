@@ -9,6 +9,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:noted/main.dart';
 import 'package:noted/src/app_settings.dart';
+import 'package:noted/src/import/import_source.dart';
 import 'package:noted/src/menu_bar.dart';
 import 'package:noted/src/microsoft_account.dart';
 import 'package:noted/src/notebook.dart';
@@ -20,6 +21,10 @@ import 'package:noted_core/noted_core.dart';
 
 import 'notebook_folder.dart';
 import 'test_watchdog.dart';
+
+/// [f] as the file dialog gives it: not read yet.
+OfferedFile offered(IncomingFile f) =>
+    ImportSource(f.name, length: () async => f.bytes.length, read: () async => f.bytes);
 
 /// The app window over a real notebook in a temp folder, for the menu bar,
 /// panel and theme tests. Pages are "Alpha" (open) and "Beta".

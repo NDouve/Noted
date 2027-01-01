@@ -231,7 +231,7 @@ void main() {
       final w = await ShellWorld.open(
         t,
         toolbar: style,
-        picker: ({required imagesOnly}) async => [IncomingFile('Wall.png', bytes)],
+        picker: ({required imagesOnly}) async => [offered(IncomingFile('Wall.png', bytes))],
       );
       final page = w.nb.currentId!;
       w.canvas(t).commands[PhotosCommandIds.insert]!.run();

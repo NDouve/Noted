@@ -472,6 +472,72 @@ void main() {
       expect((stateOf(photo), PhotoWork.decodes), (_shown, 1));
     });
 
+    group('with a thumbnail from before', () {
+      late Uint8List bytes, other;
+      late Photo photo;
+
+      // The file is lost, or is another one, before a larger picture is asked for.
+      Future<void> enlarge({required bool isLost}) async {
+        bytes = pngOf(3000, 100);
+        other = pngOf(3000, 100, shade: 5);
+        photo = inFolder('a', bytes);
+        await load([photo]);
+        expect((stateOf(photo), sizeOf(photo)?.$1), (_shown, 256));
+        isLost ? store.folder.clear() : store.folder[fileNameOf(bytes)] = other;
+        await load([photo], 1000);
+      }
+
+      for (final (name, isLost, state) in [('damaged', false, _damagedState), ('missing', true, _missing)]) {
+        test('a $name file is said, as on a first load, and shows when it is back', () async {
+          await enlarge(isLost: isLost);
+          expect((stateOf(photo), sizeOf(photo), images.alive.length), (state, null, 0));
+          store.arrive(bytes);
+          await pictures.settled();
+          expect((stateOf(photo), sizeOf(photo)?.$1), (_shown, 1600));
+        });
+
+        test('a $name file is said at the small size too, and shows when it is back', () async {
+          await enlarge(isLost: isLost);
+          await load([photo]);
+          expect((stateOf(photo), sizeOf(photo)), (state, null));
+          store.arrive(bytes);
+          await pictures.settled();
+          expect((stateOf(photo), sizeOf(photo)?.$1), (_shown, 256));
+        });
+      }
+
+      test('a damaged file set aside stays damaged', () async {
+        store = CheckingStore();
+        await enlarge(isLost: false);
+        expect((stateOf(photo), sizeOf(photo)), (_damagedState, null));
+        store.tell();
+        await pictures.settled();
+        expect((stateOf(photo), sizeOf(photo)), (_damagedState, null));
+      });
+
+      test('a larger picture from before hides it no more than a thumbnail', () async {
+        bytes = pngOf(4000, 100);
+        photo = inFolder('a', bytes);
+        await load([photo]);
+        await load([photo], 1000);
+        store.folder[fileNameOf(bytes)] = pngOf(4000, 100, shade: 5);
+        await load([photo], 4000);
+        expect((stateOf(photo), sizeOf(photo), images.alive.length), (_damagedState, null, 0));
+      });
+
+      test('a repaired file shows although its size changed while it was read', () async {
+        await enlarge(isLost: false);
+        store.readGate = Completer();
+        final reads = store.reads;
+        store.arrive(bytes);
+        await until(() => store.reads > reads);
+        show([photo]);
+        store.readGate!.complete();
+        await pictures.settled();
+        expect((stateOf(photo), sizeOf(photo)?.$1), (_shown, 256));
+      });
+    });
+
     test('damaged embedded data is said once', () async {
       final json = pictureJson('a', pngOf(300, 200), embedded: true);
       (json['file']! as Map)['data'] = 'AAAA';

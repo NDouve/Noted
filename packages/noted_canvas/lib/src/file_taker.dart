@@ -67,3 +67,68 @@ abstract interface class OfferedFile {
   Future<int> Function() get length;
   Future<Uint8List> Function() get read;
 }
+
+/// Collects the files of one [FileBatch] within its limits (Host only: not part
+/// of the Box API).
+final class FileBatchMaker {
+  FileBatchMaker(this.maxFile, this.maxTotal);
+
+  /// For [taker]'s limits, or null if it throws when asked for them.
+  static FileBatchMaker? of(FileTaker taker) {
+    try {
+      return FileBatchMaker(taker.maxFileBytes, taker.maxBatchBytes);
+    } on Object catch (e) {
+      debugPrint('A file taker failed: ${e.runtimeType}');
+      return null;
+    }
+  }
+
+  final int maxFile;
+  final int maxTotal;
+  final List<IncomingFile> _files = [];
+  final List<({String name, int bytes})> _tooLarge = [];
+  final List<({String name, int bytes})> _overTotal = [];
+  final List<String> _unreadable = [];
+  int _total = 0;
+
+  /// Whether the file [name] of [bytes] fits; one that doesn't is noted. Once
+  /// a file would pass the total, no later one fits.
+  bool _admits(String name, int bytes) {
+    if (bytes > maxFile) {
+      _tooLarge.add((name: name, bytes: bytes));
+    } else if (_overTotal.isNotEmpty || _total + bytes > maxTotal) {
+      _overTotal.add((name: name, bytes: bytes));
+    } else {
+      return true;
+    }
+    return false;
+  }
+
+  void add(IncomingFile f) {
+    if (!_admits(f.name, f.bytes.length)) return;
+    _total += f.bytes.length;
+    _files.add(f);
+  }
+
+  /// Adds [f], which is read only if its size fits. False, and nothing is
+  /// added, once [holds] says no after a wait.
+  Future<bool> read(OfferedFile f, {bool Function()? holds}) async {
+    bool isOver() => holds != null && !holds();
+    try {
+      final size = await f.length();
+      if (isOver()) return false;
+      if (!_admits(f.name, size)) return true;
+      final bytes = await f.read();
+      if (isOver()) return false;
+      // Checked again: the file may have grown since its size was asked.
+      add(IncomingFile(f.name, bytes));
+    } on Object catch (e) {
+      debugPrint('Reading a file for a box failed: ${e.runtimeType}');
+      if (isOver()) return false;
+      _unreadable.add(f.name);
+    }
+    return true;
+  }
+
+  FileBatch get batch => FileBatch(_files, tooLarge: _tooLarge, overTotal: _overTotal, unreadable: _unreadable);
+}

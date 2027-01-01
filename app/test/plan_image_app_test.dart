@@ -67,7 +67,7 @@ void main() {
   Future<ShellWorld> open(WidgetTester t) async {
     png = (await t.runAsync(_png))!;
     file = attachmentFileName(contentHash(png), 'png');
-    final w = await ShellWorld.open(t, picker: ({required imagesOnly}) async => [IncomingFile('Attic scan.png', png)]);
+    final w = await ShellWorld.open(t, picker: ({required imagesOnly}) async => [offered(IncomingFile('Attic scan.png', png))]);
     w.canvas(t).commands[PlanCommandIds.insert]!.run();
     await w.settle(t);
     expect(w.nb.current!.enterFocusView(_boxOf(w.nb).id), isTrue);

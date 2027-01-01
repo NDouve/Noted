@@ -247,7 +247,7 @@ void main() {
     });
     w = await ShellWorld.open(
       t,
-      picker: ({required imagesOnly}) async => [file],
+      picker: ({required imagesOnly}) async => [offered(file)],
       modules: () => buildModules(encryptedAccess: access, encryptedDerive: _derive),
     );
     final c = w.nb.current!;

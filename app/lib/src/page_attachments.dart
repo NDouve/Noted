@@ -16,8 +16,8 @@ import 'attachment_copy.dart';
 import 'device_storage.dart';
 import 'working_copies.dart';
 
-/// Asks the user for files (only images when [imagesOnly]).
-typedef FilePicker = Future<List<IncomingFile>> Function({required bool imagesOnly});
+/// Asks the user for files (only images when [imagesOnly]). They aren't read yet.
+typedef FilePicker = Future<List<OfferedFile>> Function({required bool imagesOnly});
 
 /// Opens a file with the system's default app.
 typedef FileOpener = Future<void> Function(File file);
@@ -114,7 +114,7 @@ const String overLimitNotice =
 /// from there until the notebook moves it into place with the recovered
 /// page.
 class PageAttachments extends ChangeNotifier
-    implements PageFolderAttachmentStore, DownloadingAttachmentStore, WorkingCopyStore {
+    implements PageFolderAttachmentStore, DownloadingAttachmentStore, WorkingCopyStore, LimitedPickStore {
   PageAttachments({
     required this.pageFolder,
     required this.pageId,
@@ -1019,8 +1019,24 @@ class PageAttachments extends ChangeNotifier
   }
 
   @override
-  Future<List<IncomingFile>> pick({required bool imagesOnly}) async =>
-      await picker?.call(imagesOnly: imagesOnly) ?? const [];
+  Future<List<IncomingFile>> pick({required bool imagesOnly}) async => [
+    for (final f in await _picked(imagesOnly)) IncomingFile(f.name, await f.read()),
+  ];
+
+  @override
+  Future<FileBatch> pickWithin({
+    required bool imagesOnly,
+    required int maxFileBytes,
+    required int maxBatchBytes,
+  }) async {
+    final maker = FileBatchMaker(maxFileBytes, maxBatchBytes);
+    for (final f in await _picked(imagesOnly)) {
+      await maker.read(f);
+    }
+    return maker.batch;
+  }
+
+  Future<List<OfferedFile>> _picked(bool imagesOnly) async => await picker?.call(imagesOnly: imagesOnly) ?? const [];
 
   @override
   void dispose() {

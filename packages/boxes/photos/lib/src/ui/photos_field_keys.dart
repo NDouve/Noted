@@ -4,7 +4,7 @@
 
 import 'dart:async';
 
-import 'package:flutter/foundation.dart' show TargetPlatform, defaultTargetPlatform;
+import 'package:flutter/foundation.dart' show TargetPlatform, debugPrint, defaultTargetPlatform;
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 
@@ -19,17 +19,34 @@ final class PhotosFieldKey {
     : key = event.logicalKey,
       isRepeat = event is KeyRepeatEvent,
       isShift = keys.isShiftPressed,
-      _isCommand = _isApple ? keys.isMetaPressed : keys.isControlPressed,
+      _isCommand =
+          !keys.isAltPressed &&
+          (_isApple
+              ? keys.isMetaPressed && !keys.isControlPressed
+              : keys.isControlPressed && !keys.isMetaPressed),
+      _isByWord = _isApple ? keys.isAltPressed : keys.isControlPressed,
+      _isToEnd = _isApple ? keys.isMetaPressed : keys.isAltPressed,
       _typed = _characterOf(event, keys);
 
   final LogicalKeyboardKey key;
   final bool isRepeat;
   final bool isShift;
   final bool _isCommand;
+  // How far an arrow, Backspace and Delete go.
+  final bool _isByWord, _isToEnd;
   final String? _typed;
 
   bool get isEnter => key == LogicalKeyboardKey.enter || key == LogicalKeyboardKey.numpadEnter;
-  bool get isPaste => _isCommand && key == LogicalKeyboardKey.keyV;
+
+  // Shift changes what a command is, so one with it is another's, but for Redo.
+  bool _isFor(LogicalKeyboardKey letter) => _isCommand && !isShift && key == letter;
+  bool get _isAll => _isFor(LogicalKeyboardKey.keyA);
+  bool get _isCopy => _isFor(LogicalKeyboardKey.keyC);
+  bool get _isPaste => _isFor(LogicalKeyboardKey.keyV);
+  bool get _isCut =>
+      _isFor(LogicalKeyboardKey.keyX) || (!_isApple && isShift && !_isByWord && key == LogicalKeyboardKey.delete);
+  bool get _isUndo => _isFor(LogicalKeyboardKey.keyZ);
+  bool get _isRedo => _isCommand && isShift && key == LogicalKeyboardKey.keyZ;
 
   /// Whether the field uses it. Another one is the app's, and none of the
   /// photo's.
@@ -39,7 +56,12 @@ final class PhotosFieldKey {
       key == LogicalKeyboardKey.tab ||
       _typed != null ||
       _editing.contains(key) ||
-      (_isCommand && _commands.contains(key));
+      _isAll ||
+      _isCopy ||
+      _isPaste ||
+      _isCut ||
+      _isUndo ||
+      _isRedo;
 
   static final Set<LogicalKeyboardKey> _editing = {
     LogicalKeyboardKey.backspace,
@@ -52,16 +74,6 @@ final class PhotosFieldKey {
     LogicalKeyboardKey.end,
     LogicalKeyboardKey.pageUp,
     LogicalKeyboardKey.pageDown,
-  };
-
-  // Of a text, and of the photo.
-  static final Set<LogicalKeyboardKey> _commands = {
-    LogicalKeyboardKey.keyA,
-    LogicalKeyboardKey.keyC,
-    LogicalKeyboardKey.keyV,
-    LogicalKeyboardKey.keyX,
-    LogicalKeyboardKey.keyY,
-    LogicalKeyboardKey.keyZ,
   };
 
   static bool get _isApple =>
@@ -78,41 +90,54 @@ final class PhotosFieldKey {
     return typed;
   }
 
-  /// Puts the clipboard's text in [field] if it [isOpen] still when that is
-  /// there.
-  Future<void> paste(TextEditingController field, int most, {required bool Function() isOpen}) =>
-      Clipboard.getData(Clipboard.kTextPlain).then((data) {
-        if (data?.text case final text? when isOpen()) _replace(field, most, text);
-      });
-
-  /// Types it in [field], whose text is at most [most] long, or moves the caret
-  /// there. A paste and what ends the field are for the caller.
-  void edit(TextEditingController field, int most) {
+  // Types it in [field], whose text is at most [most] long, or moves the caret
+  // there.
+  void _edit(TextEditingController field, int most) {
     if (_typed case final typed?) return _replace(field, most, typed);
     final text = field.text, selection = _selectionOf(field);
     final at = selection.extentOffset;
     void moveTo(int to) =>
         field.selection = TextSelection(baseOffset: isShift ? selection.baseOffset : to, extentOffset: to);
-    int before() => at == 0 ? 0 : at - text.substring(0, at).characters.last.length;
-    int after() => at == text.length ? at : at + text.substring(at).characters.first.length;
+    int before() {
+      if (at == 0 || _isToEnd) return 0;
+      if (_isByWord) return _words(text, (words) => words.getLeadingTextBoundaryAt(at - 1)) ?? 0;
+      return at - text.substring(0, at).characters.last.length;
+    }
+
+    int after() {
+      if (at == text.length || _isToEnd) return text.length;
+      if (_isByWord) return _words(text, (words) => words.getTrailingTextBoundaryAt(at)) ?? text.length;
+      return at + text.substring(at).characters.first.length;
+    }
+
+    // By word or to the end, a selection is left from its caret.
+    final isFromCaret = isShift || selection.isCollapsed || _isByWord || _isToEnd;
     switch (key) {
       case LogicalKeyboardKey.backspace:
         _replace(field, most, '', selection.isCollapsed ? before() : selection.start, selection.end);
       case LogicalKeyboardKey.delete:
         _replace(field, most, '', selection.start, selection.isCollapsed ? after() : selection.end);
       case LogicalKeyboardKey.arrowLeft:
-        moveTo(isShift || selection.isCollapsed ? before() : selection.start);
+        moveTo(isFromCaret ? before() : selection.start);
       case LogicalKeyboardKey.arrowRight:
-        moveTo(isShift || selection.isCollapsed ? after() : selection.end);
-      case LogicalKeyboardKey.arrowUp || LogicalKeyboardKey.home:
+        moveTo(isFromCaret ? after() : selection.end);
+      case LogicalKeyboardKey.arrowUp || LogicalKeyboardKey.home || LogicalKeyboardKey.pageUp:
         moveTo(0);
-      case LogicalKeyboardKey.arrowDown || LogicalKeyboardKey.end:
+      case LogicalKeyboardKey.arrowDown || LogicalKeyboardKey.end || LogicalKeyboardKey.pageDown:
         moveTo(text.length);
-      case LogicalKeyboardKey.keyA when _isCommand:
+      case _ when _isAll:
         field.selection = TextSelection(baseOffset: 0, extentOffset: text.length);
       default:
         break;
     }
+  }
+
+  // The field's own boundaries of words.
+  static int? _words(String text, int? Function(TextBoundary words) find) {
+    final painter = TextPainter(text: TextSpan(text: text), textDirection: TextDirection.ltr)..layout();
+    final found = find(painter.wordBoundaries.moveByWordBoundary);
+    painter.dispose();
+    return found;
   }
 
   static TextSelection _selectionOf(TextEditingController field) =>
@@ -135,6 +160,10 @@ final class PhotosFieldKey {
 /// order, as soon as there is something to do them with.
 final class PhotosFieldOpening {
   final List<PhotosFieldKey> _keys = [];
+  // What Undo and Redo go back to. What is typed in one go is one step, as in a
+  // field.
+  final List<TextEditingValue> _undo = [], _redo = [];
+  bool _isTyping = false;
   FutureOr<void> Function(PhotosFieldKey key)? _write;
   bool _hasKeyboard = false, _isWaiting = false, _isClosed = false;
 
@@ -155,6 +184,76 @@ final class PhotosFieldOpening {
   void writeWith(FutureOr<void> Function(PhotosFieldKey key) write) {
     _write = write;
     _run();
+  }
+
+  /// Does [key] in [field], whose text is at most [most] long, and says when
+  /// that [changed] its text. What it asks the clipboard for is done only if
+  /// the field [isOpen] still, and is [refuse]d if the clipboard fails. What
+  /// ends the field is for the caller.
+  FutureOr<void> edit(
+    PhotosFieldKey key,
+    TextEditingController field,
+    int most, {
+    required bool Function() isOpen,
+    VoidCallback? changed,
+    required void Function(String why) refuse,
+  }) {
+    void step(VoidCallback edit, {bool isTyping = false}) {
+      final before = field.value;
+      edit();
+      if (field.text == before.text) return;
+      if (!isTyping || !_isTyping) _undo.add(before);
+      _isTyping = isTyping;
+      _redo.clear();
+      changed?.call();
+    }
+
+    // The keys after it are done all the same.
+    void failed(Object e, String done) {
+      debugPrint('Noted: the clipboard failed: ${e.runtimeType}');
+      if (isOpen()) refuse('The text couldn\'t be $done.');
+    }
+
+    if (key._isPaste) {
+      return Clipboard.getData(Clipboard.kTextPlain).then((data) {
+        if (data?.text case final text? when isOpen()) step(() => PhotosFieldKey._replace(field, most, text));
+      }).catchError((Object e) => failed(e, 'pasted'));
+    } else if (key._isCopy || key._isCut) {
+      return _copy(field, () {
+        if (key._isCut && isOpen()) step(() => PhotosFieldKey._replace(field, most, ''));
+      })?.catchError((Object e) => failed(e, key._isCut ? 'cut' : 'copied'));
+    } else if (key._isUndo) {
+      _goBack(field, _undo, _redo, changed);
+    } else if (key._isRedo) {
+      _goBack(field, _redo, _undo, changed);
+    } else {
+      step(() => key._edit(field, most), isTyping: true);
+    }
+    return null;
+  }
+
+  // Puts what is selected in [field] on the clipboard, and then does [then] if
+  // it is selected still.
+  Future<void>? _copy(TextEditingController field, VoidCallback then) {
+    final text = field.text, selection = PhotosFieldKey._selectionOf(field);
+    if (selection.isCollapsed) return null;
+    return Clipboard.setData(ClipboardData(text: selection.textInside(text))).then((_) {
+      if (field.text == text && PhotosFieldKey._selectionOf(field) == selection) then();
+    });
+  }
+
+  // Takes the last step of [from], and puts what it changes in [to].
+  void _goBack(
+    TextEditingController field,
+    List<TextEditingValue> from,
+    List<TextEditingValue> to,
+    VoidCallback? changed,
+  ) {
+    if (from.isEmpty) return;
+    to.add(field.value);
+    field.value = from.removeLast();
+    _isTyping = false;
+    changed?.call();
   }
 
   /// The field has the keyboard.

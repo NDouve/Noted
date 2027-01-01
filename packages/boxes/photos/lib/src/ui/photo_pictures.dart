@@ -459,6 +459,8 @@ final class PhotoPictures extends ChangeNotifier {
       _place(entry, loaded, step);
     } else {
       loaded?.image?.dispose();
+      // It wasn't for what is wanted now: what failed is still to be looked at.
+      if (identical(entry.load, load) && entry.failure != null) entry.isRetried = true;
     }
     if (identical(entry.load, load)) entry.load = null;
     if (!_isDisposed) {
@@ -477,6 +479,12 @@ final class PhotoPictures extends ChangeNotifier {
       if (state == PhotoPictureState.damaged) _damaged.add(hash);
       final isDamaged = state == PhotoPictureState.missing && _damaged.contains(hash);
       entry.failure = isDamaged ? PhotoPictureState.damaged : state;
+      // What the file was before doesn't hide what it is now.
+      if (entry.failure != PhotoPictureState.broken) {
+        entry
+          ..freeLarge()
+          ..freeThumbnail();
+      }
       // Setting a damaged file aside is a change too, and no reason to look
       // again.
       entry.isRetried = entry.isRetried || entry.isChanged && entry.failure == PhotoPictureState.missing;

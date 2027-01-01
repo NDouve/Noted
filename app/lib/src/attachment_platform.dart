@@ -12,20 +12,33 @@ import 'package:pasteboard/pasteboard.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 import 'device_storage.dart';
+import 'import/import_source.dart';
 import 'notebook.dart' show defaultPagesDirectory;
 
 /// The image formats offered by Insert → Image.
 const List<String> pickableImageExtensions = ['png', 'jpg', 'jpeg', 'gif', 'webp', 'bmp'];
 
 /// Asks for files with the system's file dialog (only images when
-/// [imagesOnly]).
-Future<List<IncomingFile>> pickAttachments({required bool imagesOnly}) async {
+/// [imagesOnly]). They aren't read yet.
+Future<List<OfferedFile>> pickAttachments({required bool imagesOnly}) async {
   final files = await openFiles(
     acceptedTypeGroups: [
-      if (imagesOnly) const XTypeGroup(label: 'Images', extensions: pickableImageExtensions),
+      if (imagesOnly)
+        const XTypeGroup(
+          label: 'Images',
+          extensions: pickableImageExtensions,
+          // iOS takes no filter without them.
+          uniformTypeIdentifiers: [
+            'public.png',
+            'public.jpeg',
+            'com.compuserve.gif',
+            'org.webmproject.webp',
+            'com.microsoft.bmp',
+          ],
+        ),
     ],
   );
-  return [for (final f in files) IncomingFile(f.name, await f.readAsBytes())];
+  return [for (final f in files) ImportSource.fromFile(f)];
 }
 
 /// Opens [file] with the system's default app. Throws when the system could not

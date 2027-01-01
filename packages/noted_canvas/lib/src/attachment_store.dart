@@ -7,6 +7,8 @@ import 'dart:io';
 import 'package:flutter/foundation.dart';
 import 'package:noted_core/noted_core.dart';
 
+import 'file_taker.dart';
+
 /// A file pasted, dropped or picked onto a page (Box API 0.7).
 @immutable
 final class IncomingFile {
@@ -291,4 +293,19 @@ abstract interface class WorkingCopyStore implements AttachmentStore {
   /// when it was opened under another. Throws a
   /// `FileSystemException` when they are no longer the ones [edit] names.
   Future<IncomingFile> snapshot(CopySource source, CopyEdit edit);
+}
+
+/// An [AttachmentStore] that checks the size of a picked file before it reads
+/// it (Box API 0.34). Optional: modules use it when the store has it, and
+/// [AttachmentStore.pick] otherwise.
+abstract interface class LimitedPickStore implements AttachmentStore {
+  /// Asks the user for files as [pick] does. One over [maxFileBytes] isn't read,
+  /// nor is the first one that would take them past [maxBatchBytes] together or
+  /// any after it; those, and the ones that can't be read, are named in the
+  /// batch. The batch is empty if the user cancels.
+  Future<FileBatch> pickWithin({
+    required bool imagesOnly,
+    required int maxFileBytes,
+    required int maxBatchBytes,
+  });
 }
