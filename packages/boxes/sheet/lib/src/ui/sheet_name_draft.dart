@@ -256,8 +256,9 @@ extension _KeptText on SheetBoxViewState {
       LiveState.same => data,
     };
     if (now == null) {
-      final kept = typed.isEmpty ? null : _keepBeside(canvas, id, typed);
-      if (kept != null) widget.module.tell(kept, sheetKeptNotice);
+      final gone = canvas.page.node(id) == null;
+      final kept = typed.isEmpty ? null : _keepBeside(canvas, id, typed, gone: widget.box.bounds.topLeft);
+      if (kept != null) widget.module.tell(kept, gone ? sheetKeptGoneNotice : sheetKeptNotice);
       return;
     }
     if (change(SheetCommands(now)) case SheetChanged(:final data, :final undo)) {
@@ -268,17 +269,25 @@ extension _KeptText on SheetBoxViewState {
   // Sync brought a box this version can't read, or not write, over the one with
   // the open text, or a sheet's typed name can't be used: that box stays as it
   // is, and the text goes to a new one below it. A text over a cell's limit
-  // goes to several. Returns the id of the first, or null when none was made.
-  String? _keepBeside(CanvasController canvas, String id, String typed) {
+  // goes to several. A box that was deleted has it where it was, [gone].
+  // Returns the id of the first, or null when none was made.
+  String? _keepBeside(CanvasController canvas, String id, String typed, {Offset? gone}) {
     final codec = widget.module.codec, box = canvas.page.node(id);
     if (canvas.readOnly || canvas.disallowedTypes.contains(codec.typeId)) return null;
-    if (box is! BoxRecord || box.isSealed || box.typeId != codec.typeId) return null;
     if (!canvas.modules.codecs.isEnabled(codec.typeId)) return null;
-    var y = box.bounds.bottom + 16;
+    final Offset from;
+    if (box is BoxRecord && !box.isSealed && box.typeId == codec.typeId) {
+      from = Offset(box.bounds.x, box.bounds.bottom + 16);
+    } else if (box == null && gone != null) {
+      from = gone;
+    } else {
+      return null;
+    }
+    var y = from.dy;
     final added = <BoxRecord>[];
     for (final part in _cellTexts(typed)) {
       final data = SheetDraft.recovered(codec.create(), part);
-      final place = Bounds(box.bounds.x, y, newSheetBoxSize.width, newSheetBoxSize.height);
+      final place = Bounds(from.dx, y, newSheetBoxSize.width, newSheetBoxSize.height);
       added.add(
         BoxRecord.create(
           id: newId(),

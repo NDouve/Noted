@@ -89,6 +89,27 @@ void main() {
       expect(w.cell('B2'), 'typed');
     });
 
+    // Redo asks no editor for its draft before it takes the box away.
+    for (final (what, key, kept) in [('typed', null, 1), ('opened with F2', LogicalKeyboardKey.f2, 0)]) {
+      testWidgets('with Redo taking its box away: $what, $kept new box where it was', (t) async {
+        final w = SheetWorld(t, start);
+        await w.pump();
+        w.c.delete(w.id);
+        w.c.undo();
+        await t.pump();
+        await w.click('B2');
+        key == null ? await w.type('typed') : await w.key(key);
+        expect(w.state.draft, isNotNull);
+        w.c.redo();
+        await t.pump();
+        await t.pump();
+        await t.pump();
+        final boxes = w.c.page.nodes.whereType<BoxRecord>();
+        expect([for (final b in boxes) (b.bounds.x, b.bounds.y, b.snapshotText)], [if (kept == 1) (20, 20, 'typed')]);
+        expect(find.text(sheetKeptGoneNotice), findsNWidgets(kept));
+      });
+    }
+
     testWidgets('with commitOpenEditors (a page switch, an exit)', (t) async {
       final w = await typing(t);
       w.c.commitOpenEditors();
