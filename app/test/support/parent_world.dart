@@ -102,6 +102,13 @@ class ParentWorld {
 
   Directory get recovery => Directory('${root.path}/rec');
 
+  /// Where a test moves the binder's folder to, so that it is gone: not beside
+  /// its old place, where a folder check finds it under its new name.
+  String awayFolder() {
+    final gone = Directory('${root.path}/gone')..createSync();
+    return '${gone.path}${Platform.pathSeparator}B';
+  }
+
   Future<void> start() async {
     root = await Directory.systemTemp.createTemp('noted_parent');
     await Directory('${root.path}/pages').create();

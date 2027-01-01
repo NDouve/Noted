@@ -215,7 +215,7 @@ void main() {
 
     // PM check 2.
     test('the binder folder is away', () async {
-      final away = '${w.binder}-away';
+      final away = w.awayFolder();
       await w.run('bad', () async {
         await w.spoil(Bad.notText);
         await w.check();
@@ -236,7 +236,7 @@ void main() {
     });
 
     test('a binder folder that comes back with a Guarded file, the parent open', () async {
-      final away = '${w.binder}-away';
+      final away = w.awayFolder();
       for (final stand in [Stand.edited, Stand.preview]) {
         await w.put(AiAccess.open);
         await w.check();
@@ -256,7 +256,7 @@ void main() {
     // Found by the search below: the scan reads the good file, and what was
     // known of the bad one before it hid that it is bad again.
     test('a file that is bad, good while its folder is away, and bad again as before', () async {
-      final away = '${w.binder}-away';
+      final away = w.awayFolder();
       Future<void> bad() async {
         await w.spoil(Bad.notAPage);
         await w.check();
@@ -276,7 +276,7 @@ void main() {
     });
 
     test('a read-only binder that comes back without the file of the open page', () async {
-      final away = '${w.binder}-away';
+      final away = w.awayFolder();
       w.pullOnly = true;
       await w.restart();
       await w.nb.open(w.parent);
@@ -713,7 +713,7 @@ void main() {
       final r = Random(seed);
       final done = <String>[];
       DeletedPages? deleted;
-      final away = '${w.binder}-away';
+      final away = w.awayFolder();
       Future<void> tryIt(Future<void> Function() f) async {
         try {
           await f();
