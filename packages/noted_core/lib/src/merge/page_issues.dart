@@ -2,6 +2,8 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
+import 'dart:math' as math;
+
 import '../ai/box_settings.dart';
 import '../box_api/box_codec.dart';
 import '../box_api/codec_registry.dart';
@@ -310,12 +312,13 @@ List<BoxConflict> recordsSettledBetween(BoxRecord base, BoxRecord mine, Iterable
 }
 
 /// Those of [records] that [box] still records, at any depth, or that are the
-/// version of one of [boxes]. A deletion is open while [box] itself records it.
+/// version of one of [boxes]. A deletion, also one that names a version, is open
+/// while [box] itself records it.
 List<BoxConflict> recordsStillOpen(Iterable<BoxConflict> records, BoxRecord box, Iterable<BoxRecord> boxes) {
   final on = _everyRecord(box);
   return [
     for (final k in records)
-      if (k.node == null ? box.conflicts.contains(k) : _isThere(k.node!, box.id, boxes, on)) k,
+      if (k.node == null || k.deleted ? box.conflicts.contains(k) : _isThere(k.node!, box.id, boxes, on)) k,
   ];
 }
 
@@ -401,7 +404,12 @@ BoxRecord? _withoutSettled(BoxRecord box, List<BoxConflict> gone, NotedPage disk
     final first = records.indexWhere((k) => _otherOf(k, id) != null);
     if (first < 0) return rest;
     return _otherAs(records[first], id)!.withConflicts([
-      ...{...records[first].inner, ...records.take(first), ...records.skip(first + 1)},
+      ...{
+        for (final k in records[first].inner)
+          if (k.node != null) k, // a plain deletion in there holds nothing (0320)
+        ...records.take(first),
+        ...records.skip(first + 1),
+      },
     ]);
   }
   if (!isSettled && (sameBoxVersion(box, on) || !_isThere(box.toRaw(), id, const [], on.conflicts))) return rest;
@@ -474,7 +482,7 @@ bool _isThere(RawJson node, String boxId, Iterable<CanvasNode> nodes, Iterable<B
           ? n is BoxRecord && sameBoxVersion(version, n)
           : n is! BoxRecord && _withoutRecords(n.toRaw()) == bytes);
   return nodes.any(same) ||
-      records.any((k) => k.node != null && same(readNode(k.node!, fallbackId: boxId)));
+      records.any((k) => k.node != null && !k.deleted && same(readNode(k.node!, fallbackId: boxId)));
 }
 
 // Whether none of [box]'s data may be decoded: it is marked encrypted, or it is
@@ -672,11 +680,34 @@ NotedPage keepOther(
   return page.replaceNode(r);
 }
 
+// [place], moved down until no box of [page] lies there: below the lowest of those
+// in the way, whatever their order in the page. A foreign node isn't in the way
+// (a group is a frame around boxes), nor is a box around [kept], which already
+// lies on or in it.
+Bounds _clearBelow(NotedPage page, Bounds kept, Bounds place) {
+  // A box not measured yet has no size, but does have a place.
+  Bounds solid(Bounds b) => Bounds(b.x, b.y, math.max(b.width, 1), math.max(b.height, 1));
+  bool around(Bounds b) =>
+      b.x <= kept.x && b.y <= kept.y && b.right >= kept.right && b.bottom >= kept.bottom;
+  final boxes = [for (final n in page.nodes) if (n is BoxRecord && !around(n.bounds)) solid(n.bounds)];
+  var at = place;
+  // Each step passes a box at least, so there are no more steps than boxes.
+  for (var i = 0; i < boxes.length; i++) {
+    final inTheWay = [for (final b in boxes) if (boundsOverlap(solid(at), b)) b.bottom];
+    if (inTheWay.isEmpty) break;
+    at = Bounds(at.x, inTheWay.reduce(math.max) + placeBothGap, at.width, at.height);
+  }
+  return at;
+}
+
 /// Place both: keep this version and add the other as a new box with a fresh
 /// id, just above this one in the z-order. It goes to the right of this box
 /// with a [placeBothGap] gap, or below it if that would pass
-/// [placeBothMaxRight]. Its `landed` marker is cleared, and the versions
-/// recorded inside it wait on the kept box, to be settled next.
+/// [placeBothMaxRight], and from there down past the boxes that lie in the way
+/// (not one around this box, such as a drawing over the whole page).
+/// The place follows from the page alone, so two devices with the same page
+/// choose the same. Its `landed` marker is cleared, and the versions recorded
+/// inside it wait on the kept box, to be settled next.
 /// With [codec] the kept box's settings become the merge of both versions'
 /// settings (see [keepMine]), and the copy's lose their codes, owner and
 /// auto-commit and keep their tombstones ([boxSettingsForCopy]); without it (a
@@ -708,6 +739,7 @@ NotedPage placeBoth(
   if (place.right > maxRight) {
     place = Bounds(mine.x, mine.bottom + placeBothGap, size.width, size.height);
   }
+  place = _clearBelow(page, mine, place);
   // Every copy is unsealed, decoded or not, before the codec branch; its
   // label is kept.
   var added = BoxRecord.unsealedCopy(other, newId: newId())

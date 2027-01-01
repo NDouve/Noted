@@ -134,7 +134,7 @@ void main() {
         addTearDown(t.platformDispatcher.clearAllTestValues);
         final window = WindowChannel();
         addTearDown(window.dispose);
-        final w = await ShellWorld.open(t, dpr: dpr, window: window, modules: _modules());
+        final w = await ShellWorld.open(t, dpr: dpr, window: window, modules: _modules);
         w.settings.theme = brightness == Brightness.dark ? ThemeSetting.dark : ThemeSetting.light;
         w.nb.current!.insertBoxes(lookPage().nodes.whereType<BoxRecord>().toList());
         await w.settle(t);

@@ -15,6 +15,7 @@ import 'package:noted/src/notebook.dart';
 import 'package:noted/src/save_trouble.dart';
 import 'package:noted_core/noted_core.dart';
 
+import 'support/busy_retry.dart';
 import 'support/trouble_world.dart';
 
 void main() {
@@ -27,7 +28,7 @@ void main() {
 
   tearDown(() => w.dispose());
 
-  Map<String, Object?> saved() => jsonDecode(w.settings.readAsStringSync()) as Map<String, Object?>;
+  Map<String, Object?> saved() => jsonDecode(savedText(w.settings)) as Map<String, Object?>;
 
   // A notebook with a binder (id [id]) whose open page can neither be saved
   // nor kept in recovery.
@@ -141,6 +142,20 @@ void main() {
     expect(nb.binders, isEmpty);
     expect(saved()['removedBinders'], [id]);
     expect(saved()['binderIds'], isEmpty);
+  });
+
+  // What is about to write into it asks the list right before it does.
+  test('a binder, or a folder of pages, that nothing waits for is off the list as soon as it is removed', () async {
+    final nb = w.make();
+    await nb.load();
+    final binder = (await nb.addBinder((await Directory('${w.root.path}/Bind').create()).path)).path;
+    final folder = await nb.addStandaloneFolder((await Directory('${w.root.path}/Loose').create()).path);
+    final removing = nb.removeBinder(binder);
+    expect(nb.binders, isEmpty);
+    final removingFolder = nb.removeStandaloneFolder(folder);
+    expect(nb.standaloneFolders, isEmpty);
+    await removing;
+    await removingFolder;
   });
 
   test('two overlapping removes, the first declined and the second confirmed: the id ends up removed', () async {

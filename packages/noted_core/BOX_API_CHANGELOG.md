@@ -8,6 +8,19 @@ version.
 
 Versions are listed newest first.
 
+## 0.33 — 2026-12-30
+- `CanvasController.recordContentStep` in noted_canvas gains the optional `undone`: the step is recorded as one already undone, for what an editor's own undo took away before its session ended, and Redo applies it.
+- `CanvasController.editorHistory`, an `EditorHistorySlot`: the undo history of the editor the user is in (`EditorHistory`: `canUndo`, `canRedo`, `undo`, `redo`). While it has a step, the Undo and Redo commands (toolbar, Edit menu) use it instead of the page's, as Ctrl+Z and Ctrl+Y do there. An editor with a history of its own calls `attach(this)` when it takes the focus, `changed()` when its history changes, and `detach(this)` when it is left, locked or disposed: the slot holds the history until then. A module that attaches nothing works as before.
+- `CanvasController.showArea(Rect area)`: asks the canvas to pan just enough to show `area` (screen coordinates), and tells whether the view moved. For what the user does in a box, such as the caret they type with, never for a change from outside. It does nothing while the user pans, draws or drags, and in Focus view. The note uses it: the page follows the caret.
+- `CanvasCommands.insertNote` (`canvas.insertNote`): the command that adds an empty note in the middle of the view, or the nearest free place, and opens it for typing.
+- Behaviour note: `CanvasTool.shortcut` does nothing while a box is selected or being edited, or until the page has been used. While another tool is active it always switches to this one.
+- Behaviour note: `CanvasController.delete` (unless it ends a tool session) and the discard of an empty box whose editor loses the focus now first run the box's open editor commits (`addEditorCommit` with its id, or without one while the box is in Focus view), so a draft or session is a step below the removal. A commit that fills the box keeps it. An editor that gave `beforeExternal` is asked first, with no incoming version, when the box is deleted.
+- Additive: new members of the host's controller class and an optional parameter, none for a module to implement. Under 0.x `canHost` matches the exact version, so every 0.32 module must be rebuilt for 0.33. `BoxCodec` is unchanged. Decided by the PM under delegated authority.
+
+Host-only (not the Box API), same change: `CanvasController.endEditing(String id)` ends the editing sessions of one box before the host replaces or removes it, and in noted_core `PageHistory.recordUndone` and `PageHistory.discardEmpty` (an empty box taken off the page, undoable when a step still in the history emptied it; never for an encrypted box).
+
+Host-only (not the Box API), same change: `CanvasController.placeInserted`, where `insertBox` puts a box (the canvas moves one that a command centred in the view to a free place), and `CanvasController.areaShower`, what `showArea` asks of the canvas. The canvas showing the page sets both; a module leaves them alone.
+
 Additive members visible to modules, lane look (no version bump; decided by the PM under delegated authority): in noted_canvas `NotedColors.success`, `surfacePanel` and `paperLineStrong` (optional constructor and `copyWith` parameters), the optional `ground` of `displayInkColor`, `notedPaperThemeData()` (the theme an export is drawn in) and `NotedMetrics.shadowBox`. No module has to change.
 
 ## 0.32 — 2026-12-30
@@ -64,6 +77,22 @@ Host-only (not the Box API), run 2026-12-19-03, task 2 (mobile recovery reservat
 Host-only (not the Box API), lane mcp-code-read, task 1: in noted_core `codeBlockAiText` and `textFileAiText` (`src/format/code_box_text.dart`, exported by both libraries) give the MCP server the text of a code block and a text file box (0282, 0098); `formatByteSize` moved to `src/format/byte_size.dart` and is still exported by `attachments.dart`. In noted_mcp a read-only table (`boxReadOnlyVersions`) lets `boxType` show `noted.code` and `noted.textfile`; they stay out of `boxDataVersions`, so neither is written, decoded for revisions or merged. No module-facing change, no version bump.
 
 Host-only (not the Box API), lane ai-reads, task 1: in noted_core `snapshotAiText` (`src/format/snapshot_box_text.dart`, exported by both libraries) gives the MCP server a Plan or a Map box's stored snapshot as text, and `codeBlockAiText` and `textFileAiText` gain an optional link `filter` (`textFileAiText` also a `cutFilter`, for a preview that may be cut). No module-facing change, no version bump.
+
+Host-only (not the Box API), lane binder-files, task 1 split (ii), all additive, in noted_core:
+- `createFolderExclusiveMade(path, {stillAllowed})` and `CreateOutcome` (`created`, `exists`, `busy`): makes a folder only when nothing is at the path (`CreateDirectoryW` on Windows, `mkdir(2)` elsewhere), one coordinated write on the parent; gives the folder's identity, read inside the coordinated body, and asks `stillAllowed` right before the call. Outside the import graph of `noted_core_read` and the MCP server.
+- `MadeFolder`, `madeFolder(path)`, `madeFolderIntact(made, {allow})` (the same plain folder, empty except for `allow`), `madeFolderSame(made)` (the same plain folder, whatever is in it) and `removeMadeFolderIfIntact(made, {stillAllowed})` (never recursive). `plainFolder(path)` and `removeEmptyFolder(path, {stillAllowed})` ask the same of a folder whoever made it.
+- `CoordinationCheck.also(guard)`: the check, also asking the caller's guard on every `holds`.
+- `BinderStore.create(createFolder:, stillAllowed:)`: false throws for a missing folder instead of making it; `stillAllowed` is asked with the temporary file right before the publish, after `beforeOsCall`.
+- `RawFileInfo.reparse` and the 32-bit Android stat layouts (ARM, x86), not exported.
+No module-facing change, no version bump.
+
+Host-only (not the Box API), lane binder-files, inbox tidy, all additive, in noted_core (`inbox_tidy.dart`; pure, reads and writes nothing):
+- `InboxCopyKind` (`explicit`, `likely`, `other`) and `inboxCopyKindOf(name)`: how surely a file name says that the file is a conflict copy of `Inbox.md`; null for a name that isn't one.
+- `InboxCopyVerdict` and `judgeInboxCopy(kind:, copy:, main:, state:, mixedFolder:)`: what a copy is to this inbox.
+- `inboxHandledAge` (30 days), `inboxHandledTime(stored)` and `inboxDue(destroyed:, state:, now:, filedBoxAt:)`: the entries handled long enough ago to leave `Inbox.md`.
+- `inboxHolds(now:, destroyed:, due:)`: whether every entry of a text that is let go is accounted for. `inboxMissingCount(main:, copy:, withheld:)`: how many entries a copy would add.
+- `InboxTidyPlan` and `planInboxTidy(main:, copies:, due:, withheld:, adopted:)`: the one new text, or null when it can't be made.
+No module-facing change, no version bump.
 
 ## 0.24 — 2026-12-16
 - `CanvasController.recordContentStep(String id, BoxEdit undo)` in noted_canvas (lane text-file-fixes, task 4): records a content undo step for box `id` whose change is already in the page. The page isn't changed and `onChanged` isn't called; it works on a read-only controller. Returns false (nothing recorded) for a box that is gone or not a record. The code editor uses it for a session that was open when the page turned read-only.

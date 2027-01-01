@@ -112,7 +112,7 @@ void main() {
     }
 
     test('an ABI not known has no layout and no symbol', () {
-      for (final abi in [Abi.linuxArm, Abi.linuxIA32, Abi.androidArm, Abi.windowsX64]) {
+      for (final abi in [Abi.linuxArm, Abi.linuxIA32, Abi.windowsX64]) {
         expect(statLayoutFor(abi), isNull, reason: '$abi');
         expect(lstatSymbolFor(abi), isNull, reason: '$abi');
       }

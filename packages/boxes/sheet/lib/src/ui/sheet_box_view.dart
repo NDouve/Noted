@@ -1012,12 +1012,12 @@ class SheetBoxViewState extends State<SheetBoxView> with SingleTickerProviderSta
   // Writes only on the sheet as it was when the paste was asked for.
   Future<void> _paste(ClipboardTurn turn) async {
     if (!mounted) return;
-    final text = await textOnClipboard();
+    final (:text, :isOurs) = await textOnClipboard();
     if (!mounted || !_canEdit || text.isEmpty) return;
     final sheet = _unchanged(turn);
     if (sheet == null) return;
     final at = CellAddress(sheet, turn.selection.top, turn.selection.left), clip = widget.module.clip;
-    final isClip = clip != null && clip.matches(text);
+    final isClip = clip != null && isOurs && clip.matches(text);
     if (!turn.mayPaste(isClip ? clip : null, _data)) return _refuseUnseen();
     _writeInTurn((commands) => isClip ? commands.pasteClip(clip, at) : commands.pasteText(text, at), endsCut: isClip);
     // The cells are moved now, so another paste copies them, until undo takes

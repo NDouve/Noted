@@ -153,6 +153,7 @@ final class StatLayout {
     required this.size,
     required this.mtime,
     required this.flags,
+    this.timeWide = true,
   });
   final int dev;
   final bool devWide; // 64-bit st_dev (Linux) or 32-bit (Apple)
@@ -160,8 +161,9 @@ final class StatLayout {
   final int mode;
   final bool modeWide; // 32-bit st_mode (Linux) or 16-bit (Apple)
   final int size;
-  final int mtime; // seconds, then nanoseconds 8 bytes on
+  final int mtime; // seconds, then nanoseconds 8 bytes on (4 when not timeWide)
   final int? flags; // st_flags (Apple), `SF_DATALESS` is bit 30
+  final bool timeWide; // 64-bit tv_sec and tv_nsec, or 32-bit (32-bit Android)
 }
 
 // x86-64 Linux and Android: st_mode after st_nlink (8 bytes).
@@ -198,9 +200,37 @@ const _apple = StatLayout._(
   mtime: 48,
   flags: 116,
 );
+// 32-bit Android (bionic's `struct stat`, the same as its `stat64`): a 64-bit
+// st_dev, a 32-bit st_mode, a 64-bit st_size, 32-bit timespecs and the full
+// 64-bit st_ino at the end (the 32-bit `__st_ino` at 12 is cut). ARM aligns a
+// 64-bit field to 8 bytes; x86 to 4, so its later fields sit 4 bytes earlier.
+const _androidArm = StatLayout._(
+  dev: 0,
+  devWide: true,
+  ino: 96,
+  mode: 16,
+  modeWide: true,
+  size: 48,
+  mtime: 80,
+  flags: null,
+  timeWide: false,
+);
+const _androidIA32 = StatLayout._(
+  dev: 0,
+  devWide: true,
+  ino: 88,
+  mode: 16,
+  modeWide: true,
+  size: 44,
+  mtime: 72,
+  flags: null,
+  timeWide: false,
+);
 
 /// The `struct stat` layout of [abi], or null for an ABI not known here.
 StatLayout? statLayoutFor(Abi abi) => switch (abi) {
+  Abi.androidArm => _androidArm,
+  Abi.androidIA32 => _androidIA32,
   Abi.macosX64 || Abi.macosArm64 || Abi.iosArm64 || Abi.iosX64 => _apple,
   Abi.linuxX64 || Abi.androidX64 => _linuxX64,
   Abi.linuxArm64 || Abi.androidArm64 || Abi.linuxRiscv64 => _linuxGeneric,
@@ -229,8 +259,8 @@ StatFields statFields(StatLayout layout, Uint8List bytes) {
     ino: d.getUint64(layout.ino, Endian.little),
     mode: layout.modeWide ? d.getUint32(layout.mode, Endian.little) : d.getUint16(layout.mode, Endian.little),
     size: d.getInt64(layout.size, Endian.little),
-    mtimeSec: d.getInt64(layout.mtime, Endian.little),
-    mtimeNsec: d.getInt64(layout.mtime + 8, Endian.little),
+    mtimeSec: layout.timeWide ? d.getInt64(layout.mtime, Endian.little) : d.getInt32(layout.mtime, Endian.little),
+    mtimeNsec: layout.timeWide ? d.getInt64(layout.mtime + 8, Endian.little) : d.getInt32(layout.mtime + 4, Endian.little),
     flags: flags == null ? 0 : d.getUint32(flags, Endian.little),
   );
 }

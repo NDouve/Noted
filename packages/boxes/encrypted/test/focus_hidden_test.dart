@@ -758,8 +758,12 @@ void main() {
   group('typed text still waiting in the editor', () {
     const length = 'alpha words'.length;
 
+    // As the platform does: the line it was given last, with the space before it.
     void send(WidgetTester t, String text, int caret) => t.testTextInput.updateEditingValue(
-      TextEditingValue(text: ' $text', selection: TextSelection.collapsed(offset: caret + 1)),
+      TextEditingValue(
+        text: '${(t.testTextInput.editingState!['text'] as String)[0]}$text',
+        selection: TextSelection.collapsed(offset: caret + 1),
+      ),
     );
 
     final twoLines = {
@@ -916,8 +920,7 @@ void main() {
       });
     });
 
-    // The platform has 'words\nsecond l' selected as offsets 6 and 8 of the
-    // joined text, so it types over 'wo'.
+    // The platform has 'words\nsecond l' selected in the joined text.
     for (final typed in ['w', 'word', 'X', 'long text', '']) {
       testWidgets('"$typed" over a selection of two paragraphs replaces it whole', (t) async {
         await as(TargetPlatform.android, () async {
@@ -925,7 +928,7 @@ void main() {
           final editor = await edit(t, 'a');
           editor.selection = Selection(start: Position(path: [0], offset: 6), end: Position(path: [1], offset: 8));
           await t.pump();
-          send(t, 'alpha words\nsecond line'.replaceRange(6, 8, typed), 6 + typed.length);
+          send(t, 'alpha ${typed}ine', 6 + typed.length);
           c.enterFocusView('b');
           expect(sealedText('a', aKey), contains('"alpha ${typed}ine"'));
           expect(sealedText('a', aKey), isNot(contains('second')));
@@ -934,6 +937,65 @@ void main() {
         });
       });
     }
+
+    // The sealed lines, null for a block without text.
+    List<String?> sealedLines() {
+      final body = jsonDecode(sealedText('a', aKey)) as Map;
+      final children = ((((body['data'] ?? body) as Map)['document']) as Map)['children'] as List;
+      return [
+        for (final b in children.cast<Map<dynamic, dynamic>>())
+          b['type'] == 'divider'
+              ? null
+              : [for (final op in ((b['data'] as Map?)?['delta'] as List?) ?? const []) (op as Map)['insert']].join(),
+      ];
+    }
+
+    testWidgets('Enter is sealed as a new line', (t) async {
+      await as(TargetPlatform.android, () async {
+        await pump(t);
+        await edit(t, 'a');
+        send(t, 'alpha words\n', length + 1);
+        send(t, 'alpha words\nx', length + 2);
+        c.enterFocusView('b');
+        expect(sealedLines(), ['alpha words', 'x']);
+        await t.pumpAndSettle();
+      });
+    });
+
+    testWidgets('Enter over a selection of two paragraphs is sealed as a new line', (t) async {
+      await as(TargetPlatform.android, () async {
+        await pump(t, inner: bodyPlaintext('noted.note', 1, jsonEncode(twoLines)));
+        final editor = await edit(t, 'a');
+        editor.selection = Selection(start: Position(path: [0], offset: 6), end: Position(path: [1], offset: 7));
+        await t.pump();
+        send(t, 'alpha \nline', 7);
+        c.enterFocusView('b');
+        expect(sealedLines(), ['alpha ', 'line']);
+        await t.pumpAndSettle();
+      });
+    });
+
+    testWidgets('typed on a selected divider, it is sealed on a line below it', (t) async {
+      await as(TargetPlatform.android, () async {
+        final divided = {
+          'document': {
+            'type': 'page',
+            'children': [
+              ...(twoLines['document']!['children']! as List).take(1),
+              {'type': 'divider'},
+            ],
+          },
+        };
+        await pump(t, inner: bodyPlaintext('noted.note', 1, jsonEncode(divided)));
+        final editor = await edit(t, 'a');
+        editor.selection = Selection(start: Position(path: [1]), end: Position(path: [1], offset: 1));
+        await t.pump();
+        send(t, 'new', 3);
+        c.enterFocusView('b');
+        expect(sealedLines(), ['alpha words', null, 'new']);
+        await t.pumpAndSettle();
+      });
+    });
 
     testWidgets('typed and taken back within the wait, nothing is sealed', (t) async {
       await as(TargetPlatform.android, () async {

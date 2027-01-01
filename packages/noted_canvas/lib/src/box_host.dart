@@ -98,6 +98,8 @@ class BoxHost extends StatefulWidget {
     required this.childOrigin,
     required this.scaleOf,
     required this.onGripTap,
+    this.onKeyboardOpen,
+    this.openers,
     this.readOnly = false,
     this.find,
     this.attachments,
@@ -161,6 +163,12 @@ class BoxHost extends StatefulWidget {
   /// Called when the grip is clicked, so the canvas can take focus.
   final VoidCallback onGripTap;
 
+  /// Called when Enter on the strip opened the box, so the canvas can show it.
+  final VoidCallback? onKeyboardOpen;
+
+  /// Where the box puts what Enter on its strip does, by id, while it is built.
+  final Map<String, VoidCallback>? openers;
+
   /// The page's images and files, handed to the module (Box API 0.7).
   final AttachmentStore? attachments;
 
@@ -174,6 +182,7 @@ class BoxHost extends StatefulWidget {
 class _BoxHostState extends State<BoxHost> {
   bool _hover = false;
   bool _autofocus = false;
+  bool _focusWhenReady = false;
 
   // Decoded data, cached by the identity of the raw data it came from. After
   // a commit the module's own object is cached, so it gets it back unchanged.
@@ -196,6 +205,7 @@ class _BoxHostState extends State<BoxHost> {
   void initState() {
     super.initState();
     _autofocus = widget.controller.takeAutofocus(widget.node.id);
+    widget.openers?[widget.node.id] = _openAsked;
     widget.multiTouch?.addListener(_multiTouchChanged);
     widget.controller.editorFocusHeld.addListener(_holdChanged);
   }
@@ -215,6 +225,7 @@ class _BoxHostState extends State<BoxHost> {
 
   @override
   void dispose() {
+    if (widget.openers?[widget.node.id] == _openAsked) widget.openers?.remove(widget.node.id);
     widget.multiTouch?.removeListener(_multiTouchChanged);
     widget.controller.editorFocusHeld.removeListener(_holdChanged);
     _contentFocus.dispose();
@@ -331,7 +342,7 @@ class _BoxHostState extends State<BoxHost> {
           if (!focused && c.editorFocusHeld.value) return;
           // A box Focus view hides doesn't become the one being edited.
           if (focused && _hiddenByFocusView) return;
-          if (focused) _autofocus = false;
+          if (focused) _autofocus = _focusWhenReady = false;
           c.setEditing(node.id, focused);
         },
         child: module.hostBuild(
@@ -344,7 +355,7 @@ class _BoxHostState extends State<BoxHost> {
             focusView: focused,
             hidden: hidden,
             autoHeight: fill == null && c.isAutoHeight(node as BoxRecord),
-            autofocus: _autofocus,
+            autofocus: _autofocus || (_focusWhenReady && selected && !hidden),
             commit: (data) => _commit(node.id, liveBox.codec, data),
             // A box that fills the area keeps its bounds in the page.
             requestBounds: fill != null ? (_) {} : (r) => _requestBounds(node.id, r),
@@ -569,7 +580,8 @@ class _BoxHostState extends State<BoxHost> {
                 width: w,
                 height: boxGripHeight,
                 // The chrome is keyboard reachable: Ctrl+Shift+Space (Cmd+Shift
-                // on macOS) adds the box to the multi-selection or removes it.
+                // on macOS) adds the box to the multi-selection or removes it,
+                // Enter opens it.
                 child: Focus(
                   focusNode: _chromeFocus,
                   onKeyEvent: (_, e) => _chromeKey(e),
@@ -579,8 +591,8 @@ class _BoxHostState extends State<BoxHost> {
                       ? (widget.typeName?.call(node.typeId) ?? 'Box')
                       : 'Box',
                   hint: defaultTargetPlatform == TargetPlatform.macOS
-                      ? 'Command Shift Space adds it to the selection'
-                      : 'Control Shift Space adds it to the selection',
+                      ? 'Enter opens it, Command Shift Space adds it to the selection'
+                      : 'Enter opens it, Control Shift Space adds it to the selection',
                   selected: member,
                   child: MouseRegion(
                   key: ValueKey('box-chrome-${node.id}'),
@@ -822,9 +834,20 @@ class _BoxHostState extends State<BoxHost> {
     );
   }
 
-  // The grip: Ctrl+Shift+Space (Cmd+Shift+Space on macOS).
+  // The grip: Enter, and Ctrl+Shift+Space (Cmd+Shift+Space on macOS).
   KeyEventResult _chromeKey(KeyEvent e) {
     final k = HardwareKeyboard.instance;
+    if (e is KeyDownEvent &&
+        (e.logicalKey == LogicalKeyboardKey.enter || e.logicalKey == LogicalKeyboardKey.numpadEnter) &&
+        !k.isShiftPressed &&
+        !k.isControlPressed &&
+        !k.isAltPressed &&
+        !k.isMetaPressed) {
+      // A click with a tool in hand opens no box either.
+      if (widget.toolActive?.call() ?? false) return KeyEventResult.ignored;
+      _open();
+      return KeyEventResult.handled;
+    }
     final mac = defaultTargetPlatform == TargetPlatform.macOS;
     if (e is! KeyDownEvent ||
         e.logicalKey != LogicalKeyboardKey.space ||
@@ -837,6 +860,45 @@ class _BoxHostState extends State<BoxHost> {
     return widget.controller.toggleMulti(widget.node.id)
         ? KeyEventResult.handled
         : KeyEventResult.ignored;
+  }
+
+  // Opens the box from the keyboard: its editor takes the focus. A box with
+  // nothing to type in (a file, a locked encrypted box) is only selected, as
+  // a click on it does.
+  void _open() {
+    final editor = _editorNode();
+    if (editor == null) {
+      widget.onGripTap();
+      widget.controller.select(widget.node.id);
+    } else {
+      editor.requestFocus();
+    }
+    widget.onKeyboardOpen?.call();
+  }
+
+  // An editor that has the focus already keeps it, and its caret.
+  // Content still loading (a text file) has no editor yet: it takes the focus
+  // when it comes, if the box is still the selected one.
+  void _openAsked() {
+    if (_contentFocus.hasFocus) return;
+    if (_editorNode() == null) setState(() => _focusWhenReady = true);
+    _open();
+  }
+
+  // The outermost node in the content that takes the focus and is no button:
+  // Enter never presses a button the box shows (Unlock, Lock), nor leaves the
+  // focus on one, where the key still held would.
+  FocusNode? _editorNode() {
+    var level = _contentFocus.children.toList();
+    while (level.isNotEmpty) {
+      for (final n in level) {
+        final at = n.context;
+        if (at == null || !n.canRequestFocus || n is FocusScopeNode) continue;
+        if (Actions.maybeFind<ActivateIntent>(at) == null) return n;
+      }
+      level = [for (final n in level) ...n.children];
+    }
+    return null;
   }
 
   void _begin(Offset global) {

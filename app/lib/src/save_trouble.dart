@@ -266,6 +266,16 @@ class SaveBackoff {
 
   bool get scheduled => _timer?.isActive ?? false;
 
+  /// All the waits from the first up to and including the longest.
+  Duration get growth {
+    var sum = first;
+    for (var d = first; d < max;) {
+      d = d * 2 > max ? max : d * 2;
+      sum += d;
+    }
+    return sum;
+  }
+
   /// Starts the wait for the next try, if none is running.
   void schedule() {
     if (scheduled) return;
@@ -366,6 +376,10 @@ enum UserQuestion {
   /// them too.
   deleteKept,
 
+  /// Throwing away the changes of the open page that couldn't be saved (its bar's
+  /// Discard changes). True: discard.
+  discardChanges,
+
   /// Discarding the changes kept for a page that can't be saved. True: discard.
   discardKept,
 
@@ -386,6 +400,14 @@ enum UserQuestion {
   /// title is how many pages). They stay kept. True: remove.
   removeWithKeptChanges,
 
+  /// Removing a binder or folder while titles typed for its pages wait for it (the
+  /// title names each in quotes). True: remove, and lose them.
+  removeWithHeldTitles,
+
+  /// Leaving with titles typed for pages whose folder is away, when they couldn't be
+  /// saved on this device either (the title names each in quotes). True: leave, and lose them.
+  leaveTitles,
+
   /// Deleting a page that has an AI write held back (0229, amended). True:
   /// delete it too.
   deleteHeldAiWrite,
@@ -397,6 +419,22 @@ enum UserQuestion {
   /// Deleting an AI write held back, from its row under "Can't open". True:
   /// delete.
   discardHeldAiWrite,
+
+  /// Opening a binder whose folder recovery keeps edits for (the title says so). True: open
+  /// it, which puts them back into it.
+  openWithKeptEdits,
+
+  /// Opening the folder a listed binder is in now, when Noted can't tell it from a copy and
+  /// something waits for the binder (the title says so). True: list it there, with that.
+  openWhereChangesWait,
+
+  /// Discarding all the edits kept for a folder (the title says which). True: discard.
+  discardFolderEdits,
+
+  /// Deleting a page save that was never finished, from its row under "Can't
+  /// open". The question is given the title in quotes with the date and time,
+  /// for two saves of one page can be listed. True: delete.
+  deleteUnfinishedSave,
 }
 
 /// A page whose edits were put in recovery on leaving it: the window shows a

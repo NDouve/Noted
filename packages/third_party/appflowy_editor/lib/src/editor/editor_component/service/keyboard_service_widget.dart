@@ -10,6 +10,8 @@ import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
 
 import 'ime/delta_input_impl.dart';
+import 'ime/engine_edit.dart';
+import 'ime/typed_text.dart';
 
 // handle software keyboard and hardware keyboard
 class KeyboardServiceWidget extends StatefulWidget {
@@ -51,6 +53,13 @@ class KeyboardServiceWidgetState extends State<KeyboardServiceWidget>
   // previous selection
   Selection? previousSelection;
 
+  // Noted patch: what a tap took out of the input service, and the selection it
+  // was typed at, until the tap is through.
+  ({
+    Selection at,
+    ({String line, int start, int end, String inserted}) edit,
+  })? _pending;
+
   // use for IME only
   bool enableIMEShortcuts = true;
 
@@ -67,6 +76,11 @@ class KeyboardServiceWidgetState extends State<KeyboardServiceWidget>
       key: 'keyboard',
       canTap: (details) {
         enableIMEShortcuts = true;
+        _takePendingEdit();
+        if (_pending != null) {
+          // If the tap leaves the selection as it is.
+          scheduleMicrotask(() => _applyPendingEdit(taken: true));
+        }
         focusNode.requestFocus();
         textInputService.close();
 
@@ -131,6 +145,7 @@ class KeyboardServiceWidgetState extends State<KeyboardServiceWidget>
   // Used in mobile only
   @override
   void closeKeyboard() {
+    _applyPendingEdit();
     textInputService.close();
   }
 
@@ -140,142 +155,78 @@ class KeyboardServiceWidgetState extends State<KeyboardServiceWidget>
     _attachTextInputService(selection);
   }
 
-  // Noted patch.
+  // Noted patch: see [AppFlowyKeyboardService.updateCaretPosition].
+  @override
+  void updateCaretPosition() => _updateCaretPosition(editorState.selection);
+
+  // Noted patch: closing forgets what waits too, and unlike dropWaitingInput it
+  // sends the platform nothing more of the line.
   @override
   void dropInput() {
-    textInputService.dropWaitingInput();
+    _pending = null;
     textInputService.close();
   }
 
   // Noted patch: as onInsert, onReplace and onDelete, without the waits.
-  // EditorState.apply and deleteSelection change the document before they
-  // return their future.
   @override
   void applyWaitingInput() {
+    _applyPendingEdit(taken: true);
+    var typed = <TextEditingDelta>[];
     for (final delta in textInputService.takeWaitingInput()) {
-      final selection = editorState.selection;
-      if (selection == null || delta is TextEditingDeltaNonTextUpdate) {
-        continue;
-      }
-      if (!selection.isSingle) {
-        _replaceNodesNow(selection.normalized, delta);
-      } else if (delta is TextEditingDeltaDeletion) {
-        unawaited(onDelete(delta, editorState));
-      } else if (delta is TextEditingDeltaInsertion) {
-        _insertNow(selection, delta);
-      } else if (delta is TextEditingDeltaReplacement) {
-        _replaceNow(selection, delta);
+      // A Backspace at the start of the line: it takes nothing of its text.
+      if (delta is TextEditingDeltaDeletion && delta.deletedRange.isCollapsed) {
+        _applyDeltas(typed);
+        typed = [];
+        if (editorState.selection != null) {
+          // The document is changed before it returns its future.
+          unawaited(onDelete(delta, editorState));
+        }
+      } else if (delta is! TextEditingDeltaNonTextUpdate) {
+        typed.add(delta);
       }
     }
+    _applyDeltas(typed);
   }
 
-  void _replaceNow(
-    Selection selection,
-    TextEditingDeltaReplacement replacement,
-  ) {
-    final node = editorState.getNodeAtPath(selection.start.path);
-    if (node?.delta == null) {
+  void _applyDeltas(List<TextEditingDelta> deltas) {
+    final at = editorState.selection?.normalized;
+    if (at == null || deltas.isEmpty) {
       return;
     }
-    var text = replacement.replacementText;
-    if (PlatformExtension.isIOS && text.endsWith('\n')) {
-      text = text.substring(0, text.length - 1);
-    }
-    final range = replacement.replacedRange;
-    unawaited(
-      editorState.apply(
-        editorState.transaction
-          ..replaceText(node!, range.start, range.end - range.start, text)
-          ..afterSelection = _selectionIn(node, replacement.selection),
-      ),
-    );
-  }
-
-  // The delta is the whole change to the node's text, so a selection isn't
-  // deleted: typing "alphabet" over "alpha" inserts "bet" after it.
-  void _insertNow(Selection selection, TextEditingDeltaInsertion insertion) {
-    final node = editorState.getNodeAtPath(selection.start.path);
-    final length = node?.delta?.length;
-    if (length == null) {
-      return;
-    }
-    _insertTextNow(
-      node!,
-      min(insertion.insertionOffset, length),
-      insertion.textInserted,
-      _selectionIn(node, insertion.selection),
-    );
-  }
-
-  // The platform has the nodes' texts joined, and as its selection the two
-  // offsets, each counted in its own node. What stands at that selection now is
-  // what was typed over the nodes.
-  void _replaceNodesNow(Selection selection, TextEditingDelta delta) {
-    final (range, text) = switch (delta) {
-      TextEditingDeltaInsertion() => (
-          TextRange.collapsed(delta.insertionOffset),
-          delta.textInserted,
+    final line = deltas.first.oldText;
+    final last = deltas.last;
+    final now = switch (last) {
+      TextEditingDeltaInsertion() => last.oldText.replaceRange(
+          last.insertionOffset,
+          last.insertionOffset,
+          last.textInserted,
         ),
-      TextEditingDeltaReplacement() => (
-          delta.replacedRange,
-          delta.replacementText,
+      TextEditingDeltaReplacement() => last.oldText.replaceRange(
+          last.replacedRange.start,
+          last.replacedRange.end,
+          last.replacementText,
         ),
-      TextEditingDeltaDeletion() => (delta.deletedRange, ''),
-      _ => (TextRange.empty, ''),
+      TextEditingDeltaDeletion() => last.oldText
+          .replaceRange(last.deletedRange.start, last.deletedRange.end, ''),
+      _ => last.oldText,
     };
-    if (!range.isValid) {
-      return;
-    }
-    final old = delta.oldText;
-    final now = old.replaceRange(range.start, range.end, text);
-    final (a, b) = (selection.start.offset, selection.end.offset);
-    final from = min(min(a, b), old.length);
-    final tail = old.substring(min(max(a, b), old.length));
-    final typed = now.length >= from + tail.length &&
-            now.startsWith(old.substring(0, from)) &&
-            now.endsWith(tail)
-        ? now.substring(from, now.length - tail.length)
-        : text;
-
-    unawaited(editorState.deleteSelection(selection));
-    final caret = editorState.selection;
-    if (typed.isEmpty || caret == null || !caret.isCollapsed) {
-      return;
-    }
-    final node = editorState.getNodeAtPath(caret.start.path);
-    if (node?.delta == null) {
-      return;
-    }
-    _insertTextNow(
-      node!,
-      caret.startIndex,
-      typed,
-      Selection.collapsed(
-        Position(path: node.path, offset: caret.startIndex + typed.length),
+    final edit = engineEditBetween(
+      TextEditingValue(
+        text: line,
+        selection: _getCurrentTextEditingValue(at)?.selection ??
+            const TextSelection.collapsed(offset: -1),
       ),
+      TextEditingValue(text: now, selection: last.selection),
     );
-  }
-
-  void _insertTextNow(Node node, int offset, String text, Selection after) {
-    unawaited(
-      editorState.apply(
-        editorState.transaction
-          ..insertText(
-            node,
-            offset,
-            text,
-            toggledAttributes: editorState.toggledStyle,
-            sliceAttributes: editorState.sliceUpcomingAttributes,
-          )
-          ..afterSelection = after,
-      ),
+    final typed = editorState.putTyped(
+      at,
+      edit.inserted,
+      range: TextRange(start: edit.start, end: edit.end),
     );
+    if (typed != null) {
+      editorState.selection = Selection.collapsed(typed.caret);
+    }
   }
-
-  Selection _selectionIn(Node node, TextSelection selection) => Selection(
-        start: Position(path: node.path, offset: selection.baseOffset),
-        end: Position(path: node.path, offset: selection.extentOffset),
-      );
 
   @override
   Widget build(BuildContext context) {
@@ -354,7 +305,69 @@ class KeyboardServiceWidgetState extends State<KeyboardServiceWidget>
     return KeyEventResult.ignored;
   }
 
+  /// Noted patch: puts what was typed just before the caret is taken elsewhere
+  /// (a tap, an arrow key, the focus lost) where the caret was. As plain text: a
+  /// shortcut in it is not run, but Enter makes a new line. With [taken], only
+  /// what a tap took out ([_takePendingEdit]).
+  void _applyPendingEdit({bool taken = false}) {
+    if (!taken) {
+      _takePendingEdit();
+    }
+    final pending = _pending;
+    _pending = null;
+    if (pending == null) {
+      return;
+    }
+    final (:at, :edit) = pending;
+    final same = at.isSingle &&
+        editorState.getNodeAtPath(at.start.path)?.delta?.toPlainText() ==
+            edit.line;
+    final to = editorState.selection;
+    final typed = editorState.putTyped(
+      at,
+      edit.inserted,
+      // In a line that is another by now, what was typed goes in at the caret.
+      range: same
+          ? TextRange(start: edit.start, end: edit.end)
+          : TextRange.collapsed(at.startIndex),
+      other: to,
+    );
+    if (typed == null || to == null) {
+      return;
+    }
+
+    previousSelection = to;
+    if (to.normalized == at) {
+      // Not as a tap's caret, which takes the focus.
+      unawaited(
+        editorState
+            .updateSelectionWithReason(Selection.collapsed(typed.caret)),
+      );
+    } else {
+      // The caret's new place moves along with the text before it.
+      editorState.selection = typed.other;
+    }
+  }
+
+  // The place of a tap is one in the text as it was, so what is taken as it
+  // comes is applied once that place is known.
+  void _takePendingEdit() {
+    final at = previousSelection?.normalized;
+    if (_pending != null || at == null) {
+      return;
+    }
+    final edit = textInputService.takePendingEdit();
+    if (edit != null) {
+      _pending = (at: at, edit: edit);
+    }
+  }
+
   void _onSelectionChanged() {
+    if (editorState.selection == null ||
+        editorState.selectionUpdateReason == SelectionUpdateReason.uiEvent) {
+      _applyPendingEdit();
+    }
+
     final doNotAttach = editorState
         .selectionExtraInfo?[selectionExtraInfoDoNotAttachTextService];
     if (doNotAttach == true) {
@@ -416,6 +429,9 @@ class KeyboardServiceWidgetState extends State<KeyboardServiceWidget>
   // This function is used to get the current text editing value of the editor
   // based on the given selection.
   TextEditingValue? _getCurrentTextEditingValue(Selection selection) {
+    // Noted patch: of a selection made backwards the lines came in reverse.
+    selection = selection.normalized;
+
     // Get all the editable nodes in the selection.
     final editableNodes = editorState
         .getNodesInSelection(selection)
@@ -444,13 +460,33 @@ class KeyboardServiceWidgetState extends State<KeyboardServiceWidget>
       // Remove the last '\n'.
       text = text.substring(0, text.length - 1);
 
+      // Noted patch: the end is one in the last line.
+      final lastLine = text.length - editableNodes.last.delta!.length;
+
       return TextEditingValue(
         text: text,
         selection: TextSelection(
-          baseOffset: selection.startIndex,
-          extentOffset: selection.endIndex,
+          // Noted patch: a block without text at the start or the end (a
+          // divider) is not in the text, nor is its offset.
+          baseOffset:
+              editorState.getNodeAtPath(selection.start.path)?.delta == null
+                  ? 0
+                  : min(selection.startIndex, text.length),
+          extentOffset: selection.isSingle
+              ? selection.endIndex
+              : editorState.getNodeAtPath(selection.end.path)?.delta == null
+                  ? text.length
+                  : min(lastLine + selection.endIndex, text.length),
         ),
         composing: composingTextRange,
+      );
+    }
+
+    // Noted patch: on a block without text the input stays open with an empty
+    // line, so what is typed arrives (see onInsert).
+    if (editorState.getNodeAtPath(selection.start.path) != null) {
+      return const TextEditingValue(
+        selection: TextSelection.collapsed(offset: 0),
       );
     }
 
@@ -478,6 +514,7 @@ class KeyboardServiceWidgetState extends State<KeyboardServiceWidget>
       if (children != null && !children.contains(focusNode)) {
         editorState.selection = null;
       }
+      _applyPendingEdit();
       textInputService.close();
     }
   }

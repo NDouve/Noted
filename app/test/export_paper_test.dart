@@ -5,7 +5,6 @@
 // An export is a picture that leaves the app: its ground is white, as paper is,
 // whatever the app's surfaces are.
 
-import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -42,7 +41,7 @@ void main() {
       ),
     );
     final module = buildModules().moduleFor(typeId)!;
-    Uint8List? png;
+    BoxPicture? made;
     var done = false;
     renderBoxPng(
       context: context,
@@ -52,15 +51,15 @@ void main() {
       size: const Size(800, 500),
       attachments: null,
       pixelRatio: 1,
-    ).then((bytes) {
-      png = bytes;
+    ).then((picture) {
+      made = picture;
       done = true;
     });
     for (var i = 0; i < 200 && !done; i++) {
       await t.pump(const Duration(milliseconds: 50));
       await t.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 10)));
     }
-    return (await t.runAsync(() => decodeToRgba(png!, 'x')))!;
+    return (await t.runAsync(() => decodeToRgba(made!.png, 'x')))!;
   }
 
   // Pixels of a colour, as RGB.

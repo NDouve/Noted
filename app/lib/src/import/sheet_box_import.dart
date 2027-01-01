@@ -2,7 +2,6 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-import 'dart:convert';
 import 'dart:typed_data';
 
 import 'package:noted_box_sheet/sheet_model.dart';
@@ -13,12 +12,13 @@ import 'csv.dart';
 import 'csv_delimiter.dart';
 import 'import_format.dart';
 import 'import_limits.dart';
+import 'import_text.dart';
 import 'xlsx_to_sheet.dart';
 
 /// What [convertToSheetBox] made: the in-memory sheet file for the Sheet
 /// module, or why not. Plain data, so it crosses isolates.
 final class ConvertedSheetBox {
-  const ConvertedSheetBox({this.file, this.error, this.report = const []});
+  const ConvertedSheetBox({this.file, this.error, this.report = const [], this.notice});
 
   final IncomingFile? file;
 
@@ -27,6 +27,9 @@ final class ConvertedSheetBox {
 
   /// What didn't come over, a line for each kind.
   final List<String> report;
+
+  /// How the file was read, if the user should know.
+  final String? notice;
 }
 
 /// Converts the `.csv`, `.tsv` or `.xlsx` [bytes] of a file called [name] to a
@@ -52,8 +55,14 @@ ConvertedSheetBox convertToSheetBoxNow(
   SheetLimits caps = const SheetLimits(),
 }) {
   try {
+    String? notice;
+    String decode() {
+      final decoded = decodeImportText(name, bytes);
+      notice = decoded.notice;
+      return decoded.text;
+    }
     final build = switch (format) {
-      ImportFormat.csv => csvToSheet(bytes, delimiter ?? csvDelimiters(name, bytes).first, caps: caps),
+      ImportFormat.csv => csvToSheet(decode(), delimiter ?? csvDelimiters(name, bytes).first, caps: caps),
       ImportFormat.sheet => xlsxToSheet(bytes, limits, caps: caps),
       _ => throw const ImportException('can’t be imported as a sheet'),
     };
@@ -68,6 +77,7 @@ ConvertedSheetBox convertToSheetBoxNow(
         return ConvertedSheetBox(
           file: IncomingFile('$stem$sheetFileSuffix', encodeSheetFile(data)),
           report: [for (final entry in report.entries) entry.text],
+          notice: notice,
         );
     }
   } on ImportException catch (e) {
@@ -80,17 +90,10 @@ ConvertedSheetBox convertToSheetBoxNow(
 /// A new box's sheet has the same name.
 const String _csvSheetName = 'Sheet 1';
 
-/// Reads a CSV for a Sheet box: one sheet, each field as [readImported] reads
-/// it. An empty line is an empty row.
-SheetBuild csvToSheet(Uint8List bytes, CsvDelimiter delimiter, {SheetLimits caps = const SheetLimits()}) {
+/// Reads the [text] of a CSV for a Sheet box: one sheet, each field as
+/// [readImported] reads it. An empty line is an empty row.
+SheetBuild csvToSheet(String text, CsvDelimiter delimiter, {SheetLimits caps = const SheetLimits()}) {
   final builder = SheetBuilder(limits: caps)..startSheet(_csvSheetName);
-  String text;
-  try {
-    text = utf8.decode(bytes);
-  } on FormatException {
-    text = utf8.decode(bytes, allowMalformed: true);
-    builder.lose(SheetLoss.other, name: 'Characters that aren\'t UTF-8, shown as \ufffd');
-  }
   var row = 0, column = 0;
   scanCsv(
     text,

@@ -6,6 +6,7 @@ import 'package:noted_core/noted_core.dart' show flowCsvGuard;
 import 'package:noted_core/sheet.dart';
 
 import 'sheet_edit.dart';
+import 'typed_input.dart';
 
 /// The most cells, blanks included, that one copy writes as text.
 const int maxCopiedCells = 1000000;
@@ -71,6 +72,17 @@ final class SheetClip {
   /// Whether the clipboard still holds this copy. A platform may change the
   /// line breaks.
   bool matches(String clipboard) => _unified(clipboard) == _unified(text);
+
+  /// Whether a paste of [text] alone gives every value that a cut clears: not a
+  /// formula, a number with more digits than it showed, or the text `5`.
+  bool get textHasAll {
+    final fields = parseTabbedText(text);
+    return cells.entries.every((entry) {
+      final cell = entry.value, row = rowOf(entry.key), column = columnOf(entry.key);
+      return !cell.isFilled ||
+          cell.cached == null && cell.extra.isEmpty && readPasted(fields[row][column]).content == cell.content;
+    });
+  }
 
   static String _unified(String text) => text.replaceAll('\r\n', '\n').replaceAll('\r', '\n');
 }
