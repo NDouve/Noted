@@ -34,9 +34,12 @@ bool isAttachmentPath(String path) {
 
 final RegExp _remoteCopy = RegExp(r'-remote-[0-9a-f]{8}\.canvas$');
 
-bool _neverTransferred(String name) {
+/// [attachment]: the file is in an attachment folder, where `<hash>.tmp` is a
+/// real attachment (a file called report.tmp). Noted's own temporary files
+/// there have a longer name.
+bool _neverTransferred(String name, {required bool attachment}) {
   final n = foldKey(name);
-  return n.endsWith('.tmp') ||
+  return (n.endsWith('.tmp') && !(attachment && isAttachmentFileName(name))) ||
       n.endsWith(asideSuffix) ||
       n.endsWith(verifiedSuffix) ||
       _remoteCopy.hasMatch(n);
@@ -271,10 +274,11 @@ final RegExp _deletedAsideName = RegExp(r'\.deleted-[0-9a-f]{12}\.assets$');
 
 /// The mirror filter, by name only: `*.canvas` and `noted-binder.json` in the
 /// root and in each binder, and everything below a `templates` or `*.assets`
-/// folder there. Never `*.tmp`, asides or `-remote-` copies.
+/// folder there. Never asides or `-remote-` copies, and `*.tmp` only as an
+/// attachment's own name.
 _Kind _mirrorKind(List<String> segs, Set<String> binderKeys) {
   final name = segs.last;
-  if (_neverTransferred(name)) return _Kind.skip;
+  if (_neverTransferred(name, attachment: isAttachmentPath(segs.join('/')))) return _Kind.skip;
   final inBinder = segs.length >= 2 && binderKeys.contains(foldKey(segs[0]));
   final rest = inBinder ? segs.sublist(1) : segs;
   if (rest.length == 1) {

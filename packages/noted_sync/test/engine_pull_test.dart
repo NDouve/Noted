@@ -90,6 +90,19 @@ void _cases(RemoteKind kind) {
       expect(h.tree(), ['B1/b.canvas', 'B1/noted-binder.json', 'a.assets/img.png', 'a.canvas']);
     });
 
+    test('an attachment called report.tmp (<hash>.tmp) is mirrored, Noted\'s unfinished writes are not', () async {
+      final hash = 'a' * 64;
+      h.remote.addFile('Noted/a.canvas', Harness.b('A'));
+      h.remote.addFile('Noted/a.assets/$hash.tmp', Harness.b('REPORT'));
+      for (final name in ['$hash.png.tmp', '$hash.tmp.1700000000-0.tmp', '$hash.1700000000-0.tmp', '$hash.png.landing.tmp']) {
+        h.remote.addFile('Noted/a.assets/$name', Harness.b('unfinished'));
+      }
+      // Not in an attachment folder.
+      h.remote.addFile('Noted/templates/$hash.tmp', Harness.b('unfinished'));
+      await h.round();
+      expect(h.tree(), ['a.assets/$hash.tmp', 'a.canvas']);
+    });
+
     test('a quiet poll downloads nothing and changes nothing', () async {
       seedMany(3);
       await h.round();
