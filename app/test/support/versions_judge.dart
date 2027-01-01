@@ -40,7 +40,9 @@
 //  - [Kind.goneUnseen]: a file that came out of turn took the word, and nobody
 //    could tell that it was made without it (versions_taken.dart).
 //  - [Kind.goneWithBox]: the word was typed into a box after that was made
-//    encrypted, and the Undo of that making took it. Redo brings it back.
+//    encrypted, and the Undo of that making took it, and Redo brings it back. Or
+//    it was typed after the box's deletion was undone, Redo deleted it again, and
+//    Undo brings it back.
 //  - [Kind.askedDeletion] ([kindOfQuestion]).
 //
 // What a device received counts from when Noted read the file into the page; a
@@ -164,7 +166,8 @@ enum Kind {
   goneUnseen,
 
   /// Owed and nowhere: typed into an encrypted box since that was made, and gone
-  /// with the box by the Undo of its making.
+  /// with the box by the Undo of its making, or typed since its deletion was
+  /// undone, and gone by the Redo of that.
   goneWithBox,
 
   /// Nowhere but in the list of kept edits.

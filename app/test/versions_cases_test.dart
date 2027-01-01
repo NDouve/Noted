@@ -556,6 +556,20 @@ void main() {
       expect([for (final f in r.findings) (f.finding.kind, f.finding.word)], [(Kind.goneWithBox, word)], reason: r.describe());
     });
 
+    test('a Redo that deletes an encrypted box again takes what was typed in it since, which is counted apart', () async {
+      for (final isOver in [false, true]) {
+        final w = await VersionsWorld.start(const Plan(steps: []), devices.make, open: keys.open);
+        addTearDown(w.end);
+        final box = await w.insert(0, BoxKind.encrypted);
+        await w.delete(0, box);
+        await w.undo(0);
+        final word = await (isOver ? w.typeOver(0, box) : w.type(0, box));
+        await w.redo(0);
+        final r = await w.verdict(cameToRest: await w.finish());
+        expect([for (final f in r.findings) (f.finding.kind, f.finding.word)], [(Kind.goneWithBox, word)], reason: r.describe());
+      }
+    });
+
     // Nothing is lost here, but one person is asked what they answered (the limit
     // in 0348).
     for (final what in [Choice.keepThis, Choice.keepOther]) {

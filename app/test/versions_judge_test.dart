@@ -673,7 +673,9 @@ void main() {
       });
     }
 
-    for (final fault in FakeFault.values) {
+    // Random runs seldom undo a step whose box another device changed since (about
+    // one seed in 500): takesOthersToo has a test of its own below.
+    for (final fault in FakeFault.values.where((f) => f != FakeFault.takesOthersToo)) {
       test('a device that ${fault.name} is found within 100 seeds', () async {
         // A version behind another version needs a third device.
         final devices = fault == FakeFault.settlesNestedUnseen ? 3 : 2;
@@ -716,6 +718,38 @@ void main() {
         final r = await w.verdict(cameToRest: await w.finish());
         expect([for (final f in r.findings) (f.finding.kind, f.finding.word)], [(kind, word)], reason: r.describe());
       }
+    });
+
+    test('the same for Redo that deletes it again, only when Undo brings back what was typed in between', () async {
+      for (final (fault, kind) in [(FakeFault.undoTakesBox, Kind.goneWithBox), (FakeFault.redoForgetsTyping, Kind.gone)]) {
+        final w = await VersionsWorld.start(const Plan(steps: []), fakes(fault));
+        final box = await w.insert(0, BoxKind.encrypted);
+        await w.delete(0, box);
+        await w.undo(0);
+        final word = await w.type(0, box);
+        await w.redo(0);
+        final r = await w.verdict(cameToRest: await w.finish());
+        // What it held when it was deleted is the person's to delete again.
+        expect([for (final f in r.findings) (f.finding.kind, f.finding.word)], [(kind, word)], reason: r.describe());
+      }
+    });
+
+    test('a Redo that also takes text the box held, which nobody typed here, is not excused for that', () async {
+      final w = await VersionsWorld.start(const Plan(steps: []), fakes(FakeFault.takesOthersToo));
+      final box = await w.insert(0, BoxKind.encrypted);
+      await w.deliver(0);
+      await w.deliver(1);
+      await w.delete(0, box);
+      await w.undo(0);
+      final others = await w.type(1, box);
+      for (final d in [0, 1, 0]) {
+        await w.deliver(d);
+      }
+      final mine = await w.type(0, box);
+      await w.redo(0);
+      final r = await w.verdict(cameToRest: await w.finish());
+      expect({for (final f in r.findings) (f.finding.kind, f.finding.word)}, {(Kind.gone, others), (Kind.goneWithBox, mine)},
+          reason: r.describe());
     });
 
     test('a deletion is asked about: counted apart only from a device whose clock is behind', () async {

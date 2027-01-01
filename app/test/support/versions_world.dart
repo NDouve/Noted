@@ -60,8 +60,9 @@ final class _Trace {
   String type = '';
 }
 
-// What one step for Undo put into and took out of each box, and the box it made.
-typedef _Step = ({Map<String, Set<String>> added, Map<String, Set<String>> took, String? made});
+// What one step for Undo put into and took out of each box, and the box it made or
+// deleted.
+typedef _Step = ({Map<String, Set<String>> added, Map<String, Set<String>> took, String? made, String? deleted});
 
 /// A finding with where it began.
 final class Attributed {
@@ -418,8 +419,9 @@ final class VersionsWorld {
     Map<String, Set<String>> added = const {},
     Map<String, Set<String>> took = const {},
     String? made,
+    String? deleted,
   }) {
-    _undoable[d].add((added: added, took: took, made: made));
+    _undoable[d].add((added: added, took: took, made: made, deleted: deleted));
     _redoable[d].clear();
   }
 
@@ -504,7 +506,7 @@ final class VersionsWorld {
   Future<void> delete(int d, String box, {bool isQuiet = true}) =>
       _person(d, 'delete', box, () => devices[d].delete(box), isQuiet: isQuiet, (j, was, _) {
         j.act(devices[d].name, removed: was!.all, box: box);
-        _did(d, took: {box: was.all});
+        _did(d, took: {box: was.all}, deleted: box);
         log.last.detail += ' -${was.all.join(' -')}';
       });
 
@@ -597,9 +599,10 @@ final class VersionsWorld {
           (b) => s.added[b]?.any((what == 'undo' ? went : came)[b]!.contains) == true ||
               s.took[b]?.any((what == 'undo' ? came : went)[b]!.contains) == true,
         );
-        // Where a whole box went, the one that made it.
-        final whole = from.lastIndexWhere((s) => before.containsKey(s.made) && !after.containsKey(s.made));
-        final at = what == 'undo' && whole >= 0 ? whole : from.lastIndexWhere(explains);
+        // Where a whole box went, the one that made it, or for Redo deleted it.
+        String? boxOf(_Step s) => what == 'undo' ? s.made : s.deleted;
+        final whole = from.lastIndexWhere((s) => before.containsKey(boxOf(s)) && !after.containsKey(boxOf(s)));
+        final at = whole >= 0 ? whole : from.lastIndexWhere(explains);
         final step = at < 0 ? null : from[at];
         if (step != null) {
           from.removeRange(at, from.length);
@@ -608,17 +611,18 @@ final class VersionsWorld {
         // Only what that step put there (or takes away): an Undo that takes
         // anything else with it lost it.
         final its = (what == 'undo' ? step?.added : step?.took) ?? const {};
-        // What was typed in an encrypted box since it was made goes with the box,
-        // when Redo brings it back.
-        final box = what == 'undo' && whole >= 0 ? was.box(step!.made!) : null;
+        // What was typed in an encrypted box since it was made, or since Undo brought
+        // it back, goes with the box, when the opposite brings it back.
+        final box = whole >= 0 ? was.box(boxOf(step!)!) : null;
         var withBox = <String>{};
         if (box != null && box.type == 'noted.encrypted') {
           withBox = went[box.id]!.difference({...?its[box.id]}).intersection({...?_unstepped[d][box.id]});
           if (withBox.isNotEmpty) {
-            devices[d].redo();
+            final (back, again) = what == 'undo' ? (devices[d].redo, devices[d].undo) : (devices[d].undo, devices[d].redo);
+            back();
             withBox = withBox.intersection({...?screen(d).box(box.id)?.all});
-            devices[d].undo();
-            if (screen(d).box(box.id) != null) _refused('the box stays after Undo, Redo and Undo', d);
+            again();
+            if (screen(d).box(box.id) != null) _refused('the box stays after $what, its opposite and $what', d);
           }
         }
         for (final b in boxes) {

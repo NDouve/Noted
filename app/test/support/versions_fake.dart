@@ -37,6 +37,9 @@ enum FakeFault {
   /// The same, and Redo brings back only what the box was made with.
   redoForgetsTyping,
 
+  /// Undo and Redo take a box as it is now, with what others changed in it.
+  takesOthersToo,
+
   /// A box that was deleted elsewhere stays and is asked about.
   asksAboutDeletion,
 }
@@ -269,7 +272,9 @@ final class FakeDevice implements VersionsDevice {
       _undo.removeLast();
       _redo.addAll(redo);
       if (fault == FakeFault.undoTakesBox || fault == FakeFault.redoForgetsTyping) {
+        // The same for Redo of deleting it, which Undo brings back.
         _alias(_undo, {v.id: n.id});
+        _alias(_redo, {v.id: n.id});
         if (fault == FakeFault.redoForgetsTyping) _madeWith[n.id] = _madeWith[v.id] ?? v.words;
       }
     }
@@ -341,7 +346,10 @@ final class FakeDevice implements VersionsDevice {
   // Takes back [from]'s last change and puts it in [to].
   bool _back(List<_Change> from, List<_Change> to) {
     if (from.isEmpty) return false;
-    final last = from.removeLast();
+    var last = from.removeLast();
+    if (fault == FakeFault.takesOthersToo) {
+      last = (ended: last.ended, made: [for (final b in {for (final id in last.made) _page.all[id]!.box}) for (final v in _page.boxes[b] ?? const <_Version>[]) v.id]);
+    }
     // What it made was changed since by somebody else.
     if (last.made.any(_page.ended.contains)) return false;
     final gone = [for (final id in last.made) _page.all[id]!];
