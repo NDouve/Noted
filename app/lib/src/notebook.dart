@@ -5303,7 +5303,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     mutate: _sectionAt(loc) == null ? null : <T>(Future<T> Function() job) => _lockRun(Directory(loc), job),
     requestDownload: askDownload,
     findElsewhere: (name) => _fillFiles(loc, id, [name]),
-    onStored: (name, bytes) => _holdStored(loc, id, name, bytes),
+    onStored: (name, bytes, {required atName}) => _holdStored(loc, id, name, bytes, atName),
     clock: () => now(),
   );
 
@@ -10309,10 +10309,15 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   // The stamp of each file that was found to hold what its name says, by path.
   final Map<String, FileStamp> _rightFiles = {};
 
-  void _holdStored(String loc, String id, String name, Uint8List bytes) {
-    // Not marked as right: the good bytes may have gone beside what has the name,
-    // or to the recovery folder. [_lookAtFile] reads what is there.
-    if (_disposed || bytes.length > heldFilesLimit) return;
+  void _markRight(String path, FileStamp? stamp) => stamp == null ? null : _rightFiles[_key(path)] = stamp;
+
+  // [atName]: the good bytes are at the name. Beside what has it, or in the
+  // recovery folder, [_lookAtFile] reads what is there.
+  void _holdStored(String loc, String id, String name, Uint8List bytes, bool atName) {
+    if (_disposed) return;
+    final path = '${_assetsPath(loc, id)}${Platform.pathSeparator}$name';
+    if (atName) _markRight(path, fileStamp(path));
+    if (bytes.length > heldFilesLimit) return;
     final files = _heldFiles.remove(id) ?? {};
     _heldFiles[id] = files; // the last page to store one goes last
     files.remove(name);
@@ -10522,11 +10527,11 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     final type = await FileSystemEntity.type(path, followLinks: false);
     if (type == FileSystemEntityType.notFound) return (right: false, missing: true, wrong: null);
     if (type != FileSystemEntityType.file) return other;
-    final key = _key(path), stamp = fileStamp(path);
-    if (!again && stamp != null && _rightFiles[key] == stamp) return (right: true, missing: false, wrong: null);
+    final stamp = fileStamp(path);
+    if (!again && stamp != null && _rightFiles[_key(path)] == stamp) return (right: true, missing: false, wrong: null);
     final c = await checkAttachmentFile(File(path), attachmentNameHash(_baseName(path))!, 0);
     if (c.state == AttachmentState.ok) {
-      if (stamp != null) _rightFiles[key] = stamp;
+      _markRight(path, stamp);
       return (right: true, missing: false, wrong: null);
     }
     return c.state == AttachmentState.damaged ? (right: false, missing: false, wrong: c.found) : other;

@@ -190,8 +190,9 @@ class PageAttachments extends ChangeNotifier
   final Future<bool> Function(String fileName)? findElsewhere;
 
   /// Hears each file that was stored for a box, with its bytes: the page that
-  /// names it is not saved yet.
-  final void Function(String fileName, Uint8List bytes)? onStored;
+  /// names it is not saved yet. [atName]: they are in the page's folder under that
+  /// name, not beside what has it nor in the recovery folder.
+  final void Function(String fileName, Uint8List bytes, {required bool atName})? onStored;
 
   /// The folder that holds the page file.
   final Directory pageFolder;
@@ -533,7 +534,8 @@ class PageAttachments extends ChangeNotifier
       throw StorageBusy(StorageBusyReason.dataless, [path]);
     }
 
-    Future<void> into(Directory d) async {
+    // Whether the good bytes are at [name] in [d] now: written or read there.
+    Future<bool> into(Directory d) async {
       final target = _in(d, name);
       if (notDownloaded(target.path)) refuseNotDownloaded(target.path);
       // Made in its own turn too: a held folder gets no assets folder.
@@ -543,14 +545,14 @@ class PageAttachments extends ChangeNotifier
       if (type != FileSystemEntityType.notFound) {
         if (type != FileSystemEntityType.file) {
           await keepBeside(d, 'is not a plain file');
-          return;
+          return false;
         }
         final c = await checkAttachmentFile(target, hash, bytes.length);
-        if (c.state == AttachmentState.ok) return;
+        if (c.state == AttachmentState.ok) return true;
         if (c.notDownloaded) refuseNotDownloaded(target.path);
         if (c.state == AttachmentState.syncing) {
           await keepBeside(d, 'is incomplete or still changing');
-          return;
+          return false;
         }
         final r = await _mutateIn(d, () => setAsideDamaged(target, c.found!));
         if (r.name == null) {
@@ -562,7 +564,7 @@ class PageAttachments extends ChangeNotifier
             tellIfNoCopy: true,
             once: true,
           );
-          return;
+          return false;
         }
         damagedKeptAs = r.name;
       }
@@ -589,7 +591,7 @@ class PageAttachments extends ChangeNotifier
             'A damaged copy of a file was found in this page\'s folder. It was kept as "$damagedKeptAs" and the good copy was saved.',
           );
         }
-        return;
+        return true;
       }
       if (damagedKeptAs != null) {
         notify('A damaged copy of a file in this page\'s folder was kept as "$damagedKeptAs".');
@@ -603,20 +605,22 @@ class PageAttachments extends ChangeNotifier
       }
       if (now == FileSystemEntityType.file) {
         final again = await checkAttachmentFile(target, hash, bytes.length);
-        if (again.state == AttachmentState.ok) return;
+        if (again.state == AttachmentState.ok) return true;
         if (again.notDownloaded) refuseNotDownloaded(target.path);
       }
       await keepBeside(
         d,
         now == FileSystemEntityType.file ? 'is incomplete or still changing' : 'is not a plain file',
       );
+      return false;
     }
 
+    var atName = false;
     try {
       if (!await pageFolder.exists()) {
         throw FileSystemException('The page folder is not available', pageFolder.path);
       }
-      await into(folder);
+      atName = await into(folder);
       _startWatching();
     } on StorageBusy catch (e) {
       // The folder's coordination refused: nothing was written, and a refusal
@@ -637,7 +641,7 @@ class PageAttachments extends ChangeNotifier
       debugPrint('Keeping $name for recovery: $e');
       await into(r);
     }
-    onStored?.call(name, bytes);
+    onStored?.call(name, bytes, atName: atName);
     filesChanged();
   }
 
