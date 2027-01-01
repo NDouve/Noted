@@ -186,9 +186,9 @@ final class RequestWriter {
   /// A test seam, called before each queue file is read. Null in production.
   void Function(String path)? debugBeforeRead;
 
-  /// A test seam, called where a temporary file is made (`stage`), where the
-  /// drive is probed (`probe`) and where a set-aside file is put back
-  /// (`putBack`). Null in production.
+  /// A test seam, called where a temporary file is made (`stage`) and opened
+  /// (`open`), where the drive is probed (`probe`) and where a set-aside file
+  /// is put back (`putBack`). Null in production.
   void Function(String place)? debugHold;
 
   /// A test seam: the exception a send last met. Null in production until then.
@@ -731,17 +731,20 @@ final class RequestWriter {
     debugHold?.call('stage');
     final file = File('$folder$_sep.$name.noted_connector-$pid-${newId()}.tmp')..createSync(exclusive: true);
     _inUse.add(file.path);
-    final raf = file.openSync(mode: FileMode.writeOnlyAppend);
     try {
-      raf.writeFromSync(bytes);
-      raf.flushSync();
+      debugHold?.call('open');
+      final raf = file.openSync(mode: FileMode.writeOnlyAppend);
+      try {
+        raf.writeFromSync(bytes);
+        raf.flushSync();
+      } finally {
+        raf.closeSync();
+      }
     } on Object catch (e) {
       debugError = e;
-      raf.closeSync();
       _drop(file);
       rethrow;
     }
-    raf.closeSync();
     return file;
   }
 

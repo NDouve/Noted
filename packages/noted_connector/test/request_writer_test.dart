@@ -805,6 +805,31 @@ void main() {
       expect((await w.send('e2')).data, RequestWriter.heldByAnother);
     });
 
+    test('a temporary file that is held when it is opened is not left behind', () async {
+      final (w, _) = windows();
+      await w.send('e0');
+      var left = 1;
+      w.writer.debugHold = (p) {
+        if (p == 'open' && left-- > 0) throw held();
+      };
+      expect((await w.send('e1')).status, 'queued');
+      expect(w.files.keys, [month]);
+    });
+
+    test('held while an earlier call\'s receipt records a write: unknown', () async {
+      final (first, _) = windows();
+      await first.send('e0');
+      late World w;
+      at(first, RequestStep.recorded, () => w = first.crashed());
+      await first.send('e1');
+      w.trips.listSync().whereType<File>().firstWhere((f) => f.path.contains('.cas-')).renameSync(w.file.path);
+      expect(w.receipt('e1')!.base, isNotNull);
+      w.writer.pause = (_) async {};
+      w.writer.debugHold = (p) => p == 'stage' ? throw held() : null;
+      expect((await w.send('e1')).status, 'unknown');
+      expect(w.count('e1'), 0);
+    });
+
     test('the limit of the lock holds through the looking', () async {
       final (w, _) = windows();
       await w.send('e0');

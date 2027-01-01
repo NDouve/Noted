@@ -1011,6 +1011,8 @@ Future<ReplaceResult> _restore(
       'Could not put the original back; it is kept as ${aside.path} '
       'and the next scan restores it: ${e.message}',
       target,
+      // Kept: a caller tells a file another program holds by it.
+      e.osError,
     );
   }
   if (ok) return ReplaceResult(same);

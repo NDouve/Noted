@@ -1448,5 +1448,23 @@ void sharingTests() {
       expect(File(p('a.bin')).readAsBytesSync(), [7, 8]);
     }, skip: !Platform.isWindows);
   });
+
+  test('a put-back that fails keeps the system\'s error code', () async {
+    final dir = Directory.systemTemp.createTempSync('noted_restore_');
+    addTearDown(() => dir.deleteSync(recursive: true));
+    final target = '${dir.path}${Platform.pathSeparator}a.txt';
+    File(target).writeAsStringSync('old');
+    final tmp = File('${dir.path}${Platform.pathSeparator}new.tmp')..writeAsStringSync('new');
+    await expectLater(
+      replaceIfUnchanged(
+        tmp,
+        target,
+        utf8.encode('old'),
+        stillAllowed: () => false,
+        beforeRestore: () => throw FileSystemException('Held.', target, const OSError('Held.', 32)),
+      ),
+      throwsA(isA<FileSystemException>().having((e) => e.osError?.errorCode, 'code', 32).having((e) => e.message, 'message', contains('Could not put the original back'))),
+    );
+  });
 }
 
