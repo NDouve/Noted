@@ -7,7 +7,7 @@ import 'package:flutter/foundation.dart';
 import 'attachment_store.dart';
 
 /// Takes files that are dropped, pasted, picked or imported onto a box, in
-/// place of the new boxes the canvas would make of them (Box API 0.33). A
+/// place of the new boxes the canvas would make of them (Box API 0.34). A
 /// module's widget registers one with `CanvasController.addFileTaker`.
 ///
 /// It is asked in Focus view for the box shown, and on the page for a drop on

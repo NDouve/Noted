@@ -19,7 +19,7 @@ import 'photos_ui_support.dart';
 
 PhotosData _data([String caption = '']) => boxOf(photos: [photo('one', date: '2026-05-01', more: {'caption': caption})]);
 
-final class _Unread implements UnreadFile {
+final class _Unread implements OfferedFile {
   _Unread(this.bytes, this.gate);
 
   final Uint8List bytes;
@@ -34,8 +34,6 @@ final class _Unread implements UnreadFile {
     await gate;
     return bytes;
   };
-  @override
-  bool get isFolder => false;
 }
 
 /// How a file comes to the box. [gate] holds what it waits for before the box
