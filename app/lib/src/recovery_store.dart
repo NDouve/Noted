@@ -1587,7 +1587,7 @@ class RecoveryStore {
     RecoveryTx? tx,
     bool Function()? stillWanted,
   }) async {
-    binder = binderOf?.call(folder) ?? binder;
+    binder ??= binderOf?.call(folder);
     // Asked before each step of a kept copy that changes the folder: it may go on
     // after it was given up ([RecoveryTx.copying]).
     void fence() {
@@ -3331,7 +3331,7 @@ class RecoveryTx {
   /// Malformed files reserve nothing and are left as they are.
   Future<FolderReservations> folderReservations() => store._folderReservationsNow(this);
 
-  /// [binder]: the one the entry names when [RecoveryStore.binderOf] knows none.
+  /// [binder]: the one the entry names; null: the one [RecoveryStore.binderOf] knows.
   /// [stillWanted]: asked again right before the entry is published; false: it is
   /// not, and leaves nothing.
   Future<RecoveryEntry> write({

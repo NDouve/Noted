@@ -13,6 +13,7 @@ import 'package:noted/main.dart';
 import 'package:noted/src/notebook.dart';
 import 'package:noted/src/recovery_store.dart' show RecoveryLanded;
 import 'package:noted/src/save_trouble.dart';
+import 'package:noted_canvas/noted_canvas.dart';
 import 'package:noted_core/noted_core.dart';
 
 import 'support/notebook_folder.dart';
@@ -210,6 +211,66 @@ void main() {
     final folder = nb.defaultFolderPath, was = File('$folder/$loose.canvas').readAsStringSync();
     await nb.recoveryStoreForTest!.write(folder: folder, page: readPage(was), baseText: was, time: DateTime.utc(2026));
     expect(entries().map(read).singleWhere((e) => e['pageId'] == loose), isNot(contains('binder')));
+  });
+
+  // Another binder whose folder was [name], taken out of the list in this session.
+  // [kept]: an edit that is kept for its page of the same id.
+  Future<void> removedFrom(String name, {NotedPage? kept}) async {
+    final d = Directory('${root.path}/$name')..createSync();
+    await nb.addBinder(d.path);
+    if (kept != null) await nb.recoveryStoreForTest!.write(folder: nb.binders.last.path, page: kept, baseText: text, time: DateTime.utc(2025));
+    await nb.removeBinder(nb.binders.singleWhere((b) => nb.binderIdForTest(b.path) != id).path);
+    await userMove(d, '${root.path}/gone');
+  }
+
+  for (final named in [true, false]) {
+    test('kept edits${named ? '' : ' whose file names no binder'} go with their binder to a folder that a removed one had: they stay its own', () async {
+      await nb.open(nb.tree.roots.firstWhere((p) => nb.binderOfPage(p.id) == null).id);
+      final was = readPage(text);
+      final e = await nb.recoveryStoreForTest!.write(folder: nb.binders.single.path, page: was.withMeta(was.meta.withTitle('Kept')), baseText: text, time: DateTime.utc(2026));
+      if (!named) {
+        nb.dispose();
+        e.file.writeAsStringSync(jsonEncode(read(e.file)..remove('binder')));
+        nb = make();
+        // Its page can't be read, so the edits wait.
+        File('$work/$page.canvas').writeAsStringSync('no page');
+        await nb.load();
+        File('$work/$page.canvas').writeAsStringSync(text);
+      }
+      await removedFrom('Beside');
+      final names = <Object?>[];
+      nb.binderHook = (point, _) async {
+        if (point == 'find-kept-carried') names.addAll([for (final f in entries()) if ((read(f)['folder'] as String).endsWith('Beside')) read(f)['binder']]);
+      };
+      await userMove(Directory(work), '${root.path}/Beside');
+      await nb.checkFolders();
+      nb.binderHook = null;
+      expect(names, [id], reason: 'the copy for the new folder');
+      await replay();
+      expect(readPage(File('${root.path}/Beside/$page.canvas').readAsStringSync()).meta.title, 'Kept');
+      expect(entries(), isEmpty);
+    });
+  }
+
+  for (final both in [false, true]) test('kept edits follow their binder, when that is removed, to a folder that a removed one had${both ? ' and left edits of a page with the same id' : ''}: they stay its own', () async {
+    await nb.open(nb.tree.roots.firstWhere((p) => nb.binderOfPage(p.id) == null).id);
+    final was = readPage(text), job = '${root.path}/app/binders/Job';
+    final theirs = createBox(buildModules().codecs.codecFor('noted.note')!, const Bounds(5, 5, 200, 40));
+    await nb.recoveryStoreForTest!.write(folder: nb.binders.single.path, page: was.withMeta(was.meta.withTitle('Kept')), baseText: text, time: DateTime.utc(2026));
+    Directory('${root.path}/app/binders').createSync();
+    await removedFrom('app/binders/Job', kept: both ? was.insertNode(theirs) : null);
+    await userMove(Directory(work), job);
+    await nb.checkFolders();
+    await nb.discoverBinders();
+    expect(nb.binderMovedTo(nb.binders.single.path), hasLength(1), reason: 'set-up');
+    await nb.removeBinder(nb.binders.single.path);
+    final mine = [for (final f in entries()) if (!(read(f)['page'] as String).contains(theirs.id)) (read(f)['binder'], (read(f)['folder'] as String).endsWith('Job'))];
+    expect(mine, [(id, true)]);
+    await nb.addBinder(job);
+    await replay();
+    expect(readPage(File('$job/$page.canvas').readAsStringSync()).meta.title, 'Kept');
+    expect(inFolder(job, theirs.id), isFalse, reason: "the other binder's edit");
+    expect(entries(), hasLength(both ? 1 : 0));
   });
 
   for (final declined in [true, false]) {

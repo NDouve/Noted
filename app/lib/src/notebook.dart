@@ -2084,7 +2084,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     return RecoveryStore(d)
       ..onIndexed = _adoptMarks
       ..mayGo = _entryMayGo
-      ..binderOf = (folder) => _binderIds[_key(folder)] ?? _removedIds[_key(folder)];
+      ..binderOf = _binderAt;
   }();
 
   /// Where the texts a steward replaced are kept. Null: `steward-history` beside
@@ -3939,7 +3939,13 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   Iterable<RecoveryEntry> _keptIn(String key) => [for (final e in _recovery?.indexEntries ?? const <RecoveryEntry>[]) if (_key(e.folder) == key) e];
 
   // The entries of page [id] in [folder] that are not another binder's.
-  List<RecoveryEntry> _entriesIn(RecoveryStore rec, String folder, String id) => [for (final e in rec.entriesFor(folder, id)) if (_otherBinderOf(e) == null) e];
+  List<RecoveryEntry> _entriesIn(RecoveryStore rec, String folder, String id) {
+    final at = _binderAt(folder);
+    return [for (final e in rec.entriesFor(folder, id)) if (at == null || (_keptBinders.idOf(e) ?? at) == at) e];
+  }
+
+  // The id of the binder that [folder] is listed for, or was last.
+  String? _binderAt(String folder) => _binderIds[_key(folder)] ?? _removedIds[_key(folder)];
 
   // The binder that [e] was kept for, when its folder now holds another one: the
   // edits never go into that.
@@ -3998,7 +4004,12 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
               await FileSystemEntity.type(from, followLinks: false) == FileSystemEntityType.notFound,
         ),
       );
-      if (gone == null || (!gone && !await _holdsOtherBinder(from, id)) || _disposed) return;
+      if (gone == null || (!gone && (await _idOnDisk(Directory(from)) ?? id) == id) || _disposed) return;
+      // This binder is in [to] now: what one that stood there before left is that one's.
+      if (!_binderIds.containsKey(_key(to))) {
+        if (_removedIds[_key(to)] case final last?) _keptBinders.note(last, _keptIn(_key(to)));
+        _removedIds[_key(to)] = id;
+      }
       final here = [for (final e in rec.indexEntries) if (_key(e.folder) == key) e];
       // The entries of a page go together, so only when all are this binder's, and
       // none is one that a renamed folder's copy is made of ([_settleCarried]).
@@ -4013,18 +4024,6 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       }
     } finally {
       _following.remove(key);
-    }
-  }
-
-  // Whether the binder file in [folder] is known to be another binder's than [id]:
-  // not when there is none, or it can't be read now.
-  Future<bool> _holdsOtherBinder(String folder, String id) async {
-    final text = (await _readBinderText(_binderStore(Directory(folder)).file)).text;
-    if (text == null) return false;
-    try {
-      return Binder.parse(text).id != id;
-    } on BinderFormatException {
-      return false;
     }
   }
 
@@ -7982,7 +7981,8 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
                 landed: m,
                 ai: e.ai,
                 consumed: markRec,
-                binder: copies ? e.binder : null, // the folder may not be listed for it yet
+                // The folder may not be listed for it yet, and was another one's before.
+                binder: copies ? _keptBinders.idOf(e) ?? _binderIds[_key(fromFolder)] : null,
               );
               if (cleared) _clearedMarks.add(w.key); // a mark that was cleared is not carried back
               return w;
