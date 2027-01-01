@@ -3915,37 +3915,30 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
 
   // The binder that an entry was kept for, by generation, noted when that binder
   // is taken out of the list. An entry itself names only its folder, so after a
-  // restart this isn't known. [either]: the folder was shown as holding another
-  // binder then: the edits stay with it, and are saved there if it is added again
-  // (0184).
-  final Map<String, ({String id, String title, bool either})> _keptForBinder = {};
+  // restart this isn't known.
+  final Map<String, ({String id, String title})> _keptForBinder = {};
 
   // The titles of the binders taken out of the list, by binder id.
   final Map<String, String> _goneTitles = {};
 
   // The edits kept for the folder [key] so far are those of binder [id], unless
   // they are another one's.
-  void _noteKeptFor(String key, String id, {bool either = false}) {
+  void _noteKeptFor(String key, String id) {
     for (final e in _recovery?.indexEntries ?? const <RecoveryEntry>[]) {
-      if (_key(e.folder) != key || !(_keptForBinder[e.key]?.either ?? true)) continue;
-      _keptForBinder[e.key] = (id: id, title: _goneTitles[id] ?? _folderName(e.folder), either: either);
+      if (_key(e.folder) == key) _keptForBinder.putIfAbsent(e.key, () => (id: id, title: _goneTitles[id] ?? _folderName(e.folder)));
     }
   }
 
   // The binder that [e] was kept for, when its folder now holds another one: the
   // edits never go into that.
-  ({String id, String title, bool either})? _otherBinderOf(RecoveryEntry e) {
+  ({String id, String title})? _otherBinderOf(RecoveryEntry e) {
     final of = _keptForBinder[e.key], now = _binderIds[_key(e.folder)];
-    return of == null || of.either || now == null || now == of.id ? null : of;
+    return of == null || now == null || now == of.id ? null : of;
   }
 
-  // The id of the binder that [e] was kept for and may follow, when that was taken
-  // out of the list since the start. None for an entry of a held folder: it is
-  // never re-keyed to another location (0184).
-  String? _keptForId(RecoveryEntry e) => switch (_keptForBinder[e.key]) {
-    (either: true, id: _, title: _) => null,
-    final of => of?.id ?? _removedIds[_key(e.folder)],
-  };
+  // The id of the binder that [e] was kept for, when that was taken out of the
+  // list since the start.
+  String? _keptForId(RecoveryEntry e) => _keptForBinder[e.key]?.id ?? _removedIds[_key(e.folder)];
 
   // The kept changes of each binder that is open from another folder than the one
   // they were kept for go there ([_keptFollow]); only those of the binder at
@@ -13308,9 +13301,6 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       }
       if (_disposed || !identical(_binders[path], section)) return;
     }
-    // Seen to hold another binder already, not only by what this removal saves: the
-    // user is told that the edits are saved there if the folder is added again (0184).
-    final shownOther = section._hold == BinderHold.otherBinder;
     // The changes kept for a folder that is held or away, and those that are not in
     // the folder, stay in recovery; the user is told first.
     final keptPages = section._hold != null
@@ -13401,8 +13391,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     _syncWatchers();
     if (goneId != null) {
       _goneTitles[goneId] = section.title;
-      if (shownOther) _removedIds.remove(_key(path));
-      _noteKeptFor(_key(path), goneId, either: shownOther);
+      _noteKeptFor(_key(path), goneId);
     }
     if (movedTo != null) await _keptFollow(path, movedTo);
     await _saveSettings();
@@ -22574,7 +22563,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
 
   // Opening the binder saves the edits wherever it is now, while it is known.
   String _notInSidebar(RecoveryEntry e) {
-    final note = _keptForBinder[e.key], of = note != null && note.either ? null : note;
+    final of = _keptForBinder[e.key];
     if (of != null && _binderIds.containsValue(of.id)) {
       // Not followed ([_keptFollow]): both folders may hold it.
       return 'is not in the sidebar. The binder ${of.title} is open from another folder, but this one holds it too or '
