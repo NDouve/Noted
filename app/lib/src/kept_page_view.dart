@@ -47,18 +47,23 @@ const String keptVersionHeading = 'Another kept version:';
 /// Said when [page] holds other versions of its boxes, which the canvas doesn't
 /// show; null when it holds none.
 String? keptVersionsNote(NotedPage page) {
+  var boxes = 0;
   var count = 0;
   var copied = false;
   for (final b in page.nodes.whereType<BoxRecord>()) {
-    count += _otherVersions(b).length;
+    final others = _otherVersions(b).length;
+    if (others > 0) boxes++;
+    count += others;
     copied = copied || _otherTexts(b).isNotEmpty;
   }
-  return switch ((count, copied)) {
-    (0, _) => null,
-    (1, true) => 'Another version of a box is also kept. Copy text includes it.',
-    (1, false) => 'Another version of a box is also kept.',
-    (_, true) => 'Other versions of boxes are also kept. Copy text includes their text.',
-    (_, false) => 'Other versions of boxes are also kept.',
+  return switch ((boxes, count, copied)) {
+    (0, _, _) => null,
+    (_, 1, true) => 'Another version of a box is also kept. Copy text includes it.',
+    (_, 1, false) => 'Another version of a box is also kept.',
+    (1, _, true) => 'Other versions of a box are also kept. Copy text includes their text.',
+    (1, _, false) => 'Other versions of a box are also kept.',
+    (_, _, true) => 'Other versions of boxes are also kept. Copy text includes their text.',
+    (_, _, false) => 'Other versions of boxes are also kept.',
   };
 }
 

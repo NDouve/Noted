@@ -1107,7 +1107,7 @@ void main() {
       recording(a, [recording(b, [c])]),
     ]);
     expect(one, 'Trip\npack the tent\nAnother kept version:\npack the rope\nAnother kept version:\npack the lamp');
-    expect(said, 'Other versions of boxes are also kept. Copy text includes their text.');
+    expect(said, 'Other versions of a box are also kept. Copy text includes their text.');
     // The one shown is recorded again below, and the lamp twice.
     final (again, _) = await copiedOf(t, [
       recording(a, [recording(b, [a, c]), c]),
@@ -1119,6 +1119,26 @@ void main() {
     ]);
     expect(own, 'Trip\npack the tent\nAnother kept version:\npack the lamp');
     expect(ownSaid, 'Another version of a box is also kept. Copy text includes it.');
+  });
+
+  test('28b what is said of other versions: one or several, of one box or of several', () {
+    String? said(List<BoxRecord> boxes) {
+      var page = NotedPage.create(PageMeta.create(id: 'p1', title: 'Trip', order: 1));
+      for (final b in boxes) {
+        page = page.insertNode(b);
+      }
+      return keptVersionsNote(page);
+    }
+
+    BoxRecord box(String id, List<String> others) =>
+        recording(noteBox(id, 'shown'), [for (final (i, o) in others.indexed) revised(noteBox(id, o), 'r$i')]);
+    expect(said([box('n1', [])]), isNull);
+    expect(said([box('n1', ['a']), box('n2', [])]), 'Another version of a box is also kept. Copy text includes it.');
+    expect(said([box('n1', ['shown'])]), 'Another version of a box is also kept.');
+    expect(said([box('n1', ['a', 'b']), box('n2', [])]), 'Other versions of a box are also kept. Copy text includes their text.');
+    expect(said([box('n1', ['shown', 'shown'])]), 'Other versions of a box are also kept.');
+    expect(said([box('n1', ['a']), box('n2', ['b'])]), 'Other versions of boxes are also kept. Copy text includes their text.');
+    expect(said([box('n1', ['shown']), box('n2', ['shown'])]), 'Other versions of boxes are also kept.');
   });
 
   testWidgets('29 a plain version is not copied when the box, or a version above it, is encrypted', (t) async {
