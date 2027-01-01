@@ -108,7 +108,7 @@ CompilationUnit _parse(String path, String text) =>
     parseString(content: text, path: null).unit;
 
 /// The files of the notebook library in [files]: `notebook.dart` and the parts
-/// it names.
+/// it names, generated ones (`*.g.dart`) aside: they are exempt ([_isCounted]).
 List<String> _libraryFiles(Map<String, String> files) {
   final text = files[_library];
   if (text == null) return const [];
@@ -118,7 +118,8 @@ List<String> _libraryFiles(Map<String, String> files) {
       _library,
       text,
     ).directives.whereType<PartDirective>())
-      Uri.parse(_library).resolve(part.uri.stringValue!).path,
+      if (!part.uri.stringValue!.endsWith('.g.dart'))
+        Uri.parse(_library).resolve(part.uri.stringValue!).path,
   ];
 }
 
@@ -611,6 +612,14 @@ void main() {
         contains('$_library: at most 1500 lines, found 1600'),
       );
       expect(check(files, const {_library: 1600}), isEmpty);
+    });
+
+    test('a generated part of the notebook library is exempt from both checks', () {
+      final files = {
+        _library: "part 'notebook.g.dart';\nclass Notebook extends ChangeNotifier {}",
+      };
+      expect(check(files), isEmpty);
+      expect(_checkOwnership(files, const [], 0), isEmpty);
     });
 
     const pubspecs = {
