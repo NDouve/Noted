@@ -72,6 +72,11 @@ class _Session extends ToolSession {
 
 class _Module extends BoxModule<String> {
   _Module(this.typeId, this.tools);
+  /// The boxes that show private text.
+  final Set<String> private = {};
+  @override
+  ({Object origin, VoidCallback lock})? privateEditor(CanvasController canvas, String id) =>
+      private.contains(id) ? (origin: id, lock: () {}) : null;
   final String typeId;
   @override
   final List<CanvasTool> tools;
@@ -91,6 +96,7 @@ void main() {
   late _Tool pen;
   late _Tool eraser;
   late CanvasController c;
+  late _Module text;
   late CanvasToolSelection selection;
 
   CanvasView view(WidgetTester t) =>
@@ -109,7 +115,7 @@ void main() {
     pen = _Tool('draw.pen', StylusRole.pen);
     eraser = _Tool('draw.eraser', StylusRole.eraser);
     final modules = ModuleRegistry()
-      ..register(_Module('test.text', const []), isDefault: true)
+      ..register(text = _Module('test.text', const []), isDefault: true)
       ..register(_Module('test.draw', withPen ? [pen, if (withEraser) eraser] : const []));
     final page = NotedPage.create(
       PageMeta.create(id: 'p', title: '', order: 0),
@@ -395,5 +401,79 @@ void main() {
     await tap(t, PointerDeviceKind.invertedStylus, bar + const Offset(800, 500));
     expect(pen.started, 0);
     expect(c.page.nodes.length, nodes + 1);
+  });
+
+  group('a box with private text', () {
+    final empty = bar + const Offset(800, 500);
+    Future<void> private(WidgetTester t) async {
+      await pump(t);
+      text.private.add('b0');
+    }
+
+    testWidgets('a stylus that starts in it draws nothing until it lifts, and no other pointer draws meanwhile', (t) async {
+      await private(t);
+      final refused = await t.startGesture(onBox(t), kind: PointerDeviceKind.stylus);
+      await refused.moveTo(empty);
+      await drag(t, PointerDeviceKind.stylus, empty);
+      expect((pen.started, eraser.started), (0, 0));
+      await refused.up();
+      await t.pump();
+      expect((c.selectedId, c.canUndo), (null, false));
+      expect(find.text(inkInPrivateBoxNotice), findsOneWidget);
+      await drag(t, PointerDeviceKind.stylus, empty);
+      expect((pen.started, pen.ended), (1, 1));
+      await t.pumpAndSettle();
+    });
+
+    testWidgets('a cancelled stylus ends the refusal as a lifted one does', (t) async {
+      await private(t);
+      final refused = await t.startGesture(onBox(t), kind: PointerDeviceKind.stylus);
+      await refused.cancel();
+      await t.pump();
+      await drag(t, PointerDeviceKind.stylus, empty);
+      expect((pen.started, pen.ended, pen.cancelled), (1, 1, 0));
+      await t.pumpAndSettle();
+    });
+
+    testWidgets('a hand resting during the refusal selects nothing, makes no note and moves no page', (t) async {
+      await private(t);
+      final refused = await t.startGesture(onBox(t), kind: PointerDeviceKind.stylus);
+      final before = (view(t).toScreen(Offset.zero), writePage(c.page));
+      for (final at in [empty, onBox(t)]) {
+        await tap(t, PointerDeviceKind.touch, at);
+        await drag(t, PointerDeviceKind.touch, at);
+      }
+      expect((view(t).toScreen(Offset.zero), writePage(c.page)), before);
+      expect((c.selectedId, c.editingId, pen.started), (null, null, 0));
+      await refused.up();
+      await t.pumpAndSettle();
+    });
+
+    testWidgets('with the pen picked, no pointer falls through to the page or the box', (t) async {
+      await private(t);
+      selection.select(pen);
+      await t.pump();
+      final before = (view(t).toScreen(Offset.zero), writePage(c.page));
+      for (final kind in [PointerDeviceKind.touch, PointerDeviceKind.mouse, PointerDeviceKind.stylus]) {
+        await drag(t, kind, onBox(t));
+        await t.pumpAndSettle();
+        expect((pen.started, c.selectedId, c.editingId), (0, null, null), reason: '$kind');
+        expect((view(t).toScreen(Offset.zero), writePage(c.page)), before, reason: '$kind');
+      }
+    });
+
+    testWidgets('a stroke from outside goes on across it, and the eraser end works in it', (t) async {
+      await private(t);
+      final g = await t.startGesture(empty, kind: PointerDeviceKind.stylus);
+      await g.moveTo(onBox(t));
+      await g.moveTo(empty);
+      await g.up();
+      await t.pump();
+      expect((pen.started, pen.ended, pen.samples.length), (1, 1, 3));
+      await drag(t, PointerDeviceKind.invertedStylus, onBox(t));
+      expect((eraser.started, eraser.ended, pen.started), (1, 1, 1));
+      await t.pumpAndSettle();
+      expect(find.text(inkInPrivateBoxNotice), findsNothing);
+    });
   });
 }
