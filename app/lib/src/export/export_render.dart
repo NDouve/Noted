@@ -27,7 +27,7 @@ const double _readableScale = 2 / 3;
 /// `hostBuild` with a read-only [BoxBinding] (commit and requestBounds do
 /// nothing, no find, no insertFilesBeside; the files come from [attachments]),
 /// `offscreen` set so a module keeps it out of its live-editor registry, in
-/// the paper theme (light, every ground white). The view is built from [data],
+/// the paper theme (light, its main grounds white). The view is built from [data],
 /// the record the page's controller holds, never from the live screen.
 ///
 /// It is drawn in an overlay entry placed out of view (not `Offstage`, which

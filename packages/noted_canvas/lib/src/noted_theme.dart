@@ -469,7 +469,9 @@ ThemeData notedThemeData(
 );
 
 /// The theme of a picture that leaves the app (an export): the light theme
-/// with every ground white, as on paper.
+/// with its main grounds white, as on paper. The secondary fills that show
+/// structure (`surfaceContainerLow`, `surfaceContainerHighest`, the soft fills)
+/// keep their light colours.
 ThemeData notedPaperThemeData({double narrowLayoutBelow = defaultNarrowLayoutWidth}) {
   const white = Color(0xFFFFFFFF);
   return _themeData(

@@ -50,7 +50,7 @@ void main() {
     }
   });
 
-  test('the paper theme is the light one with every ground white', () {
+  test('the paper theme is the light one with its main grounds white and its secondary fills kept', () {
     const white = Color(0xFFFFFFFF);
     final paper = notedPaperThemeData(), light = notedThemeData(Brightness.light);
     final s = paper.colorScheme;
@@ -71,6 +71,7 @@ void main() {
     }
     expect(s.onSurface, light.colorScheme.onSurface);
     expect(s.surfaceContainerLow, light.colorScheme.surfaceContainerLow);
+    expect(s.surfaceContainerHighest, light.colorScheme.surfaceContainerHighest);
     expect(s.outlineVariant, light.colorScheme.outlineVariant);
     expect(paper.extension<NotedColors>()!.success, DesignColors.light.success);
   });

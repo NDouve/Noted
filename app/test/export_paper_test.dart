@@ -5,7 +5,6 @@
 // An export is a picture that leaves the app: its ground is white, as paper is,
 // whatever the app's surfaces are.
 
-
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:noted/main.dart';
@@ -95,6 +94,9 @@ void main() {
       final all = picture.width * picture.height;
       expect(count(picture, 0xFFFFFF), greaterThan(all ~/ 2));
       expect(count(picture, DesignColors.light.surface.toARGB32() & 0xFFFFFF), 0);
+      if (typeId == 'noted.flow') {
+        expect(count(picture, DesignColors.light.surfaceHover.toARGB32() & 0xFFFFFF), greaterThan(0), reason: 'the axis keeps its fill');
+      }
       expect(t.takeException(), isNull);
     });
   }
