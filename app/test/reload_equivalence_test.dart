@@ -2869,7 +2869,7 @@ class _Run {
     await nb.open(id);
     expect(nb.current!.page.node(y.id), isNotNull, reason: 'the page shows the kept edit');
     // A preview, which nobody can type in, until the entry's refused delete is tried again.
-    await _until(() => !nb.current!.readOnly, 'the page to be open for editing');
+    await _until(() => nb.current?.readOnly == false, 'the page to be open for editing');
     _addBox(m, nb.current!);
     final st = storeOf(m.loc);
     st.publishFailures = 5000;
