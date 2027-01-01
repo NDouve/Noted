@@ -704,6 +704,9 @@ final class NotebookDevice implements VersionsDevice {
   @override
   Future<String?> quiet() async {
     if (_notebook == null) return null;
+    // Whatever Noted still has to do must be in `inFlightForTest`, the timers of part
+    // B's repairs too: else a device counts as idle while a repair is due, and a loss
+    // is reported that the repair would have put right.
     if (!_isBlocked && !isHung) return _p.settle(() => notebook.inFlightForTest);
     // What can't be saved is tried again for as long as it takes.
     await _p.pass(const Duration(seconds: 10));

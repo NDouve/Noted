@@ -36,9 +36,10 @@
 //    doesn't excuse losing the other. But the word is lost only when it shows
 //    nowhere: while one is there, the loss of another isn't seen.
 //
-// Three things are counted apart, and a run doesn't fail for them:
-//  - [Kind.goneUnseen]: a file that came out of turn took the word, and nobody
-//    could tell that it was made without it (versions_taken.dart).
+// Four things are counted apart, and a run doesn't fail for them:
+//  - [Kind.goneUnseen] and [Kind.goneBoxUnseen]: a file that came out of turn took
+//    the word, or the whole box, and nothing shows that file to be old
+//    (versions_taken.dart).
 //  - [Kind.goneWithBox]: the word was typed into a box after that was made
 //    encrypted, and the Undo of that making took it, and Redo brings it back. Or
 //    it was typed after the box's deletion was undone, Redo deleted it again, and
@@ -47,6 +48,8 @@
 //
 // What a device received counts from when Noted read the file into the page; a
 // second file of the page that it only lists isn't read.
+
+import 'versions_taken.dart';
 
 /// What one person did at one moment, on one device.
 final class Act {
@@ -125,6 +128,8 @@ final class Seen {
     this.kept = const {},
     this.listed = const {},
     this.shownThere = const {},
+    this.shownEarlier = const {},
+    this.ever,
     this.turnedDown = const [],
   });
 
@@ -145,10 +150,20 @@ final class Seen {
   /// with text it hasn't, and *Show* opens it. For the drive: on every device.
   final Set<String> shownThere;
 
+  /// The same for an earlier place of the page, whose text only this device kept.
+  final Set<String> shownEarlier;
+
+  /// Every word it had at some time; null: not known, so it may have had all.
+  final Set<String>? ever;
+
   /// The own words of each offered version, to tell a question asked again.
   final List<Set<String>> turnedDown;
 
-  bool shows(String word) => live.containsKey(word) || offered.contains(word) || shownThere.contains(word);
+  bool shows(String word) => live.containsKey(word) || offered.contains(word) || shownThere.contains(word) || shownEarlier.contains(word);
+
+  /// Whether only the offer of an earlier place has it.
+  bool showsOnlyEarlier(String word) =>
+      shownEarlier.contains(word) && !live.containsKey(word) && !offered.contains(word) && !shownThere.contains(word);
 }
 
 /// What the end of a run can show. Only [gone] and [goneOnOne] break the rule; a
@@ -162,8 +177,12 @@ enum Kind {
   goneOnOne(breaksRule: true),
 
   /// Owed and nowhere: a file took it that came out of turn, whose writer never
-  /// had it and wrote after it was saved.
+  /// had it and wrote after it was saved, and that nothing shows to be old.
   goneUnseen,
+
+  /// Owed and nowhere: gone with its whole box, which a file lacks that came out of
+  /// turn and that nothing shows to be old.
+  goneBoxUnseen,
 
   /// Owed and nowhere: typed into an encrypted box since that was made, and gone
   /// with the box by the Undo of its making, or typed since its deletion was
@@ -320,6 +339,12 @@ final class VersionsJudge {
     for (final w in withBox) {
       for (final h in _at(w, box)) {
         h.wentWithBox = by;
+      }
+    }
+    // What is there again did not go with its box.
+    for (final w in [...back, ...moved]) {
+      for (final h in _at(w, box)) {
+        h.wentWithBox = null;
       }
     }
     for (final w in moved) {
@@ -481,7 +506,7 @@ final class VersionsJudge {
   /// What is wrong at the end, when [places] (every device, and `drive`) show
   /// what they show. Sorted by word, so equal runs give equal lists. [unseen]:
   /// what files that came out of turn took ([TakenWords.wayOf]).
-  List<Finding> verdict(Map<String, Seen> places, {bool? Function(String word)? unseen}) {
+  List<Finding> verdict(Map<String, Seen> places, {Way? Function(String word)? unseen}) {
     final out = <Finding>[];
     for (final w in _words.keys.toList()..sort()) {
       if (isOwed(w)) {
@@ -495,9 +520,12 @@ final class VersionsJudge {
               ? (isTitle ? Kind.goneTitle : Kind.gone, listed.isEmpty ? '' : onlyInListed)
               : _wentWithBox(_words[w]!)
               ? (Kind.goneWithBox, '')
-              : way != null
-              ? (Kind.goneUnseen, way ? byOverwriting : '')
-              : (Kind.gone, '');
+              : switch (way) {
+                  null => (Kind.gone, ''),
+                  Way.wholeBox => (Kind.goneBoxUnseen, ''),
+                  Way.unseen => (Kind.goneUnseen, ''),
+                  Way.overwritten => (Kind.goneUnseen, byOverwriting),
+                };
           out.add(Finding(kind, word: w, note: note));
         } else {
           for (final p in places.keys) {
@@ -508,6 +536,9 @@ final class VersionsJudge {
               out.add(Finding(Kind.onlyListed, word: w, place: p));
             } else if (having.isEmpty) {
               // A kept edit doesn't travel, so no other place can have it yet.
+              continue;
+            } else if (having.every((x) => places[x]!.showsOnlyEarlier(w)) && places[p]!.ever?.contains(w) == false) {
+              // Nor does what an earlier place had. It is missing where it was.
               continue;
             } else {
               out.add(Finding(isTitle ? Kind.goneTitle : Kind.goneOnOne, word: w, place: p));

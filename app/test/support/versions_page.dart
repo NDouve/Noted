@@ -26,12 +26,18 @@ typedef OpenSealed = String? Function(Map<String, Object?> data);
 
 /// A version offered in a conflict.
 final class VersionView {
-  VersionView(this.own, this.inside, {this.isDeletion = false});
+  VersionView(this.own, this.inside, {this.words = const [], this.isDeletion = false, this.time});
 
   /// Its own words, without those of the versions recorded inside it.
   final Set<String> own;
   final List<VersionView> inside;
+
+  /// Its words in order, with repeats.
+  final List<String> words;
   final bool isDeletion;
+
+  /// When its text was written, as [BoxView.time].
+  final DateTime? time;
 
   late final Set<String> all = {...own, for (final v in inside) ...v.all};
 }
@@ -104,7 +110,7 @@ final class PageView {
     final node = record['node'];
     if (node is! Map) return VersionView(const {}, const [], isDeletion: true);
     final box = _box(node, '', open);
-    return VersionView(box.words.toSet(), box.versions);
+    return VersionView(box.words.toSet(), box.versions, words: box.words, time: box.time);
   }
 
   static List<String> _wordsOf(Map<dynamic, dynamic> node, Map<dynamic, dynamic> head, OpenSealed? open) {

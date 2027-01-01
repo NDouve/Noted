@@ -355,7 +355,7 @@ final class VersionsWorld {
     _credit(d, isIdle: isIdle);
     final kept = [for (final t in await devices[d].kept()) _read(t)];
     for (final MapEntry(key: page, value: taken) in _taken.entries) {
-      taken.sees(devices[d].name, isIdle: isIdle, {
+      taken.sees(devices[d].name, isIdle: isIdle, shows: _viewsOf(d, page), {
         for (final v in [..._viewsOf(d, page), for (final p in _pathsOf(d, page)) _read(devices[d].read(p)!), ...kept]) ...v.all,
       });
     }
@@ -369,7 +369,7 @@ final class VersionsWorld {
       if (judge == null) continue;
       final text = devices[d].read(path)!;
       _had[d].add(text);
-      _taken[pageOfPath(path)]!.has(devices[d].name, text, _read(text).all);
+      _taken[pageOfPath(path)]!.has(devices[d].name, text, _read(text));
       if (devices[d].timeOf(path) case final time?) _times[text] ??= time;
       _vectors[text] ??= judge.vectorOf(devices[d].name);
     }
@@ -864,11 +864,12 @@ final class VersionsWorld {
   void _put(int d, String path, String? text, DateTime? time, Turn turn) {
     final page = pageOfPath(path);
     final wasHere = _had[d].contains(text);
+    final showed = _viewsOf(d, page);
     devices[d].put(path, text, time: time);
     _unread[d].remove(path);
     if (text == null || !judges.containsKey(page)) return;
     _unread[d][path] = text;
-    _taken[page]!.came(devices[d].name, text, turn);
+    _taken[page]!.came(devices[d].name, text, _read(text), turn, showed: showed, time: devices[d].timeOf(path));
     _came[d].add((file: _read(text), page: page, wasHere: wasHere, time: devices[d].timeOf(path)));
   }
 
@@ -1109,6 +1110,11 @@ final class VersionsWorld {
           kept,
           [for (final p in listed[d]) _read(device.read(p)!)],
           {for (final e in device.shownThere.entries) if (listed[d].contains(e.key)) ..._read(e.value).all},
+          shownEarlier: {
+            for (final e in device.shownThere.entries)
+              if (pageOfPath(e.key) == page && device.read(e.key) == null) ..._read(e.value).all,
+          },
+          ever: _traces[d].keys.toSet(),
         );
       }
       final spare = listed.reduce((a, b) => a.intersection(b));
@@ -1117,7 +1123,7 @@ final class VersionsWorld {
           if (pageOfPath(e.key) == page && spare.contains(e.key) == isListed) _read(e.value),
       ];
       final there = [for (final device in devices) places[device.name]!.shownThere].reduce((a, b) => a.intersection(b));
-      places['drive'] = _seen(ofDrive(isListed: false), const [], ofDrive(isListed: true), there);
+      places['drive'] = _seen(ofDrive(isListed: false), const [], ofDrive(isListed: true), there, ever: const {});
       for (final f in judge.verdict(places, unseen: _taken[page]!.wayOf)) {
         out.add(_attribute(f, judge));
       }
@@ -1125,7 +1131,10 @@ final class VersionsWorld {
     return RunResult([..._faults, ...out], log, acts: _acts);
   }
 
-  static Seen _seen(List<PageView> views, List<PageView> kept, List<PageView> listed, Set<String> shownThere) {
+  static Seen _seen(List<PageView> views, List<PageView> kept, List<PageView> listed, Set<String> shownThere, {
+    Set<String> shownEarlier = const {},
+    Set<String>? ever,
+  }) {
     final live = <String, int>{};
     for (final v in views) {
       v.live.forEach((w, n) => live[w] = n > (live[w] ?? 0) ? n : live[w]!);
@@ -1136,6 +1145,8 @@ final class VersionsWorld {
       kept: {for (final v in kept) ...v.all},
       listed: {for (final v in listed) ...v.all},
       shownThere: shownThere,
+      shownEarlier: shownEarlier,
+      ever: ever,
       turnedDown: [
         for (final v in views)
           for (final o in v.versions)

@@ -11,6 +11,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'support/versions_device.dart';
 import 'support/versions_fake.dart';
 import 'support/versions_judge.dart';
+import 'support/versions_page.dart';
 import 'support/versions_steps.dart';
 import 'support/versions_taken.dart';
 import 'support/versions_world.dart';
@@ -408,9 +409,20 @@ void main() {
       expect(s.verdict({'A': there({'one'}), 'B': _nothing}), ['goneOnOne one on B']);
     });
 
+    test('in an earlier place of the page that it speaks of, and Show shows the text', () {
+      s.typed('A', 'one');
+      Seen offer(Set<String> words, {Set<String>? ever}) => Seen(shownEarlier: words, ever: ever);
+      expect(s.verdict({'A': offer({'one'}, ever: {'one'}), 'B': offer({}, ever: {}), 'drive': offer({}, ever: {})}), isEmpty,
+          reason: 'B never had it, and the offer does not travel');
+      expect(s.verdict({'A': offer({'one'}, ever: {'one'}), 'B': offer({}, ever: {'one'}), 'drive': offer({}, ever: {})}), ['goneOnOne one on B']);
+      expect(s.verdict({'A': offer({'two'}, ever: {'one'}), 'B': offer({}, ever: {})}), ['gone one'], reason: 'Show has other text');
+      expect(s.verdict({'A': const Seen(live: {'one': 1}, shownEarlier: {'one'}), 'B': offer({}, ever: {})}), ['goneOnOne one on B'],
+          reason: 'it is on the page, and that does travel');
+    });
+
     test('a run also fails for what cannot be judged, not for what is only counted', () {
       expect(Kind.values.where((k) => !k.failsRun), [
-        Kind.goneUnseen, Kind.goneWithBox, Kind.goneTitle, Kind.askedDeletion, Kind.askedAgain, //
+        Kind.goneUnseen, Kind.goneBoxUnseen, Kind.goneWithBox, Kind.goneTitle, Kind.askedDeletion, Kind.askedAgain, //
       ]);
     });
 
@@ -448,25 +460,61 @@ void main() {
   });
 
   group('text that a file took out of turn', () {
-    // A has "old", then saves "new" beside it. B never has "new".
+    // A has "old", then saves "new" beside it. B never has "new". All of it is in
+    // the box "x", unless a test gives the boxes.
     late TakenWords t;
-    void sees(String device, Set<String> words, {bool isIdle = true}) => t.sees(device, words, isIdle: isIdle);
-    void saves(String device, String text, Set<String> words) {
-      sees(device, words);
-      t.has(device, text, words);
+    var clock = 0;
+    final views = <String, PageView>{};
+    DateTime time(int n) => DateTime.utc(2026).add(Duration(seconds: n));
+    BoxView box(String id, String words, {int? at, List<VersionView> versions = const []}) =>
+        BoxView(id, 'note', _Story._split(words), versions, isSealed: false, time: at == null ? null : time(at));
+    PageView view(Set<String> words) => PageView([box('x', words.join(' '), at: ++clock)]);
+
+    // What a device shows is its last file, or "words" typed since.
+    final shows = <String, PageView>{};
+    void fresh() {
+      t = TakenWords();
+      clock = 0;
+      views.clear();
+      shows.clear();
+    }
+
+    void sees(String device, Set<String> words, {bool isIdle = true}) {
+      final was = shows[device];
+      final now = was != null && was.all.length == words.length && was.all.containsAll(words) ? was : view(words);
+      t.sees(device, words, shows: [shows[device] = now], isIdle: isIdle);
+    }
+
+    void savesPage(String device, String text, PageView page) {
+      views[text] = shows[device] = page;
+      t
+        ..sees(device, page.all, shows: [page], isIdle: true)
+        ..has(device, text, page);
+    }
+
+    void saves(String device, String text, Set<String> words) => savesPage(device, text, view(words));
+
+    void came(String device, String text, Turn turn, {int? at}) =>
+        t.came(device, text, views[text] ?? view(const {}), turn, showed: [?shows[device]], time: time(at ?? ++clock));
+
+    void comesPage(String device, String text, {Turn turn = Turn.outOfTurn, int? at}) {
+      came(device, text, turn, at: at);
+      final page = shows[device] = views[text]!;
+      t
+        ..has(device, text, page)
+        ..sees(device, page.all, shows: [page], isIdle: true);
     }
 
     void comes(String device, String text, Set<String> words, [Turn turn = Turn.outOfTurn]) {
-      t
-        ..came(device, text, turn)
-        ..has(device, text, words);
-      sees(device, words);
+      views[text] ??= view(words);
+      comesPage(device, text, turn: turn);
     }
 
     setUp(() {
-      t = TakenWords();
+      fresh();
+      final start = view({'old'});
       for (final d in ['A', 'B']) {
-        saves(d, 'start', {'old'});
+        savesPage(d, 'start', start);
       }
     });
 
@@ -474,13 +522,33 @@ void main() {
       saves('A', 'a1', {'old', 'new'});
       saves('B', 'b1', {'old', 'b'});
       comes('A', 'b1', {'old', 'b'});
-      expect(t.wayOf('new'), isFalse);
+      expect(t.wayOf('new'), Way.unseen);
       expect(t.wayOf('old'), isNull);
     });
 
     test('its writer had it in a file', () {
       saves('A', 'a1', {'old', 'new'});
       comes('B', 'a1', {'old', 'new'}, Turn.ordinary);
+      saves('B', 'b1', {'old', 'b'});
+      comes('A', 'b1', {'old', 'b'});
+      expect(t.wayOf('new'), isNull);
+    });
+
+    test('its writer had it in a file, and lost it in such a way only later', () {
+      saves('A', 'a1', {'old', 'new'});
+      comes('B', 'a1', {'old', 'new'}, Turn.ordinary);
+      saves('B', 'b1', {'old', 'b'});
+      saves('B', 'b2', {'old', 'new', 'again'});
+      saves('C', 'c1', {'old', 'c'});
+      comes('B', 'c1', {'old', 'c'});
+      comes('A', 'b1', {'old', 'b'});
+      expect(t.wayOf('new'), isNull);
+    });
+
+    test('no box showed it, only the list of kept edits', () {
+      saves('A', 'a1', {'old'});
+      t.has('A', 'kept', view({'new'}));
+      t.sees('A', {'old', 'new'}, isIdle: true, shows: [shows['A']!]);
       saves('B', 'b1', {'old', 'b'});
       comes('A', 'b1', {'old', 'b'});
       expect(t.wayOf('new'), isNull);
@@ -507,7 +575,7 @@ void main() {
       saves('A', 'a2', {'old', 'b', 'next'});
       saves('B', 'b2', {'old', 'b', 'c'});
       comes('A', 'b2', {'old', 'b', 'c'}, Turn.overwriting);
-      expect(t.wayOf('next'), isTrue);
+      expect(t.wayOf('next'), Way.overwritten);
     });
 
     test('a file nobody is known to have written', () {
@@ -519,12 +587,12 @@ void main() {
     test('with another file that has it, or an ordinary one without it', () {
       saves('A', 'a1', {'old', 'new'});
       saves('B', 'b1', {'old', 'b'});
-      t.came('A', 'a1', Turn.ordinary);
+      came('A', 'a1', Turn.ordinary);
       comes('A', 'b1', {'old', 'b'});
       expect(t.wayOf('new'), isNull);
       saves('A', 'a2', {'old', 'next'});
       saves('B', 'b2', {'old', 'c'});
-      t.came('A', 'start', Turn.ordinary);
+      came('A', 'start', Turn.ordinary);
       comes('A', 'b2', {'old', 'c'});
       expect(t.wayOf('next'), isNull);
     });
@@ -532,7 +600,7 @@ void main() {
     test('it was still there once the file was taken in: what lost it came later', () {
       saves('A', 'a1', {'old', 'new'});
       saves('B', 'b1', {'old', 'b'});
-      t.came('A', 'b1', Turn.outOfTurn);
+      came('A', 'b1', Turn.outOfTurn);
       sees('A', {'old', 'new'}, isIdle: false);
       sees('A', {'old', 'new'});
       sees('A', {'old', 'b'});
@@ -542,15 +610,15 @@ void main() {
     test('while there is work left the file may still take it', () {
       saves('A', 'a1', {'old', 'new'});
       saves('B', 'b1', {'old', 'b'});
-      t.came('A', 'b1', Turn.outOfTurn);
+      came('A', 'b1', Turn.outOfTurn);
       sees('A', {'old', 'new'}, isIdle: false);
       sees('A', {'old', 'b'});
-      expect(t.wayOf('new'), isFalse);
+      expect(t.wayOf('new'), Way.unseen);
     });
 
     test('from there to a device that had it, and not when that one lost it by itself', () {
       for (final losesIt in [false, true]) {
-        t = TakenWords();
+        fresh();
         saves('A', 'a1', {'new'});
         saves('B', 'b1', {'b'});
         comes('C', 'a1', {'new'}, Turn.ordinary);
@@ -558,7 +626,7 @@ void main() {
         comes('A', 'b1', {'b'});
         saves('A', 'a2', {'b', 'more'});
         comes('C', 'a2', {'b', 'more'}, Turn.ordinary);
-        expect(t.wayOf('new'), losesIt ? isNull : isFalse);
+        expect(t.wayOf('new'), losesIt ? isNull : Way.unseen);
       }
     });
 
@@ -571,15 +639,212 @@ void main() {
       expect(t.wayOf('new'), isNull);
     });
 
+    group('which something shows to be old', () {
+      // A file that takes "new" from the box "x" of A, as above, and holds "y" too.
+      void story({String y = 'b', bool hadIt = false, int at = 50}) {
+        savesPage('A', 'a0', PageView([box('x', 'old', at: 1), box('y', 'first', at: 2)]));
+        savesPage('A', 'a1', PageView([box('x', 'old new', at: 10), box('y', 'second', at: 11)]));
+        savesPage('B', 'b1', PageView([box('x', 'old b', at: at), box('y', y, at: 51)]));
+        if (hadIt) comesPage('A', 'b1', turn: Turn.ordinary);
+        if (hadIt) savesPage('A', 'a2', PageView([box('x', 'old new', at: 60), box('y', 'third', at: 61)]));
+        comesPage('A', 'b1');
+      }
+
+      test('nothing does', () {
+        for (final y in ['b', 'second']) {
+          fresh();
+          story(y: y);
+          expect(t.wayOf('new'), Way.unseen, reason: 'a version A never had, or the one it has');
+        }
+      });
+
+      test('the device had that file', () {
+        story();
+        expect(t.wayOf('new'), Way.unseen);
+        fresh();
+        savesPage('B', 'b1', PageView([box('x', 'old b', at: 50)]));
+        comesPage('A', 'b1', turn: Turn.ordinary);
+        // The box has other words since, and then the same ones, but for "new".
+        savesPage('A', 'a1', PageView([box('x', 'old b', at: 30), box('z', 'new', at: 31)]));
+        comesPage('A', 'b1');
+        expect(t.wayOf('new'), isNull);
+      });
+
+      test('it holds another box in a version the device had and replaced', () {
+        story(y: 'first');
+        expect(t.wayOf('new'), isNull);
+      });
+
+      test('it holds the box as it was before the word was typed there, while the file waited', () {
+        savesPage('A', 'a1', PageView([box('x', 'old new', at: 10), box('y', 'first', at: 2)]));
+        savesPage('B', 'b1', PageView([box('x', 'old b', at: 50), box('y', 'first', at: 2)]));
+        came('A', 'b1', Turn.outOfTurn);
+        t.sees('A', {'old', 'new', 'next'}, isIdle: false, shows: [PageView([box('x', 'old new', at: 10), box('y', 'next', at: 20)])]);
+        t.sees('A', {'old', 'b', 'first'}, isIdle: true, shows: [views['b1']!]);
+        expect(t.wayOf('new'), isNull);
+      });
+
+      test('a version the device had only as an offer', () {
+        savesPage('A', 'a1', PageView([
+          box('x', 'old new', at: 10),
+          box('y', 'second', at: 11, versions: [VersionView({'first'}, const [], words: const ['first'], time: time(2))]),
+        ]));
+        savesPage('B', 'b1', PageView([box('x', 'old b', at: 50), box('y', 'first', at: 2)]));
+        comesPage('A', 'b1');
+        expect(t.wayOf('new'), isNull);
+      });
+
+      test("its version of the word's box is not stamped later", () {
+        for (final (at, way) in [(9, null), (10, null), (11, Way.unseen)]) {
+          fresh();
+          story(at: at);
+          expect(t.wayOf('new'), way, reason: '$at');
+        }
+      });
+
+      test('later than the offer that held the word, but not than what the box shows', () {
+        for (final (at, way) in [(5, null), (15, null), (25, Way.unseen)]) {
+          fresh();
+          savesPage('A', 'a1', PageView([
+            box('x', 'old', at: 20, versions: [VersionView({'new'}, const [], words: const ['new'], time: time(10))]),
+          ]));
+          savesPage('B', 'b1', PageView([box('x', 'old b', at: at)]));
+          comesPage('A', 'b1');
+          expect(t.wayOf('new'), way, reason: '$at');
+        }
+      });
+
+      test('later than what the box shows, but not than the offer that held the word', () {
+        for (final (at, way) in [(15, null), (25, Way.unseen)]) {
+          fresh();
+          savesPage('A', 'a1', PageView([
+            box('x', 'old', at: 10, versions: [VersionView({'new'}, const [], words: const ['new'], time: time(20))]),
+          ]));
+          savesPage('B', 'b1', PageView([box('x', 'old b', at: at)]));
+          comesPage('A', 'b1');
+          expect(t.wayOf('new'), way, reason: '$at');
+        }
+      });
+
+      test('a box without a stamp, here or there', () {
+        for (final (here, there) in [(null, 50), (10, null)]) {
+          fresh();
+          savesPage('A', 'a1', PageView([box('x', 'old new', at: here)]));
+          savesPage('B', 'b1', PageView([box('x', 'old b', at: there)]));
+          comesPage('A', 'b1');
+          expect(t.wayOf('new'), isNull);
+        }
+      });
+
+      test('the same for a drive that overwrites', () {
+        for (final (at, y, way) in [(50, 'b', Way.overwritten), (9, 'b', null), (50, 'first', null)]) {
+          fresh();
+          savesPage('A', 'a0', PageView([box('x', 'old', at: 1), box('y', 'first', at: 2)]));
+          savesPage('A', 'a1', PageView([box('x', 'old new', at: 10), box('y', 'second', at: 11)]));
+          savesPage('B', 'b1', PageView([box('x', 'old b', at: at), box('y', y, at: 51)]));
+          comesPage('A', 'b1', turn: Turn.overwriting);
+          expect(t.wayOf('new'), way, reason: '$at $y');
+        }
+      });
+
+      test('it went on to a device whose box is stamped later', () {
+        for (final (at, way) in [(70, null), (20, Way.unseen)]) {
+          fresh();
+          savesPage('A', 'a1', PageView([box('x', 'old new', at: 10)]));
+          comesPage('C', 'a1', turn: Turn.ordinary);
+          savesPage('C', 'c1', PageView([box('x', 'old new more', at: at)]));
+          savesPage('B', 'b1', PageView([box('x', 'old b', at: 50)]));
+          comesPage('A', 'b1');
+          savesPage('A', 'a2', PageView([box('x', 'old b', at: 50), box('y', 'y', at: 60)]));
+          comesPage('C', 'a2', turn: Turn.ordinary);
+          expect(t.wayOf('new'), way, reason: '$at');
+        }
+      });
+
+      test('it went on to a device that can tell', () {
+        for (final (y, way) in [('first', null), ('second', Way.unseen)]) {
+          fresh();
+          savesPage('A', 'a1', PageView([box('x', 'old new', at: 10)]));
+          savesPage('C', 'c0', PageView([box('x', 'old new', at: 10), box('y', 'first', at: 2)]));
+          savesPage('C', 'c1', PageView([box('x', 'old new', at: 10), box('y', 'second', at: 20)]));
+          savesPage('B', 'b1', PageView([box('x', 'old b', at: 50)]));
+          comesPage('A', 'b1');
+          savesPage('A', 'a2', PageView([box('x', 'old b', at: 50), box('y', y, at: 60)]));
+          comesPage('C', 'a2', turn: Turn.ordinary);
+          expect(t.wayOf('new'), way, reason: y);
+        }
+      });
+    });
+
+    group('a whole box that a file lacks', () {
+      // B's file has no "z". It was written before A put "new" there.
+      void story({int? z = 10, int at = 50, Turn turn = Turn.outOfTurn, String x = 'old b', bool hadIt = false}) {
+        fresh();
+        savesPage('A', 'a0', PageView([box('x', 'old', at: 1)]));
+        savesPage('B', 'b1', PageView([box('x', x, at: 5)]));
+        if (hadIt) comesPage('A', 'b1', turn: Turn.ordinary);
+        savesPage('A', 'a1', PageView([box('x', hadIt ? x : 'now', at: 6), box('z', 'new', at: z)]));
+        comesPage('A', 'b1', turn: turn, at: at);
+      }
+
+      test('and that nothing shows to be old', () {
+        story();
+        expect(t.wayOf('new'), Way.wholeBox);
+        story(z: null);
+        expect(t.wayOf('new'), Way.wholeBox, reason: 'the box has no stamp to compare with');
+      });
+
+      test('with a file time earlier than the box', () {
+        story(at: 9);
+        expect(t.wayOf('new'), isNull);
+        story(at: 10);
+        expect(t.wayOf('new'), Way.wholeBox);
+      });
+
+      test('the device had that file', () {
+        story(hadIt: true);
+        expect(t.wayOf('new'), isNull);
+      });
+
+      test('with another box in a version that was replaced', () {
+        story(x: 'old');
+        expect(t.wayOf('new'), isNull);
+      });
+
+      test('by ordinary delivery, also of a drive that overwrites', () {
+        for (final turn in [Turn.ordinary, Turn.overwriting]) {
+          story(turn: turn);
+          expect(t.wayOf('new'), isNull);
+        }
+      });
+
+      test('words that went from a box that is still there are not that', () {
+        fresh();
+        savesPage('B', 'b1', PageView([box('z', 'b', at: 50)]));
+        savesPage('A', 'a1', PageView([box('z', 'new', at: 10)]));
+        comesPage('A', 'b1');
+        expect(t.wayOf('new'), isNull, reason: 'the file was written first, and has the box');
+      });
+
+      test('from one of two boxes, and the other is still there', () {
+        fresh();
+        savesPage('B', 'b1', PageView([box('z', 'b', at: 5)]));
+        savesPage('A', 'a1', PageView([box('y', 'new', at: 10), box('z', 'new', at: 10)]));
+        comesPage('A', 'b1', at: 50);
+        expect(t.wayOf('new'), isNull);
+      });
+    });
+
     test('the judge counts it apart, but not what only a listed file has', () {
       s.typed('A', 'one');
-      List<String> verdict(Map<String, Seen> places, bool? way) =>
+      List<String> verdict(Map<String, Seen> places, Way? way) =>
           [for (final f in s.judge.verdict(places, unseen: (_) => way)) '$f'];
-      expect(verdict({'A': _nothing}, false), ['goneUnseen one']);
-      expect(verdict({'A': _nothing}, true), ['goneUnseen one ($byOverwriting)']);
+      expect(verdict({'A': _nothing}, Way.unseen), ['goneUnseen one']);
+      expect(verdict({'A': _nothing}, Way.wholeBox), ['goneBoxUnseen one']);
+      expect(verdict({'A': _nothing}, Way.overwritten), ['goneUnseen one ($byOverwriting)']);
       expect(verdict({'A': _nothing}, null), ['gone one']);
-      expect(verdict({'A': const Seen(listed: {'one'})}, false), ['gone one ($onlyInListed)']);
-      expect(verdict({'A': _nothing, 'B': _on(['one'])}, false), ['goneOnOne one on A']);
+      expect(verdict({'A': const Seen(listed: {'one'})}, Way.unseen), ['gone one ($onlyInListed)']);
+      expect(verdict({'A': _nothing, 'B': _on(['one'])}, Way.unseen), ['goneOnOne one on A']);
     });
   });
 
@@ -617,6 +882,12 @@ void main() {
     test('what the box held before must be back', () {
       undo(gone: '');
       expect(s.all(_nothing), ['gone one', 'goneWithBox two']);
+    });
+
+    test('there again by Undo or Redo is enough, before anything is saved', () {
+      undo();
+      s.judge.undid('A', box: 'X', away: const [], back: ['one', 'two'], gone: const []);
+      expect(s.all(_nothing), ['gone one', 'gone two']);
     });
 
     test('there again after Redo, or on a device that heard of the Undo, and lost then', () {
@@ -783,6 +1054,43 @@ void main() {
         final r = await w.verdict(cameToRest: true);
         expect([for (final f in r.findings) f.finding.kind], kinds, reason: r.describe());
       }
+    });
+
+    test('an earlier place counts when the page speaks of it, on each device that had the text', () async {
+      for (final (shown, kinds) in [
+        ((int d) => 'word', isEmpty),
+        ((int d) => 'other', [Kind.gone]),
+        ((int d) => d == 0 ? 'word' : null, [Kind.goneOnOne]),
+        ((int d) => null, [Kind.gone]),
+      ]) {
+        final w = await VersionsWorld.start(const Plan(steps: []), fakes(FakeFault.takesOlderFile));
+        final old = w.drive['p/$firstPage.canvas']!;
+        final word = await w.type(0, VersionsWorld.noteBox);
+        for (final d in [0, 1]) {
+          await w.deliver(d);
+        }
+        final text = w.drive['p/$firstPage.canvas']!;
+        // Every device loses it, and may offer it from the place the page had before.
+        for (final d in [0, 1]) {
+          await w.older(d, 'p/$firstPage.canvas', old);
+          final device = w.devices[d] as FakeDevice;
+          if (shown(d) case final what?) device.shownThere = {'b/$firstPage.canvas': what == 'word' ? text : old};
+        }
+        w.drive['p/$firstPage.canvas'] = old;
+        final r = await w.verdict(cameToRest: true);
+        expect([for (final f in r.findings) if (f.finding.word == word) f.finding.kind], kinds, reason: r.describe());
+      }
+    });
+
+    test('an encrypted box that Redo brings back on a blocked page is there again', () async {
+      final w = await VersionsWorld.start(const Plan(steps: []), fakes(FakeFault.undoTakesBox));
+      final box = await w.insert(0, BoxKind.encrypted);
+      final word = await w.type(0, box);
+      await w.block(0, isBlocked: true);
+      await w.undo(0);
+      expect(w.judges[firstPage]!.verdict({'A': _nothing}).map((f) => '$f'), contains('goneWithBox $word'));
+      await w.redo(0);
+      expect(w.judges[firstPage]!.verdict({'A': _nothing}).map((f) => '$f'), contains('gone $word'));
     });
 
     test('a file that is only listed tells its device nothing', () async {

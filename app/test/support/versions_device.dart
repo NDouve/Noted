@@ -109,8 +109,10 @@ abstract interface class VersionsDevice {
   /// a page, and leaves alone.
   List<String> get listed;
 
-  /// What can be read of those on the page that is open: when it says that another
-  /// file of it has text that isn't here, the text that *Show* opens, by path.
+  /// What can be read on the page that is open of those, and of its earlier places:
+  /// when it says that another file of it, or an earlier place, has or had text that
+  /// isn't here, the text that *Show* opens, by path. An earlier place has no file
+  /// any more: its text comes from what this device kept.
   Map<String, String> get shownThere;
 
   /// What threw since the last call.
