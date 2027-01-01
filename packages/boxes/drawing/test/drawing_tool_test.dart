@@ -492,13 +492,13 @@ void main() {
         kind: PointerDeviceKind.mouse,
       );
       final screen = [
-        for (var x = 620.0; x <= 1180; x += 20) Offset(x, 300 + (x % 60)),
+        for (var x = 620.0; x <= 1200; x += 20) Offset(x, 300 + (x % 60)),
       ];
       for (final p in screen) {
         await g.moveTo(p);
       }
       final v0 = canvas(t).view!;
-      // Hold 20 px from the right edge for two seconds.
+      // Hold at the right edge for two seconds.
       for (var i = 0; i < 40; i++) {
         await t.pump(const Duration(milliseconds: 50));
       }

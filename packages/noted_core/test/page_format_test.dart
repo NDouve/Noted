@@ -103,6 +103,95 @@ void main() {
     expect(writePage(page), contains('$oddNode,\n    $oddNode'));
   });
 
+  group('made-up ids', () {
+    String node(String id, String text) =>
+        '{"id":"$id","type":"text","x":0,"y":0,"width":5,"height":5,"text":"$text",'
+        '"noted":{"type":"vendor.future","v":1,"rev":"r-$text","data":$oddData}}';
+    String pageWith(List<String> nodes) =>
+        '{"nodes":[${nodes.join(',')}],"noted":{"format":1,"pageId":"p1","parentId":null,"title":"T","order":0}}';
+    List<String> ids(NotedPage p) => [for (final n in p.nodes) n.id];
+    List<String> raws(NotedPage p) => [for (final n in p.nodes) n.toRaw().text];
+
+    test('one for a repeated id is never a stored id: deleting the other node keeps it', () {
+      final nodes = [node('#dup2', 'a'), node('x', 'b'), node('x', 'c')];
+      final page = readPage(pageWith(nodes));
+      expect(ids(page).toSet(), hasLength(3));
+      expect(ids(page).take(2), ['#dup2', 'x']);
+      expect(raws(page), nodes);
+      final left = readPage(writePage(page.removeNode('#dup2')));
+      expect(raws(left), [nodes[1], nodes[2]]);
+    });
+
+    test('one from the position is never a stored id, before or after it: the stored one stays a box', () {
+      final nodes = [node('#node1', 'a'), '1', '2', node('#node2', 'b'), '{"id":7}'];
+      final page = readPage(pageWith(nodes));
+      expect(page.node('#node1'), isA<BoxRecord>());
+      expect(page.node('#node2'), isA<BoxRecord>());
+      expect(ids(page).toSet(), hasLength(5));
+      expect(raws(page), nodes);
+      expect(ids(readPage(pageWith(nodes))), ids(page), reason: 'the same for the same file');
+      expect(page.nodes.where(hasOwnId), isEmpty, reason: 'every one still reads as a positional id');
+    });
+
+    test('without a collision they are as before', () {
+      final page = readPage(pageWith([node('x', 'a'), node('x', 'b'), '1', node('x', 'c')]));
+      expect(ids(page), ['x', '#dup1', '#node2', '#dup3']);
+    });
+
+    test('one gives way to an id added later, and one added again to an id there', () {
+      final page = readPage(pageWith([node('x', 'a'), node('x', 'b')]));
+      final box = BoxRecord.tryRead(RawObject.parse(node('#dup1', 'c')), RawJson.trusted(node('#dup1', 'c')))!;
+      final added = page.insertNode(box, 0);
+      expect(added.node('#dup1'), same(box));
+      expect(ids(added).toSet(), hasLength(3));
+      expect(raws(added.removeNode('#dup1')), raws(page));
+      // The other way round: the made-up one is put back.
+      final back = page.removeNode('#dup1').insertNode(box).insertNode(page.nodes[1]);
+      expect(back.node('#dup1'), same(box));
+      expect(ids(back).toSet(), hasLength(3));
+    });
+
+    test('parts put together from two pages keep every node apart', () {
+      final one = readPage(pageWith([node('x', 'a'), node('x', 'b')]));
+      final two = readPage(pageWith([node('y', 'c'), node('y', 'd'), node('#dup1', 'e')]));
+      final page = NotedPage.fromParts(one.top, one.meta, [...one.nodes, ...two.nodes]);
+      expect(ids(page).toSet(), hasLength(5));
+      expect(page.node('#dup1'), isA<BoxRecord>());
+      expect(raws(page), [...raws(one), ...raws(two)]);
+    });
+  });
+
+  test('pageReadProblem says what readPage would refuse, without reading the page', () {
+    final page = readPage(source);
+    NotedPage at(int depth) => page.replaceNode((page.nodes.first as BoxRecord).withContent(
+      data: RawJson.trusted('${'[' * depth}1${']' * depth}'),
+      dataVersion: 7,
+      snapshotText: '',
+      newRev: 'r2',
+    ));
+    final twice = ForeignNode.read(const RawJson.trusted('{"id":"t","type":"text","type":"file"}'), fallbackId: 't');
+    final (top, meta) = (page.top, page.meta);
+    final cases = {
+      'as read': (page, null),
+      'at the limit': (at(508), null),
+      'past the limit': (at(509), 'Nesting too deep'),
+      'a node field twice': (page.insertNode(twice), 'duplicate page field'),
+      'a top-level field twice': (
+        NotedPage.fromParts(RawObject([...top.entries, ('other', RawJson.nullValue)]), meta, page.nodes),
+        'duplicate page field',
+      ),
+      'nodes twice, written once': (
+        NotedPage.fromParts(RawObject([...top.entries, ('nodes', RawJson.nullValue)]), meta, page.nodes),
+        null,
+      ),
+    };
+    for (final MapEntry(key: name, value: (p, why)) in cases.entries) {
+      expect(pageReadProblem(p), why == null ? isNull : contains(why), reason: name);
+      final Matcher reads = why == null ? returnsNormally : throwsA(isA<PageFormatException>());
+      expect(() => readPage(writePage(p)), reads, reason: name);
+    }
+  });
+
   test('rejects files that are not Noted pages', () {
     expect(() => readPage('not json'), throwsA(isA<PageFormatException>()));
     expect(() => readPage('{"nodes":[]}'), throwsA(isA<PageFormatException>()));

@@ -14,10 +14,13 @@ import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:noted/src/export/export_dialogs.dart';
 import 'package:noted/src/export/export_flow.dart';
 import 'package:noted/src/import/convert.dart' show runInIsolate;
+import 'package:noted_box_ai/noted_box_ai.dart' show AiCodec;
 import 'package:noted_box_attachments/noted_box_attachments.dart';
 import 'package:noted_box_drawing/noted_box_drawing.dart';
+import 'package:noted_box_flow/noted_box_flow.dart';
 import 'package:noted_box_note/noted_box_note.dart';
 import 'package:noted_box_sheet/noted_box_sheet.dart' show SheetCodec;
 import 'package:noted_canvas/noted_canvas.dart';
@@ -125,11 +128,13 @@ void main() {
   }
 
   Future<void> until(WidgetTester t, bool Function() done) async {
-    for (var i = 0; i < 300 && !done(); i++) {
+    // Real time, not turns: on a busy computer one write to the disk can take seconds.
+    final watch = Stopwatch()..start();
+    while (!done() && watch.elapsed < const Duration(seconds: 60)) {
       await t.pump(const Duration(milliseconds: 50));
       await t.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 10)));
     }
-    expect(done(), isTrue, reason: 'waited too long');
+    expect(done(), isTrue, reason: 'waited ${watch.elapsedMilliseconds} ms');
   }
 
   Future<void> insert(WidgetTester t, ShellWorld w, BoxRecord box) async {
@@ -167,6 +172,21 @@ void main() {
   }
 
   File exported(String name) => File('${out.path}${Platform.pathSeparator}$name');
+
+  // 0245: the flow's CSV label is long, and a phone is narrow and short.
+  testWidgets('the format dialog shows a flow\'s formats whole on a narrow screen', (t) async {
+    t.view.physicalSize = const Size(320, 480);
+    t.view.devicePixelRatio = 1;
+    addTearDown(t.view.reset);
+    final formats = FlowModule().exportFormats(FlowData.empty());
+    await t.pumpWidget(MaterialApp(home: ExportFormatDialog(boxLabel: 'Flow', formats: formats)));
+    expect(t.takeException(), isNull);
+    await t.ensureVisible(find.byKey(const ValueKey('export-format-text')));
+    await t.pumpAndSettle();
+    await t.tap(find.byKey(const ValueKey('export-format-text')));
+    await t.pump();
+    expect(t.takeException(), isNull);
+  });
 
   group('the File menu', () {
     testWidgets('has Export…, on only with exactly one box selected', (t) async {
@@ -312,6 +332,70 @@ void main() {
       // 300 logical px wide is 225 pt; the height is the note's own times 0.75.
       final h = (w.nb.current!.page.node('a')!.bounds!.height * 0.75).toStringAsFixed(2).replaceFirst(RegExp(r'\.?0+$'), '');
       expect(String.fromCharCodes(pdf), contains('/MediaBox [0 0 225 $h]'));
+      await w.close(t);
+    });
+  });
+
+  group('a box larger than its frame', () {
+    NoteData table(int columns, int rows) => NoteData({
+      'document': {
+        'type': 'page',
+        'children': [
+          noteTable([
+            for (var r = 0; r < rows; r++) [for (var c = 0; c < columns; c++) 'r${r}c$c'],
+          ]),
+        ],
+      },
+    });
+
+    /// The exported picture's size, in page units.
+    Future<Size> sizeOf(WidgetTester t, String name) async {
+      final px = (await t.runAsync(() => decodeToRgba(exported(name).readAsBytesSync(), 'x')))!;
+      return Size(px.width.toDouble(), px.height.toDouble());
+    }
+
+    testWidgets('a table wider than its note is whole in the picture, the PDF and an AI box\'s', (t) async {
+      final w = await open(t);
+      const at = Bounds(100, 100, 300, 200);
+      await insert(t, w, _box(const NoteCodec(), 'a', table(10, 3), at));
+      expect(await export(t, w, 'a', 'png'), 'Exported Alpha - Note.png.');
+      final size = await sizeOf(t, 'Alpha - Note.png');
+      // Ten columns of 160, at 2x.
+      expect(size.width, inInclusiveRange(3200, 3500));
+      await export(t, w, 'a', 'pdf');
+      final pdf = String.fromCharCodes(exported('Alpha - Note.pdf').readAsBytesSync());
+      final width = double.parse(RegExp(r'/MediaBox \[0 0 ([\d.]+) ').firstMatch(pdf)![1]!);
+      expect(width, closeTo(size.width / 2 * 0.75, 0.01));
+      final ai = const AiCodec().decode(const NoteCodec().encode(table(10, 3)), 1);
+      await insert(t, w, _box(const AiCodec(), 'ai', ai, at));
+      await export(t, w, 'ai', 'png');
+      expect((await sizeOf(t, 'Alpha - AI box.png')).width, size.width);
+      await w.close(t);
+    });
+
+    testWidgets('one past the largest picture is named', (t) async {
+      final w = await open(t);
+      await insert(t, w, _box(const NoteCodec(), 'a', table(40, 2), const Bounds(100, 100, 300, 200)));
+      expect(await export(t, w, 'a', 'png'), 'Exported Alpha - Note.png. $exportPictureCut');
+      expect((await sizeOf(t, 'Alpha - Note.png')).width, exportMaxSide);
+      expect(await export(t, w, 'a', 'pdf'), 'Exported Alpha - Note.pdf. $exportPictureCut');
+      expect(await export(t, w, 'a', 'text'), 'Exported Alpha - Note.txt.');
+      await w.close(t);
+    });
+
+    testWidgets('a note so long that its text is too small to read says so', (t) async {
+      const tiny = 'The text in the picture is too small to read: the box is too large.';
+      final w = await open(t);
+      await insert(t, w, _box(const NoteCodec(), 'a', table(2, 200), const Bounds(100, 100, 400, 200)));
+      expect(await export(t, w, 'a', 'png'), 'Exported Alpha - Note.png. $tiny');
+      expect(await export(t, w, 'a', 'jpeg'), 'Exported Alpha - Note.jpg. $tiny');
+      expect(await export(t, w, 'a', 'pdf'), 'Exported Alpha - Note.pdf. $tiny');
+      expect(await export(t, w, 'a', 'text'), 'Exported Alpha - Note.txt.');
+      exported('Alpha - Note.png').deleteSync();
+      // Longer than 4,096 too: smaller than on the page, and readable.
+      await insert(t, w, _box(const NoteCodec(), 'b', table(2, 120), const Bounds(600, 100, 400, 200)));
+      expect(w.nb.current!.page.node('b')!.bounds!.height, inInclusiveRange(4200, 6000));
+      expect(await export(t, w, 'b', 'png'), 'Exported Alpha - Note.png.');
       await w.close(t);
     });
   });

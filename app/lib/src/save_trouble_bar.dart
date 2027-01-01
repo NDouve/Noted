@@ -55,6 +55,14 @@ class _SaveTroubleBarState extends State<SaveTroubleBar> {
     }
   }
 
+  // Asks first; nothing is discarded unless the same page is still open.
+  Future<String?> _discardChanges() async {
+    final page = _nb.current;
+    final yes = await _nb.questioner?.call(UserQuestion.discardChanges, _nb.trouble.title) ?? false;
+    if (yes && identical(_nb.current, page)) await _nb.discardChanges();
+    return null;
+  }
+
   Widget _button(String key, String label, VoidCallback onPressed) =>
       TextButton(key: ValueKey(key), onPressed: onPressed, child: Text(label));
 
@@ -113,12 +121,7 @@ class _SaveTroubleBarState extends State<SaveTroubleBar> {
         _button(
           'save-trouble-discard',
           'Discard changes',
-          () => unawaited(
-            _run(() async {
-              await _nb.discardChanges();
-              return null;
-            }),
-          ),
+          () => unawaited(_run(_discardChanges)),
         ),
       if (t.kind == TroubleKind.preview && t.canDiscardKept)
         _button(
@@ -233,6 +236,11 @@ Future<bool> showTroubleQuestion(
       'This page has changes that couldn\'t be saved and an AI write held back. Delete them too?',
       'Delete them too',
     ),
+    UserQuestion.discardChanges => (
+      'Discard changes?',
+      'The changes to "$title" that couldn\'t be saved will be lost. Discarding them can\'t be undone.',
+      'Discard changes',
+    ),
     UserQuestion.discardKept => (
       'Discard kept changes?',
       'The changes kept for "$title" can\'t be saved to the page. Discarding them can\'t be undone.',
@@ -264,6 +272,18 @@ Future<bool> showTroubleQuestion(
           'They stay kept and are saved if you add the folder again.',
       'Remove binder',
     ),
+    UserQuestion.removeWithHeldTitles => (
+      'Remove and lose what you typed?',
+      'What you typed as a page title is not in its page yet, because the page can\'t be saved now: $title. '
+          'Removing this from the sidebar loses it. Cancel keeps it until the page can be saved.',
+      'Remove and lose it',
+    ),
+    UserQuestion.leaveTitles => (
+      'Page titles aren\'t saved',
+      'What you typed as a page title is not in its page, because the page\'s folder is away, and Noted couldn\'t save it on this device: $title. '
+          'Cancel, then bring the folder back or free up space on this device.',
+      'Leave and lose it',
+    ),
     UserQuestion.deleteHeldAiWrite => (
       'Delete this page?',
       'The AI write held back for "$title" will be deleted with it.',
@@ -273,6 +293,29 @@ Future<bool> showTroubleQuestion(
       'Delete this AI write?',
       'The AI write held back for "$title" will be deleted. This can\'t be undone.',
       'Delete the AI write',
+    ),
+    UserQuestion.openWithKeptEdits => (
+      'Open this binder?',
+      '$title When the binder opens, they are put back into it. '
+          'Noted can\'t tell whether they were made in this binder.',
+      'Open binder',
+    ),
+    UserQuestion.openWhereChangesWait => (
+      'Open the binder from this folder?',
+      '$title They are saved into this folder when you open it. '
+          'If it is only a copy, choose Cancel and bring the binder\'s own folder back.',
+      'Open binder',
+    ),
+    UserQuestion.discardFolderEdits => (
+      'Discard the kept edits?',
+      '$title will be deleted, and the binder is added without them. This can\'t be undone.',
+      'Discard kept edits',
+    ),
+    UserQuestion.deleteUnfinishedSave => (
+      'Delete this unfinished save?',
+      'Noted stopped while it was saving $title. The save may hold changes that are nowhere else. '
+          'Deleting it can\'t be undone.',
+      'Delete the unfinished save',
     ),
   };
   final answer = await showDialog<bool>(

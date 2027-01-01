@@ -6,6 +6,7 @@ import 'package:flutter/material.dart';
 import 'package:noted_canvas/noted_canvas.dart' show NotedMetrics, notedDestructiveButtonStyle;
 
 import 'notebook.dart';
+import 'page_reason.dart';
 
 /// What the user chose when saving a template.
 class SaveTemplateChoice {
@@ -221,7 +222,7 @@ class _PickTemplateDialogState extends State<_PickTemplateDialog> {
                       enabled: false,
                       leading: Icon(Icons.block_rounded, size: NotedMetrics.of(context).icon),
                       title: Text(u.path.split(RegExp(r'[\\/]')).last, overflow: TextOverflow.ellipsis),
-                      subtitle: Text("Can't open: ${u.reason}"),
+                      subtitle: Text("Can't open: ${plainPageReason(u.reason)}"),
                     ),
                   if (_error != null)
                     Padding(

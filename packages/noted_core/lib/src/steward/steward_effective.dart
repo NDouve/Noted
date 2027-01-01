@@ -68,6 +68,13 @@ bool isStewardCopyName(String name) =>
     name.endsWith('.json') &&
     name != binderFileName;
 
+/// Whether a binder is read from the file [name] in its folder: a page, the
+/// binder file, or a conflict copy of either.
+bool isBinderFolderFile(String name) =>
+    name.endsWith('.canvas') ||
+    name == binderFileName ||
+    isStewardCopyName(name);
+
 /// One page file of the binder, as read from disk.
 final class StewardPageFile {
   /// A file that parsed as [page]. [stewardTypeAllowed]: its page chain (its
@@ -109,10 +116,13 @@ final class StewardBoxSeen {
 
   String get pageId => file.page!.id;
 
-  /// Whether a recorded version of the box, at any depth, is refused because a
-  /// field is there twice: the codes it revokes can't be told, so nothing is authorized
-  /// ([stewardVersionRefusedText]). A newer format's entry doesn't count.
-  bool get versionRefused => typeAllowed && box.hasRepeatingConflict;
+  /// Whether the box or a recorded version of it is marked encrypted
+  /// ([stewardBoxIsEncrypted]), or a recorded version, at any depth, is refused
+  /// because a field is there twice: the codes it revokes can't be told, so
+  /// nothing is authorized ([stewardVersionRefusedText]). A newer format's entry
+  /// doesn't count.
+  bool get versionRefused =>
+      typeAllowed && (box.hasRepeatingConflict || stewardBoxIsEncrypted(box));
 }
 
 /// What a copy holds that restricts the steward (rule 2).
@@ -268,8 +278,9 @@ String stewardCopyBlocksText(String name) =>
 const String stewardPageUnreadableText =
     'A page of this binder can\'t be read.';
 
-/// The text of a block when the steward box has a recorded version that is
-/// refused for a field that is there twice ([StewardBoxSeen.versionRefused]).
+/// The text of a block when the steward box, or a recorded version of it, is
+/// marked encrypted, or has a recorded version refused for a field that is there
+/// twice ([StewardBoxSeen.versionRefused]).
 const String stewardVersionRefusedText =
     'The steward box has another version that can\'t be read, so its revoked codes can\'t be checked.';
 

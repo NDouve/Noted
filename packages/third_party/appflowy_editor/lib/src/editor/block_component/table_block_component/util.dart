@@ -2,11 +2,42 @@ import 'package:appflowy_editor/appflowy_editor.dart';
 import 'package:collection/collection.dart';
 
 Node? getCellNode(Node tableNode, int col, int row) {
-  return tableNode.children.firstWhereOrNull(
-    (n) =>
-        n.attributes[TableCellBlockKeys.colPosition] == col &&
-        n.attributes[TableCellBlockKeys.rowPosition] == row,
-  );
+  bool matches(Node n) {
+    final attributes = n.attributes;
+
+    return attributes[TableCellBlockKeys.colPosition] == col &&
+        attributes[TableCellBlockKeys.rowPosition] == row;
+  }
+
+  // Noted patch: cells are stored column by column, so look there first; the
+  // search below is for a table in another order.
+  final rowsLen = tableNode.attributes[TableBlockKeys.rowsLen];
+  if (rowsLen is int && row >= 0 && row < rowsLen) {
+    final cell = tableNode.childAtIndexOrNull(col * rowsLen + row);
+    if (cell != null && matches(cell)) {
+      return cell;
+    }
+  }
+
+  return tableNode.children.firstWhereOrNull(matches);
+}
+
+/// Noted patch: the cells of [tableNode] by (column, row), in one pass. A
+/// place with more than one cell lists them all.
+Map<(Object?, Object?), List<Node>> cellNodesByPosition(Node tableNode) {
+  final cells = <(Object?, Object?), List<Node>>{};
+  for (final n in tableNode.children) {
+    final attributes = n.attributes;
+    cells.putIfAbsent(
+      (
+        attributes[TableCellBlockKeys.colPosition],
+        attributes[TableCellBlockKeys.rowPosition],
+      ),
+      () => [],
+    ).add(n);
+  }
+
+  return cells;
 }
 
 extension TableCellNodeDynamicExtension on dynamic {

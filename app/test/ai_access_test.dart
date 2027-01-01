@@ -8,6 +8,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:noted/main.dart';
 import 'package:noted/src/notebook.dart';
 import 'package:noted_core/noted_core.dart';
+import 'package:noted_core/src/storage/dataless.dart' show debugDatalessPaths, debugMarkDataless, debugUnmarkDataless;
 import 'support/notebook_folder.dart';
 import 'support/raw_fields.dart';
 
@@ -277,12 +278,142 @@ void main() {
       expect(nb.aiAccessFor(child).value, AiAccess.open);
     });
 
-    test('a parent unreadable for another reason is as before', () async {
+    // Discovery 2026-12-22, R-11: a page above that can't be read, whatever the reason.
+    test('a parent that is not a page: Guarded, listed, open and after a restart', () async {
       await nb.setAiAccess(parent, AiAccess.open);
       await nb.flush();
-      file.writeAsStringSync('not a page');
-      await reload();
+      final text = file.readAsStringSync();
       expect(nb.aiAccessFor(child).value, AiAccess.open);
+      file.writeAsStringSync('not a page');
+      await nb.checkFile(file.path);
+      expectHeld(types: false);
+      expect(nb.inheritedAiAccessFor(child), const EffectiveAiAccess(AiAccess.guarded, ConfigSource.appDefault));
+      expect(nb.allowedOwnAiAccessFor(child), [AiAccess.guarded]);
+      await reload();
+      expectHeld(types: false);
+      file.writeAsStringSync(text);
+      await nb.checkFile(file.path);
+      expect(nb.aiAccessFor(child).value, AiAccess.open);
+      await nb.open(parent);
+      file.writeAsStringSync('not a page');
+      await nb.checkFile(file.path);
+      expectHeld(types: false);
+      expect(nb.aiAccessFor(parent).value, AiAccess.open, reason: 'the page itself keeps its header');
+      await nb.open(grandchild);
+      expectHeld(types: false);
+      file.writeAsStringSync(text);
+      await nb.checkFolders();
+      await nb.checkFile(file.path);
+      expect(nb.aiAccessFor(child).value, AiAccess.open);
+    });
+
+    test('a parent whose file is gone: Guarded, now and after a restart', () async {
+      await nb.setAiAccess(parent, AiAccess.open);
+      await nb.flush();
+      file.deleteSync();
+      await nb.checkFile(file.path);
+      expectHeld(types: false);
+      await reload();
+      expectHeld(types: false);
+    });
+
+    test('a parent above itself: Guarded', () async {
+      await nb.setAiAccess(parent, AiAccess.open);
+      await nb.flush();
+      final p = readPage(file.readAsStringSync());
+      file.writeAsStringSync(writePage(p.withMeta(p.meta.withParent(grandchild))));
+      await reload();
+      expectHeld(types: false);
+    });
+
+    for (final isOpen in [false, true]) {
+      test('a parent that is not downloaded, ${isOpen ? 'open' : 'listed'}: Guarded until it is', () async {
+        await nb.setAiAccess(parent, AiAccess.open);
+        await nb.flush();
+        if (isOpen) await nb.open(parent);
+        addTearDown(() => debugDatalessPaths = null);
+        debugMarkDataless(file.path);
+        await nb.checkFile(file.path);
+        expectHeld(types: false);
+        expect(nb.aiAccessFor(parent).value, AiAccess.open);
+        await nb.checkFolders();
+        expectHeld(types: false);
+        debugUnmarkDataless(file.path);
+        await nb.checkFile(file.path);
+        expect(nb.aiAccessFor(child).value, AiAccess.open);
+        expect(nb.aiAccessFor(grandchild).value, AiAccess.open);
+      });
+    }
+
+    for (final (what, error) in <(String, Object)>[
+      ('a file error', const FileSystemException('held')),
+      ('another error', StateError('held')),
+    ]) {
+      test('a listed parent whose read fails with $what: Guarded, and the folder check reads it again', () async {
+        await nb.setAiAccess(parent, AiAccess.open);
+        await nb.flush();
+        file.writeAsStringSync('${file.readAsStringSync()}\n');
+        nb.syncHook = (point, path) async {
+          if (point == 'check-read' && path.endsWith('$parent.canvas')) throw error;
+        };
+        try {
+          await nb.checkFile(file.path);
+        } on StateError {
+          // Passed on, as before.
+        }
+        expectHeld(types: false);
+        nb.syncHook = null;
+        await nb.checkFolders();
+        expect(nb.aiAccessFor(child).value, AiAccess.open);
+      });
+    }
+
+    test('a listed parent whose file is not text: Guarded until it reads', () async {
+      await nb.setAiAccess(parent, AiAccess.open);
+      await nb.flush();
+      final text = file.readAsStringSync();
+      file.writeAsBytesSync([0xC3, 0x28, 0xFF]);
+      await nb.checkFile(file.path);
+      expectHeld(types: false);
+      file.writeAsStringSync(text);
+      await nb.checkFile(file.path);
+      expect(nb.aiAccessFor(child).value, AiAccess.open);
+    });
+
+    // Codex R-21: only what reads the file on a change lets the refusal go.
+    test('a closed parent repaired and shown as a recovery preview: a folder check does not let go', () async {
+      final guarded = file.readAsStringSync();
+      await nb.flush();
+      nb.dispose();
+      nb = Notebook(
+        PageStore(pages),
+        buildModules(),
+        saveDelay: const Duration(hours: 1),
+        bindersFile: File('${root.path}/app/binders.json'),
+        recoveryDirectory: Directory('${root.path}/recovery'),
+        folderCheckInterval: Duration.zero,
+      );
+      await nb.load();
+      await nb.open(parent);
+      await nb.setAiAccess(parent, AiAccess.open);
+      addPageField(file, '"nodes":[]');
+      await nb.checkFile(file.path);
+      expectHeld(types: false);
+      await nb.open(grandchild);
+      expectHeld(types: false);
+      // The kept change can't land, so the page opens as a preview of it.
+      nb.syncHook = (point, _) async {
+        if (point == 'recover-reread') throw const FileSystemException('held');
+      };
+      file.writeAsStringSync(guarded);
+      await nb.open(parent);
+      expect(nb.trouble.kind.name, 'preview');
+      expect(nb.ownAiAccess(parent), AiAccess.open);
+      expectHeld(types: false);
+      for (var i = 0; i < 2; i++) {
+        await nb.checkFolders();
+        expectHeld(types: false);
+      }
     });
   });
 }

@@ -134,3 +134,11 @@ Future<void> deleteTestFolder(Directory dir, {Iterable<Notebook>? notebooks}) as
     fail('Could not delete ${dir.path} after the notebooks settled: $e. In flight: ${inFlightOf(own) ?? 'nothing'}.');
   }
 }
+
+/// Where a test puts the folder [path] while it is away. Not beside it: a binder
+/// whose folder got another name there is found again by its id (0280).
+String awayFrom(String path) {
+  final dir = Directory(path);
+  final to = Directory('${dir.parent.path}${Platform.pathSeparator}.away')..createSync();
+  return '${to.path}${Platform.pathSeparator}${dir.uri.pathSegments.lastWhere((s) => s.isNotEmpty)}';
+}

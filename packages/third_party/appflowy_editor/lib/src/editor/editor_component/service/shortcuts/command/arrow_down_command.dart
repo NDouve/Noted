@@ -44,7 +44,8 @@ CommandShortcutEventHandler _moveCursorDownCommandHandler = (editorState) {
 CommandShortcutEvent moveCursorBottomSelectCommand = CommandShortcutEvent(
   key: 'move cursor to end of file and select all',
   getDescription: () => AppFlowyEditorL10n.current.cmdMoveCursorBottomSelect,
-  command: 'ctrl+shift+arrow down',
+  // Noted patch: and with End.
+  command: 'ctrl+shift+arrow down,ctrl+shift+end',
   macOSCommand: 'cmd+shift+arrow down',
   handler: _moveCursorBottomSelectCommandHandler,
 );

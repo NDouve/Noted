@@ -2,6 +2,7 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter/gestures.dart';
@@ -66,9 +67,27 @@ final class SheetWorld {
       ModuleRegistry()..register(module, isDefault: true),
     );
     addTearDown(c.dispose);
+    SheetClipboard.changeCount = () async => clipboardIsOurs ? clipboardChanges : null;
+    addTearDown(() {
+      SheetClipboard.changeCount = null;
+      SheetClipboard.readHtml = () async => null;
+    });
     t.binding.defaultBinaryMessenger.setMockMethodCallHandler(SystemChannels.platform, (call) async {
-      if (call.method == 'Clipboard.setData') clipboard = (call.arguments as Map)['text'] as String?;
-      if (call.method == 'Clipboard.getData') return {'text': clipboard};
+      if (call.method == 'Clipboard.setData') {
+        await clipboardWait?.future;
+        if (clipboardFails) throw PlatformException(code: 'Clipboard error');
+        if (!clipboardIgnores) {
+          clipboard = (call.arguments as Map)['text'] as String?;
+          clipboardChanges++;
+          clipboardIsOurs = true;
+        }
+      }
+      if (call.method == 'Clipboard.getData') {
+        clipboardReads++;
+        await clipboardReadWait?.future;
+        if (clipboardReadFails) throw PlatformException(code: 'Clipboard error');
+        return {'text': clipboard};
+      }
       return null;
     });
   }
@@ -82,6 +101,25 @@ final class SheetWorld {
   late String id;
   final GlobalKey<PageCanvasState> canvas = GlobalKey();
   String? clipboard;
+
+  /// How often it changed.
+  int clipboardChanges = 0;
+
+  /// False while another program owns it: Windows then gives no number.
+  bool clipboardIsOurs = true;
+
+  /// Whether a write to the clipboard fails, and what it waits for.
+  bool clipboardFails = false;
+  Completer<void>? clipboardWait;
+
+  /// Whether a write says that it is done and isn't, as Flutter's on macOS.
+  bool clipboardIgnores = false;
+
+  /// What a read of the clipboard waits for, whether it fails, and how many
+  /// there were.
+  Completer<void>? clipboardReadWait;
+  bool clipboardReadFails = false;
+  int clipboardReads = 0;
 
   Future<void> pump({
     Size window = const Size(1400, 900),

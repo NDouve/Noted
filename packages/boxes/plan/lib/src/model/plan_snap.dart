@@ -155,21 +155,3 @@ PlanEntry typedPoint(
   }
   return (snap: PlanSnap((anchor + direction * meters).normalized, PlanSnapKind.typed), refused: null);
 }
-
-/// The scale two points of an image give. The first is the plan's origin, and
-/// an image's y runs down.
-final class ImageScale {
-  const ImageScale._(this.origin, this.metersPerPixel);
-
-  /// Null when the points are one or [meters] isn't a length above 0.
-  static ImageScale? of(PlanPoint first, PlanPoint second, double meters) {
-    final scale = meters / first.distanceTo(second);
-    return scale.isFinite && scale > 0 ? ImageScale._(first, scale) : null;
-  }
-
-  final PlanPoint origin;
-  final double metersPerPixel;
-
-  /// Where a point of the image is in the plan.
-  PlanPoint toPlan(PlanPoint pixel) => (PlanPoint(pixel.x - origin.x, origin.y - pixel.y) * metersPerPixel).normalized;
-}

@@ -22,6 +22,34 @@ class GateStore extends PageStore {
   // tail of a publish) or changes the folder.
   Future<void> Function()? afterSaveOnce;
 
+  // As [afterSaveOnce], for the next new page.
+  Future<void> Function()? afterNewOnce;
+
+  @override
+  Future<bool> saveNewText(
+    NotedPage page,
+    String text, {
+    Future<void> Function()? beforePublish,
+    void Function(FileStamp?)? onPublishStamp,
+    String? at,
+    bool Function()? stillAllowed,
+    CoordinationCheck? expect,
+  }) async {
+    final made = await super.saveNewText(
+      page,
+      text,
+      beforePublish: beforePublish,
+      onPublishStamp: onPublishStamp,
+      at: at,
+      stillAllowed: stillAllowed,
+      expect: expect,
+    );
+    final after = afterNewOnce;
+    afterNewOnce = null;
+    if (made) await after?.call();
+    return made;
+  }
+
   @override
   Future<String> readText(String pageId) async {
     final hook = beforeReadOnce;

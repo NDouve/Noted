@@ -110,6 +110,8 @@ const double contextMenuWidth = 248;
 /// Delete only, with no heading. Focus view is in the list only, named for what
 /// it does while the box is shown in it ([inFocusView]). [tools] are the
 /// commands of the box's own type that act on it ([boxTools]), in the list only.
+/// [extra] are the app's commands made for this box and this menu, a group of
+/// their own in the list.
 ContextMenuSpec boxContextSpec({
   required CommandRegistry registry,
   required Command boxesHere,
@@ -119,6 +121,7 @@ ContextMenuSpec boxContextSpec({
   bool managed = false,
   bool inFocusView = false,
   List<List<Command>> tools = const [],
+  List<Command> extra = const [],
 }) {
   final wrappers = <Command>[];
   ContextEntry? reg(String id, {String? label, bool destructive = false}) {
@@ -165,10 +168,11 @@ ContextMenuSpec boxContextSpec({
       [here],
       [?focusView],
       if (labels.isNotEmpty) labels,
+      if (extra.isNotEmpty) [for (final c in extra) ContextEntry(c, point: true)],
       [?delete],
     ],
     ring: [front, forward, backward, back, here, more],
-    points: [boxesHere, more.command, ...wrappers],
+    points: [boxesHere, more.command, ...wrappers, ...extra],
   );
 }
 
@@ -212,6 +216,7 @@ ContextMenuSpec canvasContextSpec({
   Listenable? listenable,
   bool Function()? focusView,
   bool inFocusView = false,
+  List<Command> extra = const [],
 }) {
   ContextEntry? reg(String id, {String? label}) {
     final c = registry[id];
@@ -233,13 +238,16 @@ ContextMenuSpec canvasContextSpec({
             focusView,
             label: inFocusView ? leaveFocusViewLabel : null,
           );
+    final more = extra.isEmpty ? null : ContextEntry(_moreCommand(), point: true, more: true);
     return ContextMenuSpec(
       groups: [
         [?find, ?fit],
         if (focus != null) [focus],
+        if (extra.isNotEmpty) [for (final c in extra) ContextEntry(c, point: true)],
       ],
-      ring: [find, fit, null, null, null, null],
-      points: [paste, ?focus?.command],
+      // The ring reaches the box's own commands through More.
+      ring: [find, fit, null, null, null, more],
+      points: [paste, ?focus?.command, ?more?.command, ...extra],
     );
   }
   final select = reg(CanvasCommands.select);

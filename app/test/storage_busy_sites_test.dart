@@ -9,6 +9,7 @@
 // over the test folder that refuses one kind of call, and checks that nothing
 // was written another way and the folder is as it was.
 
+import 'dart:async';
 import 'dart:io';
 import 'dart:typed_data';
 
@@ -301,6 +302,66 @@ void main() {
       expect(binders.listSync(), isEmpty);
     });
 
+    // The two ways a folder can't be made, and a coordinator that never answers.
+    Matcher cannotMake() => isA<NotebookException>().having(
+      (e) => e.message,
+      'message',
+      allOf(startsWith('Could not create the binder: '), isNot(contains('busy'))),
+    );
+
+    test('createBinder: a default binder folder that can\'t be made is said, and no binder is listed', () async {
+      final nb = make();
+      await nb.load();
+      final inTheWay = File('${app.path}/binders')..writeAsStringSync('a file');
+      expect(await _failure(nb.createBinder()), cannotMake());
+      expect(inTheWay.readAsStringSync(), 'a file');
+      expect(nb.binders, isEmpty);
+    });
+
+    test('createBinder: the binder\'s own folder that can\'t be made is said, and no binder is listed', () async {
+      final nb = make();
+      await nb.load();
+      final binders = Directory('${app.path}/binders')..createSync();
+      var replaced = false;
+      // A file takes the default folder's place right before the make.
+      final c = ScriptedCoordinator()
+        ..refuse = (w) {
+          if (!replaced && isWriteOn(w, binders.path)) {
+            replaced = true;
+            binders.deleteSync();
+            File(binders.path).writeAsStringSync('a file');
+          }
+          return false;
+        };
+      registerScripted(root, c);
+      expect(await _failure(nb.createBinder()), cannotMake());
+      expect(replaced, isTrue);
+      expect(nb.binders, isEmpty);
+    });
+
+    test('createBinder: a make the coordinator doesn\'t start in time is "busy", and a late grant makes nothing', () async {
+      final nb = make();
+      await nb.load();
+      final binders = Directory('${app.path}/binders')..createSync();
+      final c = _Never();
+      final real = root.resolveSymbolicLinksSync();
+      registerCoordinator(real, c);
+      addTearDown(() => unregisterCoordinator(real));
+      // The wait for the start is cut short; every other timer is as asked.
+      final e = await runZoned(
+        () => _failure(nb.createBinder()).timeout(const Duration(seconds: 10)),
+        zoneSpecification: ZoneSpecification(
+          createTimer: (self, parent, zone, duration, f) =>
+              parent.createTimer(zone, duration == coordinationStartTimeout ? Duration.zero : duration, f),
+        ),
+      );
+      expect(e, isA<NotebookException>().having((e) => e.message, 'message', 'Could not create the binder: the folder is busy. Try again.'));
+      c.grant.complete();
+      await c.done.future;
+      expect(binders.listSync(), isEmpty);
+      expect(nb.binders, isEmpty);
+    });
+
     test('savePageAsTemplate: a refused create of the templates folder is "busy", and no template is written', () async {
       final nb = make();
       await nb.load();
@@ -410,4 +471,20 @@ Future<Object?> _failure(Future<Object?> f) async {
     return e;
   }
   return null;
+}
+
+// Grants nothing until [grant]; [done] once the body then ran or was refused.
+class _Never implements StorageCoordinator {
+  final grant = Completer<void>();
+  final done = Completer<void>();
+
+  @override
+  Future<T> coordinate<T>(CoordinatedWrite write, Future<T> Function() body) async {
+    await grant.future;
+    try {
+      return await body();
+    } finally {
+      done.complete();
+    }
+  }
 }

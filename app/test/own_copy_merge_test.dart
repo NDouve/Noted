@@ -395,6 +395,56 @@ void main() {
     expect(nb.unreadable, isEmpty);
   });
 
+  test('a draft that collides with the original\'s version of its box is saved with it, both kept', () async {
+    await start();
+    final codec = modules.codecs.codecFor('noted.note')!;
+    final theirs = commitBox(baseBox, codec, codec.decode(doc('theirs'), 1), device: 'other');
+    File(originalPath()).writeAsStringSync(writePage(read(copyPath()).replaceNode(theirs)));
+    final c = nb.current!;
+    var commits = 0;
+    void commit() {
+      commits++;
+      c.commit(baseBox.id, codec.decode(doc('mine'), 1));
+    }
+
+    c.addEditorCommit(commit, boxId: baseBox.id, beforeExternal: (_, _) => commits == 0 ? commit : null);
+    await nb.checkFile(copyPath()).timeout(within);
+    await nb.flush();
+    expect((commits, File(copyPath()).existsSync(), nb.pageFileForTest(id)), (1, false, originalPath()));
+    for (final page in [c.page, read(originalPath())]) {
+      final box = page.node(baseBox.id)! as BoxRecord;
+      expect((box.snapshotText, box.conflicts.length), ('mine', 1));
+      expect(box.conflicts.single.node, theirs.toRaw());
+    }
+  });
+
+  test('a draft that collides, and the merge would lose a recorded version: the original keeps it', () async {
+    await start();
+    File(copyPath()).writeAsStringSync(
+      writePage(read(copyPath()).replaceNode(withRawRecords(baseBox, '[$newerRecord]'))),
+    );
+    await nb.checkFile(copyPath());
+    final c = nb.current!;
+    expect(rawRecordsOf(c.page, baseBox.id), '[$newerRecord]');
+    final codec = modules.codecs.codecFor('noted.note')!;
+    final record = c.page.node(baseBox.id)! as BoxRecord;
+    final theirs = commitBox(record, codec, codec.decode(doc('theirs'), 1), device: 'other');
+    File(originalPath()).writeAsStringSync(writePage(c.page.replaceNode(theirs)));
+    var commits = 0;
+    void commit() {
+      commits++;
+      c.commit(baseBox.id, codec.decode(doc('mine'), 1));
+    }
+
+    c.addEditorCommit(commit, boxId: baseBox.id, beforeExternal: (_, _) => commits == 0 ? commit : null);
+    await nb.checkFile(copyPath()).timeout(within);
+    await nb.flush();
+    expect(commits, 1);
+    expect((c.page.node(baseBox.id)! as BoxRecord).snapshotText, 'mine');
+    expect(rawRecordsOf(c.page, baseBox.id), '[$newerRecord]');
+    expect(rawRecords(File(originalPath()), baseBox.id), '[$newerRecord]');
+  });
+
   group('the retired copy (codex t8 pre-merge R-1)', () {
     test('a box deleted before the merge is not brought back by the copy\'s re-check', () async {
       await start();
@@ -768,6 +818,31 @@ void main() {
       await nb.folderTickForTest().timeout(within);
       await expectMerged(a, [e]);
       expect(nb.pendingReconcileForTest, isEmpty, reason: 'merged: nothing pending');
+    });
+
+    test('a merge the page reader could not read back writes nothing, and is not tried again until a file changes', () async {
+      await start();
+      File(copyPath()).writeAsStringSync(writePage(read(copyPath()).insertNode(nestedBox('deep', 'r-1', depth: 1))));
+      await nb.checkFile(copyPath()).timeout(within);
+      final original = writePage(read(copyPath()).replaceNode(nestedBox('deep', 'r-2')));
+      File(originalPath()).writeAsStringSync(original);
+      var merges = 0;
+      nb.conflictMergeHook = (p) {
+        merges++;
+        return p;
+      };
+      for (var i = 0; i < 3; i++) {
+        await nb.checkFile(copyPath()).timeout(within);
+        await nb.folderTickForTest().timeout(within);
+      }
+      nb.conflictMergeHook = null;
+      final p = nb.pendingReconcileForTest.single;
+      expect(p.own, isTrue);
+      expect(p.cause, PendingCause.dropsData);
+      expect(p.reason, contains('could not be read back'));
+      expect(merges, 1);
+      expect(File(originalPath()).readAsStringSync(), original);
+      expect(nb.pageFileForTest(id), copyPath());
     });
 
     test('A1: an own-file refusal is dropped when the page is no longer the open one, and never shadows a listed row', () async {

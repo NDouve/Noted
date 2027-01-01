@@ -70,7 +70,7 @@ final class CountingFlowCodec extends BoxCodec<FlowData> {
 
 /// A box context for a flow box outside a canvas: commits are recorded.
 final class FakeFlowBox implements BoxContext<FlowData> {
-  FakeFlowBox(this.data, {this.readOnly = false});
+  FakeFlowBox(this.data, {this.readOnly = false, this.offscreen = false});
 
   @override
   FlowData data;
@@ -102,5 +102,5 @@ final class FakeFlowBox implements BoxContext<FlowData> {
   @override
   void insertFilesBeside(List<IncomingFile> files) {}
   @override
-  bool get offscreen => false;
+  final bool offscreen;
 }

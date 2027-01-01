@@ -2,6 +2,7 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
+import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -210,6 +211,8 @@ void main() {
   testWidgets('P, E, V and Escape change the tool and the toolbar follows at once', (t) async {
     await pump(t);
     expect(checked(t, 'Select and type (V)'), isTrue);
+    // The letters wait for a press on the page (the middle button does nothing else).
+    await t.tapAt(t.getCenter(find.byKey(PageCanvas.overlayKey)), kind: PointerDeviceKind.mouse, buttons: kMiddleMouseButton);
     await t.sendKeyEvent(LogicalKeyboardKey.keyP);
     await t.pump();
     expect(selection.active, pen);
