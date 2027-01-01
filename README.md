@@ -16,7 +16,7 @@ There is no public build yet.
 
 CI (`.github/workflows/ci.yml`) runs analyze and tests and builds Windows and macOS on every push and pull request; pushes to `main` also build an unsigned iOS `.ipa` and an Android `.apk`. The run keeps them for 14 days; the iPad build comes from there. A nightly workflow also builds macOS and the `.ipa`.
 
-`.github/workflows/release.yml`, started by hand, makes a draft test release of a commit whose CI is green: a Windows installer and zip, and with the platforms set to `all` also a macOS zip and an Android `.apk`, none of them signed. [Try Noted](docs/testing/try-noted.md) says how to install one, what to try and how to remove it.
+`.github/workflows/release.yml`, started by hand, makes a draft test release of a commit whose CI is green: a Windows installer and zip, and with the platforms set to `all` also a macOS zip and an Android `.apk`. The Windows and macOS files are not signed. The `.apk` is signed with a debug key. [Try Noted](docs/testing/try-noted.md) says how to install one, what to try and how to remove it.
 
 On iPad, the Noted folder shows in the Files app under On My iPad > Noted, so notes can be copied off by hand.
 
