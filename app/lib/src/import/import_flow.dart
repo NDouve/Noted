@@ -161,8 +161,11 @@ Future<void> _runImport(
     if (f == ImportFormat.model && models is ModelModule) {
       try {
         final length = await sources[i].length();
-        final head = isStl ? await sources[i].start?.call(84) : null;
-        modelProblem = models.importRefusal(sources[i].name, length, head);
+        // By its length first: nothing of a file over the cap is read.
+        modelProblem = models.importRefusal(sources[i].name, length);
+        if (modelProblem == null && isStl) {
+          modelProblem = models.importRefusal(sources[i].name, length, await sources[i].start?.call(84));
+        }
       } on FileSystemException catch (e) {
         debugPrint('Reading ${sources[i].name} failed: $e');
         modelProblem = 'The file can’t be read.';

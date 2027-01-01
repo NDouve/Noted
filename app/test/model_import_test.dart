@@ -316,7 +316,7 @@ void main() {
     final picker = importPicker;
     addTearDown(() => importPicker = picker);
     final w = await _open(t);
-    var reads = 0;
+    var reads = 0, starts = 0;
     importPicker = () async => [
       ImportSource(
         'huge.stl',
@@ -325,6 +325,10 @@ void main() {
           reads++;
           return Uint8List(0);
         },
+        start: (count) async {
+          starts++;
+          return Uint8List(count);
+        },
       ),
     ];
     w.canvas(t).commands[AppCommands.import]!.run();
@@ -332,10 +336,10 @@ void main() {
     expect(find.textContaining('huge.stl is 257 MB.'), findsOneWidget);
     expect(_isChosen(t, 'asFile'), isTrue);
     expect(find.byKey(const ValueKey('import-unit-mm')), findsNothing);
-    expect(reads, 0);
+    expect((reads, starts), (0, 0));
     await _press(t, w, 'import-cancel');
     await _done(t, w);
-    expect(reads, 0);
+    expect((reads, starts), (0, 0));
     expect(_types(w), isEmpty);
     await w.close(t);
   });
