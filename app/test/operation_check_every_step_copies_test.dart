@@ -10,6 +10,9 @@
 // Templates, copies and landings; the moves, delete and Undo are in
 // `operation_check_every_step_test.dart`.
 
+@Timeout(Duration(minutes: 10)) // one run of the whole operation per release point
+library;
+
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
