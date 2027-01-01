@@ -41,7 +41,7 @@ $allowed = @{
   # same wrapper; that, the scriptblocks of a test row and of the waits, and
   # the local web server that stands in for GitHub.
   'installer.runner.ps1'      = @('Start-Process -FilePath $Path -ArgumentList $Arguments -WorkingDirectory $Folder -NoNewWindow -PassThru', '$Body', '$Condition', '$Want', '$listener.Start()')
-  # package-windows.ps1, in process: it refuses before it does anything.
+  # package-windows.ps1 or a copy of it, in process: it refuses before it starts anything.
   'build-installer.smoke.ps1' = @('$package')
   # The maintainer's gh and dart, and the signing tool, which get a key on
   # stdin as exact bytes. The maintainer runs it by hand.

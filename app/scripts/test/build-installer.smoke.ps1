@@ -134,12 +134,13 @@ try {
   $built = Join-Path $root 'repo\app\build\windows\x64\runner\Release'
   foreach ($d in $copy, (Join-Path $built 'data')) { [void](New-Item -ItemType Directory -Force $d) }
   foreach ($n in 'package-windows.ps1', 'mcp-install.ps1') { [IO.File]::Copy((Join-Path $scripts $n), (Join-Path $copy $n)) }
+  $package = Join-Path $copy 'package-windows.ps1'
   [IO.File]::WriteAllBytes((Join-Path $built 'noted.exe'), (New-Image 0x8664 0x22))
   $appSo = Join-Path $built 'data\app.so'
   function Get-SkipBuildRefusal([string]$Strings) {
     $nul = [string][char]0
     [IO.File]::WriteAllBytes($appSo, [Text.Encoding]::ASCII.GetBytes("${nul}ELF$nul$Strings$nul"))
-    Get-Refusal { & (Join-Path $copy 'package-windows.ps1') -SkipBuild -LocalAppData $root }
+    Get-Refusal { & $package -SkipBuild -LocalAppData $root }
   }
   $asked = $env:NOTED_UPDATE_TEST
   try {
@@ -153,7 +154,7 @@ try {
     $why = Get-SkipBuildRefusal 'noted-binder.json'
     Expect ($why -match 'no server version is known') "-SkipBuild goes on with an ordinary build ($why)"
     [IO.File]::Delete($appSo)
-    $why = Get-Refusal { & (Join-Path $copy 'package-windows.ps1') -SkipBuild -LocalAppData $root }
+    $why = Get-Refusal { & $package -SkipBuild -LocalAppData $root }
     Expect ($why -match "can't be checked.*without -SkipBuild") "-SkipBuild refuses a build without an app.so ($why)"
     Expect (-not (Test-Path -LiteralPath (Join-Path $root 'repo\app\build\package'))) 'a refused build is not staged'
   } finally {
