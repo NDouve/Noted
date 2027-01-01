@@ -43,10 +43,12 @@ Future<void> _paste(WeakReference<EditorState> weak, WeakReference<NoteCommandTa
   AppFlowyClipboardData? data;
   String? html;
   if (images.isNotEmpty && weakTarget != null) {
-    // Office programs put a picture of the copied text beside it.
+    // Office programs put a picture of the copied text beside it, and not all
+    // of them HTML: tab-separated cells are that text too.
     html = await NoteClipboard.html();
-    data = html == null ? null : await AppFlowyClipboard.getData();
-    if (html == null || (data?.text ?? '').trim().isEmpty) {
+    data = await AppFlowyClipboard.getData();
+    final beside = data.text ?? '';
+    if (beside.trim().isEmpty || (html == null && tabSeparatedBlocks(beside) == null)) {
       _insertImages(images, weak.target, weakTarget.target);
       return;
     }

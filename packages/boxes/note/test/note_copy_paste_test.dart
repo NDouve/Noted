@@ -838,6 +838,14 @@ void main() {
       }
     }, variant: onWindows);
 
+    testWidgets('a picture beside tab-separated cells, no HTML: the cells are pasted', (t) async {
+      FileClipboard.read = () async => [
+        IncomingFile('Pasted image.png', Uint8List.fromList([1, 2, 3])),
+      ];
+      final p = await pasted(t, text: 'Item\tPrice\r\nTiles\t120\r\n');
+      expect(p.blocks.first.type, 'table');
+    }, variant: onWindows);
+
     testWidgets('a picture of copied cells beside them is not pasted instead of them', (t) async {
       FileClipboard.read = () async => [
         IncomingFile('Pasted image.png', Uint8List.fromList([1, 2, 3])),

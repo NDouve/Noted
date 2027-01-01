@@ -148,6 +148,8 @@ void main() {
     final original = linkLog;
     linkLog = lines.add;
     addTearDown(() => linkLog = original);
+    // A clipboard with the picture only: its text is read too.
+    AppFlowyClipboard.mockSetData(const AppFlowyClipboardData());
     await newNote(t, 'caption');
     await t.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
     await t.sendKeyEvent(LogicalKeyboardKey.keyV);
