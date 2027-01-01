@@ -8,7 +8,10 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:noted/src/app_settings.dart';
+import 'package:noted/src/app_version.dart';
 import 'package:noted/src/update/app_update.dart';
+import 'package:noted/src/update/update_feed.dart';
 import 'package:noted/src/update/update_file.dart';
 import 'package:noted/src/update/update_run.dart';
 import 'package:noted/src/update/update_test_hook.dart';
@@ -17,6 +20,29 @@ import '../support/real_io.dart';
 import 'update_world.dart';
 
 const String unsaved = "Not updated: some of your changes aren't saved yet.";
+
+// Counts the times the switch is asked for.
+class _AskedSettings extends AppSettings {
+  _AskedSettings(super.file);
+
+  int asked = 0;
+
+  @override
+  bool get checkForUpdates {
+    asked++;
+    return super.checkForUpdates;
+  }
+}
+
+class _CountingFeed extends FakeFeed {
+  int finds = 0;
+
+  @override
+  Future<UpdateOffer?> find(UpdateVersion installed) {
+    finds++;
+    return super.find(installed);
+  }
+}
 
 void main() {
   late UpdateWorld w;
@@ -404,6 +430,43 @@ void main() {
         expect(auto.github.requests, isEmpty);
       }
     }
+  });
+
+  test('no automatic check while the settings could not be read, until the switch is set again', () async {
+    final file = File(joinPath(w.dir.path, 'damaged.json'))..writeAsStringSync('{damaged');
+    final settings = _AskedSettings(file);
+    final feed = _CountingFeed();
+    final auto = AppUpdate(
+      document: FakeDocument(),
+      settings: settings,
+      system: w.system,
+      feed: feed,
+      close: () async {},
+      times: const UpdateTimes(firstCheck: Duration.zero, every: Duration(milliseconds: 5)),
+      version: () async => const AppVersion('0.1.0', '1'),
+      firstFrame: () async {},
+    );
+    addTearDown(auto.dispose);
+    await auto.start(afterUpdate: false);
+    await realIoUntil(() => settings.asked > 1, 'the automatic checks');
+    expect(feed.finds, 0);
+    expect(settings.checkForUpdates, isFalse);
+    expect(file.readAsStringSync(), '{damaged');
+    settings.checkForUpdates = true;
+    expect(settings.checkForUpdates, isTrue);
+    expect(AppSettings(file).checkForUpdates, isTrue);
+    await realIoUntil(() => feed.finds > 0, 'a check');
+  });
+
+  test('a build that did not start and could not be remembered may be offered again, and that is said', () async {
+    Directory(joinPath(w.dir.path, 'settings.json.tmp')).createSync();
+    w.inR('result.json').writeAsStringSync('{"result":"not-started","build":2}\n');
+    await update().start(afterUpdate: false);
+    expect(
+      update().takeNotice(),
+      "Not updated: the new version didn't start, so you have the old one back. Noted may offer it again.",
+    );
+    expect(w.settings.notStartedUpdateBuild, 2, reason: 'not offered again before the next start');
   });
 
   test('Help says when nothing newer is found and when it cannot look', () async {

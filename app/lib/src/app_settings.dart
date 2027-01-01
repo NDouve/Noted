@@ -161,39 +161,47 @@ class AppSettings extends ChangeNotifier {
   }
 
   /// Whether Noted looks for a newer version by itself (`"checkForUpdates"`):
-  /// on unless switched off.
-  bool get checkForUpdates => _raw['checkForUpdates'] != false;
+  /// on unless switched off, and off while the settings couldn't be read, which
+  /// may have it off. Throws a [SettingsSaveException], with the switch as it
+  /// was, if it couldn't be saved.
+  bool get checkForUpdates => !_readFailed && _raw['checkForUpdates'] != false;
 
   set checkForUpdates(bool value) {
     if (checkForUpdates == value) return;
-    _raw = {..._raw, 'checkForUpdates': value};
-    notifyListeners();
-    _write();
+    final unread = _readFailed;
+    _readFailed = false; // the file now written is the one in memory
+    if (_keep({..._raw, 'checkForUpdates': value})) return;
+    _readFailed = unread;
+    throw SettingsSaveException(
+      "Noted couldn't save this, so it still ${value ? "doesn't check" : 'checks'} automatically. Try again.",
+    );
   }
 
   /// The build of an update that didn't start here (`"notStartedUpdateBuild"`),
-  /// which the automatic check no longer offers.
+  /// which the automatic check no longer offers. Throws a
+  /// [SettingsSaveException] if it is known only until Noted closes.
   int? get notStartedUpdateBuild {
     final v = _raw['notStartedUpdateBuild'];
     return v is int ? v : null;
   }
 
   set notStartedUpdateBuild(int? value) {
-    if (value == null || value == notStartedUpdateBuild || _readFailed) return;
+    if (value == null || value == notStartedUpdateBuild) return;
     _raw = {..._raw, 'notStartedUpdateBuild': value};
     notifyListeners();
-    _write();
+    if (_readFailed || !_write()) throw const SettingsSaveException('Noted may offer it again.');
   }
 
   /// Whether the old copies of Noted were asked about (`"oldCopiesAsked"`):
-  /// the band isn't shown again.
+  /// the band isn't shown again. Throws a [SettingsSaveException], with nothing
+  /// changed, if it couldn't be saved.
   bool get oldCopiesAsked => _raw['oldCopiesAsked'] == true;
 
   set oldCopiesAsked(bool value) {
-    if (oldCopiesAsked == value || _readFailed) return;
-    _raw = {..._raw, 'oldCopiesAsked': value};
-    notifyListeners();
-    _write();
+    if (oldCopiesAsked == value) return;
+    if (_readFailed || !_keep({..._raw, 'oldCopiesAsked': value})) {
+      throw const SettingsSaveException("Noted couldn't save your answer, so it may ask about the other copies again.");
+    }
   }
 
   /// The folder new top-level pages are created in, as chosen on this device

@@ -292,8 +292,15 @@ class AppUpdate extends ChangeNotifier {
       final result = json['result'];
       if (result is! String || result == 'updated') return;
       final build = json['build'];
-      if (result == 'not-started' && build is int) settings.notStartedUpdateBuild = build;
-      _set(_state, message: _sentenceOf(result));
+      var message = _sentenceOf(result);
+      if (result == 'not-started' && build is int) {
+        try {
+          settings.notStartedUpdateBuild = build;
+        } on SettingsSaveException catch (e) {
+          message = '$message ${e.message}';
+        }
+      }
+      _set(_state, message: message);
     } on FormatException {
       // Not a result.
     }

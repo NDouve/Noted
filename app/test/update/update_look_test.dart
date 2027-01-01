@@ -153,6 +153,39 @@ void main() {
     await f.close(t);
   });
 
+  for (final on in [true, false]) {
+    onWindows('a switch that cannot be saved ${on ? 'off' : 'on'} says so, and the row shows what is kept', (t) async {
+      final f = await Fixture.open(t, offered: false);
+      if (!on) f.shell.settings.checkForUpdates = false;
+      final row = find.byKey(const ValueKey('settings-check-updates'));
+      final check = find.descendant(of: row, matching: find.byIcon(Icons.check_rounded));
+      Future<void> openMenu() async {
+        await t.tap(find.byKey(const ValueKey('settings-menu')));
+        await t.pumpAndSettle();
+      }
+
+      final blocker = Directory('${f.shell.dir.path}/settings.json.tmp')..createSync();
+      await openMenu();
+      await t.tap(row);
+      await t.pumpAndSettle();
+      expect(
+        find.text("Noted couldn't save this, so it ${on ? 'still checks' : "still doesn't check"} automatically. Try again."),
+        findsOneWidget,
+      );
+      // The notice lies over the gear until it goes.
+      ScaffoldMessenger.of(t.element(find.byType(SnackBar))).hideCurrentSnackBar();
+      await t.pumpAndSettle();
+      await openMenu();
+      expect(check, on ? findsOneWidget : findsNothing);
+      blocker.deleteSync();
+      await t.tap(row);
+      await t.pumpAndSettle();
+      await openMenu();
+      expect(check, on ? findsNothing : findsOneWidget);
+      await f.close(t);
+    });
+  }
+
   onWindows('the report dialog spaces its buttons evenly when they stack', (t) async {
     t.platformDispatcher.textScaleFactorTestValue = 2;
     final f = await Fixture.open(t, offered: false, size: const Size(640, 900));

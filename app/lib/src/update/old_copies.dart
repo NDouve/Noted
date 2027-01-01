@@ -231,7 +231,11 @@ class OldCopies extends ChangeNotifier {
       case 'done':
         _outcome = answer;
         _found = null;
-        settings.oldCopiesAsked = true;
+        try {
+          settings.oldCopiesAsked = true;
+        } on SettingsSaveException {
+          // Closing the dialog tries again, and says so.
+        }
       case 'changed':
         await look();
         _note = OldCopiesNote.changed;
@@ -251,9 +255,15 @@ class OldCopies extends ChangeNotifier {
 
   /// "Not now", or the dialog was closed: the band isn't shown again. A result
   /// that was on screen is done with; a move still running sets its own later.
+  /// An answer that couldn't be saved is said, where there was something to answer.
   void answered() {
+    final asked = offer || kept;
     _answered = true;
-    settings.oldCopiesAsked = true;
+    try {
+      settings.oldCopiesAsked = true;
+    } on SettingsSaveException catch (e) {
+      if (asked) _notice = e.message;
+    }
     _outcome = null;
     _note = OldCopiesNote.none;
     _changed();

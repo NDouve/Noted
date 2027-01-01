@@ -68,7 +68,13 @@ class SettingsMenu extends StatelessWidget {
               return;
             }
             if (id == _updatesId) {
-              settings.checkForUpdates = !settings.checkForUpdates;
+              final messenger = ScaffoldMessenger.maybeOf(context);
+              try {
+                settings.checkForUpdates = !settings.checkForUpdates;
+              } on SettingsSaveException catch (e) {
+                messenger?.hideCurrentSnackBar();
+                messenger?.showSnackBar(SnackBar(content: Text(e.message)));
+              }
               return;
             }
             if (id == _reportId && nb != null) {
