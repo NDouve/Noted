@@ -113,7 +113,7 @@ const Map<String, (int, String)> _callers = {
     '_withSettled returns a sealed kept record unchanged; placeBoth commits to an unsealedCopy; acceptMerged returns a sealed box unchanged',
   ),
   'packages/noted_core/lib/src/merge/page_merge.dart|commitBox': (
-    2,
+    3,
     '_mergeBox never codec-merges, nor calls _mergeFrame, when either side is sealed',
   ),
   'packages/noted_core/lib/src/template/template.dart|commitBox': (

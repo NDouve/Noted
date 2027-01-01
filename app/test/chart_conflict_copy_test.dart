@@ -51,7 +51,7 @@ void main() {
   });
 
   BoxRecord wrote(BoxRecord chart, String text, int at) =>
-      chart.withContent(data: chart.data!, dataVersion: chart.dataVersion, snapshotText: text, newRev: newId(), at: at);
+      chart.withContent(data: chart.data!, dataVersion: chart.dataVersion, snapshotText: text, newRev: newId(), device: 'd', at: at);
 
   /// Puts a chart on the open page, which is left open or not, and merges a
   /// copy of the page whose chart has other text, written later or earlier.
