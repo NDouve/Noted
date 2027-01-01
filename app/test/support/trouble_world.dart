@@ -141,6 +141,7 @@ class TroubleWorld {
   Notebook make({
     RecoveryLock? lock,
     Duration saveDelay = const Duration(hours: 1),
+    Duration longestSaveWait = const Duration(seconds: 5),
     Duration leaveLimit = const Duration(milliseconds: 400),
     Duration busyWindow = const Duration(milliseconds: 600),
     Duration backoffFirst = const Duration(hours: 1),
@@ -155,6 +156,7 @@ class TroubleWorld {
       storeFor(pages),
       buildModules(),
       saveDelay: saveDelay,
+      longestSaveWait: longestSaveWait,
       bindersFile: settings,
       recoveryDirectory: recovery ?? rec,
       folderCheckInterval: Duration.zero,

@@ -20587,22 +20587,32 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
 
   // The autosave is due. It waits for the jobs running now, so saves slower than
   // the typing never pile up: one save takes all that was typed meanwhile.
+  // So it does for a save that was queued meanwhile (the backoff's).
   // While it waits it is watched as a queued save is: a job that never ends must not
   // keep what is typed from recovery ([_watchSave]).
   Future<void> _autosave() async {
     _saveTimer = null; // what is typed from here on is due by itself
-    if (!_chain.isIdle) {
+    for (var first = true; !_chain.isIdle && (first || (_session?.saves ?? 0) > 0); first = false) {
       final idle = _chain.idle, s = _session, p = _pendingSave;
       if (s != null && !s.ended && p != null && p.id == s.pageId) {
         final loc = _loc[p.id];
         if (loc != null && !_pullOnly(loc)) _watchSave(s, _pendingSeq, idle);
       }
-      await idle;
+      if (_autosaveWaits) return; // the one that waits takes this too
+      _autosaveWaits = true;
+      try {
+        await idle;
+      } finally {
+        _autosaveWaits = false;
+      }
     }
     // Noted's own flush: it must not wait for a setting that waits for a folder
     // move, which may itself wait for this save.
     if (!_disposed) await _flushSaves();
   }
+
+  // An autosave that is due waits for the jobs running now.
+  bool _autosaveWaits = false;
 
   // Whether [to] has a box of a type whose files were moved in [s] that [from]
   // hasn't, or has otherwise: an undo or redo may have brought back a reference

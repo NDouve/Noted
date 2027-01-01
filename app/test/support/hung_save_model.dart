@@ -114,7 +114,7 @@ Set<String> live(NotedPage p) => {for (final b in p.nodes.whereType<BoxRecord>()
 // [healthy]: nothing hangs, so recovery has its own 10 s, in real time. In the time of
 // [clock], which goes about twenty times as fast here, a slow disk would be a hung one.
 Future<Notebook> start([String? id, bool healthy = false]) async {
-  final nb = w.make(saveDelay: const Duration(milliseconds: 500), leaveLimit: const Duration(seconds: 5), backoffFirst: const Duration(seconds: 2), backoffMax: const Duration(seconds: 30));
+  final nb = w.make(saveDelay: const Duration(milliseconds: 500), longestSaveWait: const Duration(seconds: 3), leaveLimit: const Duration(seconds: 5), backoffFirst: const Duration(seconds: 2), backoffMax: const Duration(seconds: 30));
   nb.questioner = (q, title) async => q != UserQuestion.leaveAndLose; // a delete is meant, a loss is not
   final rec = nb.recoveryStoreForTest!;
   if (healthy) {
