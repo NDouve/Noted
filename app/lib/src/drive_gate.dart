@@ -450,6 +450,9 @@ class DriveLook {
   bool _renewed = false; // asked again for answers that were too old
   Timer? _holdEnds;
 
+  /// Whether [folder] has answered this look.
+  bool covers(String folder) => _answers.containsKey(DriveGate._keyOf(folder));
+
   // Reads the list; what is known of a folder that left it goes.
   Map<String, String> _read() {
     final folders = {for (final f in _list()) DriveGate._keyOf(f): f};

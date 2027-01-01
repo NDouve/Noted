@@ -46,6 +46,20 @@ final class StewardView {
       effective is StewardInBinder ? effective as StewardInBinder : null;
 }
 
+// The zone key of the [_StewardGrant] a reading runs under.
+final Object _stewardGrantKey = Object();
+
+// The folders [look] answered for count as answered for a reading of binder [path]'s
+// steward, until it is [over].
+class _StewardGrant {
+  _StewardGrant(this.look, this.path);
+  final DriveLook look;
+  final String path;
+  bool over = false;
+
+  bool covers(String folder) => !over && look.covers(folder);
+}
+
 /// What Binder settings says when the steward box can't be checked before a
 /// delete or move (B4).
 const String stewardRetireRefusedText =
@@ -307,22 +321,58 @@ extension NotebookSteward on Notebook {
   }
 
   // Whether [folder] answers a steward reading of binder [path] (0316). If not, the
-  // binder's steward is read again once it does.
+  // binder's steward is read again once it does, with every folder that reading asks
+  // about: one look for the binder, so that all their answers serve one reading.
   Future<bool> _stewardMayRead(String folder, String path) async {
+    final granted = Zone.current[_stewardGrantKey];
+    if (granted is _StewardGrant && granted.path == path && granted.covers(folder)) return true;
     if (await _inFlight('steward reading question', () => _folderAnswers(folder))) return true;
     if (_disposed) return false;
     _spawnOutside(
       () => unawaited(
-        _look('steward:${Notebook._key(path)}|${Notebook._key(folder)}', () => [if (_binders.containsKey(path)) folder], (look) async {
-          if (!_gate.turn(look)) return false;
-          if (!_binders.containsKey(path)) return true;
-          _stewardRefreshSoon(path, 'answered $path', true);
-          if (currentId case final id? when _loc[id] == path) _stewardAfterOpen(id); // a box that waits to be migrated
+        _look('steward:${Notebook._key(path)}', () => _stewardFoldersOf(path), (look) async {
+          if (!_gate.turn(look, more: true)) return false;
+          if (_binders.containsKey(path)) await _track('steward reading of $path', _stewardReadFor(look, path));
           return true;
-        }, once: true),
+        }),
       ),
     );
     return false;
+  }
+
+  // The folders a steward reading of binder [path] asks about; none once it left
+  // the list.
+  List<String> _stewardFoldersOf(String path) {
+    final s = _binders[path];
+    if (s == null) return const [];
+    final id = (s.saved ?? s.binder)?.id ?? _binderIds[Notebook._key(path)];
+    return [
+      path,
+      if (id != null)
+        for (final other in _stewardSectionsOf(id))
+          if (other.path != path) other.path,
+    ];
+  }
+
+  // The reading of binder [path]'s steward for [look], with what it finds owed and
+  // the migration of a box that waits for it. The folders [look] answered for aren't
+  // asked again until all that ends, or a drive that is always slow would never get
+  // there. It stands for that question only: every check before a write is made.
+  Future<void> _stewardReadFor(DriveLook look, String path) {
+    final grant = _StewardGrant(look, path);
+    return runZoned(() async {
+      try {
+        NotebookSteward.refreshedForTest?.add(path);
+        final open = currentId;
+        if (open != null && _loc[open] == path && _stewardBoxWaits(open)) await migrateSteward(path);
+        final view = await stewardView(path, settle: false);
+        if (view != null) await _stewardSettle(path, view);
+      } on Object catch (e) {
+        debugPrint('Reading the steward of $path failed: $e');
+      } finally {
+        grant.over = true;
+      }
+    }, zoneValues: {_stewardGrantKey: grant});
   }
 
   // The binder file as saved now, the copies rule 2 counts and every page file
@@ -627,7 +677,7 @@ extension NotebookSteward on Notebook {
     );
     _stewardDeferTimer(binderPath, inbox?.data);
     notifyListeners();
-    if (settle) _stewardSettle(binderPath, view);
+    if (settle) unawaited(_stewardSettle(binderPath, view));
     return view;
   }
 
@@ -784,7 +834,8 @@ extension NotebookSteward on Notebook {
     );
   }
 
-  void _stewardSettle(String binderPath, StewardView view) {
+  // Ends when what [view] finds owed is landed, or wasn't.
+  Future<void> _stewardSettle(String binderPath, StewardView view) async {
     if (_stewardSettling.contains(binderPath) || _disposed) return;
     final e = view.effective;
     final merge =
@@ -818,33 +869,31 @@ extension NotebookSteward on Notebook {
     if (unsure[binderPath] == what) return;
     NotebookSteward.settleRunsForTest++;
     _stewardSettling.add(binderPath);
-    _spawnOutside(
-      () => unawaited(
-        _track('steward settle of $binderPath', () async {
-          try {
-            final s = _stewardSection(binderPath);
-            if (s == null) return;
-            if (merge) await _stewardMergeCopies(s, e.notes);
-            if (e.retiredButPresent) {
-              await _stewardChange(s, (b) {
-                final st = b.steward;
-                final from = st?.migratedFrom;
-                if (st == null || from == null || !from.retired) return b;
-                return b.withSteward(
-                  st.withMigratedFrom(from.withRetired(false)).json,
-                );
-              });
-            }
-            if (mirror) await _stewardMirror(binderPath);
-            unsure.remove(binderPath);
-          } on Object catch (x) {
-            if (x is NotebookException && x.message == '$binderUnconfirmedText.') unsure[binderPath] = what;
-            debugPrint('Settling the steward of $binderPath failed: $x');
-          } finally {
-            _stewardSettling.remove(binderPath);
+    await _spawnOutside(
+      () => _track('steward settle of $binderPath', () async {
+        try {
+          final s = _stewardSection(binderPath);
+          if (s == null) return;
+          if (merge) await _stewardMergeCopies(s, e.notes);
+          if (e.retiredButPresent) {
+            await _stewardChange(s, (b) {
+              final st = b.steward;
+              final from = st?.migratedFrom;
+              if (st == null || from == null || !from.retired) return b;
+              return b.withSteward(
+                st.withMigratedFrom(from.withRetired(false)).json,
+              );
+            });
           }
-        }()),
-      ),
+          if (mirror) await _stewardMirror(binderPath);
+          unsure.remove(binderPath);
+        } on Object catch (x) {
+          if (x is NotebookException && x.message == '$binderUnconfirmedText.') unsure[binderPath] = what;
+          debugPrint('Settling the steward of $binderPath failed: $x');
+        } finally {
+          _stewardSettling.remove(binderPath);
+        }
+      }()),
     );
   }
 
@@ -1033,25 +1082,30 @@ extension NotebookSteward on Notebook {
     return why;
   }
 
-  // The open page [id] holds a steward box: its binder migrates (binder file
-  // only), never awaited by the open.
-  void _stewardAfterOpen(String id) {
+  // Whether the open page [id] holds a steward box that its binder's file has no
+  // settings for yet.
+  bool _stewardBoxWaits(String id) {
     final loc = _loc[id];
     final c = _current;
     if (loc == null || _binders[loc] == null || c == null || c.page.id != id) {
-      return;
+      return false;
     }
     // Once the binder file has steward settings the box is the migrated one
     // (its restrictions apply at each reading) or a foreign one: nothing to do.
     final s = _binders[loc]!;
-    if ((s.saved ?? s.binder)?.hasStewardMember ?? true) return;
-    if (!c.page.nodes.any(
+    if ((s.saved ?? s.binder)?.hasStewardMember ?? true) return false;
+    return c.page.nodes.any(
       (n) =>
           n is BoxRecord &&
           (n.typeId == stewardBoxTypeId || n.typeId == stewardInboxTypeId),
-    )) {
-      return;
-    }
+    );
+  }
+
+  // The open page [id] holds a steward box: its binder migrates (binder file
+  // only), never awaited by the open.
+  void _stewardAfterOpen(String id) {
+    if (!_stewardBoxWaits(id)) return;
+    final loc = _loc[id]!;
     _spawnOutside(
       () => unawaited(
         _track('steward migration of $loc', () async {
