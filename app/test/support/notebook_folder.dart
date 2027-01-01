@@ -61,16 +61,8 @@ List<CloudSync> syncsIn(Directory dir) {
 
 /// What [n] has in flight (null: nothing). A save outlives the notebook's
 /// disposal: one that a leave gave up waiting for still writes in the folder,
-/// and `inFlightForTest` leaves it out once the notebook is disposed.
-String? _workOf(Notebook n) {
-  final parts = <String>[
-    ?n.inFlightForTest,
-    if (n.disposedForTest)
-      for (final part in n.unsavedDescription?.split('; ') ?? const <String>[])
-        if (part.endsWith('started and not finished')) part,
-  ];
-  return parts.isEmpty ? null : parts.join('; ');
-}
+/// and `inFlightForTest` lists it then too.
+String? _workOf(Notebook n) => n.inFlightForTest;
 
 /// What [notebooks] (and the [syncs] beside them) have in flight (null:
 /// nothing).
