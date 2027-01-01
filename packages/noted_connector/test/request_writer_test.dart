@@ -730,6 +730,7 @@ void main() {
         }
       },
       'section 2 failing': (w) async => w.stands = false,
+      'section 2 failing on the way': (w) async => at(w, RequestStep.putRight, () => w.stands = false),
     };
 
     for (final MapEntry(key: name, value: block) in blockers.entries) {
@@ -764,7 +765,8 @@ void main() {
       await w.send('e1');
       after.trips.listSync().whereType<File>().firstWhere((f) => f.path.contains('.cas-')).renameSync(after.file.path);
       final base = after.receipt('e1')!.base;
-      at(after, RequestStep.staged, () => after.file.writeAsStringSync(line('other'), mode: FileMode.append));
+      // A newer file at the path right before the publication, which was recorded.
+      at(after, RequestStep.movedAside, () => after.file.writeAsStringSync('$header${line('other')}'));
       expect((await after.send('e1')).status, 'unknown');
       expect(after.count('e1'), 0);
       expect(after.receipt('e1')!.base, base);
