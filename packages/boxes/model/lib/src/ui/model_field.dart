@@ -20,7 +20,8 @@ enum ModelField {
     title => data.title.trim(),
     link => data.linkText,
     units => data.json['units'] ?? ModelUnits.mm.code,
-    fileUnit || background || view => data.json[name],
+    fileUnit => data.json[name] ?? '',
+    background || view => data.json[name],
   };
 
   /// Whether [data] holds [value], as [of] gives it.

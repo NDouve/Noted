@@ -570,8 +570,8 @@ void main() {
   });
 
   group('while the menu of the file\'s unit is open,', () {
-    Future<ModelWorld> opened(WidgetTester t, {bool isWaiting = false}) async {
-      final w = await _open(t);
+    Future<ModelWorld> opened(WidgetTester t, {bool isWaiting = false, bool hasUnit = true}) async {
+      final w = await _open(t, more: {if (!hasUnit) 'fileUnit': null});
       if (isWaiting) {
         await _hide(w);
         w.control.setFileUnit(ModelFileUnit.cm);
@@ -622,6 +622,33 @@ void main() {
       final record = w.record;
       await w.tap(find.text('Inches').last);
       expect(w.record, same(record));
+      _plain(w);
+    });
+
+    testWidgets('over none, another device gives one this version can\'t read: both are kept', (t) async {
+      final w = await opened(t, hasUnit: false);
+      await w.outsideData(w.saved.change({'fileUnit': 'furlong'}));
+      await w.tap(find.text('Inches').last);
+      _keptBoth(w);
+    });
+
+    testWidgets('over none, another device gives one that can be read: the menu closes, and it stays', (t) async {
+      final w = await opened(t, hasUnit: false);
+      await w.outside((c) => c.setFileUnit(ModelFileUnit.cm));
+      expect(_menu, findsNothing);
+      expect(w.saved.fileUnit, ModelFileUnit.cm);
+      _plain(w);
+    });
+
+    testWidgets('over none, one is chosen: a plain edit, and its undo takes it out', (t) async {
+      final w = await opened(t, hasUnit: false);
+      expect(w.saved.json['fileUnit'], isNull);
+      await w.tap(find.text('Inches').last);
+      expect(w.saved.fileUnit, ModelFileUnit.inch);
+      _plain(w);
+      w.c.undo();
+      await w.settle();
+      expect(w.saved.json['fileUnit'], isNull);
       _plain(w);
     });
   });
