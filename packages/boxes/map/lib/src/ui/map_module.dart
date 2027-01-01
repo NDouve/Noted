@@ -24,6 +24,7 @@ import 'import/map_importer.dart';
 import 'map_active.dart';
 import 'map_box_view.dart';
 import 'map_loader.dart';
+import 'map_off_ui.dart';
 import 'map_tools.dart';
 import 'map_viewport.dart';
 import 'map_words.dart';

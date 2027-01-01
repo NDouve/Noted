@@ -15,19 +15,11 @@ import 'package:noted_canvas/noted_canvas.dart';
 import 'package:noted_core/noted_core.dart' show attachmentFileName, contentHash, normalizedExtension;
 
 import '../../../map_model.dart';
+import '../map_off_ui.dart';
 import 'map_import_target.dart';
 
-/// Runs [job] off the UI thread. On the web there are no isolates, and it runs
-/// on the UI thread after the next frame, so that what is being waited for
-/// shows.
+/// Runs a job away from the screen, as [runOffUi] does.
 typedef MapImportRunner = Future<R> Function<R>(R Function() job);
-
-Future<R> runOffUi<R>(R Function() job) async {
-  if (kIsWeb) await Future<void>.delayed(const Duration(milliseconds: 50));
-  return compute(_call<R>, job);
-}
-
-R _call<R>(R Function() job) => job();
 
 /// Where an import stands.
 sealed class MapImportStep {

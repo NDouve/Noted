@@ -14,4 +14,5 @@ export 'src/ui/import/map_importer.dart';
 export 'src/ui/map_active.dart' show MapInFocus, MapPanelTab, MapTool;
 export 'src/ui/map_imagery.dart' show MapImagery;
 export 'src/ui/map_module.dart';
+export 'src/ui/map_off_ui.dart';
 export 'src/ui/map_tools.dart';

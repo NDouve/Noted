@@ -6,13 +6,12 @@
 /// what is said with the file.
 library;
 
-import 'dart:isolate';
-
 import 'package:flutter/foundation.dart';
 import 'package:noted_canvas/noted_canvas.dart';
 
 import '../../../map_model.dart';
 import '../map_module.dart';
+import '../map_off_ui.dart';
 import '../map_words.dart';
 import 'map_export_hold.dart';
 
@@ -20,7 +19,7 @@ import 'map_export_hold.dart';
 typedef MapKmlRunner = Future<KmlWritten> Function(KmlWritten Function() work);
 
 Future<KmlWritten> writeKmlOffUi(KmlWritten Function() work) =>
-    Isolate.run(work);
+    runOffUi(work);
 
 /// The formats of [data]: KML only where there is something to write.
 List<ExportFormat> mapExportFormats(MapData data) => [

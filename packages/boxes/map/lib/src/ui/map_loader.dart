@@ -3,13 +3,13 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 import 'dart:async';
-import 'dart:isolate';
 
 import 'package:flutter/foundation.dart';
 import 'package:noted_core/noted_core.dart';
 
 import '../../map_model.dart';
 import '../model/json_value.dart';
+import 'map_off_ui.dart';
 
 /// The page's folder, as far as a map needs it. The view connects it to the
 /// page's attachment store; one that can't tell a length without reading has no
@@ -34,8 +34,6 @@ typedef MapTimer = Timer Function(Duration wait, void Function() then);
 /// The least time between reading one layer again for bytes that were not what
 /// the map saved.
 const Duration mapRetryPause = Duration(seconds: 10);
-
-Future<MapLayerRead> _inIsolate(MapLayerRead Function() work) => Isolate.run(work);
 
 // Outside the loader, so that the work holds the request and nothing else.
 Future<MapLayerRead> _run(MapRunner runner, MapLayerRequest request) => runner(() => readMapLayer(request));
@@ -125,7 +123,7 @@ final class MapLayerLoader extends ChangeNotifier {
   /// With [instead], reads a layer another loader holds, without counting that
   /// copy against it ([MapBudget.share]).
   MapLayerLoader({required this.budget, MapRunner? runner, this.timer = Timer.new, (MapLayerLoader, String)? instead})
-    : _runner = runner ?? _inIsolate {
+    : _runner = runner ?? (runOffUi<MapLayerRead>) {
     _share = budget.share(
       onEvicted: _evicted,
       onRoom: _roomCame,
