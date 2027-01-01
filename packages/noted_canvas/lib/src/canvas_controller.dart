@@ -354,58 +354,27 @@ class CanvasController extends ChangeNotifier {
   /// The box whose editor has keyboard focus.
   String? get editingId => _editingId;
 
-  // Each box with private text here, and what its own Lock button runs.
-  final Map<String, VoidCallback?> _privateBoxes = {};
-  final Set<String> _openedPrivateBoxes = {};
   final ValueNotifier<int> _privateBoxChanges = ValueNotifier(0);
 
-  /// Tells that [openedPrivateBoxes] may have changed, in a build too: a listener
-  /// waits for the end of the frame. Host only.
+  /// Tells that the answer of [privateEditor] may have changed for a box, in a build
+  /// too: a listener waits for the end of the frame. Host only.
   Listenable get privateBoxChanges => _privateBoxChanges;
 
-  void _privateBoxesChanged() {
+  /// A module tells that a box got, lost or replaced an editor with private text.
+  /// Host only.
+  void privateBoxChanged() {
     if (!_disposed) _privateBoxChanges.value++;
   }
 
-  /// The boxes with private text (unlocked encrypted boxes) that the user is
-  /// working in: clicked or edited since they were unlocked, with no click
-  /// elsewhere after it. Only a lock ([privateBoxLocked]) and a click outside a box
-  /// ([leavePrivateBoxes]) end it: no key, tool or other box does, and a box that
-  /// comes back (an undo) is still opened. In memory only. Ink that starts in one
-  /// would be stored readable, so the canvas refuses it (0024). Host only.
-  Set<String> get openedPrivateBoxes => _openedPrivateBoxes.where(_privateBoxes.containsKey).toSet();
-
-  /// A module tells whether box [id] shows private text here. Only
-  /// [privateBoxChanges] tells of it, so it may be called in a build. [lock] is what
-  /// the box's own Lock button runs. Host only.
-  void setPrivateBox(String id, {required bool isPrivate, VoidCallback? lock}) {
-    if (isPrivate) {
-      _privateBoxes[id] = lock;
-    } else {
-      _privateBoxes.remove(id);
-    }
-    _privateBoxesChanged();
-  }
-
-  /// Box [id] was locked, not only taken off the screen. Host only.
-  void privateBoxLocked(String id) {
-    if (_openedPrivateBoxes.remove(id)) _privateBoxesChanged();
-  }
-
-  /// Presses the Lock button of box [id]: nothing if the box is locked or gone.
-  /// Host only.
-  void lockPrivateBox(String id) => _privateBoxes[id]?.call();
-
-  /// The user clicked into box [id]: nothing if it has no private text. Host only.
-  void openPrivateBox(String id) {
-    if (_privateBoxes.containsKey(id)) _openedPrivateBoxes.add(id);
-  }
-
-  /// The user clicked where only [except] are. A box that still has the caret isn't
-  /// left. Host only.
-  void leavePrivateBoxes({required Set<String> except}) {
-    _openedPrivateBoxes.removeWhere((id) => !except.contains(id) && id != _editingId);
-    _privateBoxesChanged();
+  /// What the module of box [id] says of private text in it now
+  /// ([BoxModule.privateEditor]): null when the box is gone or can't be run here. A
+  /// sealed box can be unlocked to be read, so its module is asked too. Ink that
+  /// starts in such a box would be stored readable, so the canvas refuses it (0024).
+  /// Asked each time, never kept. Host only.
+  ({Object origin, VoidCallback lock})? privateEditor(String id) {
+    final box = _page.node(id);
+    if (_disposed || box is! BoxRecord || _disallowed.contains(box.typeId)) return null;
+    return modules.moduleFor(box.typeId)?.privateEditor(this, id);
   }
 
   /// A box being dragged or resized. Page bounds don't change until the
@@ -477,7 +446,6 @@ class CanvasController extends ChangeNotifier {
       if (id != _focusViewId) _focusViewId = null;
       _editingId = id;
       _selectedId = id;
-      openPrivateBox(id);
       _multi.clear();
       _notify();
       return;
@@ -526,12 +494,13 @@ class CanvasController extends ChangeNotifier {
   ///
   /// An edit ends Redo of the steps on the box's content. [isEdit] false: what the
   /// box says stays the same (the text file's save). A module that commits through
-  /// its box context tells of it with [committedView].
-  BoxRecord? commit(String id, Object? data, {bool isEdit = true}) {
+  /// its box context tells of it with [committedView]. [endContentHistory]: no Undo or
+  /// Redo goes back over it (host only: a passphrase change).
+  BoxRecord? commit(String id, Object? data, {bool isEdit = true, bool endContentHistory = false}) {
     _lastCommit = null;
     if (_readOnly) return null;
     final box = _page.node(id);
-    if (box == null) return _commitRemoved(id, data);
+    if (box == null) return _commitRemoved(id, data, endContentHistory: endContentHistory);
     if (box is! BoxRecord || box.isSealed || _disallowed.contains(box.typeId)) return null;
     final codec = modules.codecs.codecFor(box.typeId);
     if (codec == null || box.dataVersion > codec.dataVersion) return null;
@@ -540,16 +509,33 @@ class CanvasController extends ChangeNotifier {
     _mayShrink.add(id);
     _replacedOutside.remove(id);
     moduleEditsOf(this)[id] = next;
-    if (isEdit && next.data != box.data) {
+    if (endContentHistory) {
+      _endContentHistory(id);
+    } else if (isEdit && next.data != box.data) {
       _history.endRedo(id);
     } else {
       _history.keptRedo();
       if (!isEdit) _history.reworked(box, next);
     }
-    _lastCommit = (was: box, now: next);
+    _lastCommit = endContentHistory ? null : (was: box, now: next);
     _page = _page.replaceNode(next);
     _tellChanged();
+    if (endContentHistory) _notify();
     return next;
+  }
+
+  void _endContentHistory(String id) {
+    _endedContentHistory = _history.endContentHistory(id) ? id : null;
+  }
+
+  String? _endedContentHistory;
+
+  /// Whether Undo or Redo lost a step on box [id] to its last commit that ends its
+  /// content history. Told once. Host only.
+  bool takeEndedContentHistory(String id) {
+    final lost = _endedContentHistory == id;
+    _endedContentHistory = null;
+    return lost;
   }
 
   // Null once its module has told what it was.
@@ -784,7 +770,7 @@ class CanvasController extends ChangeNotifier {
   // merged as an edit here against a deletion there (0020, 0051). Null, with
   // nothing changed, when it wasn't removed so, can't be written here, or [data]
   // is what it held.
-  BoxRecord? _commitRemoved(String id, Object? data, {Bounds? bounds, BoxEdit? undo}) {
+  BoxRecord? _commitRemoved(String id, Object? data, {Bounds? bounds, BoxEdit? undo, bool endContentHistory = false}) {
     final before = _removedOutside[id];
     final box = before?.node(id);
     if (before == null || box is! BoxRecord || box.isSealed || _disallowed.contains(box.typeId)) return null;
@@ -804,7 +790,7 @@ class CanvasController extends ChangeNotifier {
       mergePage(before, edited, _page, modules.codecs, theirsTime: _clock(), markLanded: false).page,
     );
     _removedOutside.remove(id);
-    commitMerged(merged);
+    commitMerged(merged, endContentHistoryOf: endContentHistory ? id : null);
     if (undo != null) {
       _history.record(PageChange.content(id, undo, boundsBefore: bounds == null ? null : box.bounds));
       _notify();
@@ -1607,9 +1593,11 @@ class CanvasController extends ChangeNotifier {
   /// the page and calls [onChanged] at once, during a build and on a disposed
   /// controller too; history is marked as [applyExternal] marks it. Listeners
   /// are told now, or after the frame when it is called during a build.
-  void commitMerged(NotedPage page) {
+  /// [endContentHistoryOf] is the box whose commit ends its history ([commit]).
+  void commitMerged(NotedPage page, {String? endContentHistoryOf}) {
     if (_readOnly) return;
-    _history.changedElsewhere(_page, page);
+    if (endContentHistoryOf != null) _endContentHistory(endContentHistoryOf);
+    _history.changedElsewhere(_page, page, own: endContentHistoryOf);
     // The boxes whose content this changed, or placed, may shrink at their next
     // measurement; another box's permission still waits for its own.
     for (final n in page.nodes) {

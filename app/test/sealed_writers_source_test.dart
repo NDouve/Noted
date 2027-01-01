@@ -19,6 +19,7 @@ final Map<String, RegExp> _writers = {
   'withContent': RegExp(r'\.withContent\('),
   'spliceBoxContent': RegExp(r'(^|[^A-Za-z_.])spliceBoxContent\('),
   'commit': RegExp(r'\.commit\('),
+  'commitEndingContentHistory': RegExp(r'\.commitEndingContentHistory\('),
   'editBox': RegExp(r'\.editBox\('),
   'replaceBoxData': RegExp(r'\.replaceBoxData\('),
   'putBoxRecord': RegExp(r'\.putBoxRecord\('),
@@ -196,8 +197,12 @@ const Map<String, (int, String)> _callers = {
     'the binding wrapper forwarding to BoxContext.commit (read-only binding), and _commit: CanvasController.commit refuses (null) and the save stops; the fallback is the read-only BoxContext.commit',
   ),
   'packages/boxes/encrypted/lib/src/encrypted_module.dart|commit': (
-    2,
+    1,
     'BoxContext.commit: read-only binding; CanvasController.commit refuses',
+  ),
+  'packages/boxes/encrypted/lib/src/encrypted_history.dart|commitEndingContentHistory': (
+    1,
+    '_rewrap, BoxContext.commit with its guards: read-only binding; CanvasController.commit refuses',
   ),
   'packages/boxes/flow/lib/src/flow_view.dart|commit': (
     2,
