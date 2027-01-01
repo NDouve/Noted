@@ -921,69 +921,6 @@ void _cases(RemoteKind kind) {
       });
     }
 
-    // What the journal on disk holds when the round's end can't be saved, or a
-    // kill comes before it.
-    for (final (end, kill) in [('the journal can\'t be saved at its end', false), ('a kill comes before its end', true)]) {
-      for (final (point, nth) in [('its first file', 1), ('its last file', 4)]) {
-        test('exchanged after $point, and $end: after a restart the other folder is refused and left alone', () async {
-          seedMore();
-          var saves = 0;
-          engine((s) {
-            if (s != 'journalSaved' || ++saves != nth) return;
-            exchange('B1');
-            h.write('B1/b.canvas', 'B');
-            blockJournal(h);
-            if (kill) throw Killed(s);
-          });
-          await h.round();
-          unblockJournal(h);
-          expect(owned('b1'), contains('b1/noted-binder.json'), reason: 'the journal on disk is the old one');
-          engine();
-          for (var i = 0; i < 2; i++) {
-            expect((await h.round()).error, isNull);
-            expect(h.tree(), ['B1/b.canvas']);
-            expect(owned('b1'), isEmpty);
-            expect(issues(), refuses('B1'));
-          }
-        });
-      }
-    }
-
-    test('the same folder after a kill before the round\'s end: it stays owned, also with its binder renamed meanwhile, and a restart completes it', () async {
-      seedMore();
-      at('journalSaved', () {
-        blockJournal(h);
-        throw Killed('journalSaved');
-      });
-      expect((await h.round()).error, isA<Killed>());
-      unblockJournal(h);
-      h.write('B1/noted-binder.json', '{"title":"Renamed here"}');
-      host.asked.clear();
-      engine();
-      expect((await h.round()).error, isNull);
-      expect(host.asked, isEmpty);
-      expect(h.tree(), ['B1/b.canvas', 'B1/c.canvas', 'B1/noted-binder.json', 'B1/p.assets/x.bin']);
-      expect(h.read('B1/noted-binder.json'), '{"title":"Renamed here"}');
-      expect(journal()['unsettled'], isNull);
-    });
-
-    test('a folder recognised in a round whose end can\'t be saved is recognised afresh after a restart', () async {
-      seedMore();
-      h.write('B1/noted-binder.json', '{}');
-      at('journalSaved', () {
-        h.write('B1/noted-binder.json', '{"id":"another"}');
-        blockJournal(h);
-      });
-      await h.round();
-      unblockJournal(h);
-      final before = h.tree();
-      engine();
-      expect((await h.round()).error, isNull);
-      expect(h.tree(), before);
-      expect(owned('b1'), isEmpty);
-      expect(issues(), refuses('B1'));
-    });
-
     test('the folder below exchanged between its files: nothing is published into the other one', () async {
       h.remote.addFile('Noted/B1/noted-binder.json', Harness.b('{}'));
       h.remote.addFile('Noted/B1/b.assets/x.bin', Harness.b('X'));

@@ -212,12 +212,6 @@ class Journal {
   /// disk (relative, `/`, the disk's spelling).
   Map<String, String> folders = {};
 
-  /// Binder folders a round made or recognised and whose end hasn't confirmed
-  /// yet, by folded name, with the folder's identity (empty when only its binder
-  /// file can tell). A journal loaded with one counts as the owner only once it
-  /// is checked. A build from before this field ignores it.
-  Map<String, String> unsettled = {};
-
   /// Paths the user chose to keep here, and paths a resync left in place.
   Set<String> kept = {};
 
@@ -251,7 +245,6 @@ class Journal {
     'map': {for (final e in map.entries) e.key: e.value.toJson()},
     'files': {for (final e in files.entries) e.key: e.value.toJson()},
     'folders': folders,
-    if (unsettled.isNotEmpty) 'unsettled': unsettled,
     'kept': kept.toList()..sort(),
     'firstSeen': firstSeen,
     'approved': approved.toList()..sort(),
@@ -296,9 +289,6 @@ class Journal {
       final v = e.value as String;
       _checkRelative(v, 'a folder path');
       out.folders[e.key as String] = v;
-    }
-    for (final e in (j['unsettled'] as Map? ?? const {}).entries) {
-      out.unsettled[e.key as String] = e.value as String;
     }
     for (final v in j['kept'] as List) {
       out.kept.add(v as String);
