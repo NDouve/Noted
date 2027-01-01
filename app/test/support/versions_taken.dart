@@ -11,10 +11,12 @@
 //  - the file holds no box in a version the device had and has since replaced.
 //    The same type and words are the same version;
 //  - where the file has the word's box: its version is stamped later than the one
-//    that held the word, its writer had the word in no file on its disk, and wrote
-//    it after the word was saved;
-//  - where it lacks the whole box: it came out of turn, and its time is not
-//    earlier than the box's.
+//    that held the word, and was not made from one the device had and has since
+//    replaced; its writer had the word in no file on its disk, and wrote it after
+//    the word was saved;
+//  - where it lacks the whole box: it came out of turn, its time is not earlier
+//    than the box's, and no other box of it differs from the device's while
+//    stamped no later, or was made from a version since replaced.
 // What goes from there to another device goes in the same way, if there too nothing
 // shows the file to be old.
 //
@@ -73,6 +75,9 @@ typedef _Came = ({
   // Whether the device had it before, and which versions in it.
   bool wasHere,
   Set<String> versionsHad,
+  // Its boxes that were made from a version the device had, with that version: its
+  // text where the device knows it, and whether the device showed it.
+  Map<String, ({String rev, String version, bool wasShown})> madeFrom,
   // From which of the device's views on it may have been taken in.
   int from,
 });
@@ -80,6 +85,10 @@ typedef _Came = ({
 final class _Device {
   /// Every word, file and version of a box it ever had.
   final Set<String> ever = {}, files = {}, versions = {};
+
+  /// The version of each revision of a box it had, and those it showed.
+  final Map<String, String> revisions = {};
+  final Set<String> shownRevisions = {};
 
   /// What it had when it last had nothing left to do, and since then.
   final Set<String> had = {};
@@ -100,11 +109,19 @@ final class TakenWords {
 
   _Device _on(String device) => _devices[device] ??= _Device();
 
-  static Iterable<String> _versionsIn(PageView v) sync* {
+  static String _offer(BoxView b, VersionView o) => '${b.id} ${b.type} ${o.words.join(' ')}';
+
+  // [d] has [v], and with [isShown] shows it.
+  static void _had(_Device d, PageView v, {bool isShown = false}) {
     for (final b in v.boxes) {
-      yield _version(b);
+      d.versions.add(_version(b));
+      if (b.rev case final rev?) {
+        d.revisions['${b.id} $rev'] = _version(b);
+        if (isShown) d.shownRevisions.add('${b.id} $rev');
+      }
       for (final o in PageView([b]).versions) {
-        yield '${b.id} ${b.type} ${o.words.join(' ')}';
+        d.versions.add(_offer(b, o));
+        if (o.rev case final rev?) d.revisions['${b.id} $rev'] ??= _offer(b, o);
       }
     }
   }
@@ -117,7 +134,7 @@ final class TakenWords {
     final f = _files[text] ??= _File(_files.length, view, {...d.ever});
     d.ever.addAll(view.all);
     d.files.add(text);
-    d.versions.addAll(_versionsIn(view));
+    _had(d, view);
     for (final w in view.all) {
       _savedAt[w] ??= f.n;
     }
@@ -131,7 +148,7 @@ final class TakenWords {
   void came(String device, String text, PageView view, Turn turn, {required List<PageView> showed, DateTime? time}) {
     final d = _on(device)..showed.add(showed);
     for (final v in showed) {
-      d.versions.addAll(_versionsIn(v));
+      _had(d, v, isShown: true);
     }
     d.came.add((
       text: text,
@@ -139,11 +156,16 @@ final class TakenWords {
       time: time,
       wasHere: d.files.contains(text),
       versionsHad: view.boxes.map(_version).toSet().intersection(d.versions),
+      madeFrom: {
+        for (final b in view.boxes)
+          if (d.revisions['${b.id} ${b.ancestorRev}'] case final version?)
+            b.id: (rev: b.ancestorRev!, version: version, wasShown: d.shownRevisions.contains('${b.id} ${b.ancestorRev}')),
+      },
       from: d.showed.length - 1,
     ));
     // It had this from now on, also when it is merged before anybody looks.
     d.files.add(text);
-    d.versions.addAll(_versionsIn(view));
+    _had(d, view);
     d.ever.addAll(view.all);
   }
 
@@ -167,7 +189,7 @@ final class TakenWords {
     d.ever.addAll(words);
     d.showed.add(shows);
     for (final v in shows) {
-      d.versions.addAll(_versionsIn(v));
+      _had(d, v, isShown: true);
     }
   }
 
@@ -189,12 +211,32 @@ final class TakenWords {
   // Whether [f] holds a box in a version [d] had before, and has since replaced.
   static bool _holdsReplaced(_Device d, _Came c, _File f) => f.view.boxes.any((b) {
     final version = _version(b);
-    return c.versionsHad.contains(version) &&
-        d.showed.skip(c.from).any((views) {
-          final now = [for (final v in views) ?v.box(b.id)];
-          return now.isNotEmpty && !now.any((n) => _version(n) == version);
-        });
+    return c.versionsHad.contains(version) && _everShowed(d, c, b.id, (now) => !now.any((n) => _version(n) == version));
   });
+
+  // Whether [test] holds for the box [id] as [d] showed it at some time since [c]
+  // came.
+  static bool _everShowed(_Device d, _Came c, String id, bool Function(List<BoxView> now) test) =>
+      d.showed.skip(c.from).any((views) {
+        final now = [for (final v in views) ?v.box(id)];
+        return now.isNotEmpty && test(now);
+      });
+
+  // Whether the version of the box [id] in the file [c] was made from one that [d]
+  // had and has since replaced. One with the text [d] shows is not replaced, as
+  // when the box was only moved; nor is one it has only been offered, while it is.
+  static bool _isFromReplaced(_Device d, _Came c, String id) {
+    final from = c.madeFrom[id];
+    return from != null &&
+        _everShowed(d, c, id, (now) => !now.any((n) =>
+            n.rev == from.rev ||
+            _version(n) == from.version ||
+            (!from.wasShown && PageView([n]).versions.any((o) => o.rev == from.rev))));
+  }
+
+  // Whether [b] differs from that box on [d], and is stamped no later.
+  static bool _isOlder(_Device d, _Came c, BoxView b) => _everShowed(d, c, b.id, (now) => now.every((n) =>
+      _version(n) != _version(b) && n.time != null && b.time != null && !b.time!.isAfter(n.time!)));
 
   Way? _wayOfFile(_Device d, _Came c, _File f, String word) {
     // The boxes that held it, as they were last.
@@ -214,6 +256,7 @@ final class TakenWords {
         // older file before the next start counts here too. Without a store there
         // is nothing to lose that way.
         if (c.time == null || (b.time?.isAfter(c.time!) ?? false)) return null;
+        if (f.view.boxes.any((o) => _isOlder(d, c, o) || _isFromReplaced(d, c, o.id))) return null;
         if (isFollowing) continue;
         if (c.turn != Turn.outOfTurn) return null;
         out = Way.wholeBox;
@@ -224,7 +267,7 @@ final class TakenWords {
           for (final o in PageView([b]).versions) if (o.own.contains(word)) o.time,
         ];
         // Later than what the box shows too: a file is compared with that.
-        if (!isLater(b.time) || !holders.every(isLater)) return null;
+        if (!isLater(b.time) || !holders.every(isLater) || _isFromReplaced(d, c, b.id)) return null;
         if (isFollowing) continue;
         if (c.turn == Turn.ordinary || saved == null || f.n <= saved || f.writerHad.contains(word)) return null;
         out = (c.turn == Turn.overwriting ? Way.overwritten : Way.unseen).or(out);

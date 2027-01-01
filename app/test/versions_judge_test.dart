@@ -6,6 +6,8 @@
 // model against a stand-in for a device: it finds nothing in one that keeps
 // every version, and finds each fault put into it.
 
+import 'dart:convert';
+
 import 'package:flutter_test/flutter_test.dart';
 
 import 'support/versions_device.dart';
@@ -466,8 +468,13 @@ void main() {
     var clock = 0;
     final views = <String, PageView>{};
     DateTime time(int n) => DateTime.utc(2026).add(Duration(seconds: n));
-    BoxView box(String id, String words, {int? at, List<VersionView> versions = const []}) =>
-        BoxView(id, 'note', _Story._split(words), versions, isSealed: false, time: at == null ? null : time(at));
+    BoxView box(String id, String words, {int? at, List<VersionView> versions = const [], String? rev, String? from}) => BoxView(
+      id, 'note', _Story._split(words), versions, //
+      isSealed: false, time: at == null ? null : time(at), rev: rev, ancestorRev: from,
+    );
+    VersionView offer(String words, {int? at, String? rev}) => VersionView(
+      {..._Story._split(words)}, const [], words: _Story._split(words), time: at == null ? null : time(at), rev: rev, //
+    );
     PageView view(Set<String> words) => PageView([box('x', words.join(' '), at: ++clock)]);
 
     // What a device shows is its last file, or "words" typed since.
@@ -748,6 +755,42 @@ void main() {
         }
       });
 
+      test("its version of the word's box was made from one that was replaced", () {
+        for (final (from, way) in [('r0', null), ('r1', Way.unseen), ('r1m', Way.unseen), ('b0', Way.unseen), (null, Way.unseen)]) {
+          fresh();
+          savesPage('A', 'a0', PageView([box('x', 'old', at: 1, rev: 'r0')]));
+          savesPage('A', 'a1', PageView([box('x', 'old new', at: 10, rev: 'r1')]));
+          // Only moved: what was made from the one before was made from this text.
+          savesPage('A', 'a2', PageView([box('x', 'old new', at: 10, rev: 'r1m')]));
+          savesPage('B', 'b1', PageView([box('x', 'old b', at: 50, rev: 'b1', from: from)]));
+          comesPage('A', 'b1');
+          expect(t.wayOf('new'), way, reason: '$from');
+        }
+      });
+
+      test('the same, replaced while the file waited', () {
+        savesPage('A', 'a1', PageView([box('x', 'old new', at: 10, rev: 'r1')]));
+        savesPage('B', 'b1', PageView([box('x', 'old b', at: 50, rev: 'b1', from: 'r1')]));
+        came('A', 'b1', Turn.outOfTurn);
+        t.sees('A', {'old', 'new', 'next'}, isIdle: false, shows: [PageView([box('x', 'old new next', at: 20, rev: 'r2')])]);
+        t.sees('A', {'old', 'b'}, isIdle: true, shows: [views['b1']!]);
+        expect(t.wayOf('new'), isNull);
+      });
+
+      test('made from an offered version: only once it is offered no more, or if it was shown before', () {
+        for (final (wasShown, isOffered, way) in [(false, true, Way.unseen), (true, true, null), (false, false, null)]) {
+          fresh();
+          if (wasShown) savesPage('A', 'a0', PageView([box('x', 'first', at: 2, rev: 'r0')]));
+          savesPage('A', 'a1', PageView([box('x', 'old', at: 10, rev: 'r1', versions: [offer('first', at: 2, rev: 'r0')])]));
+          savesPage('A', 'a2', PageView([
+            box('x', 'old new', at: 11, rev: 'r2', versions: [if (isOffered) offer('first', at: 2, rev: 'r0')]),
+          ]));
+          savesPage('B', 'b1', PageView([box('x', 'old b', at: 50, rev: 'b1', from: 'r0')]));
+          comesPage('A', 'b1');
+          expect(t.wayOf('new'), way, reason: '$wasShown $isOffered');
+        }
+      });
+
       test('a box without a stamp, here or there', () {
         for (final (here, there) in [(null, 50), (10, null)]) {
           fresh();
@@ -803,7 +846,7 @@ void main() {
       void story({int? z = 10, int at = 50, Turn turn = Turn.outOfTurn, String x = 'old b', bool hadIt = false}) {
         fresh();
         savesPage('A', 'a0', PageView([box('x', 'old', at: 1)]));
-        savesPage('B', 'b1', PageView([box('x', x, at: 5)]));
+        savesPage('B', 'b1', PageView([box('x', x, at: 7)]));
         if (hadIt) comesPage('A', 'b1', turn: Turn.ordinary);
         savesPage('A', 'a1', PageView([box('x', hadIt ? x : 'now', at: 6), box('z', 'new', at: z)]));
         comesPage('A', 'b1', turn: turn, at: at);
@@ -833,6 +876,33 @@ void main() {
         expect(t.wayOf('new'), isNull);
       });
 
+      // B's file has no "z", and another "x" than A has.
+      void other({int? here = 6, int? there, String? from, String y = 'now'}) {
+        fresh();
+        savesPage('A', 'a0', PageView([box('x', 'old', at: 1, rev: 'r0')]));
+        savesPage('B', 'b1', PageView([box('x', y, at: there, rev: 'b1', from: from)]));
+        savesPage('A', 'a1', PageView([box('x', 'now', at: here, rev: 'r1'), box('z', 'new', at: 10)]));
+        comesPage('A', 'b1', at: 50);
+      }
+
+      test('with another box that differs and is stamped no later', () {
+        for (final (there, way) in [(5, null), (6, null), (7, Way.wholeBox)]) {
+          other(there: there, y: 'b');
+          expect(t.wayOf('new'), way, reason: '$there');
+        }
+        other(there: 5);
+        expect(t.wayOf('new'), Way.wholeBox, reason: 'it does not differ');
+        other(there: 5, here: null, y: 'b');
+        expect(t.wayOf('new'), Way.wholeBox, reason: 'nothing to compare with');
+      });
+
+      test('with another box that was made from a replaced version', () {
+        for (final (from, way) in [('r0', null), ('r1', Way.wholeBox), ('b0', Way.wholeBox)]) {
+          other(there: 20, from: from, y: 'b');
+          expect(t.wayOf('new'), way, reason: from);
+        }
+      });
+
       test('by ordinary delivery, also of a drive that overwrites', () {
         for (final turn in [Turn.ordinary, Turn.overwriting]) {
           story(turn: turn);
@@ -855,6 +925,20 @@ void main() {
         comesPage('A', 'b1', at: 50);
         expect(t.wayOf('new'), isNull);
       });
+    });
+
+    test('a page file says which version a box was made from', () {
+      Map<String, Object?> node(String rev, String baseRev, [List<Object?> conflicts = const []]) => {
+        'id': 'x',
+        'text': '',
+        'noted': {'type': 'note', 'rev': rev, 'baseRev': baseRev, 'conflicts': conflicts},
+      };
+      final b = PageView.read(jsonEncode({
+        'nodes': [node('r2', 'r1', [{'node': node('r0', 'r')}])],
+      })).boxes.single;
+      expect((b.rev, b.ancestorRev, b.versions.single.rev), ('r2', 'r1', 'r0'));
+      final own = PageView.read(jsonEncode({'nodes': [node('r2', 'r2')]})).boxes.single;
+      expect(own.ancestorRev, isNull, reason: 'its own revision says nothing');
     });
 
     test('the judge counts it apart, but not what only a listed file has', () {

@@ -26,7 +26,7 @@ typedef OpenSealed = String? Function(Map<String, Object?> data);
 
 /// A version offered in a conflict.
 final class VersionView {
-  VersionView(this.own, this.inside, {this.words = const [], this.isDeletion = false, this.time});
+  VersionView(this.own, this.inside, {this.words = const [], this.isDeletion = false, this.time, this.rev});
 
   /// Its own words, without those of the versions recorded inside it.
   final Set<String> own;
@@ -36,14 +36,15 @@ final class VersionView {
   final List<String> words;
   final bool isDeletion;
 
-  /// When its text was written, as [BoxView.time].
+  /// When its text was written, and its revision, as [BoxView.time] and [BoxView.rev].
   final DateTime? time;
+  final String? rev;
 
   late final Set<String> all = {...own, for (final v in inside) ...v.all};
 }
 
 final class BoxView {
-  BoxView(this.id, this.type, this.words, this.versions, {required this.isSealed, this.time});
+  BoxView(this.id, this.type, this.words, this.versions, {required this.isSealed, this.time, this.rev, this.ancestorRev});
 
   final String id;
   final String type;
@@ -55,6 +56,9 @@ final class BoxView {
 
   /// When its text was written, by the clock of the device that did.
   final DateTime? time;
+
+  /// Its revision, and that of the version it was made from, where the file says so.
+  final String? rev, ancestorRev;
 
   /// Every word the box shows or offers.
   late final Set<String> all = {...words, for (final v in versions) ...v.all};
@@ -103,6 +107,8 @@ final class PageView {
       ],
       isSealed: seal is Map && (seal['box'] ?? id) == id,
       time: head['at'] is int ? DateTime.fromMillisecondsSinceEpoch(head['at'] as int) : null,
+      rev: head['rev'] is String ? head['rev'] as String : null,
+      ancestorRev: head['baseRev'] is String && head['baseRev'] != head['rev'] ? head['baseRev'] as String : null,
     );
   }
 
@@ -110,7 +116,7 @@ final class PageView {
     final node = record['node'];
     if (node is! Map) return VersionView(const {}, const [], isDeletion: true);
     final box = _box(node, '', open);
-    return VersionView(box.words.toSet(), box.versions, words: box.words, time: box.time);
+    return VersionView(box.words.toSet(), box.versions, words: box.words, time: box.time, rev: box.rev);
   }
 
   static List<String> _wordsOf(Map<dynamic, dynamic> node, Map<dynamic, dynamic> head, OpenSealed? open) {
