@@ -496,13 +496,12 @@ void main() {
   }
 
   test('closing the server: nothing is sent any more', () async {
-    expect((await change(args(id: 'e0'))).$1, 'queued');
-    final before = queued();
+    // The header's publication keeps no receipt: only the server closing stops it.
     bench.server.requests!.writer.onStep = (s) {
-      if (s == RequestStep.staged) bench.files.stopWriting();
+      if (s == RequestStep.header) bench.files.stopWriting();
     };
     await change();
-    expect(queued(), before);
+    expect(queue().existsSync(), isFalse);
   });
 
   group('a folder or a file that can\'t be read', () {

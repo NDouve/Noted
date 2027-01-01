@@ -8,6 +8,7 @@
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:noted_connector/src/local_storage.dart';
 import 'package:noted_connector/src/state.dart';
 import 'package:noted_connector/src/storage.dart';
 import 'package:noted_core/src/storage/exclusive_publish.dart' show debugFileIdError, folderIdentity;
@@ -184,9 +185,50 @@ void main() {
   });
 
   test('on OneDrive the page offers no requests', () async {
-    // The same switch, over settings for another storage.
+    // The same folders as a storage on OneDrive, so that the page lists the connection.
+    bench.onDrive = (_, _) => _OneDriveFolders(LocalStorage(bench.root));
     bench.store.change('storage', {'kind': 'onedrive'});
+    await bench.restart();
+    bench.store.change('default', {'binder': 'b1', 'folder': 'b1/Trips', 'permission': 'read'});
+    await owner.signIn();
+    client = Client(bench);
+    await client.connect(Browser(bench));
+    connection = client.connectionId;
     final page = await owner.page();
+    expect(page.body, contains('value="grant"'));
     expect(page.body, isNot(contains('value="requests"')));
+    expect((await ask('append')).status, 400);
+    expect(record().requests, isEmpty);
   });
+}
+
+// The folders of the disk, as a storage on OneDrive.
+final class _OneDriveFolders implements ConnectorStorage {
+  _OneDriveFolders(this.inner);
+
+  final ConnectorStorage inner;
+
+  @override
+  String get kind => 'onedrive';
+
+  @override
+  String? get whyNoFiling => inner.whyNoFiling;
+
+  @override
+  bool get canFile => inner.canFile;
+
+  @override
+  int get refusals => inner.refusals;
+
+  @override
+  InboxStore inbox(bool Function(InboxRequest request) stillGranted) => inner.inbox(stillGranted);
+
+  @override
+  Future<void> close() => inner.close();
+
+  @override
+  Future<FoundBinders> discover() => inner.discover();
+
+  @override
+  Future<List<BinderFolder>> read(List<Grant> grants) => inner.read(grants);
 }
