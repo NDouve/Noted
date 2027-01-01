@@ -31,6 +31,7 @@ import 'focus_ref.dart';
 import 'commands.dart';
 import 'geometry.dart';
 import 'import_target.dart';
+import 'input_readout.dart';
 import 'new_box_place.dart';
 import 'noted_colors.dart';
 import 'noted_theme.dart';
@@ -269,7 +270,7 @@ class PageCanvasState extends State<PageCanvas>
   Future<void> Function()? debugBeforeContextRun;
 
   /// Pointer events per tool session, for the debug readout.
-  final ValueNotifier<_InputStats?> _stats = ValueNotifier(null);
+  final ValueNotifier<InputStats?> _stats = ValueNotifier(null);
 
   CanvasView? _view;
   CanvasGeometry? _geometry;
@@ -1458,7 +1459,7 @@ class PageCanvasState extends State<PageCanvas>
     _lastToolEvent = e;
     _sampleTime = e.timeStamp;
     _sessionArea = _view!.visible(_geometry!.viewport);
-    _stats.value = _InputStats.start(e.timeStamp);
+    _stats.value = InputStats.start(e.timeStamp);
     _updateAutoPan();
     _overlay.repaint();
   }
@@ -3190,7 +3191,7 @@ class PageCanvasState extends State<PageCanvas>
                 Positioned(
                   left: 12,
                   bottom: 12,
-                  child: _InputReadout(stats: _stats),
+                  child: InputReadout(stats: _stats),
                 ),
             ],
           );
@@ -3753,65 +3754,6 @@ class _PickOverlayPainter extends CustomPainter {
 
   @override
   bool shouldRepaint(_PickOverlayPainter oldDelegate) => true;
-}
-
-/// Pointer events received during the latest tool session.
-@immutable
-final class _InputStats {
-  const _InputStats(this.points, this.first, this.last);
-
-  const _InputStats.start(Duration t) : this(1, t, t);
-
-  final int points;
-  final Duration first;
-  final Duration last;
-
-  _InputStats add(Duration t) => _InputStats(points + 1, first, t);
-
-  @override
-  String toString() {
-    final seconds = (last - first).inMicroseconds / 1e6;
-    final rate = seconds > 0 ? (points - 1) / seconds : 0;
-    return 'Input: ${rate.round()} pts/s · $points pts · ${seconds.toStringAsFixed(2)} s';
-  }
-}
-
-/// Debug builds only: how many pointer events the last stroke received, to
-/// check that no input is lost on the device being tested.
-class _InputReadout extends StatelessWidget {
-  const _InputReadout({required this.stats});
-
-  final ValueListenable<_InputStats?> stats;
-
-  @override
-  Widget build(BuildContext context) {
-    final metrics = NotedMetrics.of(context);
-    final colors = NotedColors.of(context);
-    return ValueListenableBuilder<_InputStats?>(
-      valueListenable: stats,
-      builder: (context, s, _) => s == null
-          ? const SizedBox.shrink()
-          : DecoratedBox(
-              decoration: BoxDecoration(
-                color: colors.readoutBackground,
-                borderRadius: metrics.borderSm,
-              ),
-              child: Padding(
-                padding: EdgeInsets.symmetric(
-                  horizontal: metrics.space2,
-                  vertical: metrics.space1,
-                ),
-                child: Text(
-                  s.toString(),
-                  style: NotedTypography.of(context).small.copyWith(
-                    color: colors.onReadout,
-                    fontFamily: 'monospace',
-                  ),
-                ),
-              ),
-            ),
-    );
-  }
 }
 
 // Where the keyboard was: [place], the saved text of the box there and the
