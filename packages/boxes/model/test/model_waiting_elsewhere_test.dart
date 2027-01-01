@@ -441,6 +441,40 @@ void main() {
     }
   });
 
+  group('Change on a page link shows an empty field:', () {
+    Future<ModelWorld> changed(WidgetTester t) async {
+      final w = await _open(t, more: {'link': notedPageLink(_page)});
+      await w.tap(find.text('Change'));
+      expect(t.widget<TextField>(_field).controller!.text, isEmpty);
+      return w;
+    }
+
+    testWidgets('saved untouched, the link stays', (t) async {
+      final w = await changed(t);
+      await w.tap(find.text('Save link'));
+      expect(w.saved.linkText, notedPageLink(_page));
+      expect(_field, findsNothing);
+      expect(w.c.canUndo, isFalse);
+    });
+
+    for (final isFlushed in [false, true]) {
+      testWidgets('typed in and cleared${isFlushed ? ', then a save of the page' : ''}, it is removed', (t) async {
+        final w = await changed(t);
+        await t.enterText(_field, 'x');
+        await t.enterText(_field, '');
+        if (isFlushed) w.c.commitOpenEditors();
+        await w.settle();
+        expect(w.saved.linkText, notedPageLink(_page));
+        await w.tap(find.text('Save link'));
+        expect(w.saved.linkText, isEmpty);
+        expect(_field, findsNothing);
+        w.c.undo();
+        await w.settle();
+        expect(w.saved.linkText, notedPageLink(_page));
+      });
+    }
+  });
+
   testWidgets('another device\'s page link under an open field isn\'t written over by a typed address', (t) async {
     final w = await _open(t);
     await w.tap(find.text('Change'));

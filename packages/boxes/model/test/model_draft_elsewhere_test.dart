@@ -82,8 +82,10 @@ void main() {
     await typeLink(w);
     await w.tap(find.text('Cancel'));
     await w.outside((c) => c.setLink(notedPageLink('0123456789abcdef')));
-    // A page's address isn't shown, so the field is empty: saving it removes the link.
+    // A page's address isn't shown: the link is removed once the field was typed in and cleared.
     await w.tap(find.text('Change'));
+    await t.enterText(find.widgetWithText(TextField, 'Web address'), 'x');
+    await t.enterText(find.widgetWithText(TextField, 'Web address'), '');
     await w.tap(find.text('Save link'));
     expect(w.saved.linkText, '');
     expect(w.record.hasRecordedConflicts, isFalse);

@@ -78,7 +78,10 @@ class _ModelLinkSectionState extends State<ModelLinkSection> {
       setState(() => _error = ModelText.badLink);
       return;
     }
-    control.saveLink(typed);
+    // A page's address isn't shown, so an empty field may be an untouched one.
+    final was = control.linkWas ?? '';
+    final isUntouched = typed.isEmpty && control.linkDraft == null && _shownOf(was) != was;
+    if (!isUntouched) control.saveLink(typed);
     _close();
   }
 
