@@ -73,7 +73,7 @@ class SettingsMenu extends StatelessWidget {
                 settings.checkForUpdates = !settings.checkForUpdates;
               } on SettingsSaveException catch (e) {
                 messenger?.hideCurrentSnackBar();
-                messenger?.showSnackBar(SnackBar(content: Text(e.message)));
+                messenger?.showSnackBar(SnackBar(content: Text(e.message), showCloseIcon: true));
               }
               return;
             }
@@ -218,7 +218,7 @@ class SettingsMenu extends StatelessWidget {
       await action();
     } on NotebookException catch (e) {
       messenger?.hideCurrentSnackBar();
-      messenger?.showSnackBar(SnackBar(content: Text(e.message)));
+      messenger?.showSnackBar(SnackBar(content: Text(e.message), showCloseIcon: true));
     }
   }
 }
