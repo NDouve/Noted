@@ -10308,16 +10308,11 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
 
   // The stamp of each file that was found to hold what its name says, by path.
   final Map<String, FileStamp> _rightFiles = {};
-
   void _markRight(String path, FileStamp? stamp) => stamp == null ? null : _rightFiles[_key(path)] = stamp;
 
-  // [atName]: the good bytes are at the name. Beside what has it, or in the
-  // recovery folder, [_lookAtFile] reads what is there.
-  void _holdStored(String loc, String id, String name, Uint8List bytes, bool atName) {
-    if (_disposed) return;
-    final path = '${_assetsPath(loc, id)}${Platform.pathSeparator}$name';
-    if (atName) _markRight(path, fileStamp(path));
-    if (bytes.length > heldFilesLimit) return;
+  void _holdStored(String loc, String id, String name, Uint8List bytes, FileStamp? atName) {
+    _markRight('${_assetsPath(loc, id)}${Platform.pathSeparator}$name', atName);
+    if (_disposed || bytes.length > heldFilesLimit) return;
     final files = _heldFiles.remove(id) ?? {};
     _heldFiles[id] = files; // the last page to store one goes last
     files.remove(name);

@@ -190,9 +190,10 @@ class PageAttachments extends ChangeNotifier
   final Future<bool> Function(String fileName)? findElsewhere;
 
   /// Hears each file that was stored for a box, with its bytes: the page that
-  /// names it is not saved yet. [atName]: they are in the page's folder under that
-  /// name, not beside what has it nor in the recovery folder.
-  final void Function(String fileName, Uint8List bytes, {required bool atName})? onStored;
+  /// names it is not saved yet. [atName] is the stamp of the file in the page's
+  /// folder that was found or written with them under that name; null when they
+  /// went beside what has it or to the recovery folder.
+  final void Function(String fileName, Uint8List bytes, {required FileStamp? atName})? onStored;
 
   /// The folder that holds the page file.
   final Directory pageFolder;
@@ -534,8 +535,9 @@ class PageAttachments extends ChangeNotifier
       throw StorageBusy(StorageBusyReason.dataless, [path]);
     }
 
-    // Whether the good bytes are at [name] in [d] now: written or read there.
-    Future<bool> into(Directory d) async {
+    // The stamp of the file at [name] in [d] that holds the good bytes, taken
+    // before they were read there or published; null: they are not there.
+    Future<FileStamp?> into(Directory d) async {
       final target = _in(d, name);
       if (notDownloaded(target.path)) refuseNotDownloaded(target.path);
       // Made in its own turn too: a held folder gets no assets folder.
@@ -545,14 +547,15 @@ class PageAttachments extends ChangeNotifier
       if (type != FileSystemEntityType.notFound) {
         if (type != FileSystemEntityType.file) {
           await keepBeside(d, 'is not a plain file');
-          return false;
+          return null;
         }
+        final stamp = fileStamp(target.path);
         final c = await checkAttachmentFile(target, hash, bytes.length);
-        if (c.state == AttachmentState.ok) return true;
+        if (c.state == AttachmentState.ok) return stamp;
         if (c.notDownloaded) refuseNotDownloaded(target.path);
         if (c.state == AttachmentState.syncing) {
           await keepBeside(d, 'is incomplete or still changing');
-          return false;
+          return null;
         }
         final r = await _mutateIn(d, () => setAsideDamaged(target, c.found!));
         if (r.name == null) {
@@ -564,7 +567,7 @@ class PageAttachments extends ChangeNotifier
             tellIfNoCopy: true,
             once: true,
           );
-          return false;
+          return null;
         }
         damagedKeptAs = r.name;
       }
@@ -572,8 +575,9 @@ class PageAttachments extends ChangeNotifier
       // extensionless write can never clobber a real attachment called
       // `<hash>.tmp`).
       bool wrote;
+      FileStamp? stamp;
       try {
-        wrote = await _mutateIn(d, () => writeNewAttachmentFile(target, bytes, hash));
+        wrote = await _mutateIn(d, () => writeNewAttachmentFile(target, bytes, hash, onStamp: (s) => stamp = s));
       } on StorageBusy {
         if (damagedKeptAs != null) {
           notify('A damaged copy of a file in this page\'s folder was kept as "$damagedKeptAs".');
@@ -591,7 +595,7 @@ class PageAttachments extends ChangeNotifier
             'A damaged copy of a file was found in this page\'s folder. It was kept as "$damagedKeptAs" and the good copy was saved.',
           );
         }
-        return true;
+        return stamp;
       }
       if (damagedKeptAs != null) {
         notify('A damaged copy of a file in this page\'s folder was kept as "$damagedKeptAs".');
@@ -604,18 +608,19 @@ class PageAttachments extends ChangeNotifier
         throw FileSystemException('The file could not be written', target.path);
       }
       if (now == FileSystemEntityType.file) {
+        stamp = fileStamp(target.path);
         final again = await checkAttachmentFile(target, hash, bytes.length);
-        if (again.state == AttachmentState.ok) return true;
+        if (again.state == AttachmentState.ok) return stamp;
         if (again.notDownloaded) refuseNotDownloaded(target.path);
       }
       await keepBeside(
         d,
         now == FileSystemEntityType.file ? 'is incomplete or still changing' : 'is not a plain file',
       );
-      return false;
+      return null;
     }
 
-    var atName = false;
+    FileStamp? atName;
     try {
       if (!await pageFolder.exists()) {
         throw FileSystemException('The page folder is not available', pageFolder.path);

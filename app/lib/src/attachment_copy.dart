@@ -327,22 +327,32 @@ Future<void> Function(String target)? attachmentAfterFillHook;
 /// temporary file is always removed. After the no-hard-link publish (which
 /// copies and leaves the temporary file) the target is checked by hash; one
 /// that does not hold [hash] is left alone (it may be another writer's file)
-/// and counts as refused.
-Future<bool> writeNewAttachmentFile(File target, Uint8List bytes, String hash) async {
+/// and counts as refused. [onStamp] gets the stamp of the file that holds the
+/// bytes before it returns true: what is at [target] later is that file only
+/// while it has this stamp.
+Future<bool> writeNewAttachmentFile(
+  File target,
+  Uint8List bytes,
+  String hash, {
+  void Function(FileStamp? stamp)? onStamp,
+}) async {
   final tmp = File('${target.path}.${DateTime.now().microsecondsSinceEpoch}-${_counter++}.tmp');
   try {
     attachmentBeforeCreateHook?.call(tmp.path);
     await tmp.writeAsBytes(bytes, flush: true);
+    var stamp = fileStamp(tmp.path); // published, it is the same file
     final res = await _publishDetailed(tmp, target.path);
     if (!res.published) return false;
     if (res.copied) {
       await attachmentAfterFillHook?.call(target.path);
+      stamp = fileStamp(target.path); // before the check, which is of this one
       // Whatever is there but not these bytes is not ours to delete (another
       // writer may have replaced it): it is left alone and counts as a
       // refused publish for the caller.
       final id = await ContentIdentity.ofFile(target.path);
       if (id.length != bytes.length || id.sha256 != hash) return false;
     }
+    onStamp?.call(stamp);
     return true;
   } finally {
     try {

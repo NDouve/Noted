@@ -559,6 +559,28 @@ void main() {
     expect(a.heldFileBytesForTest, 0);
   });
 
+  test('a stored file that another program replaced right after is not taken for right: the next check puts it there', () async {
+    final id = await apart(), other = bytesOf('another picture');
+    final a = await start('a', id);
+    addTearDown(() => attachmentPublishHook = null);
+    var replaced = false;
+    attachmentPublishHook = (tmp, target) async {
+      await tmp.rename(target);
+      if (target.endsWith(nameOf(other))) {
+        File(target).writeAsBytesSync(bytesOf('another PICTURE'));
+        replaced = true;
+      }
+      return true;
+    };
+    await attach(a, other);
+    attachmentPublishHook = null;
+    expect(replaced, isTrue, reason: 'set-up');
+    fileIn(binder, id, other).writeAsBytesSync(other); // where the check finds it
+    await a.flush();
+    await a.checkFolders();
+    beside(id, other, pages: [w.pages]);
+  });
+
   test("nothing is stored once the folder's coordination has changed", () async {
     final (a, id) = await pageOnA();
     final b = await start('b', id);
