@@ -28,7 +28,7 @@ const int csvDelimiterReadBytes = 64 * 1024;
 ///
 /// The likeliest gives the most lines the same number of columns, and more
 /// than half of them. Lines above the first of those are a title if the rest
-/// agrees. If the one the name says does as well, or nearly, it is that one;
+/// agrees. If the one the name says does as well, it is that one;
 /// if none does, too. A comma between two digits, alone between two
 /// other delimiters, is a decimal one if another delimiter gives as many lines
 /// their columns, and in a `.tsv`.
@@ -45,7 +45,8 @@ String? delimiterNotice(String name, Uint8List bytes) {
   return isSure ? null : '"$name": columns split at ${fitting.first.label.toLowerCase()}s.';
 }
 
-/// A share of the lines this much lower is as good for the file's own.
+/// Lines above the first with the columns are a title if at most this share of
+/// the rest disagrees.
 const double _nearTie = 0.1;
 
 ({List<CsvDelimiter> fitting, bool isSure}) _split(String name, Uint8List bytes) {
@@ -71,8 +72,8 @@ const double _nearTie = 0.1;
   var used = own;
   if (likely.isNotEmpty) {
     final best = likely.reduce((a, b) => share[b]! > share[a]! ? b : a);
-    final ownIsNear = share[best]! - share[own]! <= _nearTie && columns[own]!.counts[columns[best]!.first] > 0;
-    if (!ownIsNear) used = best;
+    final ownTies = share[own] == share[best] && columns[own]!.counts[columns[best]!.first] > 0;
+    if (!ownTies) used = best;
   }
 
   final there = <CsvDelimiter>[], fits = <CsvDelimiter>[];

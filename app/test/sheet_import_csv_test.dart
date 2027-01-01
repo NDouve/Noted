@@ -75,6 +75,7 @@ void main() {
         ('Id,Qty,Tags (a; b)\n1,2,a; b\n3,4,c; d\n', comma, 'numbers side by side'),
         ('a;b\n1;2\n\n\n', semicolon, 'blank lines at the end'),
         ('\ufeffName;Prijs\nKaas;1,50\n', semicolon, 'a BOM, two lines'),
+        ('${'Smith, Pat;West\n' * 10}Jones;East\n', semicolon, 'more lines, if by less than a tenth'),
         ('"a;b",c\n"1;2",3\n', comma, 'quoted'),
       ]) {
         expect(found(text).first, first, reason: why);
