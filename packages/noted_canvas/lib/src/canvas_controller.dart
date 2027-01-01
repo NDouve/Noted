@@ -726,11 +726,11 @@ class CanvasController extends ChangeNotifier {
   final Map<String, FileTaker> _fileTakers = {};
 
   /// Makes [taker] the one that gets files dropped, pasted, picked or imported
-  /// onto box [boxId], in place of an earlier one (Box API 0.33, additive). See
+  /// onto box [boxId], in place of an earlier one (Box API 0.34, additive). See
   /// [FileTaker] for when it is asked. Listeners aren't told.
   void addFileTaker(String boxId, FileTaker taker) => _fileTakers[boxId] = taker;
 
-  /// Ends the registration of [taker] for box [boxId] (Box API 0.33, additive).
+  /// Ends the registration of [taker] for box [boxId] (Box API 0.34, additive).
   /// Another taker registered since stays, so a widget that goes late can't
   /// take away its successor's.
   void removeFileTaker(String boxId, FileTaker taker) {
