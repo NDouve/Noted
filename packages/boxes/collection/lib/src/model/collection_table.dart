@@ -66,6 +66,6 @@ CollectionTable? readTable(CollectionData data, {String? viewId, DateTime? today
   if (view == null) return null;
   return CollectionTable._(
     [for (final (field, _) in data.fieldsIn(view)) CollectionColumn(field)],
-    [for (final id in shownRecords(data, view, today: today ?? DateTime.now())) data.record(id)!],
+    [for (final id in recordsIn(data, view, today: today ?? DateTime.now()).records) data.record(id)!],
   );
 }

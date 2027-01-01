@@ -5,7 +5,8 @@
 import 'dart:convert';
 
 import 'package:flutter_test/flutter_test.dart';
-import 'package:noted_box_collection/collection_model.dart';
+import 'package:noted_box_collection/noted_box_collection.dart';
+import 'package:noted_box_collection/src/ui/collection_editor.dart';
 import 'package:noted_core/noted_core.dart' show flowCsvUnguard;
 
 import 'model_test_support.dart';
@@ -105,6 +106,35 @@ void main() {
     expect(table.columns.map((column) => column.id), isNot(contains('number')));
     expect(readTable(data, viewId: 'gone'), isNull);
   });
+
+  for (final (kind, order) in [
+    ('cards', ['r3', 'r4', 'r1', 'r2']),
+    // Only cards show their groups.
+    ('table', ['r4', 'r3', 'r2', 'r1']),
+  ]) {
+    test('readTable with a grouped and sorted view of $kind: the order the box shows', () {
+      final data = box(
+        {
+          'r1': {'choice': 'lamp', 'number': 1},
+          'r2': {'number': 2},
+          'r3': {'choice': 'saw', 'number': 3},
+          'r4': {'choice': 'lamp', 'number': 4},
+        },
+        view: {
+          'kind': kind,
+          'group': 'choice',
+          'sort': [
+            {'field': 'number', 'desc': true},
+          ],
+        },
+      );
+      final table = readTable(data, viewId: 'v')!;
+      expect([for (var i = 0; i < table.length; i++) table.idAt(i)], order);
+      final editor = CollectionEditor(module: CollectionModule(), boxId: 'b', data: data);
+      addTearDown(editor.dispose);
+      expect(editor.records, order);
+    });
+  }
 
   test('the snapshot: a line of headings, then a line a record', () {
     expect(collectionSnapshotOf(codec.create()), '');

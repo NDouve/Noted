@@ -341,3 +341,24 @@ List<({CollectionChoice? choice, List<String> records})>? groupedRecords(
       if (groups[choice] case final records?) (choice: choice, records: records),
   ];
 }
+
+/// What the box shows of [view]: its `records` in the order they show in, under
+/// their `groups` when it has cards in groups. `ungrouped` is the order of the
+/// sort alone, for the next [previous]; the rest is as for [shownRecords].
+({List<String> records, List<({CollectionChoice? choice, List<String> records})>? groups, List<String> ungrouped})
+recordsIn(
+  CollectionData data,
+  CollectionView view, {
+  required DateTime today,
+  String search = '',
+  Set<String> staying = const {},
+  List<String> previous = const [],
+}) {
+  final ungrouped = shownRecords(data, view, today: today, search: search, staying: staying, previous: previous);
+  final groups = view.kind == CollectionViewKind.cards ? groupedRecords(data, view, ungrouped) : null;
+  return (
+    records: groups == null ? ungrouped : [for (final group in groups) ...group.records],
+    groups: groups,
+    ungrouped: ungrouped,
+  );
+}

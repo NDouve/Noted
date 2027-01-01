@@ -331,7 +331,7 @@ final class CollectionEditor extends ChangeNotifier {
       _fields = _data.fieldsIn(view);
       final previous = _ungrouped, today = module.clock();
       _day = flowDayOf(today);
-      _records = _ungrouped = shownRecords(
+      final shown = recordsIn(
         _data,
         view,
         today: today,
@@ -344,8 +344,9 @@ final class CollectionEditor extends ChangeNotifier {
             ? previous
             : [for (final record in _data.records) record.id],
       );
-      if (view.kind == CollectionViewKind.cards) _groups = groupedRecords(_data, view, _records);
-      if (_groups case final groups?) _records = [for (final group in groups) ...group.records];
+      _records = shown.records;
+      _groups = shown.groups;
+      _ungrouped = shown.ungrouped;
     }
     _rows = null;
     _selection = _placed(ids, _selection, before);
