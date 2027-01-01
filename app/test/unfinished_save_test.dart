@@ -826,6 +826,19 @@ void main() {
       expect(beside(), isEmpty);
     });
 
+    test('a box type the save disallows and the page allows is copied undecoded', () async {
+      const flow =
+          '{"id":"00000000000000f1","type":"text","x":300,"y":40,"width":200,"height":60,"text":"Tracker",'
+          '"noted":{"type":"noted.flow","v":1,"rev":"00000000000000f2","data":{"view":"roadmap","layout":"auto","tracker":{"v":1,"applied":["proposal-1"]},"statuses":[],"lanes":[],"items":[],"links":[]}}}';
+      final saved = readPage(_page([flow], title: 'Plan B'));
+      page().writeAsStringSync(_page([flow]));
+      temp().writeAsStringSync(writePage(saved.withMeta(saved.meta.withBoxType('noted.flow', false))));
+      final nb = await start();
+      await nb.keepUnfinishedSave(temp().path);
+      final box = readPage(beside().single.readAsStringSync()).nodes.single as BoxRecord;
+      expect(box.data!.text, contains('proposal-1'));
+    });
+
     test('a save with only another box makes no second page', () async {
       page().writeAsStringSync(_old);
       temp().writeAsStringSync(_more);
