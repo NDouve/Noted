@@ -368,8 +368,8 @@ class _Writes extends RecursiveAstVisitor<void> {
   /// that name.
   void _bare(AstNode node, String name) {
     if (!fields.contains(name) || !_inNotebook(node)) return;
-    for (AstNode? a = node; a != null; a = a.parent) {
-      if (_declares(a, name)) return;
+    for (AstNode? a = node, from; a != null; from = a, a = a.parent) {
+      if (_declares(a, name, from)) return;
     }
     _record(node, name);
   }
@@ -392,8 +392,9 @@ class _Writes extends RecursiveAstVisitor<void> {
     return false;
   }
 
-  /// Whether [node] is a scope that declares the local or parameter [name].
-  bool _declares(AstNode node, String name) {
+  /// Whether [node] is a scope that declares the local or parameter [name] for
+  /// its child [from].
+  bool _declares(AstNode node, String name, AstNode? from) {
     bool variables(VariableDeclarationList list) =>
         list.variables.any((v) => v.name.lexeme == name);
     bool pattern(AstNode p) {
@@ -430,8 +431,9 @@ class _Writes extends RecursiveAstVisitor<void> {
         pattern(node.guardedPattern) || statements(node.statements),
       SwitchMember() => statements(node.statements),
       SwitchExpressionCase() => pattern(node.guardedPattern),
-      IfStatement(:final caseClause?) => pattern(caseClause),
-      IfElement(:final caseClause?) => pattern(caseClause),
+      // An if-case variable reaches the guard and the first branch only.
+      IfStatement(:final caseClause?) => from != node.expression && from != node.elseStatement && pattern(caseClause),
+      IfElement(:final caseClause?) => from != node.expression && from != node.elseElement && pattern(caseClause),
       ForStatement() => loop(node.forLoopParts),
       ForElement() => loop(node.forLoopParts),
       CatchClause() =>
@@ -802,6 +804,7 @@ void main() {
         'void second() { for (final (_f, b) in x) { _f.clear(); } }',
         'void second() { try {} catch (_f) { _f = 1; } }',
         'void second() { if (x case final _f) { _f.clear(); } }',
+        'void second() { if (x case final _f when _f.remove(1)) {} }',
         'void second() { switch (x) { case final _f: _f.clear(); } }',
         'void second() { var y = switch (x) { final _f => _f.clear() }; }',
       ]) {
@@ -811,6 +814,9 @@ void main() {
       for (final member in [
         'void second() { { var _f = 0; } _f = 1; }',
         'void second(int _f) { this._f = _f; }',
+        'void second() { if (x case int _f) {} else { _f = 0; } }',
+        'void second() { var y = [if (x case int _f) 1 else _f = 0]; }',
+        'void second() { if (_f.add(1) case final _f) {} }',
       ]) {
         expect(_shared(member), ['_f'], reason: member);
       }
