@@ -134,7 +134,7 @@ final class World {
 /// Whether another program can take Noted's lock, which is what Noted starting
 /// would do.
 Future<bool> notedCanStart(World w) async {
-  final p = await Process.start('dart', ['../noted_mcp/test/lock_holder.dart', '${w.noted.path}/$lockName', 'keep']);
+  final p = await Process.start('dart', ['../noted_mcp/test/lock_holder.dart', '${w.noted.path}/$lockName', 'keep'], runInShell: Platform.isWindows);
   final errors = p.stderr.drain<void>();
   final said = await p.stdout.transform(utf8.decoder).transform(const LineSplitter()).firstWhere((_) => true, orElse: () => '').timeout(const Duration(seconds: 60));
   await p.stdin.close();
@@ -145,7 +145,7 @@ Future<bool> notedCanStart(World w) async {
 
 /// Noted running, until the test ends or [stop].
 Future<Future<void> Function()> runNoted(World w) async {
-  final p = await Process.start('dart', ['../noted_mcp/test/lock_holder.dart', '${w.noted.path}/$lockName', 'keep']);
+  final p = await Process.start('dart', ['../noted_mcp/test/lock_holder.dart', '${w.noted.path}/$lockName', 'keep'], runInShell: Platform.isWindows);
   var stopped = false;
   Future<void> stop() async {
     if (stopped) return;
