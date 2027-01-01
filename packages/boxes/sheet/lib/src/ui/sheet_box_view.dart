@@ -157,6 +157,7 @@ class SheetBoxViewState extends State<SheetBoxView> with SingleTickerProviderSta
     if (!widget.box.offscreen) {
       widget.module.opened(_id, this, () => (_data, _sheetId));
       _calculator = SheetCalculator(clock: widget.module.clock, onChanged: _calculated)..load(_data);
+      _afterFrame(_takeNotice);
     }
     _syncText();
     _barField.addListener(_barFocused);
@@ -215,8 +216,7 @@ class SheetBoxViewState extends State<SheetBoxView> with SingleTickerProviderSta
   void dispose() {
     final draft = _draft, rename = _name.sheet == null ? null : _name._change, canvas = _canvas;
     if (canvas != null && (draft != null || rename != null)) {
-      // Taken away with a draft or a name open: it is written once the frame is
-      // over.
+      // Taken away with a draft or a name open: written once the frame is over.
       final text = _text.text, data = _data, id = _id;
       final old = draft != null ? draft.startText : _name._was;
       final typed = draft != null ? text : _name.text.text;

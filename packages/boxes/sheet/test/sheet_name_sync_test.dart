@@ -512,8 +512,10 @@ void main() {
         expect(w.beside, ['Other']);
         expect(w.state.notice, 'That name can\'t be used. Your text is in a new box below.');
         await w.settle();
-        if (what.contains('unreadable')) return; // The host shows the box from here on.
-        expect(find.text(sheetNameKeptNotice), findsOneWidget);
+        // The box that can't be read has no view left: the new one says it, in
+        // words that are true there.
+        final said = what.contains('unreadable') ? 'This text was kept: it couldn\'t go in its own box.' : sheetNameKeptNotice;
+        expect(find.text(said), findsOneWidget);
       });
     }
 
@@ -621,6 +623,7 @@ void main() {
       expect(w.c.page.node(w.id), isNull);
       expect(w.beside, ['Other']);
       await w.settle();
+      expect(find.text('This text was kept: its box was deleted.'), findsOneWidget, reason: 'the new box says it: this one is gone');
     });
 
     testWidgets('of a type sync disallows is written first, and not read after', (t) async {

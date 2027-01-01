@@ -39,6 +39,16 @@ final class SheetModule extends BoxModule<SheetData> {
   /// What is under way with the clipboard, and what waits for that.
   final ClipboardTurns turns = ClipboardTurns();
 
+  // What a box made to keep a text has to say, by box id: the box the text was
+  // typed in may not be on screen any more.
+  final Map<String, String> _toTell = {};
+
+  /// Box [boxId] says [notice] when it shows.
+  void tell(String boxId, String notice) => _toTell[boxId] = notice;
+
+  /// What box [boxId] has to say, once.
+  String? told(String boxId) => _toTell.remove(boxId);
+
   // The sheet each box shows, by box id, the one shown last at the end. For
   // this session only.
   final Map<String, String> _shown = {};

@@ -7,6 +7,11 @@ part of 'sheet_box_view.dart';
 /// A typed name the host or sync closed the field of, that can't be used.
 const String sheetNameKeptNotice = 'That name can\'t be used. Your text is in a new box below.';
 
+/// What a box made to keep a text says when the box it was typed in has no view
+/// to say it.
+const String sheetKeptNotice = 'This text was kept: it couldn\'t go in its own box.';
+const String sheetKeptGoneNotice = 'This text was kept: its box was deleted.';
+
 /// The name of a sheet while it is typed in its tab.
 final class _SheetNameDraft {
   _SheetNameDraft(this._view);
@@ -171,8 +176,14 @@ final class _SheetNameDraft {
   void _aside() {
     if (sheet == null) return;
     if (text.text.isNotEmpty) {
-      if (!_view._keepBeside(_view._canvas!, _view._id, text.text)) return;
+      final kept = _view._keepBeside(_view._canvas!, _view._id, text.text);
+      if (kept == null) return;
       _view._notice = sheetNameKeptNotice;
+      // This view may go with its box: then the new box says it.
+      final view = _view, module = view.widget.module, canvas = view._canvas!, id = view._id;
+      SchedulerBinding.instance.addPostFrameCallback((_) {
+        if (!view.mounted) module.tell(kept, canvas.page.node(id) == null ? sheetKeptGoneNotice : sheetKeptNotice);
+      });
     }
     _shutNow();
   }
@@ -245,7 +256,8 @@ extension _KeptText on SheetBoxViewState {
       LiveState.same => data,
     };
     if (now == null) {
-      if (typed.isNotEmpty) _keepBeside(canvas, id, typed);
+      final kept = typed.isEmpty ? null : _keepBeside(canvas, id, typed);
+      if (kept != null) widget.module.tell(kept, sheetKeptNotice);
       return;
     }
     if (change(SheetCommands(now)) case SheetChanged(:final data, :final undo)) {
@@ -256,12 +268,12 @@ extension _KeptText on SheetBoxViewState {
   // Sync brought a box this version can't read, or not write, over the one with
   // the open text, or a sheet's typed name can't be used: that box stays as it
   // is, and the text goes to a new one below it. A text over a cell's limit
-  // goes to several. Returns whether it is kept.
-  bool _keepBeside(CanvasController canvas, String id, String typed) {
+  // goes to several. Returns the id of the first, or null when none was made.
+  String? _keepBeside(CanvasController canvas, String id, String typed) {
     final codec = widget.module.codec, box = canvas.page.node(id);
-    if (canvas.readOnly || canvas.disallowedTypes.contains(codec.typeId)) return false;
-    if (box is! BoxRecord || box.isSealed || box.typeId != codec.typeId) return false;
-    if (!canvas.modules.codecs.isEnabled(codec.typeId)) return false;
+    if (canvas.readOnly || canvas.disallowedTypes.contains(codec.typeId)) return null;
+    if (box is! BoxRecord || box.isSealed || box.typeId != codec.typeId) return null;
+    if (!canvas.modules.codecs.isEnabled(codec.typeId)) return null;
     var y = box.bounds.bottom + 16;
     final added = <BoxRecord>[];
     for (final part in _cellTexts(typed)) {
@@ -283,7 +295,13 @@ extension _KeptText on SheetBoxViewState {
     }
     // One box leaves Focus view as it is.
     added.length == 1 ? canvas.insertBox(added.single) : canvas.insertBoxes(added);
-    return true;
+    return added.first.id;
+  }
+
+  // Says what this box was made for, if it was.
+  void _takeNotice() {
+    final notice = widget.module.told(_id);
+    if (notice != null) _update(() => _notice = notice);
   }
 
   // [text] in parts a cell can hold, never cut between the halves of a

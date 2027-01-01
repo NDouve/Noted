@@ -283,6 +283,8 @@ void main() {
         final kept = const SheetCodec().decode(added.data!.decode(), added.dataVersion);
         expect(kept.sheets.single.name, 'Recovered text');
         expect(contentAt(kept, 'A1'), 'TextValue(=1+2)');
+        await t.pump(); // the new box draws what it was told
+        expect(find.text('This text was kept: it couldn\'t go in its own box.'), findsOneWidget);
         w.c.undo();
         expect(w.c.page.nodes, hasLength(1));
       });
@@ -298,6 +300,8 @@ void main() {
         w.c.applyExternal(w.c.page.replaceNode(marked), save: false);
         await t.pump();
         await t.pump();
+        await t.pump(); // the new box draws what it was told
+        expect(find.text('This text was kept: it couldn\'t go in its own box.'), findsOneWidget);
         expect(w.record.toRaw().text, marked.toRaw().text, reason: 'it stays as it came');
         final added = w.c.page.nodes.last as BoxRecord;
         expect(w.c.page.nodes, hasLength(2));
