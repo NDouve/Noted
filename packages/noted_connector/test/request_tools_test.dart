@@ -185,6 +185,7 @@ void main() {
   });
 
   test('a request is queued, waits, and shows what Noted did with it', () async {
+    bench.store.change('label', {'connection': connection, 'label': 'AI'});
     final before = pageFile().readAsStringSync();
     final sent = await change();
     expect(sent, ('queued', RequestWriter.waiting));
@@ -193,7 +194,7 @@ void main() {
     expect(line, {
       'id': requestId(connection, entry),
       'connection': connection,
-      'label': 'Claude',
+      'label': 'AI',
       'at': '2026-12-24T10:00:00.000Z',
       'op': 'write_box',
       'page': pageId,
@@ -455,7 +456,9 @@ void main() {
     final after = await state();
     expect(after.$1, 'rejected');
     expect(after.$2, {'why': 'conflict'});
-    expect((await change()).$2, RequestWriter.usedId);
+    // The request was seen landed: it is not said to be not queued.
+    expect((await change()).$1, 'unknown');
+    expect((await change(args(content: 'third'))).$2, RequestWriter.usedId);
   });
 
   test('the grant taken back, and Ask me each time off, show in what is sent', () async {
@@ -502,6 +505,57 @@ void main() {
     };
     await change();
     expect(queue().existsSync(), isFalse);
+  });
+
+  // What the tools refuse before or after the writer, against a receipt that is
+  // not sent, may have landed, or was seen landed.
+  group('a request seen, or maybe seen, is never not_queued', () {
+    void seed(String id, String state, {String content = words, String? revision}) {
+      var receipt = RequestReceipt(
+        binderId: 'b1',
+        folderId: 'b1/Trips',
+        page: pageId,
+        box: 'ai',
+        hash: requestHash(page: pageId, box: 'ai', mode: 'append', content: content, revision: revision),
+        at: '2026-12-24T09:00:00Z',
+        label: 'AI',
+      );
+      if (state == 'maybe') receipt = receipt.replacing(requestFileName(bench.now), 'b');
+      if (state == 'landed') receipt = receipt.landed();
+      bench.store.change('asked', {...ConnectorState.requestJson(connection, requestId(connection, id), receipt), 'now': bench.now.millisecondsSinceEpoch});
+    }
+
+    final longContent = 'x' * (requestContentMaxBytes + 1);
+    final refusals = <String, ({String status, String content, String? revision, Future<void> Function() make})>{
+      // A page name with a backslash: the folders aren't given out.
+      if (!Platform.isWindows)
+        'the folders can\'t be read': (status: 'not_queued', content: words, revision: null, make: () async => File('${trips().path}/a\\b.canvas').writeAsStringSync('x')),
+      'the content is too long': (status: 'not_queued', content: longContent, revision: null, make: () async {}),
+      'the page is guarded': (status: 'no_such_box', content: words, revision: null, make: () async => plans(access: 'guarded')),
+      'the box switch is off': (status: 'not_allowed', content: words, revision: null, make: () async => plans(ai: aiBox(set: settings(over: {'closedWrites': false})))),
+      'the revision is another': (status: 'stale', content: words, revision: '0123456789abcdef', make: () async {}),
+      'Noted runs': (status: 'not_queued', content: words, revision: null, make: () async => File('${noted.path}/noted-running.lock').deleteSync()),
+    };
+
+    for (final MapEntry(key: name, value: r) in refusals.entries) {
+      test(name, () async {
+        await r.make();
+        for (final state in ['none', 'kept', 'maybe', 'landed']) {
+          if (state != 'none') seed('e-$state', state, content: r.content, revision: r.revision);
+          final answer = (await change(args(id: 'e-$state', content: r.content, revision: r.revision))).$1;
+          switch (state) {
+            case 'none':
+              expect(answer, r.status, reason: state);
+            case 'kept':
+              expect(answer, r.status == 'no_such_box' ? 'unknown' : r.status, reason: state);
+            case 'maybe':
+              expect(answer, 'unknown', reason: state);
+            default:
+              expect(answer, anyOf('unknown', 'already_queued'), reason: state);
+          }
+        }
+      });
+    }
   });
 
   group('a folder or a file that can\'t be read', () {

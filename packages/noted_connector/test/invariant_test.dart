@@ -174,7 +174,7 @@ void main() {
     // put back, removed or kept as a copy. Never a page, a binder file, Inbox.md
     // or a results file.
     expect(requests, contains("File('\$folder\$_sep.\$name.noted_connector-\$pid-\${newId()}.tmp')"));
-    expect(requests, contains('if (!isRequestMonthName(name)) return _sent(send, _not(cantWrite));'));
+    expect(requests, contains('if (!isRequestMonthName(name)) return _not(cantWrite);'));
     expect(requests, contains('if (!isRequestMonthName(name)) return false;'));
     expect(requests, contains('if (!isRequestMonthName(name) || '));
     expect(requests, contains("conflictCopyName(name, label: 'recovered', extension: '.jsonl')"));

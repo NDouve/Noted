@@ -183,6 +183,9 @@ final class RequestWriter {
   /// How often a request is tried while others change the file.
   static const int tries = 5;
 
+  /// How long a temporary file stays unchanged before it counts as left behind.
+  static const Duration sweepAge = Duration(minutes: 10);
+
   static const String running =
       'Noted is running on that computer, or it can\'t be told, so the request wasn\'t queued. Send the same call again when Noted is closed.';
   static const String usedId = 'This entry_id was used for another request.';
@@ -204,6 +207,7 @@ final class RequestWriter {
   static const String changing = 'The queue file kept changing. Call again with the same entry_id.';
   static const String withdrawn = 'What this server may do, or the binder, changed before the request was sent, so it wasn\'t sent. Call again.';
   static const String cantWrite = 'The binder\'s queue file can\'t be written now. Call again later with the same entry_id.';
+  static const String heldTooLong = 'Sending took longer than Noted\'s lock may be held, so the request wasn\'t sent. Call again with the same entry_id.';
   static const String waiting = 'The change waits for Noted to apply it. No Noted applies requests yet, so it stays waiting until one does.';
   static const String unsure = 'It can\'t be told whether the request was queued. Call again with the same entry_id.';
 
@@ -233,6 +237,18 @@ final class RequestWriter {
       return true;
     }
   }
+
+  /// What may be said of a request that was seen landed, or may have landed:
+  /// never that it wasn't sent, nor why it wouldn't be now. Every answer to a
+  /// request_change goes through here. [hash] is the call's.
+  static RequestAnswer settled(RequestReceipt? receipt, String hash, RequestAnswer answer) {
+    final isSeen = receipt != null && receipt.hash == hash && (receipt.isLanded || receipt.base != null);
+    const told = {'queued', 'already_queued', 'unknown'};
+    return isSeen && !told.contains(answer.status) ? (status: 'unknown', data: unsure) : answer;
+  }
+
+  // Why a request that was on its way isn't sent.
+  static String _gone(_Send send) => send.isExpired ? heldTooLong : withdrawn;
 
   /// Completes when nothing is sent any more.
   Future<void> get idle => Future.wait(_turns.values.toList());
@@ -331,7 +347,9 @@ final class RequestWriter {
   /// Sends [order], or says why not. Never throws.
   Future<RequestAnswer> send(RequestOrder order) {
     final folder = _to.pathOf(order.folderId);
-    final mine = (_turns[folder] ?? Future.value()).then((_) => _send(order, folder));
+    final mine = (_turns[folder] ?? Future.value())
+        .then((_) => _send(order, folder))
+        .then((answer) => settled(_receipts.of(order.connectionId, order.requestId), order.hash, answer));
     final turn = _turns[folder] = mine.then<void>((_) {}, onError: (_) {});
     turn.whenComplete(() {
       if (identical(_turns[folder], turn)) _turns.remove(folder);
@@ -361,7 +379,7 @@ final class RequestWriter {
         send.held.start();
         if (hold.lockClass != LockClass.held) {
           await hold.release();
-          return _sent(send, _not(running));
+          return _not(running);
         }
         limit = Timer(lockLimit, () {
           if (send.isCommitted) return;
@@ -375,23 +393,16 @@ final class RequestWriter {
           final answer = await _try(send);
           if (answer != null) return answer;
         }
-        return _sent(send, _not(changing));
+        return _not(changing);
       } finally {
         limit?.cancel();
         await release?.call();
       }
     } on Object {
-      return _sent(send, _not(cantWrite));
+      return _not(cantWrite);
     }
   }
 
-  // [otherwise], or `unknown` where an earlier publication may have landed.
-  RequestAnswer _sent(_Send send, RequestAnswer otherwise) {
-    final receipt = _receipts.of(send.order.connectionId, send.order.requestId);
-    final o = send.order;
-    final isPending = receipt != null && !receipt.isLanded && receipt.base != null && receipt.hash == o.hash && receipt.binderId == o.binderId;
-    return isPending ? (status: 'unknown', data: unsure) : otherwise;
-  }
 
   // What the files and the receipt say of this request without writing; null: it
   // is to be written.
@@ -401,7 +412,7 @@ final class RequestWriter {
     if (receipt != null && (receipt.hash != o.hash || receipt.binderId != o.binderId)) return _not(usedId);
     final there = view.requests[o.requestId], result = view.resultOf(o.requestId);
     if (there != null) {
-      if (there.isConflicted || there.request.hash != o.hash) return _sent(send, _not(usedId));
+      if (there.isConflicted || there.request.hash != o.hash) return _not(usedId);
       if (receipt != null) _seen(o.connectionId, o.requestId, receipt, result);
       return already(result);
     }
@@ -445,10 +456,13 @@ final class RequestWriter {
     final o = send.order, folder = send.folder;
     final check = await o.check();
     await _step(RequestStep.checked);
-    if (check.refusal case final refusal?) return _sent(send, refusal);
+    if (check.refusal case final refusal?) return refusal;
     // Whether the lock is still to be held: the timer can't fire inside a
     // synchronous stretch. A replacement under way is finished.
-    bool inTime() => !send.isExpired && (send.isCommitted || (debugHeldFor?.call() ?? send.held.elapsed) <= lockLimit);
+    bool inTime() {
+      if (!send.isCommitted && (debugHeldFor?.call() ?? send.held.elapsed) > lockLimit) send.isExpired = true;
+      return !send.isExpired;
+    }
     // What is asked without reading the binder's files.
     bool holds() {
       try {
@@ -468,10 +482,11 @@ final class RequestWriter {
     }
 
     // 4: put right what was left behind, then look again.
-    if (!holds()) return _sent(send, _not(withdrawn));
+    if (!holds()) return _not(_gone(send));
     await _sweep(folder);
-    if (!await _canPublish(folder)) return _sent(send, _not(noExclusive));
+    if (!await _canPublish(folder)) return _not(noExclusive);
     var view = await read(folder, o.binderId);
+    final found = _asidesOf(view);
     if (view.setAside.isNotEmpty) {
       for (final MapEntry(key: month, value: asides) in view.setAside.entries) {
         if (asides.length == 1) await _putBack(folder, month, asides.single, stands);
@@ -483,32 +498,34 @@ final class RequestWriter {
       view = await read(folder, o.binderId);
     }
     await _step(RequestStep.putRight);
-    if (view.unreadable) return _sent(send, _not(unreadableQueue));
-    if (view.setAside.isNotEmpty) return _sent(send, _not(setAsideStays));
+    if (view.unreadable) return _not(unreadableQueue);
+    // Set-aside files that differ from the first look are another writer's at
+    // work: looked at anew.
+    if (view.setAside.isNotEmpty) return _asidesOf(view) == found ? _not(setAsideStays) : null;
     if (_known(send, view) case final answer?) return answer;
 
     var receipt = _receipts.of(o.connectionId, o.requestId);
     final at = receipt?.at ?? _now().toUtc().toIso8601String(), label = receipt?.label ?? o.label;
     final line = o.line(at, label).bytes;
-    if (line.length > requestLineMaxBytes) return _sent(send, _not(lineTooLong));
+    if (line.length > requestLineMaxBytes) return _not(lineTooLong);
     // One written once more goes into the file it was for.
     final name = receipt?.base != null ? receipt!.file! : requestFileName(_now());
     // No other name is ever written.
-    if (!isRequestMonthName(name)) return _sent(send, _not(cantWrite));
+    if (!isRequestMonthName(name)) return _not(cantWrite);
     var month = view.months[name];
     if (month != null) {
-      if (_refusedFile(month.file) case final why?) return _sent(send, _not(why));
+      if (_refusedFile(month.file) case final why?) return _not(why);
     }
     // A file that can't be judged may hold this very request.
-    if (view.unjudged case final why?) return _sent(send, _not(why));
-    if (unfinishedRequests(view.requests, view.results) >= requestMaxUnfinished) return _sent(send, _not(tooManyWaiting));
+    if (view.unjudged case final why?) return _not(why);
+    if (unfinishedRequests(view.requests, view.results) >= requestMaxUnfinished) return _not(tooManyWaiting);
     if ((month?.bytes.length ?? requestHeaderBytes(o.binderId).length) + line.length > requestFileMaxBytes) {
-      return _sent(send, _not(fileFull));
+      return _not(fileFull);
     }
     // 5: the receipt, before anything is sent.
     if (receipt == null) {
       receipt = RequestReceipt(binderId: o.binderId, folderId: o.folderId, page: o.page, box: o.box, hash: o.hash, at: at, label: label);
-      if (!holds()) return _sent(send, _not(withdrawn));
+      if (!holds()) return _not(_gone(send));
       _receipts.keep(o.connectionId, o.requestId, receipt);
     }
     await _step(RequestStep.receipt);
@@ -520,17 +537,19 @@ final class RequestWriter {
       try {
         await _step(RequestStep.header);
         final made = await replaceIfUnchanged(tmp, path, null, stillAllowed: stands);
-        if (made.refused) return _sent(send, _not(withdrawn));
+        if (made.refused) return _not(_gone(send));
       } finally {
         _drop(tmp);
       }
       month = (await read(folder, o.binderId)).months[name];
       if (month == null) return null;
-      if (_refusedFile(month.file) case final why?) return _sent(send, _not(why));
+      if (_refusedFile(month.file) case final why?) return _not(why);
     }
     // 7: the file and the line, over the bytes read.
     return _append(send, receipt, name, month.bytes, line, holds, stands);
   }
+
+  static String _asidesOf(QueueView view) => (view.setAside.values.expand((a) => a).toList()..sort()).join('/');
 
   static String? _refusedFile(QueueFile<ChangeRequest> file) => switch (file.problem) {
     QueueProblem.tooLarge => fileFull,
@@ -587,19 +606,19 @@ final class RequestWriter {
           },
         );
       } on _Withdrawn {
-        return _sent(send, _not(withdrawn));
+        return _not(_gone(send));
       } on PublishNotInstalled {
         unrecord();
-        return _sent(send, _not(cantWrite));
+        return _not(cantWrite);
       } on Object {
         // Whether it was published is what the file shows.
-        if (!isRecorded) return _sent(send, _not(cantWrite));
+        if (!isRecorded) return _not(cantWrite);
         return await _readBack(send, receipt);
       }
       if (result.refused) {
         if (result.mayBeInstalled) return await _readBack(send, receipt);
         unrecord();
-        return _sent(send, _not(withdrawn));
+        return _not(_gone(send));
       }
       switch (result.outcome) {
         case ReplaceOutcome.replaced || ReplaceOutcome.publishedUnconfirmed:
@@ -663,7 +682,9 @@ final class RequestWriter {
   static Future<void> _sweep(String folder) async {
     try {
       for (final e in await Directory(folder).list(followLinks: false).toList()) {
-        if (e is File && _temporary.hasMatch(e.path.split(_sep).last) && !_inUse.contains(e.path)) _drop(e);
+        if (e is! File || !_temporary.hasMatch(e.path.split(_sep).last) || _inUse.contains(e.path)) continue;
+        // Another server process may be writing a young one.
+        if (DateTime.now().difference(e.statSync().modified) > sweepAge) _drop(e);
       }
     } on FileSystemException {
       // The next send tries again.

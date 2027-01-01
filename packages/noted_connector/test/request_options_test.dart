@@ -12,8 +12,11 @@ import 'package:noted_connector/src/access_log.dart';
 import 'package:noted_connector/src/change_requests.dart';
 import 'package:noted_connector/src/command_line.dart';
 import 'package:noted_connector/src/derivations.dart';
+import 'package:noted_connector/src/request_writer.dart';
+import 'package:noted_connector/src/state.dart';
 import 'package:noted_connector/src/storage.dart';
 import 'package:noted_connector/src/store.dart';
+import 'package:noted_core/noted_core_read.dart';
 
 import 'support/bench.dart';
 import 'support/test_storage.dart';
@@ -117,6 +120,23 @@ void main() {
     expect([for (final f in bench.binderFiles()) (f.path, f.readAsBytesSync().length)], before);
     await requests.writer.idle;
     expect(bench.store.state.asked, isEmpty);
+    // A request that was sent before the settings changed, or may have been.
+    for (final (entry, landed) in [('e2', true), ('e3', false), ('e4', false)]) {
+      var receipt = RequestReceipt(
+        binderId: 'b1',
+        folderId: 'b1/Trips',
+        page: lisbon,
+        box: 'x',
+        hash: requestHash(page: lisbon, box: 'x', mode: 'append', content: 'Hello'),
+        at: '2026-12-24T09:00:00Z',
+        label: 'AI',
+      );
+      if (landed) receipt = receipt.landed();
+      if (entry == 'e3') receipt = receipt.replacing('noted-requests-2026-12.jsonl', 'b');
+      bench.store.change('asked', {...ConnectorState.requestJson(connection, requestId(connection, entry), receipt), 'now': bench.now.millisecondsSinceEpoch});
+      final answer = await requests.call(connection, 'request_change', {'page_id': lisbon, 'box_id': 'x', 'mode': 'append', 'content': 'Hello', 'entry_id': entry}, revision: revision);
+      expect((jsonDecode(answer.text) as Map)['status'], entry == 'e4' ? 'not_queued' : 'unknown', reason: entry);
+    }
   });
 }
 

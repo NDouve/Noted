@@ -8,6 +8,7 @@
 
 import 'dart:convert';
 import 'dart:io';
+import 'dart:isolate';
 import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
@@ -485,7 +486,7 @@ void main() {
       if (s == RequestStep.staged) expect(await notedCanStart(w), isTrue);
     };
     final answer = await w.send('e1');
-    expect((answer.status, answer.data), ('not_queued', RequestWriter.withdrawn));
+    expect((answer.status, answer.data), ('not_queued', RequestWriter.heldTooLong));
     expect(w.files, before);
   }, timeout: const Timeout(Duration(minutes: 3)));
 
@@ -834,7 +835,7 @@ void main() {
       w.writer.debugHeldFor = () => held;
       at(w, RequestStep.movingAside, () => held = const Duration(seconds: 6));
       final answer = await w.send('e1');
-      expect((answer.status, answer.data), ('not_queued', RequestWriter.withdrawn));
+      expect((answer.status, answer.data), ('not_queued', RequestWriter.heldTooLong));
       expect(w.files, before);
     });
 
@@ -871,7 +872,7 @@ void main() {
       expect(w.file.existsSync(), isFalse);
     });
 
-    test('what a killed run left is removed, by its exact name only', () async {
+    test('what a killed run left is removed, by its exact name only, once it is old', () async {
       final w = World();
       final left = [
         '.$month.noted_connector-999-0123456789abcdef.tmp',
@@ -885,10 +886,17 @@ void main() {
         '.$month.noted_mcp-999-0123456789abcdef.tmp',
       ];
       for (final n in [...left, ...others]) {
-        inTrips(w, n).writeAsStringSync('words');
+        inTrips(w, n)
+          ..writeAsStringSync('words')
+          ..setLastModifiedSync(DateTime.now().subtract(const Duration(minutes: 11)));
       }
+      // Another process may be writing this one.
+      const young = '.$month.noted_connector-998-0123456789abcdef.tmp';
+      inTrips(w, young)
+        ..writeAsStringSync('words')
+        ..setLastModifiedSync(DateTime.now().subtract(const Duration(minutes: 9)));
       expect((await w.send('e1')).status, 'queued');
-      expect(w.files.keys.toSet(), {month, ...others});
+      expect(w.files.keys.toSet(), {month, young, ...others});
     });
 
     test('a temporary file that this process is writing is left alone', () async {
@@ -899,6 +907,8 @@ void main() {
       w.writer.onStep = (s) async {
         if (s != RequestStep.staged || done) return;
         done = true;
+        // As if the send had taken long.
+        w.trips.listSync().whereType<File>().singleWhere((f) => f.path.endsWith('.tmp')).setLastModifiedSync(DateTime.now().subtract(const Duration(minutes: 11)));
         // Another send sweeps the folder, and writes nothing.
         final swept = await other.send(w.order('e2', content: 'x' * requestLineMaxBytes));
         expect(swept.data, RequestWriter.lineTooLong);
@@ -907,5 +917,97 @@ void main() {
       expect((await w.send('e1')).status, 'queued');
       expect(done, isTrue);
     });
+
+    test('two servers writing in one folder never answer a drive or a set-aside reason', () async {
+      final w = World(withNoted: false);
+      final binders = w.binders.path, identity = w.identity;
+      final said = await Future.wait([
+        for (final who in ['a', 'b', 'c', 'd']) Isolate.run(() => _manySends(binders, identity, who)),
+      ]);
+      for (final answer in said.expand((a) => a)) {
+        expect(answer, isNot(anyOf(RequestWriter.noExclusive, RequestWriter.setAsideStays)));
+      }
+    }, timeout: const Timeout(Duration(minutes: 3)));
+
+    test('every refusal, against what is known of the request', () async {
+      final refusals = <(String, String?)>[
+        ('no_such_box', null),
+        ('not_allowed', null),
+        ('not_permitted', null),
+        ('stale', null),
+        for (final why in [
+          RequestWriter.running,
+          RequestWriter.unreadableQueue,
+          RequestWriter.unjudgedQueue,
+          RequestWriter.queuesTooLarge,
+          RequestWriter.notOurs,
+          RequestWriter.arriving,
+          RequestWriter.setAsideStays,
+          RequestWriter.noExclusive,
+          RequestWriter.tooManyWaiting,
+          RequestWriter.fileFull,
+          RequestWriter.lineTooLong,
+          RequestWriter.changing,
+          RequestWriter.withdrawn,
+          RequestWriter.heldTooLong,
+          RequestWriter.cantWrite,
+          RequestWriter.usedId,
+        ])
+          ('not_queued', why),
+      ];
+      final hash = requestHash(page: 'p1', box: 'x1', mode: 'append', content: 'Hello');
+      RequestReceipt receipt({String? base, bool isLanded = false, String binderId = binder}) {
+        final r = RequestReceipt(binderId: binderId, folderId: 'b1/Trips', page: 'p1', box: 'x1', hash: hash, at: '2027-01-01T09:00:00Z', label: 'AI');
+        if (isLanded) return r.landed();
+        return base == null ? r : r.replacing(month, base);
+      }
+
+      for (final (status, why) in refusals) {
+        final given = (status: status, data: why);
+        final reason = '$status, $why';
+        expect(RequestWriter.settled(null, hash, given), given, reason: reason);
+        expect(RequestWriter.settled(receipt(), hash, given), given, reason: reason);
+        for (final seen in [receipt(base: 'b'), receipt(isLanded: true), receipt(base: 'b', binderId: 'b2')]) {
+          expect(RequestWriter.settled(seen, hash, given), (status: 'unknown', data: RequestWriter.unsure), reason: reason);
+          // Another request under this id is not this one.
+          expect(RequestWriter.settled(seen, 'other', given), given, reason: reason);
+        }
+      }
+      for (final status in ['queued', 'already_queued', 'unknown']) {
+        final given = (status: status, data: null);
+        expect(RequestWriter.settled(receipt(isLanded: true), hash, given), given);
+      }
+      // And what the writer answers goes through it.
+      final w = World();
+      w.receipts.keep('c1', requestId('c1', 'e1'), receipt(base: 'b', binderId: 'b2'));
+      expect((await w.send('e1')).status, 'unknown');
+    });
   });
+}
+
+// Runs in an isolate: sends one request after another to the folder, beside
+// others doing the same. The answers' data.
+Future<List<String>> _manySends(String binders, String identity, String who) async {
+  final writer = RequestWriter(ChangeSwitch(binderRoot: binders), Receipts(), now: () => DateTime.utc(2027, 1, 1, 10));
+  final said = <String>[];
+  for (var i = 0; i < 40; i++) {
+    final id = requestId(who, 'e$i');
+    final answer = await writer.send(
+      RequestOrder(
+        connectionId: who,
+        requestId: id,
+        binderId: binder,
+        folderId: 'b1/Trips',
+        identity: identity,
+        page: 'p1',
+        box: 'x1',
+        hash: requestHash(page: 'p1', box: 'x1', mode: 'append', content: 'Hello'),
+        label: 'AI',
+        line: (at, label) => ChangeRequest.write(id: id, connection: who, label: label, at: at, page: 'p1', box: 'x1', mode: 'append', content: 'Hello', ask: true),
+        check: () async => (refusal: null, stands: () => true, unchanged: () => true),
+      ),
+    );
+    said.add('${answer.data}');
+  }
+  return said;
 }

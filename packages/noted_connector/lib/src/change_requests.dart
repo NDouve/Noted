@@ -320,31 +320,26 @@ final class ChangeRequests {
     final pageId = args['page_id']! as String, boxId = args['box_id']! as String;
     final mode = AiLinkMode.fromWire(args['mode'])!, content = args['content']! as String;
     final expect = args['expect_revision'] as String?;
-    if (_storage.kind != 'local') return _done(connectionId, change, (status: 'not_queued', data: onOneDrive));
     final id = requestId(connectionId, args['entry_id']! as String);
     final receipt = _store.state.asked[connectionId]?[id];
+    final hash = requestHash(page: pageId, box: boxId, mode: mode.wire, content: content, revision: expect);
+    // A refusal given here, not by the writer.
+    Future<RemoteOutput> refuse(String status, [String? why, ({String binderId, String page, String box})? at]) =>
+        _done(connectionId, change, RequestWriter.settled(receipt, hash, (status: status, data: why)), at: at);
+    if (_storage.kind != 'local') return refuse('not_queued', onOneDrive);
     final List<BinderFolder> read;
     final NotedLibrary library;
     try {
       (:read, :library) = await _library(asking);
     } on StorageUnavailable {
-      return _done(
-        connectionId,
-        change,
-        receipt != null && !receipt.isLanded && receipt.base != null
-            ? (status: 'unknown', data: RequestWriter.unsure)
-            : (status: 'not_queued', data: unreachable),
-      );
+      return refuse('not_queued', unreachable);
     }
     // 1 to 4 first, a retry too.
     final first = _look(asking, read, library, pageId, boxId);
-    if (first == null) {
-      return _done(connectionId, change, (status: receipt == null ? 'no_such_box' : 'unknown', data: null));
-    }
+    // A retry is never told that the box isn't there.
+    if (first == null) return refuse(receipt == null ? 'no_such_box' : 'unknown');
     final at = (binderId: first.binder.id, page: pageId, box: boxId);
-    if (utf8.encode(content).length > requestContentMaxBytes) {
-      return _done(connectionId, change, (status: 'not_queued', data: contentTooLong), at: at);
-    }
+    if (utf8.encode(content).length > requestContentMaxBytes) return refuse('not_queued', contentTooLong, at);
     // Logged before it is sent: one that can't be isn't sent.
     if (!_logged(connectionId, change, 'started', at)) return _answer('unavailable');
     final answer = await writer.send(
@@ -356,7 +351,7 @@ final class ChangeRequests {
         identity: first.grant.identity,
         page: pageId,
         box: boxId,
-        hash: requestHash(page: pageId, box: boxId, mode: mode.wire, content: content, revision: expect),
+        hash: hash,
         label: asking.snapshot.connection.label,
         line: (time, label) => ChangeRequest.write(
           id: id,
