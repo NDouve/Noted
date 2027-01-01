@@ -32,7 +32,7 @@ class _IssueTapTargetState extends State<IssueTapTarget> {
 
   @override
   Widget build(BuildContext context) {
-    final ring = Theme.of(context).colorScheme.primary;
+    final scheme = Theme.of(context).colorScheme;
     return Semantics(
       button: true,
       focusable: true,
@@ -54,12 +54,17 @@ class _IssueTapTargetState extends State<IssueTapTarget> {
         child: GestureDetector(
           behavior: HitTestBehavior.opaque,
           onTap: widget.onTap,
+          // Around the warning, not on it: the accent can't be told from the red.
           child: DecoratedBox(
-            position: DecorationPosition.foreground,
             decoration: BoxDecoration(
               shape: widget.circle ? BoxShape.circle : BoxShape.rectangle,
               borderRadius: widget.circle ? null : BorderRadius.circular(999),
-              border: _focused ? Border.all(color: ring, width: 2) : null,
+              boxShadow: _focused
+                  ? [
+                      BoxShadow(color: scheme.primary, spreadRadius: 4),
+                      BoxShadow(color: scheme.surface, spreadRadius: 2),
+                    ]
+                  : null,
             ),
             child: widget.child,
           ),
