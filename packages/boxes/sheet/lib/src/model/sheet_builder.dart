@@ -3,24 +3,12 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 import 'package:noted_core/noted_core.dart' show newId;
+import 'package:noted_core/sheet.dart';
 
-import '../engine/address.dart';
-import '../engine/decimal.dart';
-import '../engine/formula.dart';
-import '../engine/limits.dart';
-import '../engine/rewrite.dart';
-import '../engine/text.dart';
-import '../engine/value.dart';
 import 'excel_formula.dart';
-import 'json_value.dart';
-import 'sheet_cell.dart';
 import 'sheet_codec.dart';
-import 'sheet_data.dart';
 import 'sheet_file.dart';
-import 'sheet_limits.dart';
-import 'sheet_names.dart';
-import 'sheet_rows.dart';
-import 'sheet_style.dart';
+import 'shown_result.dart';
 
 /// What an imported file has that the box doesn't.
 enum SheetLoss {
@@ -40,6 +28,8 @@ enum SheetLoss {
   richText('Text with several styles'),
   definedNames('Defined names'),
   unsupportedFormulas('Formulas Noted doesn\'t calculate'),
+  otherResults('Formulas with another result in Excel'),
+  notCompared('Formula results not compared with Excel\'s, too much to calculate'),
   unsupportedFormats('Number formats Noted doesn\'t show'),
   unknownErrors('Error values Noted doesn\'t have, kept as text'),
   renamedSheets('Renamed sheets'),
@@ -125,9 +115,13 @@ final class SheetBuildRefused extends SheetBuild {
 /// one gives false the file is over a cap: stop reading, and [finish] says
 /// which. What the box can't hold goes in the report through [lose].
 final class SheetBuilder {
-  SheetBuilder({this.limits = const SheetLimits()});
+  SheetBuilder({this.limits = const SheetLimits(), this.dateOffset = 0});
 
   final SheetLimits limits;
+
+  /// How many days the serial numbers of the file's dates are behind the 1900
+  /// system's.
+  final int dateOffset;
   final SheetReport _report = SheetReport();
   final List<_SheetParts> _sheets = [];
   final Map<SheetStyle, SheetStyle> _styles = {};
@@ -167,7 +161,7 @@ final class SheetBuilder {
   ///
   /// [cached] is what the file showed for a formula: a [CellValue], or the
   /// code of an error as an [importedError] gives it. It is kept only if Noted
-  /// can't calculate the formula.
+  /// can't calculate the formula; else [finish] compares it with the result.
   bool addCell(int row, int column, CellContent? content, {SheetStyle? style, Object? cached}) {
     if (_refused != null) return false;
     if (row < 0 || row >= maxRows || column < 0 || column >= maxColumns) {
@@ -198,6 +192,12 @@ final class SheetBuilder {
     final cells = _sheets.last.rows[row] ??= {};
     final old = cells[column];
     cells[column] = cell;
+    final shown = _sheets.last.shown, key = cellKey(0, row, column);
+    if (cell.content is FormulaContent && cached != null && cached is! BlankValue) {
+      shown[key] = cached;
+    } else {
+      shown.remove(key);
+    }
     _filled += (cell.isFilled ? 1 : 0) - (old != null && old.isFilled ? 1 : 0);
     // What the file showed for a formula may still go.
     int least(SheetCell? cell) =>
@@ -253,15 +253,48 @@ final class SheetBuilder {
 
   String _place(int row, int column) => _cellName(_sheets.last.name, row, column);
 
+  /// The box, or why there is none. With shown values of formulas Noted
+  /// calculates, it calculates the whole box in one go, which can take
+  /// seconds: call it away from the UI isolate.
   SheetBuild finish() {
     if (_refused case final refused?) return refused;
     if (_sheets.isEmpty) startSheet(firstSheetName);
     final names = {for (final sheet in _sheets) foldText(sheet.name)};
     final data = SheetData(List.unmodifiable([for (final sheet in _sheets) _finished(sheet, names)]));
     final reason = firstCapOver(data, limits);
-    if (reason == null) return SheetBuilt(data, _report);
+    if (reason == null) {
+      _compareResults(data);
+      return SheetBuilt(data, _report);
+    }
     _refuse(reason, 'too much data');
     return _refused!;
+  }
+
+  /// Reports the formulas whose result isn't what the file showed, but for
+  /// the unsteady ones: theirs was of another time.
+  void _compareResults(SheetData data) {
+    final count = _sheets.fold(0, (sum, sheet) => sum + sheet.shown.length);
+    if (count == 0) return;
+    final calculation = SheetCalculation(data, clock: DateTime.now)..run();
+    final results = calculation.result;
+    if (results == null) {
+      _report._add(SheetLoss.notCompared, null, null, count);
+      return;
+    }
+    for (final (i, sheet) in _sheets.indexed) {
+      if (sheet.shown.isEmpty) continue;
+      data.sheets[i].visitStored((row, column, _) {
+        final shown = sheet.shown[cellKey(0, row, column)];
+        if (shown == null || results.isUnsteady(i, row, column)) return;
+        if (isShownResult(results.valueAt(i, row, column)!, shown, dateOffset: dateOffset)) return;
+        _report._add(
+          SheetLoss.otherResults,
+          '${_cellName(sheet.name, row, column)} = ${shownText(shown)}',
+          null,
+          1,
+        );
+      });
+    }
   }
 
   Worksheet _finished(_SheetParts parts, Set<String> names) {
@@ -276,6 +309,7 @@ final class SheetBuilder {
         if (isSupportedFormula(Formula.of(content), names)) {
           if (cell.cached != null) cells[column] = cell.withValue(content)!;
         } else {
+          parts.shown.remove(cellKey(0, row, column));
           _report._add(SheetLoss.unsupportedFormulas, _cellName(parts.name, row, column), null, 1);
         }
       }
@@ -298,6 +332,9 @@ final class _SheetParts {
   bool header;
   final Map<int, double> widths = {};
   final Map<int, Map<int, SheetCell>> rows = {};
+
+  /// What the file showed for formulas, by the [cellKey] on the first sheet.
+  final Map<int, Object> shown = {};
 }
 
 /// `Main!B4`.

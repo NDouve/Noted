@@ -11,11 +11,14 @@
 /// flow box's model, text, ops and roll-up (`flowAiText`, `flowSnapshot`,
 /// `applyFlowOps`, `flowRollup`) and the steward's flow writes, and,
 /// read-only, the code store (`AiAccessView`, `AiCode`, `verifyAiCode`) and
-/// the server's access log format (`AiMcpLogEntry`, `parseAiMcpLog`).
+/// the server's access log format (`AiMcpLogEntry`, `parseAiMcpLog`), the
+/// project keys of AI connections (`deriveProjectKey`), the parse of the
+/// grants file (`LocalGrantsFile`) and the inbox
+/// file's format (`InboxFile`).
 ///
 /// The MCP server (`packages/noted_mcp`, invariant 4) imports only this. Its
-/// hashing is `package:crypto`'s SHA-256, used to check a code's key against
-/// the stored hash; there is no code store writer, file lock, log writer,
+/// hashing is `package:crypto`'s SHA-256 and HMAC-SHA256, used to check a code's
+/// or a project's key against the stored hash and to name inbox entries; there is no code store writer, file lock, log writer,
 /// attachment or storage-writing code and (later) no encryption code in its
 /// import graph, and its tests check that. Everything here is pure Dart: no
 /// file access at all.
@@ -34,7 +37,11 @@ export 'src/ai/ai_link.dart';
 export 'src/ai/box_revision.dart';
 export 'src/ai/ai_mcp_log.dart';
 export 'src/ai/box_settings.dart';
+export 'src/ai/local_grants.dart';
+export 'src/ai/project_binding.dart';
+export 'src/ai/server_version.dart';
 export 'src/binder/binder.dart';
+export 'src/format/code_box_text.dart';
 export 'src/format/flow/flow_data.dart';
 export 'src/format/flow/flow_dates.dart';
 export 'src/format/flow/flow_ops.dart';
@@ -44,12 +51,15 @@ export 'src/format/flow/flow_steward.dart';
 export 'src/format/flow/flow_text.dart';
 export 'src/format/flow/flow_tracker.dart';
 export 'src/format/flow/flow_tree.dart';
+export 'src/format/inbox_file.dart';
+export 'src/format/inbox_state.dart';
 export 'src/format/noted_link.dart';
 export 'src/format/note_markdown.dart';
 export 'src/format/note_markdown_import.dart';
 export 'src/format/note_snapshot.dart';
 export 'src/format/page_format.dart';
 export 'src/format/page_splice.dart';
+export 'src/format/snapshot_box_text.dart';
 export 'src/json/raw_json.dart';
 export 'src/model/bounds.dart';
 export 'src/model/box_layout.dart';
@@ -61,6 +71,7 @@ export 'src/model/page.dart';
 export 'src/search/search_query.dart';
 export 'src/search/text_folding.dart';
 export 'src/steward/rollover.dart';
+export 'src/steward/steward_correct.dart';
 export 'src/steward/steward_inbox.dart';
 export 'src/steward/steward_owner.dart';
 export 'src/steward/steward_effective.dart';

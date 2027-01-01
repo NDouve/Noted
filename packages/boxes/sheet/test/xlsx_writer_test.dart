@@ -193,6 +193,38 @@ void main() {
     }
   });
 
+  test('a formula over Excel\'s limits goes out as text', () {
+    String text(int length) => '"${'x' * length}"';
+    // IFNA gets six characters more in the file.
+    String prefixed(int length) => '=IFNA(1,2)+${'1' * (length - 11)}';
+    const most = FormulaLimits.formulaLength;
+    final formulas = {
+      '=${text(255)}&""': true,
+      '=${text(256)}&""': false,
+      '=LEN(-(1+LEN(${text(256)})%))': false,
+      // A doubled quote is one character.
+      '="${'x' * 254}"""&""': true,
+      prefixed(most - 6): true,
+      prefixed(most - 5): false,
+    };
+    final export = sheetToXlsx(
+      box([
+        for (final formula in formulas.keys)
+          [
+            {'f': formula},
+          ],
+      ]),
+      null,
+    );
+    final cells = sheetsOf(export).single.cells;
+    for (final (i, MapEntry(key: formula, value: kept)) in formulas.entries.indexed) {
+      final cell = cells['A${i + 1}']!;
+      expect(cell.formula != null, kept, reason: 'formula $i');
+      if (!kept) expect((cell.type, cell.value), ('inlineStr', formula));
+    }
+    expect(export.notice, startsWith('3 formulas are text in the file'));
+  });
+
   test('over the work limit formulas have no values', () {
     final cell = sheetsOf(
       sheetToXlsx(

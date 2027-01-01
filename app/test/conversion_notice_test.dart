@@ -49,23 +49,32 @@ void main() {
     );
   });
 
-  test('boxes that could not be converted are reported, by direction', () {
+  // The count doesn't tell a file that failed now from a box that is refused
+  // every time, wherever its file is: neither a place nor a retry is named.
+  group('boxes that could not be converted are reported as left alone:', () {
     const one = AttachmentConversion(changed: 0, overLimit: [], failed: 1);
-    expect(
-      conversionNotice(one, AttachmentStorage.folder),
-      '1 attachment could not be moved to the folder and stays in the page. '
-      'Try Move attachments to folder again later.',
-    );
-    expect(
-      conversionNotice(one, AttachmentStorage.embedded),
-      '1 attachment could not be embedded and stays in the folder. '
-      'Try Embed attachments again later.',
-    );
     const two = AttachmentConversion(changed: 1, overLimit: [], failed: 2);
-    expect(
-      conversionNotice(two, AttachmentStorage.folder),
-      'Moved 1 attachment to the folder. 2 attachments could not be moved to the folder and stay in the page. '
-      'Try Move attachments to folder again later.',
-    );
+
+    test('embedding', () {
+      expect(
+        conversionNotice(one, AttachmentStorage.embedded),
+        '1 attachment could not be embedded and was left as it was.',
+      );
+      expect(
+        conversionNotice(two, AttachmentStorage.embedded),
+        'Embedded 1 attachment. 2 attachments could not be embedded and were left as they were.',
+      );
+    });
+
+    test('moving to the folder', () {
+      expect(
+        conversionNotice(one, AttachmentStorage.folder),
+        '1 attachment could not be moved to the folder and was left as it was.',
+      );
+      expect(
+        conversionNotice(two, AttachmentStorage.folder),
+        'Moved 1 attachment to the folder. 2 attachments could not be moved to the folder and were left as they were.',
+      );
+    });
   });
 }

@@ -4,8 +4,11 @@
 
 import '../json/raw_json.dart';
 import '../model/bounds.dart';
+import '../model/box_types.dart';
 import '../model/ids.dart';
 import '../model/page.dart';
+import '../steward/steward_rules.dart';
+import '../steward/steward_settings.dart';
 import 'box_codec.dart';
 
 /// Why a box can't be edited on this device. It is shown from its snapshot,
@@ -20,7 +23,8 @@ enum UnsupportedReason {
   /// The box was saved by a newer version of its module.
   newerDataVersion,
 
-  /// The module couldn't decode the box's data.
+  /// The module couldn't decode the box's data, or may not (a box marked
+  /// encrypted).
   unreadable,
 }
 
@@ -77,6 +81,9 @@ final class CodecRegistry {
   Iterable<BoxCodec<Object?>> get codecs => _codecs.values;
 
   /// Finds the module for [box] and decodes its data.
+  /// A box marked encrypted ([hasEncryptionMark]) is never decoded, nor a
+  /// steward box that records such a version ([stewardBoxIsEncrypted]). Only a
+  /// type that is itself encrypted ([hasEncryptedType]) reads its own data.
   BoxResolution resolve(BoxRecord box) {
     final codec = _codecs[box.typeId];
     if (codec == null) return const UnsupportedBox(UnsupportedReason.unknownType);
@@ -85,6 +92,10 @@ final class CodecRegistry {
     }
     if (box.dataVersion > codec.dataVersion) {
       return const UnsupportedBox(UnsupportedReason.newerDataVersion);
+    }
+    if (hasEncryptionMark(box) && !hasEncryptedType(box) ||
+        box.typeId == stewardBoxTypeId && stewardBoxIsEncrypted(box)) {
+      return const UnsupportedBox(UnsupportedReason.unreadable);
     }
     try {
       return LiveBox(codec, codec.decode(box.data?.decode(), box.dataVersion));

@@ -45,6 +45,7 @@ class AliasWorld {
     AiAliasStore Function(Directory dir)? store,
     PageStore Function(Directory dir)? pages,
     BinderStore Function(Directory dir)? binders,
+    String folderName = 'Work',
   }) async {
     final root = await Directory.systemTemp.createTemp('noted_alias_world');
     final data = await Directory('${root.path}/data').create();
@@ -58,7 +59,7 @@ class AliasWorld {
     final nb = _notebook(root, data, service, pages, binders);
     nb.aiApprover = (r) async => true;
     await nb.load();
-    final folder = await Directory('${root.path}/Work').create();
+    final folder = await Directory('${root.path}/$folderName').create();
     final binderPath = (await nb.addBinder(folder.path)).path;
     await nb.setBinderAiAccess(binderPath, AiAccess.open);
     final p1 = await nb.createPage(binderPath: binderPath);

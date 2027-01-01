@@ -89,8 +89,8 @@ const List<Site> deleteSites = [
   (
     'app/lib/src/notebook.dart',
     'await tx.delete(e);',
-    2,
-    'a recovery-store transaction (app-private)',
+    1,
+    'a recovery-store transaction (app-private): a keep removes an entry that is done or landed',
   ),
   (
     'app/lib/src/notebook.dart',
@@ -107,8 +107,8 @@ const List<Site> deleteSites = [
   (
     'app/lib/src/notebook.dart',
     'await tx.delete(e, guarded: true);',
-    1,
-    'a recovery-store transaction (app-private): the user deletes a held AI write after confirming (0235); only that generation',
+    2,
+    'a recovery-store transaction (app-private): the user deletes a held AI write after confirming (0235); only that generation; a keep deletes an older entry only while the one it wrote is read again and holds',
   ),
   (
     'app/lib/src/recovery_store.dart',
@@ -116,7 +116,12 @@ const List<Site> deleteSites = [
     1,
     _private,
   ),
-  ('app/lib/src/recovery_store.dart', 'await f.delete();', 4, _private),
+  (
+    'app/lib/src/recovery_store.dart',
+    'tmp.deleteSync();',
+    1,
+    'an unfinished write of its own whose content an entry holds; both read again right before (app-private)',
+  ),
   (
     'app/lib/src/storage_check.dart',
     'await f.delete();',
@@ -160,6 +165,12 @@ const List<Site> deleteSites = [
     _unique,
   ),
   (
+    'packages/noted_core/lib/src/ai/local_grant_store.dart',
+    'if (f.existsSync()) f.deleteSync();',
+    1,
+    "the grants store's own leftover temp files (name.RANDOM.tmp), removed under its lock",
+  ),
+  (
     'packages/noted_core/lib/src/ai/ai_alias_store.dart',
     'if (f.existsSync()) f.deleteSync();',
     1,
@@ -182,13 +193,6 @@ const List<Site> deleteSites = [
     'drop.deleteSync();',
     1,
     'deleteFileIfMatches: the verified file renamed to a fresh name, checked again just before',
-  ),
-  (
-    'packages/noted_mcp/lib/src/closed_writer.dart',
-    'if (await tmp.exists()) await tmp.delete();',
-    // The replacement's temporary file and the steward's new page's (0241).
-    2,
-    _unique,
   ),
   (
     'app/lib/src/notebook.dart',
@@ -279,6 +283,18 @@ const List<Site> deleteSites = [
     _emptyDir,
   ),
   (
+    'packages/noted_core/lib/src/storage/exclusive_move.dart',
+    'Directory(made.path).deleteSync();',
+    1,
+    'removeMadeFolderIfIntact: a folder this app made, still plain, empty and the same one (its identity), checked in the same synchronous call inside the removal grant; a non-recursive delete refuses a non-empty folder',
+  ),
+  (
+    'packages/noted_core/lib/src/storage/exclusive_move.dart',
+    'Directory(path).deleteSync();',
+    1,
+    'removeEmptyFolder: a plain, empty folder, checked in the same synchronous call inside the removal grant; a non-recursive delete refuses a non-empty folder',
+  ),
+  (
     'app/lib/src/webdav_sync.dart',
     'await store.delete(conn.passwordKey);',
     1,
@@ -295,6 +311,50 @@ const List<Site> deleteSites = [
     'if (await file.exists()) await file.delete();',
     1,
     'the connection file in the app-private state folder; Disconnect forgets it',
+  ),
+  (
+    'packages/noted_connector/lib/src/data_folder.dart',
+    'if (isReached && _isFolder(path) && Directory(path).listSync(followLinks: false).isEmpty) Directory(path).deleteSync();',
+    1,
+    'the remote server\'s folder of a copy it ended, below cache in its own locked data folder: $_emptyDir',
+  ),
+  (
+    'packages/noted_connector/lib/src/data_folder.dart',
+    'Directory(\'\${_at(key, number)}/\$_beside\').deleteSync();',
+    1,
+    'the remote server\'s mark, an empty folder it made itself, that a new copy isn\'t used yet, below cache in its own locked data folder: $_emptyDir',
+  ),
+  (
+    'packages/noted_connector/lib/src/data_folder.dart',
+    'Directory(mark).deleteSync();',
+    1,
+    'the remote server\'s mark, an empty folder it made itself, that Microsoft refuses the folder a copy is of, gone once that is listed again; below cache in its own locked data folder: $_emptyDir',
+  ),
+  ('packages/noted_connector/lib/src/microsoft.dart', 'await _store.delete(AuthSession.refreshKey(key));', 1, _call),
+  (
+    'packages/noted_sync/lib/src/retire.dart',
+    'await File(path).delete();',
+    2,
+    'a file of an ended copy that its journal lists, in place and with the recorded content, or one of the pull\'s own in its state folder (a numbered download, a kept copy that holds the content it is named by); anything else stays and is reported',
+  ),
+  (
+    'packages/noted_sync/lib/src/retire.dart',
+    'await File(beside).delete();',
+    1,
+    'the journal\'s own temporary file beside it, of an ended copy',
+  ),
+  (
+    'packages/noted_sync/lib/src/retire.dart',
+    'if (!inUse) await store.file.delete();',
+    1,
+    'the journal of an ended copy, once none of the files it lists is left; before them where the copy is given up because a refusal can\'t be written with it, so that no restart takes it for a whole one',
+  ),
+  ('packages/noted_sync/lib/src/retire.dart', 'await Directory(path).delete();', 1, _emptyDir),
+  (
+    'packages/noted_connector/lib/src/data_folder.dart',
+    'if (exists(name)) folder.file(name).deleteSync();',
+    1,
+    'dropTemporary: a `.new` file the journal left in the connector\'s own locked data folder when it was stopped before its rename; any other name is refused just before, and it never took a file\'s place, so what it was to replace is still there',
   ),
 ];
 
@@ -349,13 +409,13 @@ final List<Site> renameSites = [
   ),
   (
     'app/lib/src/page_title_field.dart',
-    'Future.microtask(() => nb.rename(id, typed).catchError((Object _) {}));',
+    'await nb.rename(id, typed);',
     1,
     _rename,
   ),
   (
     'app/lib/src/page_title_field.dart',
-    'await _nb.rename(widget.pageId, t);',
+    'await nb.rename(id, t);',
     1,
     _rename,
   ),
@@ -368,21 +428,33 @@ final List<Site> renameSites = [
   ('app/lib/src/recovery_store.dart', 'await tmp.rename(f.path);', 1, _ownTemp),
   (
     'app/lib/src/recovery_store.dart',
-    'await from.rename(to.path);',
+    'tmp.renameSync(path);',
     1,
-    "a desktop volume that can't rename without replacing, after an occupancy check",
+    'an unfinished write of its own over the entry of the same page it was for; both read again right before (app-private)',
   ),
   (
     'app/lib/src/recovery_store.dart',
-    'await f.rename(target.path);',
-    2,
-    'the recovery store (app-private)',
+    'await from.rename(to.path);',
+    1,
+    "a desktop volume that can't rename without replacing, after an occupancy check",
   ),
   (
     'packages/noted_core/lib/src/ai/locked_file.dart',
     'tmp.renameSync(file.path);',
     1,
     _ownTemp,
+  ),
+  (
+    'packages/noted_core/lib/src/ai/local_grant_store.dart',
+    'tmp.renameSync(file.path);',
+    1,
+    "its own restricted temp renamed over the grants file under the store's lock, once",
+  ),
+  (
+    'packages/noted_core/lib/src/ai/local_grant_store.dart',
+    "file.renameSync('\${file.path}.damaged-\${randomBytesBase64Url(8)}');",
+    1,
+    "Start over: the damaged grants file kept beside, under a new random name, under the store's lock",
   ),
   (
     'packages/noted_core/lib/src/ai/ai_alias_store.dart',
@@ -431,6 +503,12 @@ final List<Site> renameSites = [
     'await tmp.rename(cache.path);',
     1,
     'app-private: the display-copy cache entry, its own fixed-name temp renamed over it',
+  ),
+  (
+    'packages/noted_connector/lib/src/data_folder.dart',
+    'folder.file(from).renameSync(folder.file(to).path);',
+    1,
+    'the journal\'s own `.new` file, read back and compared just before, over its state, heads or previous file in the connector\'s own data folder, whose lock one process holds; a repair or a compaction first keeps the state and heads it replaces under another name (a compaction in place of the ones kept before)',
   ),
 ];
 
@@ -509,13 +587,13 @@ const List<Site> writeSites = [
     'app/lib/src/notebook_inbox.dart',
     'candidate.createSync(exclusive: true);',
     1,
-    "$_tempMark: Create Inbox.md's temp, a random name made exclusively (up to five draws), published by publishExclusive or removed by deleteFileIfMatches",
+    '$_tempMark: the temp of Create Inbox.md and of tidy, a random name made exclusively (up to five draws), published by publishExclusive or removed by deleteFileIfMatches',
   ),
   (
     'app/lib/src/notebook_inbox.dart',
     'await tmp.writeAsBytes(bytes, flush: true);',
     1,
-    "$_tempMark: Create Inbox.md's temp, the header only, published by publishExclusive or removed by deleteFileIfMatches",
+    '$_tempMark: the temp of Create Inbox.md (the header only) or of tidy (the new text), published by publishExclusive or replaceIfUnchanged, or removed by deleteFileIfMatches',
   ),
   (
     'app/lib/src/export/export_write.dart',
@@ -565,12 +643,6 @@ const List<Site> writeSites = [
   ('app/lib/src/notebook.dart', 'await tmp.writeAsString(text, flush: true);', 2, _freshTemp),
   (
     'app/lib/src/notebook.dart',
-    'Directory(path).createSync();',
-    1,
-    '$_coordinatedMark: New binder\'s folder on mobile, one write on the parent, made only while its recovery reservations hold',
-  ),
-  (
-    'app/lib/src/notebook.dart',
     "await tmp.writeAsString('\${_settings.toRaw().text}\\n', flush: true);",
     1,
     '$_tempMark: the settings temp, renamed under coordinated() (outside every root)',
@@ -586,6 +658,8 @@ const List<Site> writeSites = [
   ('app/lib/src/install_id.dart', 'final out = tmp.openSync(mode: FileMode.write);', 1, _appState),
   ('app/lib/src/recovery_lock.dart', 'file.parent.createSync(recursive: true);', 1, _appState),
   ('app/lib/src/recovery_lock.dart', 'raf = file.openSync(mode: FileMode.append);', 1, _appState),
+  ('app/lib/src/steward_history.dart', 'await directory.create(recursive: true);', 1, _appState),
+  ('app/lib/src/steward_history.dart', 'await tmp.writeAsBytes(bytes, flush: true);', 1, _appState),
   ('app/lib/src/recovery_store.dart', 'await tmp.writeAsString(text, flush: true);', 2, _appState),
   ('app/lib/src/recovery_store.dart', 'await directory.create(recursive: true);', 1, _appState),
   ('app/lib/src/recovery_store.dart', 'await tmp.writeAsString(jsonEncode(meta), flush: true);', 1, _appState),
@@ -609,6 +683,8 @@ const List<Site> writeSites = [
   ('packages/noted_core/lib/src/ai/locked_file.dart', 'if (!dir.existsSync()) dir.createSync(recursive: true);', 2, _appState),
   ('packages/noted_core/lib/src/ai/locked_file.dart', "final lock = File('\${file.path}.lock').openSync(mode: FileMode.append);", 1, _appState),
   ('packages/noted_core/lib/src/ai/locked_file.dart', 'tmp.writeAsStringSync(text, flush: true);', 1, _appTemp),
+  ('packages/noted_core/lib/src/ai/local_grant_store.dart', 'tmp.createSync(exclusive: true);', 1, _freshTemp),
+  ('packages/noted_core/lib/src/ai/local_grant_store.dart', 'tmp.writeAsBytesSync(bytes, flush: true);', 1, _freshTemp),
   ('packages/noted_core/lib/src/ai/ai_alias_store.dart', 'dir.createSync(recursive: true);', 1, _appState),
   ('packages/noted_core/lib/src/ai/ai_alias_store.dart', 'tmp.createSync(exclusive: true);', 2, _freshTemp),
   ('packages/noted_core/lib/src/ai/ai_alias_store.dart', 'tmp.writeAsBytesSync(', 1, _freshTemp),
@@ -639,16 +715,41 @@ const List<Site> writeSites = [
     '$_coordinatedMark: TemplateStore.save\'s folder create, write: the folder (C2)',
   ),
   ('packages/noted_core/lib/src/template/template.dart', 'await tmp.writeAsString(template.write(), flush: true);', 1, _freshTemp),
+  ('packages/noted_connector/lib/src/data_folder.dart', 'folder.createSync(recursive: true);', 1, '$_outsideMark: init makes the connector\'s own data folder, only when nothing is at the path'),
+  (
+    'packages/noted_connector/lib/src/data_folder.dart',
+    "file = File('\$real/\$lockName').openSync(mode: FileMode.append);",
+    1,
+    '$_outsideMark: the lock file in the connector\'s own data folder; nothing is written to it',
+  ),
+  (
+    'packages/noted_connector/lib/src/data_folder.dart',
+    "file = File('\$path/\$lockName').openSync(mode: FileMode.append);",
+    1,
+    '$_outsideMark: isLockRefused tries the lock file in the connector\'s own data folder; nothing is written to it',
+  ),
+  (
+    'packages/noted_connector/lib/src/data_folder.dart',
+    'if (FileSystemEntity.typeSync(path, followLinks: false) == FileSystemEntityType.notFound) Directory(path).createSync();',
+    1,
+    '$_outsideMark: the empty folders of a new copy, and the one that says Microsoft refuses the folder it is of, below cache in the connector\'s own data folder',
+  ),
+  ('packages/noted_connector/lib/src/data_folder.dart', 'folder.file(name).createSync(exclusive: true);', 1, '$_outsideMark: a new file of the journal in the connector\'s own data folder; fails when the name is there'),
+  (
+    'packages/noted_connector/lib/src/data_folder.dart',
+    'final f = folder.file(name).openSync(mode: FileMode.append);',
+    1,
+    '$_outsideMark: the journal and the access log in the connector\'s own data folder, only added to',
+  ),
   ('packages/noted_mcp/lib/src/closed_writer.dart', 'final raf = await _log.open(mode: FileMode.append);', 1, '$_outsideMark: the server\'s own access log'),
   (
     'packages/noted_mcp/lib/src/closed_writer.dart',
-    'await made.create(exclusive: true);',
-    // The replacement's temporary file and the steward's new page's (0241).
-    2,
+    // The replacement's temporary file or the steward's new page's (0241).
+    'file.createSync(exclusive: true);',
+    1,
     '$_outsideMark: the server registers no coordinator (invariant 4), so its writes are direct',
   ),
-  ('packages/noted_mcp/lib/src/closed_writer.dart', 'await tmp.writeAsBytes(text, flush: true);', 1, _freshTemp),
-  ('packages/noted_mcp/lib/src/closed_writer.dart', 'await made.writeAsBytes(text, flush: true);', 1, _freshTemp),
+  ('packages/noted_mcp/lib/src/closed_writer.dart', 'final raf = file.openSync(mode: FileMode.writeOnlyAppend);', 1, _freshTemp),
   ('packages/noted_mcp/lib/src/running_probe.dart', 'raf = await File(path).open(mode: FileMode.read);', 1, '$_outsideMark: a read, in app data'),
   ('packages/noted_sync/lib/src/graph_client.dart', 'final sink = dest.openWrite();', 1, '$_outsideMark: the fresh download temp in the app-private state folder'),
   ('packages/noted_sync/lib/src/webdav/webdav_client.dart', 'final sink = dest.openWrite();', 1, '$_outsideMark: the fresh download temp in the app-private state folder'),
@@ -906,6 +1007,8 @@ void main() {
       'app/lib/src/working_copies.dart',
       'packages/noted_core/lib/src/template/template.dart',
       'app/lib/src/notebook.dart',
+      'app/lib/src/notebook_unfinished.dart',
+      'app/lib/src/notebook_folders.dart',
       'app/lib/src/export/export_write.dart',
       'app/lib/src/recovery_store.dart',
     ]) {

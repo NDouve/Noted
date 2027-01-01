@@ -15,6 +15,26 @@ void main() {
 
   final date = DateValue.tryParse('2024-02-29')!;
 
+  test('MOD of large numbers is exact, with the sign of the divisor', () {
+    check({
+      '=MOD(10^16,3)': 1,
+      '=MOD(-(10^16),3)': 2,
+      '=MOD(10^16,-3)': -2,
+      '=MOD(-(10^16),-3)': -1,
+      '=MOD(2^60,7)': 1,
+      '=MOD(2^60,1000)': 976,
+      '=MOD(2^100,7)': 2,
+      '=MOD(10^16,0)': '#DIV/0!',
+      '=MOD(10^300,10^-300)': '#NUM!',
+      // Small ones as before: 0.1 is stored as a little more.
+      '=MOD(1,0.1)': 0,
+      '=MOD(-7,3)': 2,
+      '=MOD(7,-3)': -2,
+      '=MOD(5.5,2)': 1.5,
+    });
+    expect((valueOf('=MOD(-(2^60),2)', const {}) as NumberValue).value.isNegative, isFalse);
+  });
+
   test('no negative zero, NaN or infinity leaves the engine', () {
     for (final formula in ['=-0', '=0*-1', '=-A1', '=ROUND(-0.4,0)', '=INT(-0)', '=MOD(-3,3)', '=MIN(-0,0)']) {
       final value = valueOf(formula, {'A1': 0}) as NumberValue;

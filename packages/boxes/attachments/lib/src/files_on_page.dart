@@ -54,6 +54,7 @@ class FilesOnPage extends ChangeNotifier {
   Set<_FileKey> _whole = const {};
   final Set<String> _told = {};
   Future<void>? _running, _next;
+  bool _checking = false;
   bool _disposed = false;
 
   bool isFor(CanvasController? controller, AttachmentStore? store) =>
@@ -82,6 +83,15 @@ class FilesOnPage extends ChangeNotifier {
       if (f.embedded || (_whole.contains(_keyOf(ref)) && !attachmentMissing(ref, _store))) return true;
     }
     return false;
+  }
+
+  /// The check still to end before [holds] is sure of [hash], or null when no
+  /// box other than [except] has a folder file for it or none is waiting. Ask
+  /// [holds] first: it starts the check of a box that has just arrived.
+  Future<void>? pending(String hash, {required String except}) {
+    final asked = _files.entries.any((e) => e.key != except && !e.value.embedded && e.value.ref?.hash == hash);
+    if (_disposed || !asked) return null;
+    return _next ?? (_checking ? _running : null);
   }
 
   static _FileKey _keyOf(AttachmentRef ref) => (file: ref.file!, hash: ref.hash, size: ref.size);
@@ -140,7 +150,12 @@ class FilesOnPage extends ChangeNotifier {
     await before;
     _next = null;
     if (_disposed) return;
-    await (_running = _checkNow());
+    _checking = true;
+    try {
+      await (_running = _checkNow());
+    } finally {
+      _checking = false;
+    }
   }
 
   Future<void> _checkNow() async {

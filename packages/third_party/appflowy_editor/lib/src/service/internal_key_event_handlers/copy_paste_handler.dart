@@ -379,10 +379,71 @@ bool _isNodeInsideTable(Node node) {
   return false;
 }
 
-/// 2. delete selected content
+/// Noted patch: deletes only what the clipboard has. A selection with more than
+/// text in it is refused, and so is one that the clipboard didn't take or that
+/// changed meanwhile.
 void handleCut(EditorState editorState) {
-  handleCopy(editorState);
-  deleteSelectedContent(editorState);
+  final selection = editorState.selection;
+  final text = selection == null ? null : _cutText(editorState, selection);
+  if (text == null) {
+    return;
+  }
+  if (text.isEmpty) {
+    deleteSelectedContent(editorState);
+
+    return;
+  }
+  _deleteOnceCopied(
+    WeakReference(editorState),
+    selection!,
+    text,
+    AppFlowyClipboard.put(text),
+  );
+}
+
+Future<void> _deleteOnceCopied(
+  WeakReference<EditorState> weak,
+  Selection selection,
+  String text,
+  Future<bool> copied,
+) async {
+  if (!await copied) {
+    return;
+  }
+  final editorState = weak.target;
+  if (editorState == null ||
+      editorState.isDisposed ||
+      editorState.selection != selection ||
+      _cutText(editorState, selection) != text) {
+    return;
+  }
+  await deleteSelectedContent(editorState);
+}
+
+/// What a cut of [selection] deletes, as text; null when a block of it has none
+/// (an image, a divider). A caret cuts the block it is in.
+String? _cutText(EditorState editorState, Selection selection) {
+  if (selection.isCollapsed) {
+    final node = editorState.getNodeAtPath(selection.end.path);
+
+    return node == null ? null : _textWithChildren(node);
+  }
+  final range = selection.normalized;
+  final nodes = editorState.getNodesInSelection(range);
+  if (nodes.isEmpty || nodes.any((node) => node.delta == null)) {
+    return null;
+  }
+
+  return editorState.getTextInSelection(range).join('\n');
+}
+
+String? _textWithChildren(Node node) {
+  final lines = [node.delta?.toPlainText()];
+  for (final child in node.children) {
+    lines.add(_textWithChildren(child));
+  }
+
+  return lines.contains(null) ? null : lines.join('\n');
 }
 
 Future<void> deleteSelectedContent(EditorState editorState) async {
@@ -406,8 +467,9 @@ Future<void> deleteSelectedContent(EditorState editorState) async {
     }
   } else {
     // if the selection is not collapsed, delete the selection
+    // Noted patch: which also puts the caret where it belongs.
     await editorState.deleteSelection(selection);
-    transaction.afterSelection = Selection.collapsed(selection.start);
+    return;
   }
 
   await editorState.apply(transaction);

@@ -294,6 +294,9 @@ const ToolbarLayout _insertTools = [
     'noted.steward.level.read',
     'noted.steward.level.write',
     'noted.steward.level.organize',
+    // On a note box: the steward may replace the user's text, and what it replaced.
+    'noted.steward.replaceOthers',
+    'noted.steward.versions',
     // Rollover (task 8): the mode of the selected note or AI box and its size limit.
     'noted.steward.rollover.off',
     'noted.steward.rollover.size',
@@ -304,6 +307,25 @@ const ToolbarLayout _insertTools = [
     // On a box no steward owns now (its code was revoked): the steward takes it.
     'noted.steward.assign',
   ],
+];
+
+/// The commands that add a box, for the menu bar (the toolbar takes no keyboard
+/// focus, 0097): a note, which the toolbar has no button for, then the
+/// toolbar's own.
+const List<String> insertBoxTools = [
+  'canvas.insertNote',
+  'noted.image.insert',
+  'noted.file.insert',
+  'noted.code.insert',
+  'noted.textfile.insert',
+  'noted.textfile.new',
+  'app.import',
+  'noted.ai.insert',
+  'noted.flow.insert',
+  'noted.sheet.insert',
+  'noted.plan.insert',
+  'noted.ai.insertDecisionLog',
+  'noted.encrypted.insert',
 ];
 
 /// The commands that act on the active Sheet box: in the toolbar while there is

@@ -8,6 +8,7 @@ import 'package:noted_canvas/noted_canvas.dart';
 import 'package:noted_core/noted_core.dart';
 
 import 'notebook_search.dart';
+import 'page_reason.dart';
 import 'search_scope.dart';
 
 /// How many snippets one page shows before "N more".
@@ -363,7 +364,7 @@ class _NotSearched extends StatelessWidget {
                 children: [
                   TextSpan(text: item.name, style: type.bodyStrong),
                   TextSpan(
-                    text: '  ${item.reason}',
+                    text: '  ${plainPageReason(item.reason)}',
                     style: type.small.copyWith(color: scheme.onSurfaceVariant),
                   ),
                 ],

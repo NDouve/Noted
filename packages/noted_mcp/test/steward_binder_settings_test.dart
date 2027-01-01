@@ -10,7 +10,7 @@ import 'package:noted_core/noted_core.dart' show CodecRegistry, mergePage;
 import 'package:noted_core/noted_core_read.dart';
 import 'package:noted_mcp/noted_mcp.dart';
 
-import 'closed_test.dart' show token;
+import 'closed_test.dart' show askLater, blockLog, token;
 import 'fixture.dart';
 
 // The steward in Binder settings with Noted closed (curator stage 1; design
@@ -228,6 +228,118 @@ void main() {
     });
   }
 
+  // Invariants 2026-12-23, R-2.
+  for (final migrated in [true, false]) {
+    for (final where in ['the box', 'a recorded version', 'a version inside a recorded one', 'a version inside a foreign one']) {
+      for (final mark in ['encrypted', 'cipher']) {
+        test('$where marked $mark, its data readable-looking: never decoded, every tool refused (settings in the ${migrated ? 'binder file' : 'box'})', () async {
+          final d = boxData();
+          installBox(d);
+          if (migrated) migrate(d);
+          approve();
+          expect((await call('list_binder')).isError, isFalse, reason: 'the control');
+          BoxRecord noted(BoxRecord b, String key, String value) {
+            final fields = b.fields.set('noted', b.noted.set(key, RawJson.trusted(value)).toRaw());
+            return BoxRecord.tryRead(fields, fields.toRaw())!;
+          }
+
+          String entry(BoxRecord b) => '[{"node":${b.toRaw().text},"at":1}]';
+          final revoking = noted(stewardBox(d.withRevoked([_id]), rev: 'r2'), mark, 'true');
+          final box = switch (where) {
+            'the box' => noted(stewardBox(d), mark, 'true'),
+            'a recorded version' => noted(stewardBox(d), 'conflicts', entry(revoking)),
+            // Discovery 2026-12-26, r3-nested R-1: a node Noted doesn't own (no x).
+            'a version inside a foreign one' => noted(
+              stewardBox(d),
+              'conflicts',
+              '[{"node":${noted(stewardBox(d, rev: 'r3'), 'conflicts', entry(revoking)).fields.remove('x').toRaw().text},"at":1}]',
+            ),
+            _ => noted(stewardBox(d), 'conflicts', entry(noted(stewardBox(d, rev: 'r3'), 'conflicts', entry(revoking)))),
+          };
+          final file = File(pagePath(Ids.binderPage));
+          file.writeAsStringSync(writePage(readPage(file.readAsStringSync()).replaceNode(box)));
+          final before = file.readAsStringSync();
+
+          final decoded = <String>[];
+          Object? counting(RawJson r) {
+            decoded.add(r.text);
+            return r.decode();
+          }
+
+          final access = ClosedAccess(data, decode: counting);
+          for (final op in ['steward_info', 'list_binder', 'read_inbox']) {
+            final r = await access.stewardReadGranted(token(_id), op, const {});
+            if (!migrated) {
+              // The code is only in the box, which isn't read.
+              expect((r as AiLinkError).code, AiLinkCode.badCode, reason: op);
+            } else if (op == 'steward_info') {
+              expect((r as AiLinkStewardDone).result, {'problem': stewardVersionRefusedText, 'boxes': const <Object?>[]});
+            } else {
+              expect((r as AiLinkError).code, AiLinkCode.busy, reason: op);
+              expect(r.message, stewardVersionRefusedText);
+            }
+          }
+          final looksReadable = [d, d.withRevoked([_id])].map((x) => RawJson.encode(x.json).text);
+          expect(decoded.where(looksReadable.contains), isEmpty);
+          expect((await call('create_page', {'title': 'Fresh'})).isError, isTrue);
+          expect(file.readAsStringSync(), before);
+        });
+      }
+    }
+  }
+
+  // Review 2026-12-26, run-diff R-1.
+  test('rule 3: a revocation, or closed writes off, only in a version inside a recorded one counts', () async {
+    final d = boxData();
+    installBox(d);
+    migrate(d);
+    approve();
+    expect((await call('list_binder')).isError, isFalse, reason: 'the control');
+    void record(StewardBoxData inner) {
+      final file = File(pagePath(Ids.binderPage));
+      final other = stewardBox(d, rev: 'r2').withConflicts([
+        BoxConflict.other(node: stewardBox(inner, rev: 'r3').toRaw(), at: 1),
+      ]);
+      final box = stewardBox(d).withConflicts([BoxConflict.other(node: other.toRaw(), at: 1)]);
+      file.writeAsStringSync(writePage(readPage(file.readAsStringSync()).replaceNode(box)));
+    }
+
+    record(d.withClosedWrites(false));
+    expect((await call('list_binder')).isError, isFalse);
+    final off = await call('create_page', {'title': 'Fresh'});
+    expect(off.isError, isTrue, reason: off.text);
+    expect(off.text, contains("doesn't write while Noted is closed"));
+    record(d.withRevoked([_id]));
+    for (final (op, args) in [
+      ('list_binder', const <String, Object?>{}),
+      ('create_page', const <String, Object?>{'title': 'Fresh'}),
+    ]) {
+      final r = await call(op, args);
+      expect(r.isError, isTrue, reason: '$op: ${r.text}');
+    }
+  });
+
+  // Review 2026-12-25, steward R-1.
+  for (final migrated in [true, false]) {
+    test('a copy that blocks is not named, nor the code\'s label (settings in the ${migrated ? 'binder file' : 'box'})', () async {
+      final d = boxData();
+      installBox(d);
+      if (migrated) migrate(d);
+      approve();
+      expect((await call('list_binder')).isError, isFalse, reason: 'the control');
+      File('$trips/noted-binder-PHONE.json').writeAsStringSync('{"binderId":"$binderId", oops');
+      for (final (op, args) in [
+        ('steward_info', const <String, Object?>{}),
+        ('list_binder', const <String, Object?>{}),
+        ('create_page', const <String, Object?>{'title': 'X'}),
+      ]) {
+        final out = await call(op, args);
+        expect(out.text, contains("A copy of the binder file can't be read."), reason: op);
+        expect(out.text, isNot(anyOf(contains('PHONE'), contains('noted-binder'), contains('Steward $_id'))), reason: op);
+      }
+    });
+  }
+
   test('rule 3 (R-1): closed writes off only in a conflict version refuses a closed write', () async {
     final d = boxData();
     installBox(d, conflict: d.withClosedWrites(false));
@@ -423,10 +535,69 @@ void main() {
     expect(json(info)['problem'], contains("can't be read"), reason: info.text);
   });
 
+  test('a page one listing showed and the last one does not is unreadable, never no page', () async {
+    final d = boxData();
+    installBox(d);
+    migrate(d);
+    approve();
+    expect((await call('steward_info')).isError, isFalse, reason: 'the control');
+    // Another page is mid-replace, so the folder is listed again. By the next
+    // listing that replace has ended and the box's page has gone aside.
+    final aside = File('${pagePath('00000000000000aa')}.1-00000000-00000000.cas-old');
+    final page = File(pagePath(Ids.binderPage));
+    final away = File('${root.path}/away.bin');
+    NotedLibrary.listedHookForTest = (folder, tries) async {
+      if (folder != trips || tries != 0 || !aside.existsSync()) return;
+      aside.deleteSync();
+      page.renameSync(away.path);
+    };
+    addTearDown(() => NotedLibrary.listedHookForTest = null);
+    aside.writeAsStringSync('{}');
+    final files = await NotedLibrary.stewardPageFiles(await LockIdentity.of(data), trips, (_) => true);
+    away.renameSync(page.path);
+    final gone = files.where((f) => f.path.endsWith('${Ids.binderPage}.canvas'));
+    expect([for (final f in gone) f.readable], [false]);
+    expect(gone.single.mayBe, nameIds(page.path));
+    aside.writeAsStringSync('{}');
+    final info = await call('steward_info');
+    NotedLibrary.listedHookForTest = null;
+    away.renameSync(page.path);
+    expect(json(info)['problem'], contains("can't be read"), reason: info.text);
+  });
+
+  test('a page an earlier listing showed only as set aside is unreadable too', () async {
+    installBox(boxData());
+    approve();
+    // The page is mid-replace at the first listing; by the next, the old file
+    // is gone and the new one is not there.
+    final page = File(pagePath(Ids.binderPage));
+    final aside = File('${page.path}.1-00000000-00000000.cas-old');
+    page.renameSync(aside.path);
+    final away = File('${root.path}/away.bin');
+    NotedLibrary.listedHookForTest = (folder, tries) async {
+      if (folder == trips && tries == 0 && aside.existsSync()) aside.renameSync(away.path);
+    };
+    addTearDown(() => NotedLibrary.listedHookForTest = null);
+    final files = await NotedLibrary.stewardPageFiles(await LockIdentity.of(data), trips, (_) => true);
+    final gone = files.where((f) => f.path.endsWith('${Ids.binderPage}.canvas'));
+    expect([for (final f in gone) f.readable], [false]);
+    expect(gone.single.mayBe, nameIds(page.path));
+  });
+
   test('review 3-E: a stray page temporary beside a deleted page is no page being replaced', () async {
     File('$trips/0123456789abcdef.canvas.1796798159844180-7.tmp').writeAsStringSync('{"partial');
     final files = await NotedLibrary.stewardPageFiles(await LockIdentity.of(data), trips, (_) => true);
     expect(files.where((f) => !f.readable), isEmpty);
+  });
+
+  test('a steward from the binder file, not approved here, is busy when the request cannot be recorded', () async {
+    final d = boxData();
+    installBox(d);
+    migrate(d);
+    File('${data.path}/ai-access.json').writeAsStringSync(jsonEncode({'format': 1, 'codes': <Object?>[]}));
+    expect((await call('list_binder')).text, approveInNotedFirst);
+    blockLog(data);
+    expect((await call('list_binder')).text, startsWith(askLater));
   });
 
   test('review 3-G: an unrecorded folder whose binder file is only a cloud stub blocks', () async {

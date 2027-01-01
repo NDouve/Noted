@@ -555,22 +555,27 @@ void main() {
         ..stallId = id;
       nb.current!.createBoxAt(const Bounds(90, 90, 0, 0));
       var asked = 0;
-      nb.questioner = (q, t) async {
-        asked++;
-        return false; // every leave is cancelled
-      };
+      // Every leave is cancelled: the first at once, the second when the test
+      // says so, so no check depends on how far apart the two give up.
+      final answer = Completer<bool>();
+      addTearDown(() {
+        if (!answer.isCompleted) answer.complete(false);
+        final stall = w.storeFor(w.pages).stall!;
+        if (!stall.isCompleted) stall.complete();
+      });
+      nb.questioner = (q, t) async => ++asked == 1 ? false : await answer.future;
       final old = nb.current!;
       final first = nb.createPage();
-      await Future<void>.delayed(const Duration(milliseconds: 150));
+      await until(() => old.readOnly, what: 'the first leave to freeze the page');
       final second = nb.createPage(folderPath: w.other.path);
-      // The first leave gives up at ~400 ms (Cancel), the second at ~550 ms.
       await first;
       expect(asked, greaterThan(0));
+      await until(() => asked == 2, what: 'the second leave to ask');
       expect(old.readOnly, isTrue, reason: 'the second leave is still waiting');
       expect(() => old.createBoxAt(const Bounds(5, 5, 0, 0)), throwsStateError);
+      answer.complete(false);
       await second;
       await until(() => !old.readOnly, what: 'the page to thaw');
-      w.storeFor(w.pages).stall!.complete();
     });
   });
 

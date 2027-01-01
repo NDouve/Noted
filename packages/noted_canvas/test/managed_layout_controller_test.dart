@@ -325,6 +325,28 @@ void main() {
       expect(_rec(c, 'a').bounds.height, 100);
     });
 
+    test('a merge into another box keeps a pending shrink, and lets the boxes it changed or placed shrink once', () {
+      TestWidgetsFlutterBinding.ensureInitialized(); // commitMerged asks for the frame's phase
+      final c = _make(_page([_box('a', 'a', h: 300), _box('b', 'b', h: 300), _box('d', 'd', h: 300)])).c;
+      c.commit('a', 'shorter'); // not measured yet
+      final merged = _rec(c, 'b').withContent(
+        data: RawJson.encode('merged'),
+        dataVersion: 1,
+        snapshotText: 'merged',
+        newRev: 'merged-rev',
+      );
+      c.commitMerged(c.page.replaceNode(merged).insertNode(_box('copy', 'c', h: 300)));
+      double measured(String id) {
+        c.requestBounds(id, const Bounds(0, 0, 760, 80));
+        return _rec(c, id).bounds.height;
+      }
+
+      expect(measured('a'), 80);
+      expect(measured('b'), 80);
+      expect(measured('copy'), 80);
+      expect(measured('d'), 300, reason: 'its content did not change');
+    });
+
     test('a take-in that changed the content allows one shrink; geometry only resets to grow-only', () {
       final c = _make(_page([_box('a', 'a', h: 200)])).c;
       final theirs = c.page.replaceNode(

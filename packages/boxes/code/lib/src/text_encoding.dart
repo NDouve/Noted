@@ -7,7 +7,7 @@
 import 'dart:convert';
 import 'dart:typed_data';
 
-import 'package:noted_core/noted_core.dart' show normalizedExtension;
+import 'package:noted_core/noted_core.dart' show cutUtf8, normalizedExtension;
 
 /// The most a text file holds and still opens for editing: 1 MiB.
 const int textFileEditMaxBytes = 1024 * 1024;
@@ -161,7 +161,8 @@ DecodedTextFile? decodeTextFile(Uint8List bytes) {
       bytes[2] == 0xBF;
   final String raw;
   try {
-    raw = utf8.decode(bom ? Uint8List.sublistView(bytes, 3) : bytes);
+    // Takes one leading mark away, so a U+FEFF after it stays text.
+    raw = utf8.decode(bytes);
   } on FormatException {
     return null;
   }
@@ -405,20 +406,4 @@ int utf8Length(String s) {
 
 /// The first [maxBytes] bytes of [s] as text, cut at a character boundary.
 /// Reads only as far as the cut, so a long text costs no more than a short one.
-String cutUtf8Text(String s, int maxBytes) {
-  var n = 0;
-  var end = 0;
-  for (final r in s.runes) {
-    final len = r < 0x80
-        ? 1
-        : r < 0x800
-        ? 2
-        : r < 0x10000
-        ? 3
-        : 4;
-    if (n + len > maxBytes) return s.substring(0, end);
-    n += len;
-    end += r >= 0x10000 ? 2 : 1;
-  }
-  return s;
-}
+String cutUtf8Text(String s, int maxBytes) => cutUtf8(s, maxBytes);

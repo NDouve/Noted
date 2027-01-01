@@ -12,6 +12,7 @@ import 'package:noted_canvas/noted_canvas.dart';
 import 'package:noted_core/noted_core.dart';
 
 import 'draft_hook.dart';
+import 'flow_export.dart';
 import 'flow_header.dart';
 import 'flow_module.dart';
 import 'flow_view.dart' show FlowBoxTarget, commitFlowOps, flowArrangeFlowchartOnly, flowClearToMoveText, flowMakeTrackerBlocked;
@@ -616,6 +617,9 @@ class RoadmapViewState extends State<RoadmapView> with DraftCommitHook<RoadmapVi
     if (_edit == null) _focus.requestFocus();
   }
 
+  @override
+  String get draftBoxId => widget.box.boxId;
+
   /// The notebook is about to save and close the page: an open draft is
   /// committed now. A saved step doesn't open the next one.
   @override
@@ -853,6 +857,10 @@ class RoadmapViewState extends State<RoadmapView> with DraftCommitHook<RoadmapVi
         _view = Size(w, h);
         final l = layout;
         _scroll = _clamp(_scroll);
+        noteFlowPicture(
+          widget.box,
+          () => l.contentWidth > _view.width + 1 || l.contentHeight > _view.height + 1,
+        );
         return ValueListenableBuilder<BoxFind?>(
           valueListenable: widget.box.find,
           builder: (context, find, _) {

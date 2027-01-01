@@ -225,10 +225,14 @@ void main() {
         await w.settle();
         await mouse?.up();
         await w.settle();
-        expect(w.saved, other);
+        // What is typed isn't lost (0020), and a drag is.
+        final wrote = what == _Open.name || what == _Open.label;
+        if (wrote) expect(what == _Open.name ? w.saved.rooms.single.name : _labelOf(w.saved), isNotEmpty);
+        if (!wrote) expect(w.saved, other);
+        expect(w.record!.conflicts, hasLength(wrote ? 1 : 0), reason: 'the other version is there');
         expect(w.plan.text, isNull);
         expect(find.byKey(planNoticeKey), findsOneWidget);
-        expect(w.plan.selection.isEmpty, isTrue);
+        if (!wrote) expect(w.plan.selection.isEmpty, isTrue);
       });
 
       testWidgets('the box deleted by sync, with a ${what.name} open', (t) async {

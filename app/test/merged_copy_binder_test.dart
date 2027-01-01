@@ -216,7 +216,7 @@ void main() {
 
   test('(q) the binder folder itself gone and back (_binderBack): the first re-check after it does not retire; it retires one wait later', () async {
     await start();
-    final away = Directory('${root.path}${sep}Work-away');
+    final away = Directory(awayFrom(folder.path)); // not beside it, where it would be found again (0280)
     folder.renameSync(away.path);
     await nb.checkFolders();
     clock = clock.add(const Duration(hours: 2)); // the wait is over while the folder is away

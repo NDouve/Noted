@@ -10,6 +10,7 @@ import 'package:dart_mcp/client.dart';
 import 'package:dart_mcp/stdio.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:noted_core/noted_core_read.dart';
+import 'package:noted_core/src/storage/exclusive_publish.dart' show debugPublishAsAndroid, nonLinkPublisher;
 import 'package:noted_mcp/noted_mcp.dart';
 
 import 'closed_test.dart' show readLog, token;
@@ -144,6 +145,72 @@ void main() {
       expect(File('$trips/$taken.canvas').readAsStringSync(), 'theirs, written by a sync client');
       expect(Directory(trips).listSync().length, before);
     });
+  });
+
+  // The publish of a page fails after the last check: the answer says that nothing
+  // was changed only when that is certain.
+  group('a failed publish', () {
+    // A code that says the system refused the file, and one that says nothing.
+    final refused = Platform.isWindows ? 5 : 13;
+    const unknown = 64;
+
+    // Every publish of a new page text [installs] it or not, then fails with [code].
+    void failWith(int code, {required bool installs}) {
+      debugPublishAsAndroid = true;
+      nonLinkPublisher = (from, to, hook, {retainLink = false}) {
+        hook?.call();
+        final ours = from.endsWith('.tmp') && to.endsWith('.canvas');
+        if (ours && !installs) throw FileSystemException('refused', to, OSError('', code));
+        if (File(to).existsSync()) return false;
+        File(from).renameSync(to);
+        if (ours) throw FileSystemException('late', to, OSError('', code));
+        return true;
+      };
+    }
+
+    tearDown(() {
+      debugPublishAsAndroid = null;
+      nonLinkPublisher = null;
+    });
+
+    const id = 'c0c0c0c0c0c0c0c0';
+    Future<AiLinkError> failed(String op) async {
+      final a = ClosedAccess(data, app: 'Test App', newPageIdForTest: () => id);
+      final args = op == 'create_page' ? {'title': 'Fresh'} : {'page_id': Ids.binderPriv, 'content': 'one write'};
+      final r = (await a.steward(token(_id), op, args)).response;
+      expect(r, isA<AiLinkError>(), reason: '$r');
+      return r! as AiLinkError;
+    }
+
+    bool landed(String op) => op == 'create_page' ? File(pagePath(id)).existsSync() : ownedTexts(Ids.binderPriv).contains('one write');
+
+    for (final op in ['create_page', 'create_box']) {
+      for (final code in [refused, unknown]) {
+        test('$op: the page is installed, then the publish fails (${code == refused ? 'refused' : 'unknown'}): it may have been saved', () async {
+          failWith(code, installs: true);
+          final e = await failed(op);
+          expect(landed(op), isTrue);
+          expect(linkErrorOutput(e).text, aiPublicationUnsureText);
+        });
+      }
+
+      test('$op: an error that does not say whether the page was installed: it may have been saved', () async {
+        failWith(unknown, installs: false);
+        final e = await failed(op);
+        expect(landed(op), isFalse);
+        expect(linkErrorOutput(e).text, aiPublicationUnsureText);
+      });
+
+      test('$op: the system refuses the page: nothing was changed', () async {
+        final before = File(pagePath(Ids.binderPriv)).readAsStringSync();
+        failWith(refused, installs: false);
+        final e = await failed(op);
+        expect(landed(op), isFalse);
+        expect(File(pagePath(Ids.binderPriv)).readAsStringSync(), before);
+        expect(e.code, AiLinkCode.saveFailed);
+        expect(linkErrorOutput(e).text, contains('Nothing was changed'));
+      });
+    }
   });
 
   group('Noted starting during a hold', () {

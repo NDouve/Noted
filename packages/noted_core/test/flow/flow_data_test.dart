@@ -232,6 +232,22 @@ void main() {
   });
 
   group('AI text', () {
+    test('links are sentences for AI only: the snapshot, which is saved and exported, keeps its arrows', () {
+      final d = flow(
+        items: [item('a', title: 'Strip out'), item('b', title: 'Rewiring', order: 'n')],
+        links: [link('l', 'a', 'b')],
+      );
+      expect(
+        flowSnapshot(d),
+        '2 items: 2 not started\n'
+        'Statuses: Not started, In progress, Blocked, Done (done)\n'
+        '- [Not started] Strip out\n'
+        '- [Not started] Rewiring\n'
+        'Links:\n'
+        '- Strip out → Rewiring (depends on)',
+      );
+      expect(flowAiText(d), contains('Links:\n- Rewiring depends on Strip out\n'));
+    });
     test('the snapshot, then the canonical data in a fence longer than any backtick run', () {
       final d = flow(items: [item('a', title: 'Use ````code````')]);
       final text = flowAiText(d);

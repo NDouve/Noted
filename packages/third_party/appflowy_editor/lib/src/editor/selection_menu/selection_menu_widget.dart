@@ -130,7 +130,8 @@ class SelectionMenuItem {
     this.nameBuilder,
     this.deleteKeywords = false,
     this.deleteSlash = true,
-  }) : _getName = getName {
+  })  : _getName = getName,
+        insertAtCaret = handler {
     this.handler = (editorState, menuService, context) async {
       try {
         if (deleteSlash || deleteKeywords) {
@@ -165,6 +166,11 @@ class SelectionMenuItem {
   List<String> get allKeywords => keywords + [name.toLowerCase()];
   late final SelectionMenuItemHandler handler;
 
+  /// Noted patch: what [handler] does, without deleting the `/` and the words
+  /// typed to find the item: for a command that inserts it at the caret, where
+  /// nobody typed them.
+  final SelectionMenuItemHandler insertAtCaret;
+
   VoidCallback? onSelected;
 
   bool deleteSlash;
@@ -187,6 +193,12 @@ class SelectionMenuItem {
       deletedIndex = 0;
     } else if (deleteSlash) {
       deletedIndex = delta.toPlainText().substring(0, end).lastIndexOf('/');
+    }
+
+    // Noted patch: without a `/` there is nothing to delete. The -1 put a
+    // delete at the front of the line's stored text.
+    if (deletedIndex < 0) {
+      return;
     }
 
     // delete all the texts after '/' along with '/'

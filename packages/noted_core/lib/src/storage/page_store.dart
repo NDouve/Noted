@@ -10,6 +10,7 @@ import '../merge/conflict_copy.dart';
 import '../model/page.dart';
 import 'coordination.dart';
 import 'dataless.dart';
+import 'drop_verified.dart' show definitelyRefused;
 import 'exclusive_move.dart';
 import 'exclusive_publish.dart';
 import 'file_stamp.dart';
@@ -479,7 +480,9 @@ class PageStore {
   );
 
   /// As [saveNew], but writes [text] (the page's file text, for putting back a
-  /// file byte for byte); [page] is the page [text] holds.
+  /// file byte for byte); [page] is the page [text] holds. Both throw a
+  /// [PublishNotInstalled] when the system refused the file for certain and
+  /// nothing is at its path.
   Future<bool> saveNewText(
     NotedPage page,
     String text, {
@@ -502,8 +505,11 @@ class PageStore {
       published = stillAllowed == null
           ? await publishExclusive(tmp, path, expect: expect)
           : await publishExclusiveIf(tmp, path, stillAllowed: stillAllowed, expect: expect) == ExclusivePublish.published;
-    } catch (_) {
+    } catch (e) {
       if (await tmp.exists()) await tmp.delete();
+      if (e is FileSystemException && definitelyRefused(e) && FileSystemEntity.typeSync(path, followLinks: false) == FileSystemEntityType.notFound) {
+        throw PublishNotInstalled(e.message, e.path, e.osError);
+      }
       rethrow;
     }
     if (!published) {

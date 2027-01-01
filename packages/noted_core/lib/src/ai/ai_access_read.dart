@@ -6,7 +6,7 @@ import 'dart:convert';
 
 import 'ai_code.dart';
 import 'ai_link.dart';
-import '../steward/steward_rules.dart' show StewardApproval, stewardApprovalsOf, stewardConfirmedLevelOf;
+import '../steward/steward_rules.dart' show StewardApproval, stewardApprovalsOf, stewardConfirmedLevelOf, stewardReplaceConfirmedOf;
 import 'box_settings.dart' show AiGrantedUnder, AiLocalRow, StewardLevel, StewardRef;
 
 /// The name of the codes file in the app's data folder (next to
@@ -156,6 +156,11 @@ final class AiAccessView {
   /// steward [steward] of binder [binderId] ([stewardConfirmedLevelOf]).
   StewardLevel confirmedStewardLevel(StewardRef steward, {required String binderId, required String page, required String box}) =>
       stewardConfirmedLevelOf(_json, steward, binderId: binderId, page: page, box: box);
+
+  /// Whether replacing others' text in that box is confirmed on this machine
+  /// for the steward ([stewardReplaceConfirmedOf]).
+  bool confirmedStewardReplace(StewardRef steward, {required String binderId, required String page, required String box}) =>
+      stewardReplaceConfirmedOf(_json, steward, binderId: binderId, page: page, box: box);
 
   /// Checks a code (`noted_<id>_<key>`): the shape, the hash of the key in
   /// constant time, then the expiry. Approval is not part of the verdict:

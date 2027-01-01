@@ -1,4 +1,5 @@
 import 'package:appflowy_editor/appflowy_editor.dart';
+import 'package:appflowy_editor/src/editor/util/platform_extension.dart';
 import 'package:flutter/material.dart';
 
 /// Home key event.
@@ -16,6 +17,11 @@ final CommandShortcutEvent homeCommand = CommandShortcutEvent(
 );
 
 CommandShortcutEventHandler _homeCommandHandler = (editorState) {
+  // Noted patch: the caret goes along, as in any Windows or Linux editor; on
+  // macOS the key only scrolls.
+  if (!PlatformExtension.isMacOS) {
+    return moveCursorTopCommand.handler(editorState);
+  }
   final scrollService = editorState.service.scrollService;
   if (scrollService == null) {
     return KeyEventResult.ignored;

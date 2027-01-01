@@ -375,6 +375,34 @@ void main() {
       // The original kept, but the copy's version not recorded.
       expect(verifyMerge(original, original, copy), isNotNull);
     });
+
+    // Another writer replaced the file before it was read back.
+    group('a box that is the same on both sides, or only on the original', () {
+      final typed = base.replaceNode(edit(a, 'typed'));
+      final x = typed.node('a')! as BoxRecord;
+      for (final (name, copy) in [('the same on both sides', typed), ('only on the original', pageOf([b]))]) {
+        test('$name: rejects a file with another version of it', () {
+          expect(verifyMerge(base, typed, copy), contains('box a'), reason: 'the version before');
+          final other = base.replaceNode(edit(a, 'theirs'));
+          expect(verifyMerge(other, typed, copy), contains('box a'));
+          expect(verifyMerge(other, typed, copy, forRecovery: true), contains('box a'));
+        });
+
+        test('$name: accepts a file that holds it, records it or was edited from it', () {
+          final other = edit(a, 'theirs');
+          final recorded = other.withConflict(BoxConflict.other(node: x.toRaw(), at: 1));
+          for (final d in [
+            x,
+            x.withBounds(const Bounds(5, 5, 90, 50)),
+            recorded,
+            edit(x, 'typed on'),
+            edit(edit(x, 'away'), 'typed'), // the same content under a later rev
+          ]) {
+            expect(verifyMerge(base.replaceNode(d), typed, copy), isNull);
+          }
+        });
+      }
+    });
   });
 
   group('recovery mode (forRecovery)', () {
@@ -606,6 +634,28 @@ void main() {
       expect(consumedCopyHeld(pageOf([a.withLanded(BoxLanded(at: 9))]), copy, topOfChain: false), isNull);
     });
 
+    test('a version placed beside its box is held, by a new box of its own', () {
+      final here = edit(a, 'here');
+      final there = edit(a, 'there');
+      final copy = pageOf([there, b]);
+      final placed = there.withId('new');
+      // The same text under a revision of its own is another box (0199).
+      expect(consumedCopyHeld(pageOf([here, b, placed]), copy, topOfChain: false), isNull);
+      expect(consumedCopyHeld(pageOf([here, b]), copy, topOfChain: false), contains('older'));
+      expect(consumedCopyHeld(pageOf([here, b, box('new', 'there')]), copy, topOfChain: false), contains('older'));
+      // The copy's own box with that text stands for itself only.
+      final twice = pageOf([there, there.withId('c')]);
+      expect(consumedCopyHeld(pageOf([here, there.withId('c')]), twice, topOfChain: false), contains('older'));
+      // One placed box holds one version.
+      final two = pageOf([there, there.withId('b')]);
+      expect(consumedCopyHeld(pageOf([here, b, placed]), two, topOfChain: false), contains('older'));
+      expect(consumedCopyHeld(pageOf([here, b, placed, there.withId('n2')]), two, topOfChain: false), isNull);
+      // The copy's recorded versions and landed marker stay with the box.
+      final records = pageOf([there.withConflict(BoxConflict.other(node: v1.toRaw(), at: 3))]);
+      expect(consumedCopyHeld(pageOf([here, placed]), records, topOfChain: false), isNotNull);
+      final landed = pageOf([there.withLanded(BoxLanded(at: 5))]);
+      expect(consumedCopyHeld(pageOf([here, placed]), landed, topOfChain: false), isNotNull);
+    });
     test('a box that took a new id is found by revision', () {
       final copy = pageOf([b]);
       expect(consumedCopyHeld(pageOf([b.withId('n')]), copy, topOfChain: false), isNull);
@@ -628,6 +678,32 @@ void main() {
       final copy = pageOf([c1, c2]);
       expect(consumedCopyHeld(pageOf([twin, c1.withId('n1')]), copy, topOfChain: false), isNotNull);
       expect(consumedCopyHeld(pageOf([c1.withId('n1'), c1.withId('n2')]), copy, topOfChain: false), isNull);
+    });
+
+    test('the end of this app\'s own edits holds the copy\'s box, by revision and content', () {
+      final e1 = edit(a, '1'), e2 = edit(e1, '2'), e3 = edit(e2, '3');
+      BoxRecord? step(BoxRecord? end, BoxRecord from, BoxRecord to) =>
+          nextOwnEnd(copied: a, end: end, from: from, to: to);
+      expect(step(null, a, e1), same(e1));
+      expect(step(e1, e1, e2), same(e2));
+      expect(step(e2, e2, e2.withBounds(const Bounds(9, 9, 9, 9))), same(e2), reason: 'a move is no step');
+      expect(step(e1, e2, e3), isNull, reason: 'a step is missing');
+      expect(step(null, e1, e2), same(e2), reason: 'e1 is one step from the copy, whoever made it');
+      expect(step(null, e2, e3), isNull, reason: 'e2 is two steps from it, and was not this app\'s');
+      final sealed = a.withSeal(BoxSeal(rev: a.rev, at: 5, by: 'steward'));
+      expect(nextOwnEnd(copied: sealed, end: null, from: e1, to: e2), isNull, reason: 'changed after sealing');
+      final back = e1.withContent(data: RawJson.encode('back'), dataVersion: 1, snapshotText: 'back', newRev: a.rev!);
+      expect(nextOwnEnd(copied: back, end: null, from: e1, to: e2), isNull, reason: 'each names the other as its base');
+      final taken = e1.withConflict(BoxConflict.other(node: e2.toRaw(), at: 1));
+      expect(step(e1, taken, e2), isNull, reason: 'a recorded version taken over');
+      final copy = pageOf([a]);
+      String? held(BoxRecord d, Map<String, BoxRecord> ends) =>
+          consumedCopyHeld(pageOf([d]), copy, ownEnds: ends, topOfChain: false);
+      expect(held(e2, const {}), contains('older'));
+      expect(held(e2, {'a': e2}), isNull);
+      expect(held(e3, {'a': e2}), contains('older'));
+      final other = e2.withContent(data: RawJson.encode('x'), dataVersion: 1, snapshotText: 'x', newRev: e2.rev!);
+      expect(held(other, {'a': e2}), contains('older'));
     });
 
     test('touched boxes and a touched header are not checked', () {
@@ -905,6 +981,35 @@ void main() {
       final lent = pageOf([records(a, '[$newer]'), b.withId('n')]);
       expect(verifyMerge(lent, original, copy), isNotNull);
       expect(consumedCopyHeld(lent, copy, topOfChain: false), isNotNull);
+    });
+
+    test('a sibling with an id of its own does not stand for another box', () {
+      final x = records(b, '[$newer]').withId('x');
+      final y = b.withId('y');
+      final original = pageOf([a]);
+      final copy = pageOf([a, x, y]);
+      expect(verifyMerge(merge(original, copy).page, original, copy), isNull);
+      // The record of x sits on y: neither box is as it was.
+      final swapped = pageOf([a, x.withoutConflicts(), records(y, '[$newer]')]);
+      expect(verifyMerge(swapped, original, copy), 'box x is missing');
+      // A box the user changed since the merge is no evidence for another one.
+      final disk = pageOf([a, records(y, '[$newer]')]);
+      expect(consumedCopyHeld(disk, copy, touched: {'y'}, topOfChain: false), 'box x is missing');
+      expect(consumedCopyHeld(disk, copy, touched: {'x'}, topOfChain: false), isNull);
+    });
+
+    test('a merge nested deeper than the reader goes is refused', () {
+      final deep = box('u', 'x').withContent(
+        data: RawJson.trusted('${'[' * 506}1${']' * 506}'),
+        dataVersion: 1,
+        snapshotText: 'deep',
+        newRev: 'd1',
+      );
+      final original = pageOf([edit(box('u', 'x'), 'mine')]);
+      final copy = readPage(writePage(pageOf([deep])));
+      final m = merge(original, copy).page;
+      expect(() => readPage(writePage(m)), throwsA(isA<PageFormatException>()));
+      expect(verifyMerge(m, original, copy), contains('Nesting too deep'));
     });
 
     test('twins of one version: the plain one does not take the node the other needs', () {

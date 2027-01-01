@@ -70,6 +70,16 @@ List<AiMcpLogEntry> readLog(Directory data) {
   return f.existsSync() ? parseAiMcpLog(f.readAsStringSync()) : [];
 }
 
+/// The access log as one no line can be written to: a folder has its name.
+void blockLog(Directory data) {
+  final f = File('${data.path}/$aiMcpLogFileName');
+  if (f.existsSync()) f.deleteSync();
+  Directory(f.path).createSync();
+}
+
+/// How the answer starts when Noted can't be told to ask: never "it will ask you".
+const askLater = 'Noted is busy';
+
 /// The dropped aside as the writer sees it: its synchronous read runs [onRead],
 /// then fails as a lock does; the rest is forwarded.
 class _HeldFile implements File {
@@ -95,6 +105,38 @@ class _HeldFile implements File {
 
   @override
   dynamic noSuchMethod(Invocation invocation) => throw UnimplementedError('${invocation.memberName}');
+}
+
+/// The page file as the writer sees it: the system refuses its move aside.
+class DeniedFile extends _HeldFile {
+  DeniedFile(File f, this.code) : super(f, () {});
+
+  final int code;
+  static int renames = 0;
+
+  @override
+  File get absolute => _f.absolute;
+
+  @override
+  Future<String> resolveSymbolicLinks() => _f.resolveSymbolicLinks();
+
+  @override
+  String resolveSymbolicLinksSync() => _f.resolveSymbolicLinksSync();
+
+  @override
+  Directory get parent => _f.parent;
+
+  @override
+  FileStat statSync() => _f.statSync();
+
+  @override
+  Uint8List readAsBytesSync() => _f.readAsBytesSync();
+
+  @override
+  Future<File> rename(String newPath) async {
+    renames++;
+    throw FileSystemException('denied', path, OSError('', code));
+  }
 }
 
 void main() {
@@ -195,6 +237,17 @@ void main() {
       expect([for (final e in readLog(data)) e.result], ['ok', 'wrong_role', 'wrong_role', 'wrong_role'], reason: 'another box id is no_box and not logged');
     });
 
+    test('a search that is refused for its query asks for no grant, so nothing is logged', () async {
+      writeStore(data, [codeOf(idPageCode, const AiCodeTarget.page(Ids.priv))]);
+      final t = toolbox();
+      expect((await t.search('giraffe', code: token(idPageCode))).isError, isFalse);
+      expect([for (final e in readLog(data)) (e.op, e.result)], [('search', 'ok')]);
+      for (final (query, text) in refusedSearches) {
+        expect(await t.search(query, code: token(idPageCode)), (text: text, isError: true));
+        expect(readLog(data), hasLength(1), reason: text);
+      }
+    });
+
     test('a box in a locked binder is reachable by its box code', () async {
       writeStore(data, [codeOf(idReader, const AiCodeTarget.box('aiV', page: Ids.aiLocked))]);
       expect((await toolbox().readBox('aiV', code: token(idReader))).text, contains('okapi vault box'));
@@ -250,6 +303,23 @@ void main() {
       expect(log, hasLength(3));
       expect(log.every((e) => e.isPendingApproval), isTrue);
       expect([for (final e in log) e.code], [idPageCode, idPageCode, idReader]);
+    });
+
+    test('an unapproved code whose request cannot be recorded is busy, not told that Noted will ask', () async {
+      writeStore(data, [
+        codeOf(idPageCode, const AiCodeTarget.page(Ids.priv), approved: false),
+        codeOf(idReader, const AiCodeTarget.box('aiA', page: Ids.aiOpen), approved: false),
+      ]);
+      blockLog(data);
+      final t = toolbox();
+      for (final out in [
+        await t.readPage(Ids.priv, code: token(idPageCode)),
+        await t.listPages(code: token(idPageCode)),
+        await t.readBox('aiA', code: token(idReader)),
+      ]) {
+        expect(out.isError, isTrue);
+        expect(out.text, startsWith(askLater));
+      }
     });
 
     test('an expired code is refused and logged; a revoked, wrong or malformed one is bad_code and not logged', () async {
@@ -1097,9 +1167,11 @@ void main() {
       writeStore(data, [writer()], allowClosed());
       final path = aiOpenPath();
       final before = File(path).readAsStringSync();
-      debugFileIdError = error;
+      // In doubt from the start, nothing is begun (closed_writer_folder_test).
+      if (error == 87) debugFileIdError = error;
       addTearDown(() => debugFileIdError = null);
       final access = ClosedAccess(data, app: 'Test App');
+      if (error != 87) access.beforeAsideDelete = (_) async => debugFileIdError = error;
       if (rival) access.beforeAsideDelete = (_) async => File(path).writeAsStringSync('$before ');
       final r = await access.write(
         token: token(idWriter),
@@ -1237,8 +1309,32 @@ void main() {
         expect(names(), ['p.canvas']);
       });
 
+      for (final (code, certain) in [(5, true), (64, false)]) {
+        test('the move aside fails with the error $code: refused at once, the commit ${certain ? 'taken back' : 'left standing'}', () async {
+          var tries = 0, takenBack = 0;
+          final r = await IOOverrides.runZoned(
+            () => w.replacePage(
+              f.path,
+              expected: utf8.encode('old'),
+              text: utf8.encode('new'),
+              mayCommit: () => ++tries > 0,
+              abandonCommit: () => takenBack++,
+            ),
+            createFile: (p) {
+              final real = Zone.root.run(() => File(p));
+              return p == f.path ? DeniedFile(real, code) : real;
+            },
+          );
+          expect(r, PageReplace.refused);
+          expect(tries, 1);
+          expect(takenBack, certain ? 1 : 0);
+          expect(f.readAsStringSync(), 'old');
+          expect(names(), ['p.canvas']);
+        });
+      }
+
       test('a violation on every try: five tries, then refused, the page untouched', () async {
-        var tries = 0;
+        var tries = 0, takenBack = 0;
         final r = await w.replacePage(
           f.path,
           expected: utf8.encode('old'),
@@ -1247,11 +1343,13 @@ void main() {
             tries++;
             throw busy();
           },
+          abandonCommit: () => takenBack++,
         );
         expect(r, PageReplace.refused);
         expect(tries, 5);
         expect(f.readAsStringSync(), 'old');
         expect(names(), ['p.canvas']);
+        expect(takenBack, 5, reason: 'nothing was written: the last yes is taken back too');
       });
 
       test('a hold that ended during the wait: busy, the page untouched', () async {

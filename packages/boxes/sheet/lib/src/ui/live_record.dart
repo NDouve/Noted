@@ -15,7 +15,7 @@ enum LiveState {
   /// The page has other data: [LiveRecord.outside].
   changed,
 
-  /// The box can't be written: gone, sealed, switched off, disallowed, of a
+  /// The box can't be written: gone, sealed, marked encrypted, switched off, disallowed, of a
   /// newer version or unreadable.
   blocked,
 }
@@ -39,25 +39,36 @@ final class LiveRecord {
     final node = canvas.page.node(boxId);
     if (canvas.readOnly ||
         node is! BoxRecord ||
-        node.isSealed ||
-        node.typeId != codec.typeId ||
+        !_readable(node) ||
         !canvas.modules.codecs.isEnabled(node.typeId) ||
-        canvas.disallowedTypes.contains(node.typeId) ||
-        node.dataVersion > codec.dataVersion) {
+        canvas.disallowedTypes.contains(node.typeId)) {
       return LiveState.blocked;
     }
     final raw = node.data;
-    if (raw == null) return LiveState.blocked;
     if (identical(raw, own) || raw == own) return LiveState.same;
-    final SheetData read;
-    try {
-      read = codec.decode(raw.decode(), node.dataVersion);
-    } on Object {
-      return LiveState.blocked;
-    }
+    final now = read(node);
+    if (now == null) return LiveState.blocked;
     own = raw;
-    if (read == data) return LiveState.same;
-    outside = read;
+    if (now == data) return LiveState.same;
+    outside = now;
     return LiveState.changed;
+  }
+
+  bool _readable(BoxRecord node) =>
+      !node.isSealed &&
+      !hasEncryptionMark(node) &&
+      node.typeId == codec.typeId &&
+      node.dataVersion <= codec.dataVersion &&
+      node.data != null;
+
+  /// The data of [node], or null when it is sealed, marked encrypted, of
+  /// another type or a newer version, or unreadable.
+  SheetData? read(BoxRecord node) {
+    if (!_readable(node)) return null;
+    try {
+      return codec.decode(node.data!.decode(), node.dataVersion);
+    } on Object {
+      return null;
+    }
   }
 }
