@@ -204,7 +204,14 @@ void main() {
   });
 
   // Area invariants R-5: the steward box's page is closed and its file changed.
-  for (final way in ['its own header, as just read', 'a page above', 'the binder']) {
+  for (final way in [
+    'its own header, as just read',
+    'a page above',
+    'the binder',
+    // R-1: a sync moved the page, and the list hasn't got it there yet.
+    'the page it was moved under on disk',
+    'its move on disk under a page not listed yet',
+  ]) {
     test('a steward box whose type is off by $way: its code is not found and it is not decoded', () async {
       final folder = await Directory('${root.path}/Legacy').create();
       final counted = Notebook(
@@ -226,6 +233,8 @@ void main() {
       await counted.setBinderAiAccess(path, AiAccess.open);
       final parent = await counted.createPage(binderPath: path);
       final page = await counted.createPage(binderPath: path, parentId: parent);
+      final strict = await counted.createPage(binderPath: path);
+      await counted.setBoxType(strict, stewardBoxTypeId, false);
       await counted.open(page);
       // As an earlier Noted left it: the code is in the box, not in the binder file.
       const box = 'stw', id = '3200000000000001';
@@ -259,6 +268,10 @@ void main() {
           await counted.setBoxType(parent, stewardBoxTypeId, false);
         case 'the binder':
           await counted.setBinderBoxType(path, stewardBoxTypeId, false);
+        case 'the page it was moved under on disk' || 'its move on disk under a page not listed yet':
+          final p = readPage(file.readAsStringSync());
+          final to = way.startsWith('its move') ? newId() : strict;
+          file.writeAsStringSync(writePage(p.withMeta(p.meta.withParent(to))));
         default:
           final p = readPage(file.readAsStringSync());
           file.writeAsStringSync(writePage(p.withMeta(p.meta.withBoxType(stewardBoxTypeId, false))));
@@ -316,6 +329,92 @@ void main() {
       expect(file.readAsBytesSync(), before);
     });
   }
+
+  // R-1: a sync moved the page, and the notebook hasn't listed it there yet.
+  group('a page moved on disk, the watcher not run yet', () {
+    File fileOf(String id) => File('$binderPath/$id.canvas');
+    void moveOnDisk(String id, String parent) {
+      final p = readPage(fileOf(id).readAsStringSync());
+      fileOf(id).writeAsStringSync(writePage(p.withMeta(p.meta.withParent(parent))));
+    }
+
+    for (final listed in [true, false]) {
+      final where = listed ? 'under a page that turns the type off' : 'under a page not listed yet';
+      for (final (op, args, type) in [
+        ('create_flow_box', <String, Object?>{'ops': <Object?>[]}, flowTypeId),
+        ('create_ai_box', <String, Object?>{}, aiBoxTypeId),
+      ]) {
+        test('$where: $op is refused, the file unchanged', () async {
+          final code = await connected();
+          expect((await tool(code, 'steward_info')).ok, isTrue);
+          // From under another page: the old chain is whole without the new parent.
+          final was = await nb.createPage(binderPath: binderPath);
+          final target = await nb.createPage(binderPath: binderPath, parentId: was);
+          final strict = await nb.createPage(binderPath: binderPath);
+          await nb.setBoxType(strict, type, false);
+          await nb.flush();
+          moveOnDisk(target, listed ? strict : newId());
+          final before = fileOf(target).readAsBytesSync();
+          final r = await tool(code, op, {'page_id': target, ...args});
+          expect(r, isA<AiLinkError>(), reason: '$r');
+          expect((r as AiLinkError).code, listed ? AiLinkCode.notWritable : AiLinkCode.noBox);
+          expect(fileOf(target).readAsBytesSync(), before);
+        });
+      }
+    }
+
+    test('under a Guarded page: the steward does not reach it', () async {
+      final code = await connected();
+      expect((await tool(code, 'steward_info')).ok, isTrue);
+      // From under another page: the old chain is whole without the new parent.
+      final was = await nb.createPage(binderPath: binderPath);
+      final target = await nb.createPage(binderPath: binderPath, parentId: was);
+      final guarded = await nb.createPage(binderPath: binderPath);
+      await nb.setAiAccess(guarded, AiAccess.guarded);
+      await nb.flush();
+      moveOnDisk(target, guarded);
+      final before = fileOf(target).readAsBytesSync();
+      final r = await tool(code, 'create_box', {'page_id': target, 'content': 'x'});
+      expect(r, isA<AiLinkError>(), reason: '$r');
+      expect((r as AiLinkError).code, AiLinkCode.noBox);
+      expect(fileOf(target).readAsBytesSync(), before);
+    });
+  });
+
+  // Each chain is judged by itself: joined, one's Open top would stand for the other.
+  test('a page in no binder, moved on disk: the strictest of where it was and where it is', () async {
+    final plain = await nb.createPage();
+    final open = await nb.createPage();
+    await nb.setAiAccess(open, AiAccess.open);
+    final guarded = await nb.createPage();
+    await nb.setAiAccess(guarded, AiAccess.guarded);
+    final page = await nb.createPage(parentId: plain);
+    final underOpen = await nb.createPage(parentId: open);
+    final top = await nb.createPage();
+    await nb.setAiAccess(top, AiAccess.open);
+    await nb.flush();
+    AiAccess asRead(String id, String? parent, [AiAccess? own]) {
+      final m = readPage(File(nb.pageFileForTest(id)!).readAsStringSync()).meta.withParent(parent);
+      return nb.accessAsReadForTest(own == null ? m : m.withAiAccess(own));
+    }
+
+    // From under a page without a choice (Guarded) to under an Open one, and back.
+    expect(asRead(page, open), AiAccess.guarded);
+    expect(asRead(underOpen, open), AiAccess.open);
+    expect(asRead(underOpen, plain), AiAccess.guarded);
+    // To the top level, with an Open choice of its own.
+    expect(asRead(underOpen, null, AiAccess.open), AiAccess.open);
+    expect(asRead(page, null, AiAccess.open), AiAccess.guarded);
+    expect(asRead(underOpen, null, AiAccess.privileged), AiAccess.privileged);
+    // From the top level.
+    expect(asRead(top, null), AiAccess.open);
+    expect(asRead(top, guarded), AiAccess.guarded);
+    // Under a page not listed yet.
+    expect(asRead(underOpen, newId()), AiAccess.guarded);
+    // Once the list knows it, the new place alone counts.
+    await nb.move(page, parentId: open);
+    expect(asRead(page, open), AiAccess.open);
+  });
 
   test('a box with non-finite or non-positive bounds is refused as a bad request, nothing changes', () async {
     final code = await connected();

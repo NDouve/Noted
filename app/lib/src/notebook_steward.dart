@@ -2743,7 +2743,7 @@ extension NotebookSteward on Notebook {
           continue;
         }
       }
-      final off = disallowedBoxTypesFor(id);
+      final off = _typesOffUnder(id, [page.meta]);
       for (final n in page.nodes) {
         if (n is! BoxRecord ||
             !isStewardWritable(n.typeId, n.dataVersion) ||
