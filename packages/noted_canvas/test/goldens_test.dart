@@ -162,11 +162,27 @@ void main() {
       expect(diffGoldenPixels(white, _pixels(400, 300, many), 400, 300).failure, '1875 pixels differ (limit 600)');
     });
 
+    // Decision 0282: at most 0.5 % of the picture may differ, however little.
     test('a channel off by the noise everywhere', () {
       final off = Uint8List.fromList([for (final v in white) v - 2]);
-      expect(diffGoldenPixels(white, off, 400, 300).differing, 0);
+      final d = diffGoldenPixels(white, off, 400, 300);
+      expect((d.window, d.group, d.differing), (0, 0, 120000));
+      expect(d.failure, '120000 pixels differ (limit 600)');
       final shade = Uint8List.fromList([for (final v in white) v - 3]);
       expect(diffGoldenPixels(white, shade, 400, 300).passes, isFalse);
+    });
+
+    test('the share holds on a small picture too, as Flutter counts it', () {
+      final golden = _pixels(100, 100);
+      for (final (count, passes) in [(50, true), (51, false)]) {
+        // One channel of one pixel off by one, apart from each other.
+        final actual = Uint8List.fromList(golden);
+        for (var i = 0; i < count; i++) {
+          actual[i * 101 * 4] = 254;
+        }
+        final d = diffGoldenPixels(golden, actual, 100, 100);
+        expect((d.differing, d.passes), (count, passes));
+      }
     });
   });
 

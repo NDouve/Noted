@@ -8,7 +8,9 @@
 ///
 /// Anti-aliasing differs between machines, so a picture may differ a little.
 /// A share of the whole picture alone lets a lost word or mark through on a
-/// large one, so differences are also counted where they are.
+/// large one, so differences are also counted where they are. Decision 0282's
+/// 0.5 % holds too, over every pixel that differs at all: a picture passes only
+/// where `GoldenFileComparator.compareLists` finds a `diffPercent` within it.
 ///
 /// Not seen: a shift of 1 px, and a change of a character or two in small text
 /// ("4.40" to "4.46", a lost full stop, a 5 px mark, a 40×1 line). Test exact
@@ -23,13 +25,11 @@ import 'dart:ui' as ui;
 import 'package:flutter/rendering.dart';
 import 'package:flutter_test/flutter_test.dart';
 
-/// A channel may differ by this much everywhere.
+/// A lost pixel (see [goldenWindow]) is off by more than this in a channel.
 const int goldenNoise = 2;
 
-/// The share of a picture's pixels that may differ at all, and the number that
-/// may in any case, for small pictures.
+/// The share of a picture's pixels that may differ at all, by however little.
 const double goldenShare = 0.005;
-const int goldenShareFloor = 64;
 
 /// How many "lost" pixels any square of [goldenWindow] pixels, and any
 /// connected group, may hold. A pixel is lost when its colour is not within
@@ -54,7 +54,7 @@ final class GoldenDifference {
   /// Pixels in the picture.
   final int pixels;
 
-  /// Pixels that differ by more than [goldenNoise].
+  /// Pixels that differ at all, in any channel.
   final int differing;
 
   /// The most lost pixels in one square, and in one connected group; groups
@@ -74,9 +74,9 @@ final class GoldenDifference {
       return '$window pixels differ in one $goldenWindow px square$where (limit $goldenPerWindow)';
     }
     if (group > goldenGroup) return '$group connected pixels differ$where (limit $goldenGroup)';
-    final limit = (pixels * goldenShare).floor();
-    final most = limit > goldenShareFloor ? limit : goldenShareFloor;
-    if (differing > most) return '$differing pixels differ (limit $most)';
+    if (differing / pixels > goldenShare) {
+      return '$differing pixels differ (limit ${(pixels * goldenShare).floor()})';
+    }
     return null;
   }
 
@@ -110,13 +110,14 @@ GoldenDifference diffGoldenPixels(Uint8List golden, Uint8List actual, int width,
   final mask = Uint8List(width * height);
   for (var y = 0, i = 0; y < height; y++) {
     for (var x = 0; x < width; x++, i++) {
-      var differs = false;
+      var most = 0;
       for (var c = i * 4; c < i * 4 + 4; c++) {
-        if ((golden[c] - actual[c]).abs() > goldenNoise) differs = true;
+        final off = (golden[c] - actual[c]).abs();
+        if (off > most) most = off;
       }
-      if (!differs) continue;
+      if (most == 0) continue;
       differing++;
-      if (outside(golden, actual, x, y, i) || outside(actual, golden, x, y, i)) {
+      if (most > goldenNoise && (outside(golden, actual, x, y, i) || outside(actual, golden, x, y, i))) {
         lost.add(i);
         mask[i] = 1;
       }
