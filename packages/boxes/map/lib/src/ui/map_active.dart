@@ -22,6 +22,7 @@ import 'map_live.dart';
 import 'map_loader.dart';
 import 'map_measure.dart';
 import 'map_module.dart' show PickMapPage;
+import 'map_name.dart';
 import 'map_pins.dart';
 import 'map_size_queue.dart';
 import 'map_viewport.dart';
@@ -388,11 +389,13 @@ final class ActiveMap extends ChangeNotifier {
     if (_live.check(_canvas, boxId, data) == MapLiveState.changed) _loaded(_live.outside!);
     if (identical(_text, entry) && typed != entry.start && (item == null || data[item] != null)) {
       final isPin = item != null && data[item] is MapPin;
+      // The field leaves what is being composed alone, so it can be too long.
+      final name = savableName(typed.trim());
       MapOutcome change(MapCommands c) => item == null
-          ? c.setTitle(typed)
+          ? c.setTitle(name)
           : isPin
-          ? c.renamePin(item, typed)
-          : c.renameLayer(item, typed);
+          ? c.renamePin(item, name)
+          : c.renameLayer(item, name);
       if (_nameIn(data, item) != _nameIn(entry._was, item)) {
         _merge(entry._was, change);
       } else {

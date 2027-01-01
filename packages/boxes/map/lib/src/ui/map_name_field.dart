@@ -6,8 +6,8 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:noted_canvas/noted_canvas.dart';
 
-import '../../map_model.dart';
 import 'map_active.dart';
+import 'map_name.dart';
 
 /// The field for a layer's or a pin's name, or for the map's title with no
 /// [item].
@@ -79,10 +79,7 @@ class _MapNameFieldState extends State<MapNameField> {
     return TextField(
       controller: _controller,
       focusNode: _focus,
-      inputFormatters: [
-        FilteringTextInputFormatter.singleLineFormatter,
-        LengthLimitingTextInputFormatter(MapDataLimits.nameLength),
-      ],
+      inputFormatters: const [MapNameFormatter()],
       textInputAction: TextInputAction.done,
       style: NotedTypography.of(context).body,
       decoration: InputDecoration(
