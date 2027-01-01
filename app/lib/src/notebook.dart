@@ -11267,10 +11267,10 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
         return await _cleanTemplateAssets(dir, item, binder, snap, expect: check);
       } on NotebookException {
         // The file is gone and the picker drops it; what is left stays.
-        _templateNotice('The template was deleted; the binder changed, so its files were kept.');
+        _templateNotice('The template was deleted; the binder changed, so any files that are left were kept.');
         return true;
       } on FileSystemException catch (e) {
-        _templateNotice('The template was deleted; ${e is StorageBusy ? 'the folder is busy, so its files were kept' : 'some of its files could not be removed${_osReason(e)}'}.');
+        _templateNotice('The template was deleted; ${e is StorageBusy ? 'the folder is busy, so any files that are left were kept' : 'some of its files could not be removed${_osReason(e)}'}.');
         return true;
       }
     } on FileSystemException catch (e) {
@@ -11283,7 +11283,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   }
 
   static const String _assetsKeptShared =
-      'The template was deleted. Its files were kept because another copy of the template may need them.';
+      'The template was deleted. Any files that are left were kept because another copy of the template may need them.';
 
   // Whether the assets of template [id] may still be needed after its file
   // was deleted: another readable template with the id, any

@@ -686,7 +686,7 @@ void main() {
         await nb.deleteTemplate(item); // the file is gone: the picker drops it, and the notice says the rest
         await tick();
         expect(File(item.path).existsSync(), isFalse);
-        expect(notices.single, 'The template was deleted; the binder changed, so its files were kept.');
+        expect(notices.single, 'The template was deleted; the binder changed, so any files that are left were kept.');
         expect(a.listSync().whereType<File>(), hasLength(1), reason: 'one went before the replacement, one stays');
         await expectUnchanged();
       });
@@ -936,7 +936,7 @@ void main() {
         await nb2.deleteTemplate(item);
         await tick();
         expect(a.listSync().whereType<File>(), hasLength(1), reason: 'the first went, the rest stays');
-        expect(notices.single, contains('another copy of the template may need them'));
+        expect(notices.single, contains('Any files that are left were kept because another copy of the template may need them'));
       });
 
       test('the same template synced back to the deleted path between two asset deletes stops the cleanup', () async {
@@ -952,7 +952,7 @@ void main() {
         await tick();
         expect(File(item.path).readAsStringSync(), text, reason: 'the copy is untouched');
         expect(a.listSync().whereType<File>(), hasLength(1), reason: 'the first went, the rest stays');
-        expect(notices.single, contains('another copy of the template may need them'));
+        expect(notices.single, contains('Any files that are left were kept because another copy of the template may need them'));
         expect(t.id, isNotEmpty);
       });
     });

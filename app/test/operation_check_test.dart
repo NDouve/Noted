@@ -763,7 +763,7 @@ void main() {
   });
 
   const templateBusy =
-      'The template was deleted; the folder is busy, so its files were kept.';
+      'The template was deleted; the folder is busy, so any files that are left were kept.';
 
   test('a template deleted with the root released before its files go: a notice says they were kept', () async {
     final (nb, item, assets) = await template();
@@ -778,6 +778,22 @@ void main() {
     expect(notices, [templateBusy]);
     expect(File(item.path).existsSync(), isFalse);
     expect(filesIn(assets), hasLength(2));
+  });
+
+  // Codex discovery (folder-access) R-4.
+  test('R-4 (discovery): a template deleted with the root released after the first of its files went: the notice says what is left was kept', () async {
+    final (nb, item, assets) = await template();
+    final notices = <String>[];
+    final sub = nb.attachmentNotices.listen(notices.add);
+    addTearDown(sub.cancel);
+    var reached = 0;
+    nb.templateStepHook = (step) async {
+      if (step == 'assetDelete' && ++reached == 2) release();
+    };
+    await nb.deleteTemplate(item);
+    await until(() => notices.isNotEmpty, what: 'the notice');
+    expect(filesIn(assets), hasLength(1), reason: 'control: one went, one stays');
+    expect(notices, [templateBusy]);
   });
 
   test('a template deleted whose file can not be removed: a notice, not a failed delete', () async {
