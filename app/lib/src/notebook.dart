@@ -31243,14 +31243,43 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       if (isMobilePlatform) _folderTimer = Timer.periodic(folderCheckInterval, (_) => _spawnOutside(_inboxTick));
       return;
     }
-    _folderTimer = Timer.periodic(folderCheckInterval, (_) => _spawnOutside(_folderTick));
+    _folderTimer = Timer.periodic(folderCheckInterval, (_) => _spawnOutside(_timerTick));
   }
 
-  // One tick of the folder timer. The scan for iCloud versions (R5.8, t2b: the
-  // version temps a crash left and the versions whose events were missed, at
-  // most once a minute) is part of the tick, not of `checkFolders`.
-  // It does nothing while an earlier one still asks, or was put off and has not run.
-  Future<void> _folderTick() => _look('tick', _checkedFolders, _tickAt, once: true);
+  // One tick of the folder timer. It has three parts that ask for themselves (0316),
+  // so that a silent folder holds up only its own: the folder check with discovery
+  // (all folders), the inboxes (each binder) and iCloud.
+  Future<void> _timerTick() async {
+    unawaited(_cloudTick());
+    await _folderTick();
+  }
+
+  // The folder check, then the inboxes. It does nothing while an earlier one still
+  // asks, or was put off and has not run; the inboxes are then read at once, and
+  // also while the check of an earlier one is under way: it may hang.
+  Future<void> _folderTick() async {
+    final behind = _ticksUnderWay > 0;
+    if (behind) unawaited(_inboxTick());
+    final look = await _asks('tick', _checkedFolders, _tickAt, once: true);
+    if (look != null && await _tickAt(look)) return;
+    if (!behind) unawaited(_inboxTick());
+  }
+
+  // The iCloud part: the self-tests that timed out, and the scan for versions (R5.8,
+  // t2b: the version temps a crash left and the versions whose events were missed, at
+  // most once a minute). It is no part of `checkFolders`.
+  Future<void> _cloudTick() async {
+    final cloud = icloud;
+    if (cloud == null) return;
+    await _look('cloud', () => cloud.registeredRoots, (look) async {
+      if (!_gate.turn(look)) return false;
+      unawaited(cloud.retryBusy());
+      await cloud.scanForVersions();
+      return true;
+    });
+  }
+
+  int _ticksUnderWay = 0; // folder checks of ticks that have not returned
 
   DriveLook? _tickLook; // the look of the tick, for [checkFolders]
   DriveLook? _swapTickLook(DriveLook? look) {
@@ -31262,13 +31291,13 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   Future<bool> _tickAt(DriveLook look) async {
     if (!_gate.turn(look, more: true)) return false;
     _discoveryTick();
-    final cloud = icloud;
-    if (cloud != null) {
-      unawaited(cloud.retryBusy());
-      unawaited(cloud.scanForVersions());
-    }
     _swapTickLook(look);
-    await checkFolders(tick: true);
+    _ticksUnderWay++;
+    try {
+      await checkFolders(tick: true);
+    } finally {
+      _ticksUnderWay--;
+    }
     unawaited(_inboxTick());
     return true;
   }
@@ -31313,12 +31342,11 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     }
   }
 
-  /// One tick of the folder timer, as a test runs it: the scan for iCloud
-  /// versions and the folder check, awaited.
+  /// One tick of the folder timer, as a test runs it: the iCloud part and the
+  /// folder check, awaited.
   @visibleForTesting
   Future<void> folderTickForTest() async {
-    final cloud = icloud;
-    if (cloud != null) await cloud.scanForVersions();
+    if (icloud != null) await _cloudTick();
     await _folderTick();
   }
 

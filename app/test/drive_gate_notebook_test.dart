@@ -8,6 +8,7 @@
 // (support/counting_io.dart) instead of hanging the test.
 
 import 'dart:async';
+import 'dart:convert' show utf8;
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
@@ -70,7 +71,7 @@ void main() {
     };
   }
 
-  Notebook make({bool watch = false}) {
+  Notebook make({bool watch = false, Duration interval = Duration.zero}) {
     final nb = Notebook(
       PageStore(Directory(pages)),
       buildModules(),
@@ -79,7 +80,7 @@ void main() {
       recoveryDirectory: Directory('${root.path}/app/recovery'),
       watchFiles: watch,
       watchDebounce: const Duration(milliseconds: 10),
-      folderCheckInterval: Duration.zero,
+      folderCheckInterval: interval,
     );
     setGate(nb);
     return nb;
@@ -89,8 +90,9 @@ void main() {
   // both saved and idle, and nothing counted yet.
   Future<({Notebook nb, BinderSection s, String own, String p1})> world({
     bool watch = false,
+    Duration interval = Duration.zero,
   }) async {
-    final nb = make(watch: watch);
+    final nb = make(watch: watch, interval: interval);
     await nb.load();
     final own = nb.currentId!;
     final s = await nb.addBinder(work);
@@ -835,6 +837,196 @@ void main() {
     });
   });
 
+  // The tick has three parts (0316): the folder check, the inboxes and iCloud.
+
+  // Another program adds an entry to the inbox file of the binder at [folder].
+  Future<void> append(String folder, String body) async {
+    final f = File('$folder/Inbox.md');
+    final text = await f.exists()
+        ? await f.readAsString()
+        : '$inboxHeaderLine\n\n';
+    await f.writeAsString(
+      '$text## 2027-01-01 10:00 · Codex\n\n$body\n\n',
+      flush: true,
+    );
+  }
+
+  // [world] with a second binder, on a drive that always answers. Each has one
+  // entry in its inbox, which was read.
+  Future<({Notebook nb, String p1, String other})> twoInboxes({
+    bool watch = false,
+    Duration interval = Duration.zero,
+  }) async {
+    final w = await world(watch: watch, interval: interval);
+    final other = (await Directory('${root.path}/Other').create()).path;
+    await w.nb.addBinder(other);
+    for (final f in [work, other]) {
+      await append(f, 'first');
+      await w.nb.refreshInbox(f);
+      expect(w.nb.inboxCount(f), 1);
+    }
+    return (nb: w.nb, p1: w.p1, other: other);
+  }
+
+  test("the folder timer, one drive silent: another binder's inbox is followed, "
+      'and nothing blocks', () async {
+    await countingIo(io, () async {
+      final w = await twoInboxes(
+        watch: true,
+        interval: const Duration(milliseconds: 50),
+      );
+      driveSilent();
+      await realIoUntil(() => open.containsKey(work), 'the silent question');
+      await realIoUntil(
+        () => w.nb.driveGateForTest.isSilent(work),
+        'the drive to be silent',
+      );
+      io.blocking.clear();
+      await append(work, 'on the silent drive');
+      for (var n = 2; n < 5; n++) {
+        await append(w.other, 'entry $n');
+        await realIoUntil(
+          () => w.nb.inboxCount(w.other) == n,
+          'entry $n of the other binder',
+        );
+      }
+      expect(open, contains(work), reason: 'still silent');
+      expect(w.nb.inboxCount(work), 1);
+      expect(io.blockingIn(drive), isEmpty);
+      answer(work);
+      await realIoUntil(
+        () => w.nb.inboxCount(work) == 2,
+        'the inbox of the drive that answers',
+      );
+    });
+  });
+
+  test('a silent drive answers after many ticks: one folder check, and its inbox '
+      'is read once', () async {
+    await countingIo(io, () async {
+      final w = await twoInboxes();
+      await idle(w.nb);
+      final one = await checksOfOne(w.nb);
+      driveSilent();
+      await append(work, 'second');
+      for (var i = 0; i < 4; i++) {
+        await w.nb.folderTickForTest();
+      }
+      await append(w.other, 'second');
+      await w.nb.folderTickForTest();
+      await realIoUntil(
+        () => w.nb.inboxCount(w.other) == 2,
+        'the inbox of the other binder',
+      );
+      expect(checks(), 0, reason: 'the folder check is put off');
+      expect(asked.where((f) => f == work), hasLength(1));
+      answer(work);
+      await realIoUntil(
+        () => checks() > 0 && w.nb.inboxCount(work) == 2,
+        'the tick that was put off',
+      );
+      await idle(w.nb);
+      await w.nb.inboxTickForTest();
+      expect(checks(), one);
+      // The other inbox changed once too, and was read once while this one waited.
+      expect(
+        io.reads('$work/Inbox.md'),
+        allOf(greaterThan(0), io.reads('${w.other}/Inbox.md')),
+        reason: 'one reading',
+      );
+    });
+  });
+
+  test('a folder check that hangs halfway: later ticks still read the inboxes', () async {
+    await countingIo(io, () async {
+      final w = await twoInboxes();
+      await idle(w.nb);
+      final hold = Completer<void>();
+      final hanging = w.nb.runOnChainForTest(() => hold.future);
+      final ticks = [w.nb.folderTickForTest()]; // answered, and waits
+      for (var n = 2; n < 4; n++) {
+        await append(w.other, 'entry $n');
+        ticks.add(w.nb.folderTickForTest());
+        await realIoUntil(
+          () => w.nb.inboxCount(w.other) == n,
+          'entry $n during the check',
+        );
+      }
+      hold.complete();
+      await hanging;
+      await Future.wait(ticks);
+      await idle(w.nb);
+    });
+  });
+
+  group('the scan for iCloud versions', () {
+    late IcloudWorld cloud;
+    late Notebook nb;
+    late FakeClock clock;
+
+    setUp(() async {
+      cloud = IcloudWorld();
+      await cloud.init();
+      clock = cloud.clock = FakeClock();
+    });
+    tearDown(() => cloud.dispose());
+
+    // A notebook in iCloud with a binder on the drive, and a version of its page
+    // that no event told of. The scan is due two minutes later.
+    Future<void> missedVersion({Duration interval = Duration.zero}) async {
+      final f = await cloud.picked();
+      nb = cloud.notebook(f, folderCheck: interval);
+      await nb.load();
+      await nb.discoveryIdle;
+      await nb.addBinder(work);
+      await nb.flush();
+      setGate(nb);
+      await f.landAllVersions();
+      final path = cloud.path('${nb.currentId!}.canvas');
+      final page = readPage(await File(path).readAsString());
+      cloud.channel.addVersion(
+        path,
+        utf8.encode(writePage(page.withMeta(page.meta.withTitle('Theirs')))),
+      );
+    }
+
+    test('goes on while an ordinary folder is silent', () async {
+      await missedVersion(interval: const Duration(milliseconds: 50));
+      driveSilent();
+      await realIoUntil(
+        () => nb.driveGateForTest.isSilent(work),
+        'the drive to be silent',
+      );
+      final scans = cloud.channel.withVersionsCalls.length;
+      clock.advance(const Duration(minutes: 2));
+      await realIoUntil(
+        () => cloud.channel.withVersionsCalls.length > scans,
+        'the scan',
+      );
+      expect(open, contains(work), reason: 'still silent');
+      answer(work);
+    });
+
+    test('waits for a silent iCloud folder, and then runs', () async {
+      await countingIo(io, () async {
+        await missedVersion();
+        clock.advance(const Duration(minutes: 2));
+        final drive = cloud.drive.path;
+        silent = (f) => f == drive;
+        final scans = cloud.channel.withVersionsCalls.length;
+        io.blocking.clear();
+        await nb.folderTickForTest();
+        await nb.folderTickForTest();
+        expect(io.blockingIn(drive), isEmpty);
+        expect(cloud.channel.withVersionsCalls, hasLength(scans));
+        answer(drive);
+        await realIoUntil(
+          () => cloud.channel.withVersionsCalls.length > scans,
+          'the scan',
+        );
+      });
+    });
+  });
   test(
     "one silent binder doesn't keep another binder's inbox from being read",
     () async {
