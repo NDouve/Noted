@@ -703,23 +703,31 @@ void main() {
       expect([for (final f in beside()) readPage(f.readAsStringSync()).meta.title], contains('Plan B'));
     });
 
-    test('a page made beside the original is not made twice, over a restart', () async {
-      page().writeAsStringSync(_more);
-      temp().writeAsStringSync(_more.replaceFirst('"Plan"', '"Plan B"'));
-      var nb = await start();
-      final reached = Completer<void>(), never = Completer<void>();
-      nb.syncHook = (p, _) async {
-        if (p != 'unfinished-removed') return;
-        reached.complete();
-        await never.future;
-      };
-      unawaited(nb.keepUnfinishedSave(temp().path).catchError((Object _) {}));
-      await reached.future;
-      nb = await restart(nb);
-      never.complete();
-      expect(w.recFiles(), isEmpty);
-      expect(readPage(beside().single.readAsStringSync()).meta.title, 'Plan B');
-    });
+    // The page made of a box drops the revision it was edited from.
+    for (final edited in [false, true]) {
+      test('a page made beside the original is not made twice, over a restart${edited ? ', of an edited box' : ''}', () async {
+        var text = _page([_note('00000000000000a1', 'first', rev: '0000000000000002')]);
+        if (edited) {
+          text = text.replaceFirst(RegExp(r'"rev":\s*"0000000000000002",'), '"rev":"0000000000000002","baseRev":"0000000000000001",');
+          expect(text, contains('baseRev'), reason: 'control');
+        }
+        page().writeAsStringSync(text);
+        temp().writeAsStringSync(text.replaceFirst('"Plan"', '"Plan B"'));
+        var nb = await start();
+        final reached = Completer<void>(), never = Completer<void>();
+        nb.syncHook = (p, _) async {
+          if (p != 'unfinished-removed') return;
+          reached.complete();
+          await never.future;
+        };
+        unawaited(nb.keepUnfinishedSave(temp().path).catchError((Object _) {}));
+        await reached.future;
+        nb = await restart(nb);
+        never.complete();
+        expect(w.recFiles(), isEmpty);
+        expect(readPage(beside().single.readAsStringSync()).meta.title, 'Plan B');
+      });
+    }
 
     // A page of the same title was already there. It is the one made of the save
     // only if it differs in ids alone: text that reads like an id is text.

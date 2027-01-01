@@ -118,7 +118,8 @@ bool _isSameNode(CanvasNode made, CanvasNode saved) {
   }
   return (made.rev == null) == (saved.rev == null) &&
       _without(m, const ['id', 'noted']) == _without(s, const ['id', 'noted']) &&
-      _without(made.noted, const ['rev']) == _without(saved.noted, const ['rev']);
+      // A page made of a box leaves what it was edited from behind.
+      _without(made.noted, const ['rev']) == _without(saved.noted, const ['rev', 'baseRev', 'conflicts']);
 }
 
 bool _areSameLines(RawJson? made, RawJson? saved, Map<String, String> madeIds, Set<String> inMade) {
