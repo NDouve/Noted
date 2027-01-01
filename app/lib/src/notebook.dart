@@ -28018,7 +28018,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       onChanged: (p) {
         if (!_takingDrafts && identical(_current, controller) && identical(_session, session)) _pageChanged(p);
       },
-      deviceName: deviceName,
+      deviceName: deviceName, clock: () => now().millisecondsSinceEpoch,
     );
     controller.onHistoryRefused = (redo) {
       if (_notices.isClosed) return;
@@ -28156,7 +28156,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     final preview = _preview = _Preview(id, loc, entries, reason, unlandable: unlandable != null || problem != null && _replayHardFailure.contains(id));
     _session = null;
     late final CanvasController controller;
-    controller = CanvasController(merged, modules, onChanged: (_) {}, deviceName: deviceName);
+    controller = CanvasController(merged, modules, onChanged: (_) {}, deviceName: deviceName, clock: () => now().millisecondsSinceEpoch);
     _current = controller;
     _attachments = _makeAttachments(id, loc);
     _setTrouble(_previewTrouble(preview, merged));
