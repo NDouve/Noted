@@ -125,7 +125,7 @@ At the start of every test `Env.assertIsolated` checks that the resolved pages, 
 | 77 | Enter creates page with same content | superseded by 0084 | step 074, 076-078, 081, 178 | Page created on choosing the template |
 | 78 | New subpage from template | automated | step 074, 076-078, 081, 178 | |
 | 79 | Binder Save as template, app-wide | automated | step 075, 079, 080 | |
-| 80 | New binder from template, empty folder | superseded by 0087 | T1; step 075, 079, 080 | Now created in the default binder folder, named after the template; model-level check of color and pages |
+| 80 | New binder from template, empty folder | superseded by 0087 | T1; step 075, 079, 080 | Now created in the default binder folder, named after the title the template holds (0280); model-level check of color and pages |
 | 81 | Delete template in picker | automated | step 074, 076-078, 081, 178 | |
 | 82 | Two-finger scroll pans | manual only | | Touchpad hardware |
 | 83 | Pinch zooms | manual only | | Touchpad hardware |
@@ -257,7 +257,7 @@ At the start of every test `Env.assertIsolated` checks that the resolved pages, 
 | S3 | Search all pages: results grouped by page | automated | S3-S5 | New (search) |
 | S4 | Clicking a result opens the page with find pre-filled | automated | S3-S5 | New (search) |
 | S5 | NOT SEARCHED lists an unavailable binder | automated | S3-S5 | New (search) |
-| T1 | New binder from template: no picker, named after the template, "Name 2", cover title focused | automated | T1 | 0087 |
+| T1 | New binder from template: no picker, folder named after the binder, numbered when taken, cover title focused | automated | T1 | 0087, 0280 |
 
 ## Step 143: the row handle
 

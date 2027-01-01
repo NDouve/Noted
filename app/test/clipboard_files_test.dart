@@ -48,6 +48,44 @@ void main() {
     expect(f.bytes, [9]);
   });
 
+  test('the HTML of the clipboard is read, and a failure is no HTML', () async {
+    expect(await readClipboardHtml(reader: () async => '<b>x</b>'), '<b>x</b>');
+    expect(await readClipboardHtml(reader: () async => throw const FormatException('Bad UTF-8')), isNull);
+    // Set where the files are: without it only plain text is pasted.
+    expect(File('lib/main.dart').readAsStringSync(), contains('NoteClipboard.readHtml = SheetClipboard.readHtml = readClipboardHtml;'));
+  });
+
+  test('only Linux and a browser have no number of the last clipboard change', () {
+    for (final platform in TargetPlatform.values) {
+      debugDefaultTargetPlatformOverride = platform;
+      expect(clipboardChangeCounter, platform == TargetPlatform.linux ? isNull : isNotNull, reason: platform.name);
+    }
+  });
+
+  test('the number of the last clipboard change is read, and a failure is no number', () async {
+    const channel = MethodChannel('noted/secure_clipboard');
+    final messenger = TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+    expect(await clipboardChangeCount(), isNull, reason: 'no such channel');
+    messenger.setMockMethodCallHandler(channel, (call) async => call.method == 'changeCount' ? 7 : null);
+    expect(await clipboardChangeCount(), 7);
+    messenger.setMockMethodCallHandler(channel, (call) async => throw PlatformException(code: '0'));
+    expect(await clipboardChangeCount(), isNull);
+    // Without it a paste inside Noted loses its formatting and formulas.
+    expect(
+      File('lib/main.dart').readAsStringSync(),
+      contains('NoteClipboard.changeCount = SheetClipboard.changeCount = clipboardChangeCounter;'),
+    );
+    for (final runner in [
+      'windows/runner/flutter_window.cpp',
+      'macos/Runner/MainFlutterWindow.swift',
+      'ios/Runner/AppDelegate.swift',
+      'android/app/src/main/kotlin/io/github/ndouve/noted/MainActivity.kt',
+    ]) {
+      expect(File(runner).readAsStringSync(), contains('"changeCount"'), reason: runner);
+    }
+  });
+
   test('dangerous display names are sanitized', () {
     expect(safeAttachmentName('..\\..\\evil.txt'), 'evil.txt');
     expect(safeAttachmentName('..'), 'Pasted file');

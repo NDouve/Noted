@@ -77,6 +77,7 @@ final class _Clipboard {
     messenger.setMockMethodCallHandler(SystemChannels.platform, (call) async {
       switch (call.method) {
         case 'Clipboard.setData':
+          if (fails) throw PlatformException(code: 'Clipboard error');
           text = (call.arguments as Map)['text'] as String?;
         case 'Clipboard.getData':
           await wait?.future;
@@ -264,6 +265,16 @@ void main() {
       await w.settle();
       expect(clipboard.text, 'ww');
       _expectField(t, planTextKey, 'wwww');
+    }, variant: TargetPlatformVariant.desktop());
+
+    testWidgets('cuts nothing that the clipboard did not take', (t) async {
+      final clipboard = _Clipboard(t, 'x')..fails = true;
+      final w = await _open(t, data: furnishedLabel, selected: ['chair']);
+      await _fast(t, [_enter]);
+      await withCommand(t, [LogicalKeyboardKey.keyC, LogicalKeyboardKey.keyX]);
+      await w.settle();
+      expect((clipboard.text, w.plan.text!.controller.text), ('x', 'Old'));
+      expect(t.takeException(), isNull);
     }, variant: TargetPlatformVariant.desktop());
 
     testWidgets('takes back what was typed, and nothing of the drawing', (t) async {

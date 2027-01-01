@@ -19,7 +19,7 @@ import 'package:noted_box_encrypted/noted_box_encrypted.dart';
 import 'package:noted_box_flow/noted_box_flow.dart';
 import 'package:noted_box_note/noted_box_note.dart';
 import 'package:noted_box_plan/noted_box_plan.dart' show PlanModule, PlanUnits;
-import 'package:noted_box_sheet/noted_box_sheet.dart' show SheetModule;
+import 'package:noted_box_sheet/noted_box_sheet.dart' show SheetClipboard, SheetModule;
 import 'package:noted_box_steward/noted_box_steward.dart';
 import 'package:noted_box_template/noted_box_template.dart';
 import 'package:noted_canvas/noted_canvas.dart';
@@ -195,6 +195,8 @@ Future<void> main(List<String> args) async {
   );
   final notebook = buildAppNotebook(settings: settings, recoveryLock: recoveryLock);
   FileClipboard.read = readClipboardFiles;
+  NoteClipboard.readHtml = SheetClipboard.readHtml = readClipboardHtml;
+  NoteClipboard.changeCount = SheetClipboard.changeCount = clipboardChangeCounter;
   final openFiles = OpenFileService(notebook);
   // Null in a build without NOTED_MS_CLIENT_ID: no Microsoft sign-in at all.
   final microsoft = MicrosoftAccount.create();
@@ -769,6 +771,7 @@ class _NotedAppState extends State<NotedApp> {
       onResume: () {
         unawaited(widget.notebook.retrySettings());
         widget.notebook.retryCovers();
+        widget.notebook.lookForMissingBinders();
       },
     );
   }

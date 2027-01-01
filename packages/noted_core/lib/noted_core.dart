@@ -48,9 +48,11 @@ export 'src/format/code_box_text.dart';
 export 'src/format/export_links.dart';
 export 'src/format/inbox_file.dart';
 export 'src/format/inbox_state.dart';
+export 'src/format/inbox_tidy.dart';
 export 'src/format/noted_link.dart';
 export 'src/format/note_blocks_build.dart';
 export 'src/format/note_html.dart';
+export 'src/format/note_html_import.dart';
 export 'src/format/note_markdown.dart';
 export 'src/format/note_markdown_import.dart';
 export 'src/format/note_snapshot.dart';
@@ -59,9 +61,10 @@ export 'src/format/page_format.dart'
 export 'src/format/page_splice.dart';
 export 'src/format/snapshot_box_text.dart';
 export 'src/json/raw_json.dart';
-export 'src/merge/conflict_copy.dart';
+export 'src/merge/conflict_copy.dart' hide recordedForm;
 export 'src/merge/page_issues.dart';
-export 'src/merge/page_merge.dart';
+export 'src/merge/page_merge.dart' hide fitFrame;
+export 'src/merge/replaced_versions.dart';
 export 'src/model/bounds.dart';
 export 'src/model/box_layout.dart';
 export 'src/model/managed_layout.dart';
@@ -104,6 +107,9 @@ export 'src/storage/dataless.dart'
         statLayoutFor;
 export 'src/storage/exclusive_move.dart'
     hide
+        createFolderExclusiveUncoordinated,
+        debugNoFolderIdentity,
+        debugCreateFolderErrno,
         debugMoveStrategy,
         debugMoveVolumeOf,
         debugNoReplaceErrno,

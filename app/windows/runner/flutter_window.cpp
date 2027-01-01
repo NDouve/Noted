@@ -539,6 +539,18 @@ void FlutterWindow::HandleSecureClipboardCall(
       default:
         result->Error("clipboard_busy", "The clipboard could not be opened or read.");
     }
+  } else if (call.method_name() == "changeCount") {
+    // The sequence number, only while this process owns the clipboard: read
+    // again after the owner, so both are of the same contents.
+    const DWORD sequence = GetClipboardSequenceNumber();
+    DWORD owner = 0;
+    GetWindowThreadProcessId(GetClipboardOwner(), &owner);
+    if (sequence != 0 && owner == GetCurrentProcessId() &&
+        GetClipboardSequenceNumber() == sequence) {
+      result->Success(EncodableValue(static_cast<int64_t>(sequence)));
+    } else {
+      result->Success();
+    }
   } else {
     result->NotImplemented();
   }

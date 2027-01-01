@@ -60,6 +60,12 @@ extension EditorCopyPaste on EditorState {
       return;
     }
 
+    // Noted patch: a table cell holds one block, so the lines go in its text,
+    // as Shift+Enter breaks them. As blocks of their own they were not shown.
+    if (node.parent?.type == TableCellBlockKeys.type) {
+      return _pasteLinesInCell(node, selection.startIndex, nodes);
+    }
+
     final transaction = this.transaction;
 
     // check if the first node is a non-delta node,
@@ -91,7 +97,9 @@ extension EditorCopyPaste on EditorState {
       }
     }
 
-    if (delta.isEmpty && node.type != ParagraphBlockKeys.type) {
+    // Noted patch: also of a line with text, if what is pasted there is plain.
+    if (node.type != ParagraphBlockKeys.type &&
+        (delta.isEmpty || nodes.first.type == ParagraphBlockKeys.type)) {
       nodes[0] = nodes.first.copyWith(
         type: node.type,
         attributes: {
@@ -101,8 +109,14 @@ extension EditorCopyPaste on EditorState {
       );
     }
 
+    // Noted patch: worked out before the sub-items are added, or the caret went
+    // into the last of them.
+    final path = calculatePath(selection.start.path, nodes);
+
+    // Noted patch: copies. The line's own sub-items were moved out of it before
+    // its deletion was recorded, so Undo brought it back without them.
     for (final child in node.children) {
-      nodes.last.insert(child);
+      nodes.last.insert(child.deepCopy());
     }
 
     transaction.insertNodes(selection.end.path, nodes);
@@ -110,7 +124,6 @@ extension EditorCopyPaste on EditorState {
     // delete the current node.
     transaction.deleteNode(node);
 
-    final path = calculatePath(selection.start.path, nodes);
     transaction.afterSelection = Selection.collapsed(
       Position(
         path: path,
@@ -121,6 +134,41 @@ extension EditorCopyPaste on EditorState {
     await apply(transaction);
   }
 
+  Future<void> _pasteLinesInCell(Node node, int offset, List<Node> nodes) async {
+    final lines = <Delta>[];
+    var onlyText = true;
+    void collect(Node block) {
+      final delta = block.delta;
+      delta == null ? onlyText = false : lines.add(delta);
+      block.children.forEach(collect);
+    }
+
+    nodes.forEach(collect);
+    final transaction = this.transaction;
+    if (!onlyText) {
+      // A block that is no text can't be in the cell's text: below the table.
+      final table = node.findParent((n) => n.type == TableBlockKeys.type)!;
+      transaction.insertNodes(table.path.next, nodes);
+      await apply(transaction);
+
+      return;
+    }
+
+    final inserted = Delta();
+    for (var i = 0; i < lines.length; i++) {
+      if (i > 0) {
+        inserted.insert('\n');
+      }
+      inserted.addAll(lines[i]);
+    }
+    transaction
+      ..insertTextDelta(node, offset, inserted)
+      ..afterSelection = Selection.collapsed(
+        Position(path: node.path, offset: offset + inserted.length),
+      );
+    await apply(transaction);
+  }
+
   // delete the selection if it's not collapsed.
   Future<Selection?> deleteSelectionIfNeeded() async {
     final selection = this.selection;
@@ -128,9 +176,16 @@ extension EditorCopyPaste on EditorState {
       return null;
     }
 
+    // Noted patch: a paste on a selected block (a divider, an equation) goes on
+    // a line below it; it deleted the block and had no line to go into.
+    if (await insertLineAfterSelectedBlock()) {
+      return this.selection;
+    }
+
     // delete the selection first.
     if (!selection.isCollapsed) {
       await deleteSelection(selection);
+      await insertLineAtCaretIfNone();
     }
 
     // fetch selection again.selection = editorState.selection;
