@@ -356,7 +356,7 @@ When two folders hold one binder, each connection keeps the one it was allowed i
 ```powershell
 dart compile exe packages\noted_connector\bin\noted_connector.dart -o noted_connector.exe
 noted_connector init --data-dir DIR
-noted_connector --data-dir DIR --binder-root DIR --public-origin https://noted.example.com [--listen 127.0.0.1] [--port 8787]
+noted_connector --data-dir DIR --binder-root DIR --public-origin https://noted.example.com [--change-requests=NOTEDDATA|no-noted-here] [--listen 127.0.0.1] [--port 8787]
 noted_connector --data-dir DIR --storage onedrive --public-origin https://noted.example.com [--onedrive-filing [--onedrive-filing-account MARK]]   # NOTED_MS_CLIENT_ID is set
 noted_connector health [--port 8787]
 ```
@@ -374,6 +374,42 @@ At `/setup`, signed in with the owner key (30 minutes): choose the storage, what
 In Claude, add a custom connector with the address `https://noted.example.com/mcp`. The consent page shows who asks, who confirmed the name, where the answer goes, when it was asked and what the AI gets. Allow only what you started yourself, just now: someone could send you a link that began in their own Claude account. That such an answer isn't accepted there is up to Claude, which checks the `state` it gave out.
 
 Claude's own callback and callbacks on this computer (Claude Code) are allowed; another app's callback address is added in setup.
+
+### Change requests
+
+A connection can ask for a change to an AI box. Nothing of a page is written: the request is a line in a queue file in the binder's folder (`docs/file-format.md`, section 12), for Noted to apply. **No Noted applies requests yet**, so what is queued stays waiting. Without the option below there are no such tools and nothing of this runs.
+
+**The option**, for binder folders on this computer's disk:
+
+| Start with | When | Then |
+|---|---|---|
+| `--change-requests=<Noted's data folder>` | Noted is installed on this computer | A request is added only while Noted doesn't run: the server takes the shared lock on `noted-running.lock` and holds it through the write, 5 seconds at most. While Noted holds it, or when it can't be told (no lock file too), the answer is `not_queued` |
+| `--change-requests=no-noted-here` | No Noted runs on this computer | Nothing is asked. Refused at the start when Noted's usual data folder has a lock file |
+
+It is refused with `--storage onedrive`: any device may have such a binder open, and the server can't know. If you say `no-noted-here` and a Noted does run over that folder, it and the server may change a queue file at the same time; what is then to be expected is a conflict copy beside the file, which is read too, not lost text.
+
+**In a container** the lock works only where the folder is a mount of the same Linux host. Through a virtual machine (Docker on Windows or a Mac) a lock isn't seen: use only `no-noted-here` there, and only when that is true.
+
+**The grant** is made on the setup page, for each connection and binder it may read: *nothing*, *May ask to add* (`append`) or *May ask to change* (every mode), and *Ask me each time*, on by default. Every connection, old and new, starts with nothing. Taking the read permission away takes it too. In a binder with a project phrase, only a call with the phrase may ask.
+
+**The tools** are offered only to a connection that may ask somewhere.
+
+- `request_change {page_id, box_id, mode, content, expect_revision?, entry_id, project_key?}`. Answers `queued`, `already_queued`, `not_queued` with the reason, `unknown`, or why the box takes no such request.
+- `request_status {entry_id, project_key?}`. Answers `waiting`, `applied` with the revision, `rejected` with the reason, `not_queued`, `unknown`.
+
+**What a request must meet**, checked on the files as read and again right before the write:
+
+1. The grant stands.
+2. The binder is in the folder that was allowed, in one folder only, and isn't locked.
+3. The page is Open or Privileged, in one file, without a conflict copy beside it.
+4. AI boxes are allowed there. The box is an AI box, not encrypted or sealed, without an open conflict.
+5. The binder and the box allow writes while Noted is closed, and the box doesn't ask before each write.
+6. The grant and the box's Writer permission cover the mode.
+7. With `expect_revision`, the box still has that revision.
+
+What fails at 1 to 4 answers `no_such_box` (`unknown` for a retry and for `request_status`). 5 to 7 answer `not_allowed`, `not_permitted` and `stale`.
+
+The same `entry_id` is never queued twice. The server keeps a receipt before it sends, without the content, for 90 days after a result was seen; one without a result is kept. The access log has a line before a request is sent and one with the outcome, with the box, never the content or the `entry_id`.
 
 ### Binders on OneDrive
 

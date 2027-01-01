@@ -7,7 +7,8 @@ a decision differ, the maintainer decides (0132).
 
 It covers page files (`<page id>.canvas`), binder files (`noted-binder.json`),
 attachment files (`<page id>.assets/`) and the way a sync client's conflict
-copies of page files are recognised and merged. Recovery entries are covered only in section 11.
+copies of page files are recognised and merged. Recovery entries are covered only in section 11,
+and the change-request queue in section 12.
 It does not cover template files (`.notedtemplate`), `settings.json`
 or the files the AI integration keeps. Only two fields of `binders.json` are covered (section 9).
 
@@ -29,6 +30,7 @@ Source: `packages/noted_core` (`model/page.dart`, `format/page_format.dart`,
 9. The binder list (`binders.json`)
 10. Template files
 11. Recovery entries
+12. Change-request queue files
 
 ## 1. Principles
 
@@ -714,3 +716,34 @@ An edit that couldn't be saved is kept as one JSON file in the app's recovery fo
 | `consumed` | Optional, the merged-copy mark (decision 0183): the entry holds a conflict copy that a merge consumed. It is retired by a re-check of the page file and never replayed. |
 
 `consumed` is `{"copyTime":<ms>,"own":{"deleted":["<node id>"],"ai":{"value":"<raw text>"|null},"resolved":{"<box id>":["<raw text of a conflict entry>"]},"dismissed":["<box id>"]}}`. `own` holds the user's own changes of the page since the merge, which a redo leaves as they are: the nodes they deleted, their AI access (`ai` is present exactly when they changed it; a null `value` means they removed the field), the recorded versions they resolved away and the boxes whose landed marker they dismissed. Raw values are the exact text they were read as (section 1). The key is not part of the entry's generation. A `landed` mark of the same entry beats it. An entry without the key, or with a key that can't be read, is an ordinary entry. A build that doesn't know the key ignores it, and keeps it when it writes a `landed` mark.
+
+## 12. Change-request queue files
+
+**Not applied by the app yet.** `noted_connector` writes the request files (`--change-requests`, `docs/mcp.md`). No Noted reads them or writes a results file today, so a request stays waiting. Source: `packages/noted_core/lib/src/format/request_queue.dart`.
+
+Both files lie directly in a binder folder and are UTF-8, one JSON object a line, each line ending in LF (CRLF is read). Neither is a page or a binder file, and a queue file is only ever added to.
+
+| File | Written by | Holds |
+|---|---|---|
+| `noted-requests-<yyyy-mm>.jsonl` (month in UTC) | connectors, appending | requests |
+| `noted-request-results-<device>.jsonl` (16 hex digits) | the Noted of that device (not built) | results |
+
+The first line is the header: `{"noted":"requests","format":1,"binderId":"<id>"}` or the same with `"request-results"`. A file without it, of a higher `format` or of another `binderId` is neither read nor added to.
+
+```json
+{"id":"<32 hex>","connection":"<id>","label":"<name>","at":"<time>","op":"write_box","page":"<id>","box":"<id>","mode":"append","content":"<markdown>","revision":"<16 hex>","ask":true}
+{"id":"<32 hex>","at":"<time>","state":"applied","revision":"<16 hex>"}
+{"id":"<32 hex>","at":"<time>","state":"rejected","why":"stale"}
+```
+
+- `id` is the first 32 hex digits of the SHA-256 of the JSON `["noted-request", connection, entry_id]`.
+- `op` is `write_box`, or `withdraw` with `target`, the id of an earlier request of the same connection, which is then never applied (nothing writes it yet). Another value is kept, to be rejected as `not_supported`.
+- `mode` is `append`, `replace_ai` or `replace`. `revision` is the box's content revision as the AI read it: required for both replaces.
+- `ask`: whether each change is to be asked about. Missing counts as true.
+- `why` is one of `stale`, `no_such_box`, `not_permitted`, `not_allowed`, `declined`, `conflict`, `not_supported`, `too_old`. Anyone who can write in the folder can write these files: another `why`, or a revision of another shape, is passed on to no AI, and `label` is only what the line claims.
+- A line that isn't JSON, misses a field or is over 64 KiB is skipped and left. A last line without LF is still arriving: it isn't read, and nothing is added after it. Unknown fields are ignored and kept.
+- Two lines with one `id` count as one when they differ only in `at` and `label`; otherwise neither is applied (`conflict`). Of two results, `applied` wins.
+- A conflict copy is any `.jsonl` file whose name holds the name of a month's or a device's file without its ending. Copies are read too, joined by `id`, and not merged or deleted.
+- Limits: `content` 32 KiB, a line 64 KiB, a file 4 MiB, 200 requests without a result in a binder. At a limit nothing is queued; nothing is cut off.
+
+Cleaning up is left to the app: a month's file may go when its month is over and every request in it has been finished for 90 days.
