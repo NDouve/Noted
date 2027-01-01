@@ -99,6 +99,9 @@ class _Process implements StartedProcess {
   // WAIT_OBJECT_0.
   @override
   bool get ended => _wait(handle, 0) == 0;
+
+  @override
+  void release() => _closeHandle(handle);
 }
 
 final DynamicLibrary _kernel = DynamicLibrary.open('kernel32.dll');

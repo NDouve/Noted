@@ -218,6 +218,26 @@ void main() {
       c.answered();
       expect(c.offer, isFalse);
     });
+
+    test('an answer that could not be saved is said, also after a move, and a later one is tried again', () async {
+      final blocker = Directory(joinPath(dir.path, 'settings.json.tmp'))..createSync();
+      for (final moved in [false, true]) {
+        final c = copies();
+        await c.look();
+        if (moved) await c.move();
+        expect(c.takeNotice(), isNull);
+        c.answered();
+        expect(c.takeNotice(), "Noted couldn't save your answer, so it may ask about the other copies again.");
+        expect((c.offer, c.kept, settings.oldCopiesAsked), (false, false, false));
+      }
+      blocker.deleteSync();
+      final c = copies();
+      await c.look();
+      expect(c.offer, isTrue, reason: 'asked again at the next start');
+      c.answered();
+      expect(c.takeNotice(), isNull);
+      expect(settings.oldCopiesAsked, isTrue);
+    });
   });
 
   group('at the app’s start', () {

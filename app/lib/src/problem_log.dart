@@ -207,6 +207,7 @@ const List<String> logPhrases = [
   'Noted: startDownloading failed: ',
   'Noted: stopAccess failed: ',
   'Noted: the AI link could not start: ',
+  'Noted: the exit failed, so the app stays open: ',
   'Noted: the iCloud self-test failed: ',
   'Noted: the landing could not be scheduled: ',
   'Noted: writing folder-access.json failed: ',

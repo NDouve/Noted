@@ -211,6 +211,13 @@ void main() {
           findsOneWidget,
         );
         expect(find.byKey(const ValueKey('problem-report-save')), findsNothing);
+        // Only what is offered here is named.
+        expect(
+          find.text(
+            'Noted never sends this by itself. Read it, then copy it and add it to your report.',
+          ),
+          findsOneWidget,
+        );
         await t.pumpWidget(const SizedBox());
       } finally {
         debugDefaultTargetPlatformOverride = null;

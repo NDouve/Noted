@@ -25,7 +25,7 @@ const Map<String, int> fileLineLimits = {
 };
 
 /// How many private fields of `Notebook` more than one method writes.
-const int sharedNotebookFieldCount = 162;
+const int sharedNotebookFieldCount = 161;
 
 /// Their names, sorted.
 const List<String> sharedNotebookFields = [
@@ -82,7 +82,6 @@ const List<String> sharedNotebookFields = [
   '_draftHolds',
   '_dueAfterSave',
   '_eventFolders',
-  '_exitDraining',
   '_fileStamps',
   '_folderWaiters',
   '_folders',

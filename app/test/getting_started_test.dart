@@ -43,7 +43,7 @@ class _Device {
   AppSettings settings() =>
       AppSettings(settingsFile, profileMarker: bindersFile, profileData: pages, profileBinders: binders);
 
-  Notebook notebook(AppSettings settings) => Notebook(
+  Notebook notebook(AppSettings settings, {BinderStore Function(Directory)? stores}) => Notebook(
     PageStore(pages),
     buildModules(),
     saveDelay: Duration.zero,
@@ -51,6 +51,7 @@ class _Device {
     bindersFile: bindersFile,
     cacheDirectory: Directory('${root.path}${_sep}cache'),
     folderCheckInterval: Duration.zero,
+    binderStoreFactory: stores ?? BinderStore.new,
   );
 }
 
@@ -58,6 +59,19 @@ class _BadBundle extends CachingAssetBundle {
   @override
   Future<ByteData> load(String key) async =>
       key == gettingStartedAsset ? ByteData.sublistView(Uint8List.fromList(List.filled(64, 7))) : rootBundle.load(key);
+}
+
+// Runs [onRead] before each read of a binder file.
+class _SwapStore extends BinderStore {
+  _SwapStore(super.directory, this.onRead);
+
+  final void Function(File file) onRead;
+
+  @override
+  Future<BinderRead> read() {
+    onRead(file);
+    return super.read();
+  }
 }
 
 // The folder at [path] is there but can't be listed (tests may run as root,
@@ -126,6 +140,20 @@ void main() {
       expect(device.settings().gettingStartedOfferPending, isFalse);
     });
 
+    test('an answer that can\'t be saved isn\'t taken as given, and can be given again', () {
+      final s = device.settings();
+      var told = 0;
+      s.addListener(() => told++);
+      final blocker = Directory('${device.settingsFile.path}.tmp')..createSync();
+      s.answerGettingStartedOffer();
+      expect(s.gettingStartedOfferPending, isTrue);
+      expect(told, 0);
+      blocker.deleteSync();
+      s.answerGettingStartedOffer();
+      expect(s.gettingStartedOfferPending, isFalse);
+      expect(device.settings().gettingStartedOfferPending, isFalse);
+    });
+
     test('not an existing profile', () {
       device.bindersFile.writeAsStringSync('{}');
       expect(device.settings().gettingStartedOfferPending, isFalse);
@@ -148,13 +176,18 @@ void main() {
   late Notebook nb;
   late AppSettings settings;
 
-  Future<void> start(WidgetTester t, {Size size = const Size(1280, 800), AssetBundle? bundle}) async {
+  Future<void> start(
+    WidgetTester t, {
+    Size size = const Size(1280, 800),
+    AssetBundle? bundle,
+    BinderStore Function(Directory)? stores,
+  }) async {
     t.view.physicalSize = size;
     t.view.devicePixelRatio = 1;
     addTearDown(t.view.reset);
     await t.runAsync(() async {
       settings = device.settings();
-      nb = device.notebook(settings);
+      nb = device.notebook(settings, stores: stores);
       await nb.loadChecked();
     });
     final app = NotedApp(notebook: nb, settings: settings);
@@ -217,6 +250,43 @@ void main() {
     expect(nb.binders, isEmpty);
     await close(t);
   });
+
+  const notSaved = "Noted couldn't save your answer. Try again.";
+
+  testWidgets('No thanks that can\'t be saved says so, and the offer stays to be answered again', (t) async {
+    await start(t);
+    final blocker = Directory('${device.settingsFile.path}.tmp')..createSync();
+    await t.tap(find.byKey(const ValueKey('getting-started-decline')));
+    await t.pump();
+    expect(find.text(notSaved), findsOneWidget);
+    expect(offer, findsOneWidget);
+    blocker.deleteSync();
+    await t.tap(find.byKey(const ValueKey('getting-started-decline')));
+    await t.pump();
+    expect(offer, findsNothing);
+    expect(device.settings().gettingStartedOfferPending, isFalse);
+    await close(t);
+  });
+
+  for (final help in [false, true]) {
+    testWidgets('the sample opened from ${help ? 'Help' : 'the offer'} says so when the answer can\'t be saved', (t) async {
+      await start(t);
+      Directory('${device.settingsFile.path}.tmp').createSync();
+      if (help) {
+        await t.tap(find.byKey(const ValueKey('menu-top-Help')));
+        await t.pumpAndSettle();
+        await t.tap(find.byKey(const ValueKey('menu-app.help.gettingStarted')));
+      } else {
+        await t.tap(openButton);
+      }
+      await until(t, () => find.text(notSaved).evaluate().isNotEmpty, notSaved);
+      expect(offer, findsOneWidget);
+      await until(t, () => find.textContaining('Opened "Getting started"').evaluate().isNotEmpty, 'the notice');
+      expect(find.text(notSaved), findsNothing, reason: 'said once');
+      expect(nb.binders, hasLength(1));
+      await close(t);
+    });
+  }
 
   testWidgets('the offer takes no focus, covers no canvas and fits a narrow window at 200% text', (t) async {
     t.platformDispatcher.textScaleFactorTestValue = 2;
@@ -536,6 +606,45 @@ void main() {
     await openAgain(t);
     await until(t, () => find.text(notice).evaluate().isNotEmpty, notice);
   }
+
+  testWidgets('with two copies there, neither is added and the notice says how to choose', (t) async {
+    await start(t);
+    final first = await openSample(t);
+    await removeSample(t, first);
+    final second = Directory('${device.binders.path}${_sep}Mine')..createSync();
+    for (final f in Directory(first.path).listSync().whereType<File>()) {
+      f.copySync('${second.path}$_sep${f.uri.pathSegments.last}');
+    }
+    final before = contents(device.binders.path);
+
+    await openSaying(t, 'There are several copies of Getting started. Use Open binder… to choose one.');
+    expect(nb.binders, isEmpty);
+    expect(binderFolders(), ['Getting started', 'Mine']);
+    expect(contents(device.binders.path), before);
+    await close(t);
+  });
+
+  testWidgets('a folder that changed after it was found is refused and left as it is', (t) async {
+    File? swap; // the binder file to replace, once the notebook reads it
+    const other = 'cccccccccccccccc';
+    var text = '';
+    await start(t, stores: (d) => _SwapStore(d, (file) {
+      if (swap?.path != file.path) return;
+      swap = null;
+      text = file.readAsStringSync().replaceAll(gettingStartedBinderId, other);
+      file.writeAsStringSync(text);
+    }));
+    final first = await openSample(t);
+    await removeSample(t, first);
+    swap = File('${first.path}$_sep$binderFileName');
+
+    await openSaying(t, "The binder in that folder has changed or can't be read now. Try again.");
+    expect(swap, isNull, reason: 'the folder changed');
+    expect(nb.binders, isEmpty);
+    expect(File('${first.path}$_sep$binderFileName').readAsStringSync(), text);
+    expect(binderFolders(), ['Getting started']);
+    await close(t);
+  });
 
   for (final (what, name, text, notice) in [
     ('is damaged', binderFileName, '{damaged', "Getting started can't be opened yet: its file isn't downloaded or can't be read."),

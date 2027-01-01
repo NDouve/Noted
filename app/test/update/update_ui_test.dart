@@ -244,7 +244,7 @@ void main() {
     expect(response, AppExitResponse.cancel);
     final u = system.starts.single.folder;
     expect(readSmall(joinPath(u, 'cancel')), '');
-    expect(readSmall(joinPath(u, 'closing')), isNull);
+    expect(readSmall(joinPath(u, 'closing')), 'abort', reason: 'said before the save, and cancel goes first');
     expect(update.state, UpdateState.failed);
     await t.pumpWidget(const SizedBox());
     update.dispose();

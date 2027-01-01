@@ -3131,8 +3131,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   // The open page is being left: it takes no edits until the leave is over, so
   // nothing typed meanwhile can fall between the save and recovery.
   int _leaving = 0;
-  // prepareToExit has begun (and not been cancelled).
-  bool _exiting = false;
+  bool _exiting = false; // prepareToExit has begun (and not been cancelled)
   bool _exitDraining = false; // the quit question is past; the drain runs
   bool _disposed = false;
   Timer? _folderTimer;
@@ -27595,28 +27594,27 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   static const String _busyDiscarding = 'discarding';
   static const String _busyRestoring = 'restoring';
 
-  // Leaves the open page (R-1 v5, 3.5): its last save is tried for up to
-  // [leaveSaveLimit]; if it lands, T has run and the page may go. Otherwise
-  // the edits are in recovery ("kept"), or the user is asked. Returns true if
-  // the page may be closed. With [stayIfUnsafe] it returns false instead of
-  // asking when the edits are not safe anywhere.
+  // Leaves the open page (R-1 v5, 3.5): its last save is tried for up to [leaveSaveLimit]; if it
+  // lands, T has run and the page may go. Otherwise the edits are in recovery ("kept"), or the user
+  // is asked. Returns true if the page may be closed. With [stayIfUnsafe] it returns false instead
+  // of asking when the edits are not safe anywhere.
   Future<bool> _leaveOpenPage({bool stayIfUnsafe = false}) async {
     var mayGo = false;
     final freeze = _Freeze();
     try {
       return mayGo = await _leaveOpenPageFrozen(stayIfUnsafe: stayIfUnsafe, freeze: freeze);
     } finally {
-      final c = freeze.controller;
-      if (c != null) {
+      if (freeze.controller case final c?) {
         _leaving--; // only this leave's own freeze ends here
-        if (!mayGo) {
-          // The page stays: editable again, and what a sync merge changed
-          // while it was frozen (suppressed, since read-only) is saved.
-          _syncReadOnly();
-          if (!_disposed && identical(_current, c) && _preview == null && !identical(c.page, freeze.page)) _pageChanged(c.page);
-        }
+        if (!mayGo) _unfreeze(c, freeze.page);
       }
     }
+  }
+
+  // [c]'s page stays: editable again, and what a sync merge changed while it was frozen is saved. [page]: what the leave saved, if known.
+  void _unfreeze(CanvasController c, [NotedPage? page]) {
+    _syncReadOnly();
+    if (!_disposed && identical(_current, c) && _preview == null && !identical(c.page, page)) _pageChanged(c.page);
   }
 
   Future<bool> _leaveOpenPageFrozen({required bool stayIfUnsafe, required _Freeze freeze}) async {
@@ -28917,21 +28915,24 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
 
   // Leaving the app --------------------------------------------------------------
 
-  /// Saves what can be saved before the window closes, within a time limit,
-  /// and puts the rest in recovery as leaving a page does. Returns false if
-  /// the user chose to stay (the question "Your changes will be lost").
+  /// Saves what can be saved before the window closes, within a time limit, and puts the rest in
+  /// recovery as leaving a page does. False: the user chose to stay ("Your changes will be lost").
   Future<bool> prepareToExit({Duration? limit}) async {
-    _exiting = true;
+    setExiting(true, draining: _exitDraining); // a second request leaves the first's drain
+    var go = false;
     try {
-      final go = await _prepareToExit(limit);
-      if (!go) _exiting = _exitDraining = false;
-      // Not after Cancel: the user stays, and an open still waiting goes on.
-      if (go) _endOpenWait();
-      return go;
-    } on Object {
-      _exiting = _exitDraining = false;
-      rethrow;
+      return go = await _prepareToExit(limit);
+    } finally {
+      setExiting(go, draining: go);
+      if (go) _endOpenWait(); // not after Cancel: the user stays, and an open still waiting goes on
     }
+  }
+
+  /// Set by [prepareToExit]; false when the app stays open after all: its page takes edits again. [draining]: past its questions.
+  void setExiting(bool exiting, {bool draining = false}) {
+    _exiting = exiting;
+    _exitDraining = draining;
+    if (_current case final c? when !exiting && !_disposed && c.readOnly) _unfreeze(c);
   }
 
   Future<bool> _prepareToExit(Duration? limit) async {
@@ -28972,9 +28973,8 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
         if (!await _ask(UserQuestion.leaveCoverUnsaved, _coverLabel(s, c))) return false;
       }
     }
-    // Past every question: an open that is still waiting installs nothing
-    // during the steps that remain.
-    _exitDraining = true;
+    // Past every question: an open that is still waiting installs nothing from here on.
+    setExiting(true, draining: true);
     final rec = _recovery;
     if (rec != null && rec.landedEntries.isNotEmpty) {
       await _deleteGens(rec, [for (final e in rec.landedEntries) e.key], null, only: (e) => rec.isLanded(e.gen, e.ai)).timeout(

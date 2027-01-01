@@ -65,7 +65,12 @@ void main() {
     final program = joinPath(folder, 'setup.exe');
     expect((start.program, start.folder), (program, folder));
     expect(start.line, '"$program" /VERYSILENT /SUPPRESSMSGBOXES /NORESTART "/NOTEDUPDATE=$folder" /NOTEDPID=4242');
-    expect(system.held.single.released, isFalse, reason: 'held until the app ends');
+    final process = system.processes.single;
+    expect(started!.ended, isFalse);
+    expect((system.held.single.releases, process.releases), (0, 0), reason: 'held while it runs');
+    process.ended = true;
+    expect((started.ended, started.ended), (true, true));
+    expect((system.held.single.releases, process.releases), (1, 1));
   });
 
   test('a setup changed after the download is not started', () async {
@@ -76,7 +81,7 @@ void main() {
       throwsA(isA<SetupChanged>()),
     );
     expect(system.starts, isEmpty);
-    expect(system.held.single.released, isTrue);
+    expect(system.held.single.releases, 1);
   });
 
   test('earlier attempts are cleared, but none while a previous version is set aside', () {
@@ -98,6 +103,26 @@ void main() {
     expect(File(joinPath(kept, 'setup.exe')).existsSync(), isFalse);
     expect(File(joinPath(kept, 'mine.txt')).existsSync(), isTrue);
     expect(File(joinPath(joinPath(r, 'other'), 'setup.exe')).existsSync(), isTrue);
+  });
+
+  test('an attempt whose setup cannot be deleted keeps its cancel and the rest, until it can', () {
+    final old = joinPath(system.updateDirectory!, '0' * 32);
+    final setup = joinPath(old, 'setup.exe');
+    // A folder with something in it can't be deleted as a file can't that runs.
+    Directory(setup).createSync(recursive: true);
+    File(joinPath(setup, 'held')).writeAsStringSync('');
+    for (final name in ['cancel', 'closing', 'ready']) {
+      File(joinPath(old, name)).writeAsStringSync('');
+    }
+    newAttemptFolder(system);
+    expect(
+      [for (final e in Directory(old).listSync()) e.path.split(Platform.pathSeparator).last]..sort(),
+      ['cancel', 'closing', 'ready', 'setup.exe'],
+    );
+    Directory(setup).deleteSync(recursive: true);
+    File(setup).writeAsStringSync('');
+    newAttemptFolder(system);
+    expect(Directory(old).existsSync(), isFalse);
   });
 
   test('R that is a link is refused', () {

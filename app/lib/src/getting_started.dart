@@ -38,15 +38,26 @@ Directory Function() gettingStartedTempRoot = () => Directory.systemTemp;
 // The notebooks an open is running for: a second call meanwhile does nothing.
 final Set<Notebook> _opening = {};
 
+// Answers the first-start offer, if it waits for one; says so if that couldn't
+// be saved.
+void _answerOffer(ScaffoldMessengerState? messenger, AppSettings? settings) {
+  if (settings == null || settings.answerGettingStartedOffer()) return;
+  messenger?..hideCurrentSnackBar()..showSnackBar(
+    const SnackBar(content: Text("Noted couldn't save your answer. Try again."), showCloseIcon: true),
+  );
+}
+
 /// Shows the "Getting started" binder: its cover if it is listed; else the
 /// folder of an earlier copy in the default binder folder, added back as it is;
 /// else a new one opened from the app's own `.zip` into that folder. A failure
 /// is said in a snack bar. Nothing is made while the binder file in the folder
-/// of the sample's name can't be read.
+/// of the sample's name can't be read. Asking for it answers the first-start offer.
 Future<void> openGettingStarted(BuildContext context, Notebook notebook) async {
-  if (!binderZipSupported || !_opening.add(notebook)) return;
+  if (!binderZipSupported) return;
   // Taken before the first await: the caller's widget may be gone after it.
   final messenger = ScaffoldMessenger.maybeOf(context);
+  _answerOffer(messenger, notebook.settings);
+  if (!_opening.add(notebook)) return;
   final bundle = DefaultAssetBundle.of(context);
   String? message;
   try {
@@ -91,8 +102,9 @@ Future<T> _inFolder<T>(Future<T> Function() step) async {
 
 // The folder in [parent] that holds the sample binder, or null. Reads only; a
 // folder whose binder file can't be read is not one. Hidden folders are an
-// open's staging. Throws if none is found and the binder file in the folder of
-// the sample's name is there but can't be read: it may be the sample.
+// open's staging. Throws if several hold it, or if none is found and the binder
+// file in the folder of the sample's name is there but can't be read: it may be
+// the sample.
 Future<String?> _earlierCopy(String parent) async {
   final dir = Directory(parent);
   if (!await dir.exists()) return null;
@@ -100,10 +112,16 @@ Future<String?> _earlierCopy(String parent) async {
     await for (final e in dir.list(followLinks: false))
       if (e is Directory && !e.uri.pathSegments.lastWhere((s) => s.isNotEmpty).startsWith('.')) e.path,
   ]..sort();
+  final copies = <String>[];
   for (final path in folders) {
     final read = await BinderStore(Directory(path)).read();
-    if (read is BinderFound && read.binder.id == gettingStartedBinderId) return path;
+    if (read is BinderFound && read.binder.id == gettingStartedBinderId) copies.add(path);
   }
+  // An id in two folders adds neither (0140).
+  if (copies.length > 1) {
+    throw const NotebookException('There are several copies of $_folderName. Use Open binder… to choose one.');
+  }
+  if (copies.isNotEmpty) return copies.single;
   final own = await BinderStore(Directory('$parent${Platform.pathSeparator}$_folderName')).read();
   if (own is BinderUnreadable) {
     throw const NotebookException("$_folderName can't be opened yet: its file isn't downloaded or can't be read.");
@@ -112,9 +130,11 @@ Future<String?> _earlierCopy(String parent) async {
 }
 
 // Adds [path] back as Open binder… does: nothing of it is replaced, and the
-// user's edits and AI access stay.
+// user's edits and AI access stay. Refused if the folder no longer holds the
+// sample.
 Future<String> _addBack(Notebook notebook, String path) async {
-  final section = (await notebook.addBinderChecked(path)).section;
+  final section =
+      (await notebook.addBinderChecked(path, create: false, expectId: gettingStartedBinderId)).section;
   if (!section.available) throw NotebookException(section.reason ?? "The binder in $path couldn't be opened.");
   notebook.showCover(section.path);
   return 'Opened "${section.title}".';
@@ -203,15 +223,12 @@ class GettingStartedOffer extends StatelessWidget {
                       children: [
                         OutlinedButton(
                           key: const ValueKey('getting-started-open'),
-                          onPressed: () {
-                            unawaited(openGettingStarted(context, notebook));
-                            settings.answerGettingStartedOffer();
-                          },
+                          onPressed: () => unawaited(openGettingStarted(context, notebook)),
                           child: const Text('Open the sample'),
                         ),
                         TextButton(
                           key: const ValueKey('getting-started-decline'),
-                          onPressed: settings.answerGettingStartedOffer,
+                          onPressed: () => _answerOffer(ScaffoldMessenger.maybeOf(context), settings),
                           child: const Text('No thanks'),
                         ),
                       ],

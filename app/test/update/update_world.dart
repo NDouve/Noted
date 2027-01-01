@@ -27,6 +27,12 @@ typedef Setup = void Function(String folder, FakeProcess process);
 class FakeProcess implements StartedProcess {
   @override
   bool ended = false;
+
+  /// How often it was let go.
+  int releases = 0;
+
+  @override
+  void release() => releases++;
 }
 
 class FakeHeld implements HeldFile {
@@ -34,7 +40,10 @@ class FakeHeld implements HeldFile {
 
   final List<int> bytes;
   int _at = 0;
-  bool released = false;
+
+  /// How often it was let go.
+  int releases = 0;
+  bool get released => releases > 0;
 
   @override
   List<int> read(int max) {
@@ -45,7 +54,7 @@ class FakeHeld implements HeldFile {
   }
 
   @override
-  void release() => released = true;
+  void release() => releases++;
 }
 
 class FakeSystem implements UpdateSystem {
@@ -74,6 +83,7 @@ class FakeSystem implements UpdateSystem {
 
   final held = <FakeHeld>[];
   final starts = <({String program, String line, String folder})>[];
+  final processes = <FakeProcess>[];
 
   @override
   HeldFile holdForReading(String path) {
@@ -88,6 +98,7 @@ class FakeSystem implements UpdateSystem {
     if (refuseStart) throw const ProcessException('setup.exe', []);
     starts.add((program: program, line: commandLine, folder: currentDirectory));
     final process = FakeProcess();
+    processes.add(process);
     setup?.call(currentDirectory, process);
     return process;
   }

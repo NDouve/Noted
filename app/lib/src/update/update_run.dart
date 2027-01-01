@@ -6,6 +6,7 @@
 // program's folder, R is `Noted\update` in the local application data folder,
 // U is one folder in R for one attempt. What passes between Noted and its setup
 // is read by the installer as well: change both or neither.
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:math';
@@ -25,6 +26,35 @@ abstract interface class HeldFile {
 
 abstract interface class StartedProcess {
   bool get ended;
+
+  /// Lets go of the system's handle on it; not asked about afterwards.
+  void release();
+}
+
+/// A setup that was started, with the hold on its file. Both are let go once,
+/// when it has ended: looked for every [poll], whatever became of its attempt.
+/// Noted closing lets go of them by itself.
+class RunningSetup {
+  RunningSetup(this._process, this._held, Duration poll) {
+    _watch = Timer.periodic(poll, (_) => ended);
+  }
+
+  final StartedProcess _process;
+  final HeldFile _held;
+  late final Timer _watch;
+  bool _ended = false;
+
+  bool get ended {
+    if (_ended || !_process.ended) return _ended;
+    _ended = true;
+    _watch.cancel();
+    _process.release();
+    _held.release();
+    return true;
+  }
+
+  /// Noted closes.
+  void stopWatching() => _watch.cancel();
 }
 
 /// What an update needs from the operating system.
@@ -129,6 +159,10 @@ void _clearOldAttempts(String r, String previous) {
   for (final entry in Directory(r).listSync(followLinks: false)) {
     final name = entry.path.split(RegExp(r'[\\/]')).last;
     if (entry is! Directory || !_attemptName.hasMatch(name)) continue;
+    // Windows refuses to delete a setup that runs: its `cancel` stays as well.
+    final setup = joinPath(entry.path, 'setup.exe');
+    removeIfThere(setup);
+    if (FileSystemEntity.typeSync(setup, followLinks: false) != FileSystemEntityType.notFound) continue;
     for (final file in _attemptFiles) {
       removeIfThere(joinPath(entry.path, file));
     }
@@ -163,15 +197,16 @@ String quoteArgument(String argument) {
   return '"$escaped"';
 }
 
-/// Starts `U\setup.exe` in U, holding it from before it is checked until the app
-/// ends, so what starts is what was checked. Null when [wanted] says no just
+/// Starts `U\setup.exe` in U, holding it from before it is checked until it has
+/// ended, so what starts is what was checked. Null when [wanted] says no just
 /// before the start.
-Future<StartedProcess?> startCheckedSetup(
+Future<RunningSetup?> startCheckedSetup(
   UpdateSystem system, {
   required String folder,
   required int size,
   required String sha256,
   required bool Function() wanted,
+  Duration poll = const Duration(milliseconds: 100),
 }) async {
   final program = joinPath(folder, 'setup.exe');
   final held = system.holdForReading(program);
@@ -200,9 +235,9 @@ Future<StartedProcess?> startCheckedSetup(
       ])
         quoteArgument(a),
     ].join(' ');
-    final process = system.start(program, line, folder);
+    final setup = RunningSetup(system.start(program, line, folder), held, poll);
     started = true;
-    return process;
+    return setup;
   } finally {
     if (!started) held.release();
   }

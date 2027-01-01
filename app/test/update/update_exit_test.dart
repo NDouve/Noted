@@ -108,4 +108,32 @@ void main() {
     expect((read.checkForUpdates, read.notStartedUpdateBuild), (false, 7));
     expect(file.readAsStringSync(), contains('"other":[1]'));
   });
+
+  test('a setting of the update that cannot be written is said, and the switch keeps its state', () {
+    final file = File('${w.root.path}/settings.json')..writeAsStringSync('{"format":1}');
+    final settings = AppSettings(file);
+    final blocker = Directory('${file.path}.tmp')..createSync();
+    var told = 0;
+    settings.addListener(() => told++);
+    final notSaved = throwsA(isA<SettingsSaveException>());
+    expect(() => settings.checkForUpdates = false, notSaved);
+    expect(() => settings.oldCopiesAsked = true, notSaved);
+    expect((settings.checkForUpdates, settings.oldCopiesAsked, told), (true, false, 0));
+    expect(() => settings.notStartedUpdateBuild = 7, notSaved);
+    expect(file.readAsStringSync(), '{"format":1}');
+    blocker.deleteSync();
+    settings.checkForUpdates = false;
+    settings.oldCopiesAsked = true;
+    final read = AppSettings(file);
+    expect((read.checkForUpdates, read.oldCopiesAsked, read.notStartedUpdateBuild), (false, true, 7));
+  });
+
+  test('nothing the update remembers by itself replaces settings that cannot be read', () {
+    final file = File('${w.root.path}/settings.json')..writeAsStringSync('{damaged');
+    final settings = AppSettings(file);
+    final notSaved = throwsA(isA<SettingsSaveException>());
+    expect(() => settings.oldCopiesAsked = true, notSaved);
+    expect(() => settings.notStartedUpdateBuild = 7, notSaved);
+    expect(file.readAsStringSync(), '{damaged');
+  });
 }

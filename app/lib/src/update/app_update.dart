@@ -68,7 +68,8 @@ class UpdateTimes {
   final Duration firstCheck;
   final Duration every;
 
-  /// How long the setup has to say it is ready, and how often it is looked for.
+  /// How long the setup has to say it is ready, and how often it and the end of
+  /// the setup are looked for.
   final Duration ready;
   final Duration readyPoll;
 
@@ -109,7 +110,7 @@ class _HandOver {
   _HandOver(this.folder, this.process);
 
   final String folder;
-  final StartedProcess process;
+  final RunningSetup process;
   bool ready = false;
 }
 
@@ -199,6 +200,8 @@ class AppUpdate extends ChangeNotifier {
   // Counts the clicks and give-ups: a click that is no longer the newest stops.
   int _attempt = 0;
   _HandOver? _handOver;
+  // Every setup started that may still run, given up or not.
+  final _setups = <RunningSetup>[];
   Timer? _first;
   Timer? _again;
   Timer? _closeWatch;
@@ -223,6 +226,9 @@ class AppUpdate extends ChangeNotifier {
     _first?.cancel();
     _again?.cancel();
     _closeWatch?.cancel();
+    for (final setup in _setups) {
+      setup.stopWatching();
+    }
     oldCopies.dispose();
     super.dispose();
   }
@@ -292,8 +298,15 @@ class AppUpdate extends ChangeNotifier {
       final result = json['result'];
       if (result is! String || result == 'updated') return;
       final build = json['build'];
-      if (result == 'not-started' && build is int) settings.notStartedUpdateBuild = build;
-      _set(_state, message: _sentenceOf(result));
+      var message = _sentenceOf(result);
+      if (result == 'not-started' && build is int) {
+        try {
+          settings.notStartedUpdateBuild = build;
+        } on SettingsSaveException catch (e) {
+          message = '$message ${e.message}';
+        }
+      }
+      _set(_state, message: message);
     } on FormatException {
       // Not a result.
     }
@@ -417,7 +430,7 @@ class AppUpdate extends ChangeNotifier {
           'to': '${file.version.name}-build${file.version.build}',
         }),
       );
-      final StartedProcess? process;
+      final RunningSetup? process;
       try {
         process = await startCheckedSetup(
           system,
@@ -425,6 +438,7 @@ class AppUpdate extends ChangeNotifier {
           size: file.size,
           sha256: file.sha256,
           wanted: () => current() && !_exiting,
+          poll: times.readyPoll,
         );
       } on SetupChanged {
         throw const _Stop(_notChecked);
@@ -436,6 +450,9 @@ class AppUpdate extends ChangeNotifier {
         if (current()) _set(UpdateState.offered);
         return;
       }
+      _setups
+        ..removeWhere((setup) => setup.ended)
+        ..add(process);
       final handOver = _handOver = _HandOver(folder, process);
       final answer = await _ready(handOver, current);
       if (!current()) return;
@@ -525,11 +542,14 @@ class AppUpdate extends ChangeNotifier {
   /// setup that hears nothing; and if only the later write fails, `abort`
   /// stands and the old Noted is started again. Always true without a ready
   /// setup.
-  bool mayExit() {
+  ///
+  /// [beforeSave]: the first question, before the notebook is made ready to close.
+  /// A setup that isn't ready yet may still get so while it saves.
+  bool mayExit({bool beforeSave = false}) {
     final handOver = _handOver;
     if (handOver == null) return true;
     if (!handOver.ready) {
-      _attempt++; // It stays unready, and [beforeExit] calls it off.
+      if (!beforeSave) _attempt++; // It stays unready, and [beforeExit] calls it off.
       return true;
     }
     if (_tell(handOver.folder, 'closing', 'abort')) {
