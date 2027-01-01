@@ -443,7 +443,9 @@ class _BoxHostState extends State<BoxHost> {
                       borderRadius: fill == null ? metrics.borderLg : null,
                       boxShadow: focused
                           ? null
-                          : [if (lit) ...metrics.shadowSelected, ...metrics.shadowBox],
+                          // A later shadow is painted over an earlier one: the ring is
+                          // last, or the shadow darkens it.
+                          : [...metrics.shadowBox, if (lit) ...metrics.shadowSelected],
                     ),
                   ),
                 ),

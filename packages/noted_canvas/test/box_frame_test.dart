@@ -55,6 +55,23 @@ class _Frameless extends _Module {
   BoxFrameStyle get frameStyle => BoxFrameStyle.framelessUntilSelected;
 }
 
+/// The colours on the screen.
+Future<Color Function(Offset)> _pixelsOf(WidgetTester t) async {
+  final view = t.binding.renderViews.single;
+  final layer = view.debugLayer! as OffsetLayer;
+  final size = view.size;
+  final data = (await t.runAsync(() async {
+    final image = await layer.toImage(Offset.zero & size);
+    final bytes = await image.toByteData();
+    image.dispose();
+    return bytes!;
+  }))!;
+  return (Offset at) {
+    final i = (at.dy.floor() * size.width.toInt() + at.dx.floor()) * 4;
+    return Color.fromARGB(data.getUint8(i + 3), data.getUint8(i), data.getUint8(i + 1), data.getUint8(i + 2));
+  };
+}
+
 BoxRecord _box(String id, String type, {Bounds? at}) => BoxRecord.create(
   id: id,
   typeId: type,
@@ -145,7 +162,7 @@ void main() {
       testWidgets('selecting a box and typing in it keep its shadow, under the ring', (t) async {
         final c = await pump(t, _box('a', 'test.text'));
         expect(shadowOf(t, 'a'), shadowBox);
-        final lifted = [...metrics.shadowSelected, ...shadowBox];
+        final lifted = [...shadowBox, ...metrics.shadowSelected];
         c.select('a');
         await t.pump();
         expect(shadowOf(t, 'a'), lifted, reason: 'selected');
@@ -153,6 +170,21 @@ void main() {
         c.setEditing('a', true);
         await t.pump();
         expect(shadowOf(t, 'a'), lifted, reason: 'editing');
+      });
+
+      testWidgets("the ring is its token's colour all round, not darkened by the shadow", (t) async {
+        final c = await pump(t, _box('a', 'test.text'), select: true);
+        expect(c.selectedId, 'a');
+        final frame = t.getRect(ofBox('a', 'box-frame-fill'));
+        final pixels = await _pixelsOf(t);
+        // 2px outside each edge: in the 3px ring, clear of the handles.
+        for (final (side, at) in [
+          ('left', Offset(frame.left - 2, frame.top + 20)),
+          ('right', Offset(frame.right + 1, frame.top + 20)),
+          ('bottom', Offset(frame.left + 40, frame.bottom + 1)),
+        ]) {
+          expect(pixels(at), metrics.shadowSelected.single.color, reason: side);
+        }
       });
 
       testWidgets('each box of a multi-selection has the ring over its shadow', (t) async {
@@ -164,7 +196,7 @@ void main() {
         await t.pump();
         expect(c.multiSelection, ['a', 'b']);
         for (final id in c.multiSelection) {
-          expect(shadowOf(t, id), [...metrics.shadowSelected, ...shadowBox], reason: id);
+          expect(shadowOf(t, id), [...shadowBox, ...metrics.shadowSelected], reason: id);
         }
       });
 
@@ -178,7 +210,7 @@ void main() {
           expect(borderOf(t, key).top.width, width);
           c.select('a');
           await t.pump();
-          expect(shadowOf(t, 'a'), [...metrics.shadowSelected, ...shadowBox]);
+          expect(shadowOf(t, 'a'), [...shadowBox, ...metrics.shadowSelected]);
           expect(borderOf(t, key).top.width, width);
         });
       }
@@ -210,7 +242,7 @@ void main() {
         await t.pump();
         c.select('a');
         await t.pump();
-        expect(shadowOf(t, 'a'), [...metrics.shadowSelected, ...shadowBox]);
+        expect(shadowOf(t, 'a'), [...shadowBox, ...metrics.shadowSelected]);
         expect(shadowOf(t, 'b'), shadowBox);
         expect((t.widget<DecoratedBox>(ofBox('a', 'box-frame-border')).decoration as BoxDecoration).border!.top.width, 2);
       });
@@ -324,7 +356,7 @@ void main() {
         expect(side.width, 2);
         expect(
           decorationOf(t, 'box-frame-fill').boxShadow,
-          [...metrics.shadowSelected, ...shadowBox],
+          [...shadowBox, ...metrics.shadowSelected],
         );
         expect(metrics.shadowSelected.single.spreadRadius, 3);
         for (final h in handles()) {
