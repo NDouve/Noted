@@ -65,7 +65,19 @@ void main() {
   String standalone(Notebook nb) => nb.tree.roots.firstWhere((p) => nb.binderOfPage(p.id) == null).id;
   File binders() => File('${root.path}${sep}app${sep}binders.json');
   String last(String p) => p.split(RegExp(r'[\\/]')).last;
-  Map<String, Object?> saved() => jsonDecode(binders().readAsStringSync()) as Map<String, Object?>;
+  // Windows refuses to open a file for the moment another one is put over it.
+  String textOf(File file) {
+    for (var tries = 0; ; tries++) {
+      try {
+        return file.readAsStringSync();
+      } on PathAccessException {
+        if (tries == 100) rethrow;
+        sleep(const Duration(milliseconds: 5));
+      }
+    }
+  }
+
+  Map<String, Object?> saved() => jsonDecode(textOf(binders())) as Map<String, Object?>;
   List<String> listedOnDisk() => [for (final p in saved()['binders'] as List) last(p as String)];
   String at(String name) => '${root.path}${sep}Shelf$sep$name';
   void renameOnDisk(String from, String to) => Directory(at(from)).renameSync(at(to));
@@ -257,7 +269,14 @@ void main() {
     // The titles saved on this device.
     List<Object?> heldOnDisk() => [for (final e in (saved()['heldTitles'] as List?) ?? const []) (e as Map)['title']];
 
-    String? titleIn(String folder, String page) => readPage(File('$folder$sep$page.canvas').readAsStringSync()).meta.title;
+    // Null while there is no file, as for a moment when the page is replaced.
+    String? titleIn(String folder, String page) {
+      try {
+        return readPage(textOf(File('$folder$sep$page.canvas'))).meta.title;
+      } on PathNotFoundException {
+        return null;
+      }
+    }
 
     test('it is given to it when the folder is back, and goes with the binder when that is removed, which asks first', () async {
       final t = await kept();
@@ -598,6 +617,141 @@ void main() {
       });
     }
 
+    // What a kill leaves: the files under the root as they are now, put back by [restored].
+    Map<String, Uint8List> killed() => {
+      for (final f in root.listSync(recursive: true).whereType<File>()) f.path: f.readAsBytesSync(),
+    };
+    void restored(Map<String, Uint8List> files) {
+      for (final f in root.listSync(recursive: true).whereType<File>()) {
+        if (!files.containsKey(f.path)) f.deleteSync();
+      }
+      for (final MapEntry(:key, :value) in files.entries) {
+        File(key)
+          ..parent.createSync(recursive: true)
+          ..writeAsBytesSync(value);
+      }
+    }
+
+    // "Typed" is being written to its page, on screen or not, when the page gets [titles] one
+    // after the other; killed with "Typed" in the page's file and the last of them on this device.
+    // With [settled] the same one title later: "Typed" is settled, and "Second" being written.
+    Future<String> killedBetween(List<String> titles, {required bool onScreen, bool settled = false}) async {
+      final String page, id;
+      final Notebook nb;
+      if (onScreen) {
+        (:page, :id) = await keptOnScreen();
+        nb = make(saveDelay: const Duration(minutes: 10));
+      } else {
+        final t = await kept();
+        (nb, page, id) = (t.nb, t.page, t.id);
+      }
+      await realIoUntil(() => heldOnDisk().isNotEmpty, 'the title to be saved');
+      final was = settled ? 'Typed' : ((saved()['heldTitles'] as List).single as Map)['was'];
+      final written = settled ? 'Second' : 'Typed';
+      final go = [for (var i = settled ? 3 : 2; i > 0; i--) Completer<void>()];
+      var writes = 0;
+      Map<String, Uint8List>? files;
+      // The moment is short: looked for as each write starts, also that of the list.
+      bool caught() {
+        if (files != null) return true;
+        if ((saved()['heldTitles'] as List?)?.singleOrNull case final Map<dynamic, dynamic> e when e['title'] == titles.last && e['was'] == was) {
+          if (titleIn(at('Old'), page) == written) files = killed();
+        }
+        return files != null;
+      }
+
+      Future<void> typed(String title) async => onScreen ? await nb.rename(page, title) : expect(nb.holdTitle(page, title, 'Typed', awayIn: id), isTrue);
+
+      registerCoordinator(
+        root.path,
+        _Stalled((w) {
+          if (writes > 0) caught();
+          return writes < go.length && w.intents.any((i) => last(i.path).startsWith(page));
+        }, () => go[writes++].future),
+      );
+      if (onScreen) {
+        await nb.load();
+      } else {
+        Directory('${root.path}${sep}gone').renameSync(at('Old'));
+        await nb.checkFolders();
+      }
+      await realIoUntil(() => writes == 1, 'the write of "Typed"');
+      if (settled) {
+        await typed(written);
+        go[0].complete();
+        await realIoUntil(() => writes == 2, 'the write of "Second"');
+      }
+      for (final title in titles) {
+        await typed(title);
+      }
+      go[go.length - 2].complete();
+      await realIoUntil(() => writes == go.length && caught(), '"$written" in the file, and the newer title saved over what the page was called');
+      go.last.complete();
+      await realIoUntil(() => heldOnDisk().isEmpty, 'the titles to be settled');
+      await close(nb);
+      unregisterCoordinator(root.path);
+      restored(files!);
+      return page;
+    }
+
+    for (final onScreen in [true, false]) {
+      for (final (titles, settled) in [
+        (['Second'], false),
+        (['Second', 'Third'], false),
+        (['Third'], true),
+      ]) {
+        final what = '${settled ? 'a third title' : titles.length == 1 ? 'a second title' : 'a second and a third title'} ${onScreen ? 'the open page gets' : 'typed for a closed page'}';
+        test('killed after the ${settled ? 'second' : 'first'} was written and before $what: the last one is given after a restart', () async {
+          final page = await killedBetween(titles, onScreen: onScreen, settled: settled);
+          final said = <String>[];
+          final again = make();
+          final sub = again.attachmentNotices.listen(said.add);
+          addTearDown(sub.cancel);
+          await again.load();
+          await realIoUntil(() => heldOnDisk().isEmpty, 'the title to be settled');
+          await again.flush();
+          expect(titleIn(at('Old'), page), titles.last);
+          expect(again.pageTitleOf(page), titles.last);
+          expect(said, isEmpty);
+        });
+      }
+
+      test('killed there, a title the ${onScreen ? 'open' : 'closed'} page got elsewhere meanwhile stays, and that is said', () async {
+        final page = await killedBetween(['Second', 'Third'], onScreen: onScreen);
+        final file = File('${at('Old')}$sep$page.canvas');
+        final p = readPage(file.readAsStringSync());
+        file.writeAsStringSync(writePage(p.withMeta(p.meta.withTitle('Theirs'))));
+        final said = <String>[];
+        final again = make();
+        final sub = again.attachmentNotices.listen(said.add);
+        addTearDown(sub.cancel);
+        await again.load();
+        await realIoUntil(() => heldOnDisk().isEmpty, 'the title to be settled');
+        await again.flush();
+        expect(titleIn(at('Old'), page), 'Theirs');
+        expect(said, ['The title "Third" wasn\'t used: the page was renamed to "Theirs" meanwhile.']);
+      });
+    }
+
+    test('one replaced while the folder is away never reached the page: a page called that elsewhere keeps it', () async {
+      final t = await kept();
+      expect(t.nb.holdTitle(t.page, 'Second', 'Typed'), isTrue);
+      await realIoUntil(() => heldOnDisk().contains('Second'), 'the save of the second');
+      expect((saved()['heldTitles'] as List).single, isNot(contains('since')));
+      final file = File('${root.path}${sep}gone$sep${t.page}.canvas');
+      final p = readPage(file.readAsStringSync());
+      file.writeAsStringSync(writePage(p.withMeta(p.meta.withTitle('Typed'))));
+      final said = <String>[];
+      final sub = t.nb.attachmentNotices.listen(said.add);
+      addTearDown(sub.cancel);
+      Directory('${root.path}${sep}gone').renameSync(at('Old'));
+      await t.nb.checkFolders();
+      await realIoUntil(() => t.nb.heldTitleOf(t.page) == null, 'the title to be settled');
+      await t.nb.flush();
+      expect(titleIn(at('Old'), t.page), 'Typed');
+      expect(said, ['The title "Second" wasn\'t used: the page was renamed to "Typed" meanwhile.']);
+    });
+
     test('of a page in the default folder it comes back after a restart', () async {
       final t = await started();
       final page = standalone(t.nb);
@@ -764,6 +918,7 @@ void main() {
         'text',
         {'binder': 'aaaaaaaaaaaaaaaa', 'page': 7, 'title': 'No page', 'was': ''},
         {'elsewhere': true, 'page': 'bbbbbbbbbbbbbbbb', 'title': 'No place', 'was': 'x'},
+        {'binder': 'aaaaaaaaaaaaaaaa', 'page': 'cccccccccccccccc', 'title': 'No titles', 'was': '', 'since': ['x', 1]},
       ];
       binders().writeAsStringSync(jsonEncode({...json, 'heldTitles': [mine, ...odd]}));
       final again = make();

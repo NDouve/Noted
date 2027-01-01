@@ -17,8 +17,10 @@ typedef TitlePlace = (String at, String page);
 
 /// A title typed for a page that can't take it now. [was] is the title it
 /// replaces: a page called something else by then keeps its newer title. [gone]:
-/// the binder is back without the page, which was said.
-typedef HeldTitle = ({String title, String was, bool gone});
+/// the binder is back without the page, which was said. [local]: every title of this device the
+/// page may have had since [was], the oldest first, also [title] once it was given: a page called
+/// one of them was renamed by nobody else.
+typedef HeldTitle = ({String title, String was, bool gone, List<String> local});
 
 /// The titles typed for pages whose folder is away or that can't be written,
 /// until their pages take them.
@@ -31,7 +33,8 @@ class HeldTitles {
 
   /// The field of `binders.json`: a list of entries with `binder` (an id, empty for
   /// the default folder of pages) or `folder` (a stored path), `page`, `title`, `was`
-  /// and, when it is so, `gone`.
+  /// and, when it is so, `gone`, and `since`: the titles it replaced that the page may have
+  /// had since `was`.
   static const String field = 'heldTitles';
 
   // Saves `binders.json`; ends without an error also when that failed ([unsaved]).
@@ -86,13 +89,27 @@ class HeldTitles {
   /// Holds [title], typed for [place] while its page was called [was].
   void hold(TitlePlace place, String title, String was) {
     _drafts.remove(place);
-    _held[place] = (title: title, was: _held[place]?.was ?? was, gone: false);
+    _held[place] = _over(place, title, was);
     unawaited(store());
   }
 
+  // [title] in place of the one held for [place], if any: until that is settled the page may be
+  // called what it was, or any title it was given since.
+  HeldTitle _over(TitlePlace place, String title, String was) {
+    final held = _held[place];
+    return (title: title, was: held?.was ?? was, gone: false, local: held?.local ?? const []);
+  }
+
+  // [h], whose title the page has or may get now.
+  static HeldTitle _inPage(HeldTitle h) =>
+      h.local.lastOrNull == h.title ? h : (title: h.title, was: h.was, gone: h.gone, local: [...h.local, h.title]);
+
+  /// The page of [place] is given [held], what is held for it, now. What is held then.
+  HeldTitle giving(TitlePlace place, HeldTitle held) => _held[place] = _inPage(held);
+
   /// Saves [title], which stays in the field of [place]'s page.
   void draft(TitlePlace place, String title, String was) {
-    _drafts[place] = (title: title, was: was, gone: false);
+    _drafts[place] = (title: title, was: was, gone: false, local: const []);
     unawaited(store());
   }
 
@@ -104,7 +121,7 @@ class HeldTitles {
   bool take(TitlePlace place, String title, Object? on) {
     final draft = _drafts.remove(place);
     if (draft == null) return false;
-    _held[place] = (title: title, was: _held[place]?.was ?? draft.was, gone: false);
+    _held[place] = _inPage(_over(place, title, draft.was));
     if (on != null) given[on] = title;
     unawaited(store());
     return true;
@@ -115,7 +132,7 @@ class HeldTitles {
   void retitle(TitlePlace place, String title, Object on) {
     final held = _held[place];
     if (held == null || given[on] == null) return;
-    _held[place] = (title: title, was: held.was, gone: false);
+    _held[place] = _inPage(_over(place, title, held.was));
     given[on] = title;
     unawaited(store());
   }
@@ -129,7 +146,7 @@ class HeldTitles {
   void setGone(TitlePlace place, {required bool gone}) {
     final h = _held[place];
     if (h == null || h.gone == gone) return;
-    _held[place] = (title: h.title, was: h.was, gone: gone);
+    _held[place] = (title: h.title, was: h.was, gone: gone, local: h.local);
     unawaited(store());
   }
 
@@ -138,7 +155,9 @@ class HeldTitles {
     final typed = _held[place];
     if (typed == null) return;
     if (on != null && typed == title) given[on] = null;
-    typed == title ? _held.remove(place) : _held[place] = (title: typed.title, was: title.title, gone: false);
+    // Those up to [title] are over; those since (a list only gets longer) may be in the page already.
+    final local = typed.local.skip(title.local.length).toList();
+    typed == title ? _held.remove(place) : _held[place] = (title: typed.title, was: title.title, gone: false, local: local);
     unawaited(store());
   }
 
@@ -191,13 +210,16 @@ class HeldTitles {
         continue;
       }
       final entry = _read[place] = (e as Map).cast<String, Object?>();
-      _held.putIfAbsent(place, () => (title: entry['title']! as String, was: entry['was']! as String, gone: entry['gone'] == true));
+      // Nothing says whether its page was given the title before Noted stopped: it may have been.
+      final held = (title: entry['title']! as String, was: entry['was']! as String, gone: entry['gone'] == true, local: [...?(entry['since'] as List?)?.cast<String>()]);
+      _held.putIfAbsent(place, () => _inPage(held));
     }
   }
 
   static TitlePlace? _placeIn(Object? e) {
     if (e is! Map || e['page'] is! String || e['title'] is! String || e['was'] is! String) return null;
     if (e['page'] == '' || e['title'] == '' || (e.containsKey('gone') && e['gone'] is! bool)) return null;
+    if (e.containsKey('since') && !(e['since'] is List && (e['since'] as List).every((t) => t is String))) return null;
     return switch ((e['binder'], e['folder'])) {
       (final String id, null) => (id, e['page'] as String), // empty: the default folder of pages
       (null, final String path) when path.isNotEmpty => (resolveStoredPath(path), e['page'] as String),
@@ -208,7 +230,7 @@ class HeldTitles {
   // What is held, with what is in a field over it.
   Map<TitlePlace, HeldTitle> get _all => {
     ..._held,
-    for (final MapEntry(:key, :value) in _drafts.entries) key: (title: value.title, was: _held[key]?.was ?? value.was, gone: false),
+    for (final MapEntry(:key, :value) in _drafts.entries) key: _over(key, value.title, value.was),
   };
 
   // A binder's id has no separator, and a folder's path always has one.
@@ -232,6 +254,8 @@ class HeldTitles {
       'was': h.was,
     };
     h.gone ? entry['gone'] = true : entry.remove('gone');
+    final since = {...h.local}..remove(h.title);
+    since.isEmpty ? entry.remove('since') : entry['since'] = [...since];
     return entry;
   }
 

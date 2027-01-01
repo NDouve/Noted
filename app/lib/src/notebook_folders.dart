@@ -907,7 +907,7 @@ extension NotebookFolders on Notebook {
 
   Future<void> _giveTitlesNow() async {
     unawaited(_heldTitles.store()); // again, when that failed
-    for (final MapEntry(key: key, value: held) in _heldTitles.entries) {
+    for (var MapEntry(key: key, value: held) in _heldTitles.entries) {
       final (at, page) = key;
       final loc = _loc[page];
       final open = currentId == page ? _current : null;
@@ -921,12 +921,12 @@ extension NotebookFolders on Notebook {
       }
       if (_disposed || loc == null || binderKeyOf(loc) != at || _isLocked(loc) || (open?.readOnly ?? false) || _heldTitles[key] != held) continue;
       final now = open?.page.meta.title ?? _metas[page]?.title;
-      final renamed = now != held.was && now != held.title && (open == null || now != _heldTitles.given[open]);
+      final renamed = now != held.was && now != held.title && !held.local.contains(now);
       // Nobody would see the notice while Noted closes: it is said at the next start.
       if (now == null || (_exiting && renamed)) continue;
       // Held until it is written: a write can hang, and exit counts what is held.
       try {
-        if (!renamed && now != held.title) {
+        if (!renamed && now != (held = _heldTitles.giving(key, held)).title) {
           await rename(page, held.title, was: now);
           if (open != null) _heldTitles.given[open] = held.title;
         }
