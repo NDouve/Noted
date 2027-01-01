@@ -2374,6 +2374,9 @@ Describe 'package-windows.ps1' {
     $script:pkg = Join-Path $s 'package-windows.ps1'
     $script:release = Join-Path $script:app 'build\windows\x64\runner\Release'
     New-Exe (Join-Path $script:release 'noted.exe') 'app'
+    # The app's own code, with a string every build has (-SkipBuild checks it).
+    New-Item -ItemType Directory -Force (Join-Path $script:release 'data') | Out-Null
+    Set-Content (Join-Path $script:release 'data\app.so') 'noted-binder.json'
     $script:local = Join-Path $script:app 'local'
     $global:FakeDartArgs = $null
     # What the fake compiler writes: a fake server of this version and payload.
@@ -2561,8 +2564,9 @@ Describe 'package-windows.ps1' {
     function global:flutter {
       $global:FlutterCwd += (Get-Location).Path
       $exe = Join-Path (Get-Location).Path 'build\windows\x64\runner\Release\noted.exe'
-      New-Item -ItemType Directory -Force (Split-Path -Parent $exe) | Out-Null
+      New-Item -ItemType Directory -Force (Join-Path (Split-Path -Parent $exe) 'data') | Out-Null
       [IO.File]::WriteAllText($exe, 'new build')
+      [IO.File]::WriteAllText((Join-Path (Split-Path -Parent $exe) 'data\app.so'), 'noted-binder.json')
       $global:LASTEXITCODE = 0
     }
   }

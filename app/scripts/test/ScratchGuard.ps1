@@ -633,6 +633,58 @@ function New-FakeClaude([string]$Dir) {
   $cmd
 }
 
+# mcp-install.ps1's held files without Win32, for a suite that runs where there is
+# none: a hold is a path, and a rename never replaces.
+function Add-FakeHeldFile {
+  if ('NotedHeldFile' -as [type]) { return }
+  Add-Type -TypeDefinition @'
+using System;
+using System.ComponentModel;
+using System.IO;
+using System.Security.Cryptography;
+public sealed class NotedHold : IDisposable {
+  public string Path, Folder, Name, Identity, LastHash;
+  public bool IsDisposed;
+  public NotedHold(string folder, string name) {
+    Folder = folder; Name = name; Path = name == null ? folder : System.IO.Path.Combine(folder, name);
+    Identity = Path;
+  }
+  public byte[] ReadAll() { return File.ReadAllBytes(Path); }
+  public string Hash() {
+    using (SHA256 sha = SHA256.Create()) LastHash = BitConverter.ToString(sha.ComputeHash(ReadAll())).Replace("-", "");
+    return LastHash;
+  }
+  public void Dispose() { IsDisposed = true; }
+}
+public static class NotedHeldFile {
+  public static NotedHold HoldFolder(string path) { return new NotedHold(path, null); }
+  public static NotedHold HoldToAct(NotedHold folder, string name, bool exe) { return HoldToRead(System.IO.Path.Combine(folder.Path, name)); }
+  public static NotedHold HoldToRead(string path) {
+    if (!File.Exists(path)) throw new Win32Exception(2);
+    return new NotedHold(System.IO.Path.GetDirectoryName(path), System.IO.Path.GetFileName(path));
+  }
+  public static NotedHold OpenLock(NotedHold folder) {
+    NotedHold h = new NotedHold(folder.Path, "noted_mcp.install.lock");
+    File.WriteAllBytes(h.Path, new byte[0]);
+    return h;
+  }
+  public static string CreateFromHold(NotedHold folder, string name, NotedHold source) {
+    string to = System.IO.Path.Combine(folder.Path, name);
+    File.Copy(source.Path, to);
+    return to;
+  }
+  public static void Rename(NotedHold h, string name, string pattern) {
+    string to = System.IO.Path.Combine(h.Folder, name);
+    if (File.Exists(to)) throw new Win32Exception(183);
+    File.Move(h.Path, to);
+    h.Name = name; h.Path = to;
+  }
+  public static void Delete(NotedHold h) { File.Delete(h.Path); h.Dispose(); }
+  public static void ReleaseDelete(NotedHold h) { }
+}
+'@
+}
+
 # The watcher of run-integration-tests.ps1 (its C# in $Source) with fake reads
 # in place of Windows: Watch is the watcher, Reads the fake. A test sets the
 # fields of Reads.Apps[id] (made with Reads.Add) while the watcher runs.
@@ -704,7 +756,7 @@ $script:GuardedFunctions = @{
 # Further named parameters of a guarded function that name no real target (a
 # version, a wait, the folder the probe makes its empty folder in), allowed.
 $script:GuardedOptional = @{
-  'install-mcpserver'    = @('ExpectVersion', 'LockWait', 'ProbeRoot', 'ProbeTimeout', 'Status', 'SourceHold', 'SourceError')
+  'install-mcpserver'    = @('ExpectVersion', 'LockWait', 'ProbeRoot', 'ProbeTimeout', 'Status', 'SourceHold', 'SourceError', 'UpgradeOnly')
   'get-mcpserverversion' = @('TimeoutSec')
   'get-mcpexpectedversion' = @('Expect', 'Holds')
 }

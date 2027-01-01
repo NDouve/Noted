@@ -62,62 +62,13 @@ function Set-PortableCalls {
   function global:Get-OldClassValue($Roots, [string]$SubKey, [string]$Name) { $global:OldTestRegistry["$SubKey|$Name"] }
   function global:Set-OldClassValue($Roots, [string]$SubKey, [string]$Name, [string]$Value) { $global:OldTestRegistry["$SubKey|$Name"] = $Value }
   function global:Send-OldAssociationsChanged { }
-  function global:Initialize-NotedHeldFile { if (-not ('NotedHeldFile' -as [type])) { Add-Type -TypeDefinition $global:OldTestHeldFile } }
+  function global:Initialize-NotedHeldFile { Add-FakeHeldFile }
   # A server here is a file that says what it would answer (New-Server).
   function global:Get-McpServerVersion([string]$Exe) {
     if ([IO.File]::ReadAllText($Exe) -cnotmatch "`nserver (\S+) (\S+) ") { return @{ Ok = $false; Error = 'no answer' } }
     @{ Ok = $true; Name = $Matches[1]; Version = $Matches[2]; Error = $null }
   }
 }
-
-# mcp-install.ps1's held files without Win32, for the installer's own steps: a
-# hold is a path, and a rename never replaces.
-$global:OldTestHeldFile = @'
-using System;
-using System.ComponentModel;
-using System.IO;
-using System.Security.Cryptography;
-public sealed class NotedHold : IDisposable {
-  public string Path, Folder, Name, Identity, LastHash;
-  public bool IsDisposed;
-  public NotedHold(string folder, string name) {
-    Folder = folder; Name = name; Path = name == null ? folder : System.IO.Path.Combine(folder, name);
-    Identity = Path;
-  }
-  public byte[] ReadAll() { return File.ReadAllBytes(Path); }
-  public string Hash() {
-    using (SHA256 sha = SHA256.Create()) LastHash = BitConverter.ToString(sha.ComputeHash(ReadAll())).Replace("-", "");
-    return LastHash;
-  }
-  public void Dispose() { IsDisposed = true; }
-}
-public static class NotedHeldFile {
-  public static NotedHold HoldFolder(string path) { return new NotedHold(path, null); }
-  public static NotedHold HoldToAct(NotedHold folder, string name, bool exe) { return HoldToRead(System.IO.Path.Combine(folder.Path, name)); }
-  public static NotedHold HoldToRead(string path) {
-    if (!File.Exists(path)) throw new Win32Exception(2);
-    return new NotedHold(System.IO.Path.GetDirectoryName(path), System.IO.Path.GetFileName(path));
-  }
-  public static NotedHold OpenLock(NotedHold folder) {
-    NotedHold h = new NotedHold(folder.Path, "noted_mcp.install.lock");
-    File.WriteAllBytes(h.Path, new byte[0]);
-    return h;
-  }
-  public static string CreateFromHold(NotedHold folder, string name, NotedHold source) {
-    string to = System.IO.Path.Combine(folder.Path, name);
-    File.Copy(source.Path, to);
-    return to;
-  }
-  public static void Rename(NotedHold h, string name, string pattern) {
-    string to = System.IO.Path.Combine(h.Folder, name);
-    if (File.Exists(to)) throw new Win32Exception(183);
-    File.Move(h.Path, to);
-    h.Name = name; h.Path = to;
-  }
-  public static void Delete(NotedHold h) { File.Delete(h.Path); h.Dispose(); }
-  public static void ReleaseDelete(NotedHold h) { }
-}
-'@
 
 # A server that answers with $Version: on Windows a fake server exe, elsewhere
 # a file nothing starts.

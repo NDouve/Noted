@@ -114,11 +114,15 @@ void main() {
             home: Scaffold(body: PageCanvas(controller: c)),
           ),
         );
-        // The picture box decodes its image outside the test's clock.
-        for (var i = 0; i < 3; i++) {
+        // The picture box decodes its image outside the test's clock, and a busy
+        // machine takes longer: until the picture is there.
+        final picture = find.byWidgetPredicate((w) => w is RawImage && w.image != null);
+        for (var i = 0; i < 500 && picture.evaluate().isEmpty; i++) {
+          // no-fixed-wait: a step of a bounded poll on the picture.
           await t.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 20)));
           await t.pump(const Duration(milliseconds: 100));
         }
+        expect(picture, findsOneWidget);
         // The page opens with its conflict's dialog.
         await t.tap(find.text('Silence'));
         await t.pumpAndSettle();
