@@ -21,6 +21,10 @@ extension _ClipboardActions on CollectionBoxViewState {
   // copied. Else they are only copied.
   Future<void> _cut(List<String> records, List<String> fields) async {
     final copied = copyValues(_editor.data, records, fields);
+    // Paste wouldn't take it back.
+    if (copied.length > widget.module.limits.encodedBytes) {
+      return _editor.say('That is too much to cut at once. Select less.');
+    }
     if (!await _copy(copied) || !mounted || !_canEdit) return;
     if (_editor.draft != null || copyValues(_editor.data, records, fields) != copied) {
       return _editor.say('The collection changed. Try again.');

@@ -816,6 +816,26 @@ void main() {
       expect(w.notice, 'The clipboard didn\'t take the text. Try again.');
     });
 
+    testWidgets('a cut of more than a paste takes clears nothing and says so; a copy has it', (t) async {
+      // The copied row is 9 characters.
+      for (final (bytes, isCut) in [(8, false), (9, true)]) {
+        final data = one(CollectionFieldType.number, 5);
+        final w = CollectionWorld(t, data, limits: CollectionLimits(encodedBytes: bytes));
+        await w.pump();
+        await w.clickAt(w.rowHeading('r1'));
+        await w.key(LogicalKeyboardKey.keyX, ctrl: true);
+        await w.settle();
+        expect(
+          (w.cell('r1', 'text'), w.clipboard, w.notice),
+          isCut ? ('', 'First\t5\r\n', null) : ('First', null, 'That is too much to cut at once. Select less.'),
+        );
+        if (isCut) continue;
+        await w.key(LogicalKeyboardKey.keyC, ctrl: true);
+        await w.settle();
+        expect((w.clipboard, w.saved), ('First\t5\r\n', data));
+      }
+    });
+
     testWidgets('a cut of cells that changed while the clipboard took them only copies', (t) async {
       final w = await open(t, one(CollectionFieldType.number, 5));
       final answer = Completer<void>();
