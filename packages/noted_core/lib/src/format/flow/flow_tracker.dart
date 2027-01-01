@@ -137,12 +137,6 @@ extension FlowTrackerData on FlowData {
   /// The ids of the proposals applied to this box.
   Set<String> get trackerAppliedIds => {for (final e in trackerApplied) e.id};
 
-  /// The approval time of each applied proposal whose time is readable.
-  Map<String, int> get trackerAppliedAt => {
-    for (final e in trackerApplied)
-      if (e.at != null) e.id: e.at!,
-  };
-
   /// The last written review, or null.
   FlowReview? get trackerReview {
     final r = top[flowReviewKey];

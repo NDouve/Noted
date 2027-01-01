@@ -127,9 +127,6 @@ int? parseFlowColor(Object? value) {
   return int.parse(value.substring(1), radix: 16);
 }
 
-/// Writes [argb] as `#AARRGGBB` (lowercase).
-String formatFlowColor(int argb) => '#${argb.toRadixString(16).padLeft(8, '0')}';
-
 /// Whether two decoded JSON values are equal: maps by key (in any order),
 /// lists item by item, numbers by value.
 bool flowJsonEquals(Object? a, Object? b) {
