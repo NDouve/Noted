@@ -1411,7 +1411,8 @@ void main() {
         await tester.runAsync(() => tester.tap(stop));
         await until(tester, () => shows(replaceRightKeptText));
         await tester.pump(const Duration(milliseconds: 300));
-        await tester.tap(find.text('OK'));
+        expect(tester.getSize(find.textContaining(replaceRightKeptText)).width, lessThanOrEqualTo(440));
+        await tester.sendKeyEvent(LogicalKeyboardKey.enter); // OK has the focus
         await tester.pumpAndSettle();
         expect(find.textContaining(replaceRightKeptText), findsNothing);
         await tester.pumpWidget(const SizedBox());
