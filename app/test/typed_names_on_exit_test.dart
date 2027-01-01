@@ -261,6 +261,7 @@ void main() {
     nb.current!.commitOpenEditors(); // as hiding the app does, before a folder check sees it
     for (var i = 0; i < 400 && waiting().isEmpty; i++) {
       await t.pump(const Duration(milliseconds: 10));
+      // no-fixed-wait: polls the saved title, with the loop's condition
       await t.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 5)));
     }
     expect(waiting(), [('Alpha', 'Untitled page')]);
@@ -279,6 +280,7 @@ void main() {
     await run(t, nb.flush);
     for (var i = 0; i < 400 && waiting().isNotEmpty; i++) {
       await t.pump(const Duration(milliseconds: 10));
+      // no-fixed-wait: polls the saved title, with the loop's condition
       await t.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 5)));
     }
     expect(waiting(), isEmpty);

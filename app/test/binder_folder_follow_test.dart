@@ -544,6 +544,7 @@ void main() {
         final held = heldOnDisk(); // read first: a page that is saved stays so
         expect(titleIn(at('Old'), page) == 'Typed' || held.contains('Typed'), isTrue, reason: 'the title is on disk');
         if (done()) after++;
+        // no-fixed-wait: polls both files, with the loop's condition
         await Future<void>.delayed(const Duration(milliseconds: 5));
       }
       expect(after, 20, reason: 'the title was given');
