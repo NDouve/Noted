@@ -229,7 +229,8 @@ List<_Hit> _scan(String source, {required bool test, bool constants = true}) {
     final plus = RegExp(r'[A-Za-z_][\w.!?]*\.path\s*\+$').firstMatch(before);
     if (plus != null && _leadingSeparator.hasMatch(value)) {
       joined = true;
-      at = plus.start;
+      // The expression's own place in [code]: [before] is trimmed and cut.
+      at = code.lastIndexOf(plus[0]!, l.start);
     }
     if (joined &&
         _compared(code, at, l.end) &&
@@ -296,6 +297,9 @@ void main() {
         r"""if (x == dir.path + '/a') {}""",
         r"""expect(got, isNot(contains('$folder/x')));""",
       ];
+      // The same far into a file, where only a part of what stands before is read.
+      final far = '${'final n = 1;\n' * 60}${r"""if (x == dir.path + '/a') {}"""}';
+      expect(_scan(far, test: true), hasLength(1), reason: 'after 60 lines');
       const passed = [
         r"""File('${dir.path}/a').writeAsStringSync('x');""",
         r"""expect(File('${dir.path}/a').existsSync(), isTrue);""",

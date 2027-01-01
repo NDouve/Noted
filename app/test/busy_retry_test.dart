@@ -141,6 +141,11 @@ void main() {
     );
   });
 
+  group('reads beside the app\'s writes', _readsBesideWrites);
+}
+
+// The reads that run beside the app's writes try again for those writes only.
+void _readsBesideWrites() {
   late Directory root;
   setUp(() => root = Directory.systemTemp.createTempSync('noted_busy_retry'));
   tearDown(() => deleteTestFolder(root));

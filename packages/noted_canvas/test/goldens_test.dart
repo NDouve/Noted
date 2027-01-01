@@ -186,6 +186,18 @@ void main() {
     });
   });
 
+  // The limit of 0282, through the comparator every package's goldens use.
+  testWidgets('a faint change of the whole picture fails', (t) async {
+    final comparator = _scratch();
+    await _show(t, const ColoredBox(color: Color(0xFFF0F0F0)));
+    await _keep(t, comparator, 'flat.png');
+    await t.pumpWidget(const ColoredBox(color: Color(0xFFEEEEEE)));
+    final png = await _png(t);
+    final passed = await t.runAsync(() => comparator.compare(png, Uri.parse('flat.png')));
+    expect(passed, isNot(isTrue));
+    expect('${t.takeException()}', contains('pixels differ (limit'));
+  });
+
   // Each of these changes far fewer than 0.5 % of a 1200×800 picture.
   for (final (name, changed) in [
     ('the 11 px word', _page(word: false)),

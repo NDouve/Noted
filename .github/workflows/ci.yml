@@ -462,6 +462,7 @@ jobs:
           cache: true
 
       - name: Get dependencies (workspace root)
+        shell: bash
         run: bash .github/scripts/retry.sh flutter pub get
 
       - name: Shell check
