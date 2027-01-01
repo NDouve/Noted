@@ -29,19 +29,35 @@ String savableName(String text, [int length = MapDataLimits.nameLength]) {
 /// done.
 final class MapNameFormatter extends TextInputFormatter {
   /// The field before what is composed now, or before the last edit.
-  TextEditingValue? _before;
+  TextEditingValue _before = TextEditingValue.empty;
+
+  /// What the last edit left. The field can differ from it: an undo sets its
+  /// text, and a keyboard marks another word to compose, without an edit.
+  TextEditingValue _last = TextEditingValue.empty;
 
   @override
   TextEditingValue formatEditUpdate(TextEditingValue oldValue, TextEditingValue newValue) {
-    if (!_isComposing(oldValue)) _before = oldValue;
-    return _isComposing(newValue) ? newValue : _fitted(_before ?? oldValue, newValue);
+    if (!_isOfLast(oldValue)) {
+      _before = oldValue.copyWith(composing: TextRange.empty);
+    } else if (!_isComposing(oldValue) ||
+        oldValue.composing.start >= _last.composing.end ||
+        oldValue.composing.end <= _last.composing.start) {
+      // That composition was done without an edit. What it has too much goes
+      // first, in place of this edit.
+      final done = _fitted(_before, oldValue);
+      if (done.text.length < oldValue.text.length) return _last = done;
+      _before = oldValue.copyWith(composing: TextRange.empty);
+    }
+    return _last = _isComposing(newValue) ? newValue : _fitted(_before, newValue);
   }
 
   /// [value] as it is when its composition ends now, for a name that is saved in
   /// the middle of one. The field before it is known, so what was composed is
   /// cut, not the name's end.
-  TextEditingValue ended(TextEditingValue value) =>
-      _isComposing(value) ? _fitted(_before ?? TextEditingValue.empty, value) : value;
+  TextEditingValue ended(TextEditingValue value) => _isOfLast(value) ? _fitted(_before, value) : value;
+
+  /// Whether [value] has the text of a composition that the last edit left open.
+  bool _isOfLast(TextEditingValue value) => _isComposing(_last) && value.text == _last.text;
 
   static bool _isComposing(TextEditingValue value) => value.composing.isValid && !value.composing.isCollapsed;
 
@@ -103,7 +119,11 @@ final class MapNameFormatter extends TextInputFormatter {
       while (head < mostHead && old.codeUnitAt(head) == text.codeUnitAt(head)) {
         head++;
       }
-      return (head, tail);
+      // Two characters can share a half.
+      return (
+        CharacterRange.at(old, head).stringBeforeLength,
+        CharacterRange.at(old, old.length - tail).stringAfterLength,
+      );
     }
 
     final anywhere = endingBy(0);

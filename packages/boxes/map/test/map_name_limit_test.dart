@@ -245,6 +245,75 @@ void main() {
       });
     }
 
+    final ends = <(String, Future<void> Function(WidgetTester, MapWorld, TextEditingController))>[
+      (
+        'by the keyboard',
+        (t, w, field) async =>
+            t.testTextInput.updateEditingValue(field.value.copyWith(composing: TextRange.empty)),
+      ),
+      ('by the commit', (t, w, field) async => w.map.commitText()),
+      ('by leaving the field', (t, w, field) async => FocusManager.instance.primaryFocus!.unfocus()),
+    ];
+    for (final (how, end) in ends) {
+      // A phone's keyboard marks the word at the caret, with no edit.
+      for (final outside in [false, true]) {
+        testWidgets('a marked word${outside ? ' of a text set from outside' : ''}, ended $how', (t) async {
+          final name = '${'a' * 199}Z', set = '${'b' * 199}Y';
+          final w = await titled(t, 'a' * 199, at(199));
+          final field = t.widget<TextField>(title()).controller!;
+          t.testTextInput.updateEditingValue(put(field.value, 'Z'));
+          if (outside) field.value = TextEditingValue(text: set, selection: at(0));
+          final left = outside ? set : name;
+          t.testTextInput.updateEditingValue(TextEditingValue(text: left, selection: at(0)));
+          t.testTextInput.updateEditingValue(
+            TextEditingValue(text: left, selection: at(0), composing: const TextRange(start: 0, end: 200)),
+          );
+          t.testTextInput.updateEditingValue(
+            TextEditingValue(text: 'X$left', selection: at(1), composing: const TextRange(start: 0, end: 201)),
+          );
+          await w.settle();
+          await end(t, w, field);
+          await w.settle();
+          w.map.commitText();
+          await w.settle();
+          expect(w.saved.title, left);
+        });
+      }
+
+      testWidgets('two words composed one after the other, ended $how', (t) async {
+        final w = await titled(t, full, at(0));
+        final field = t.widget<TextField>(title()).controller!;
+        t.testTextInput.updateEditingValue(put(field.value, 'X', composing: true));
+        final moved = field.value.copyWith(selection: at(150), composing: const TextRange(start: 140, end: 150));
+        t.testTextInput.updateEditingValue(moved);
+        t.testTextInput.updateEditingValue(put(moved, 'Y', composing: true));
+        await w.settle();
+        await end(t, w, field);
+        await w.settle();
+        w.map.commitText();
+        await w.settle();
+        expect(w.saved.title, full);
+      });
+    }
+
+    test('a correction away from the caret never leaves half a character', () {
+      String corrected(String emoji, String by) {
+        final tail = 'a' * 198;
+        final from = TextEditingValue(text: '$emoji$tail', selection: at(200));
+        final to = TextEditingValue(text: '$by$tail', selection: at(198 + by.length));
+        final text = MapNameFormatter().formatEditUpdate(from, to).text;
+        expect(text, endsWith(tail));
+        return text.substring(0, text.length - tail.length);
+      }
+
+      // The same first half.
+      expect(corrected('\u{1F600}', '\u{1F603}'), '\u{1F603}');
+      expect(corrected('\u{1F600}', '\u{1F603}X'), '\u{1F603}');
+      expect(corrected('\u{1F600}', '\u{1F603}\u{1F604}'), '\u{1F603}');
+      // The same second half.
+      expect(corrected('\u{1F600}', 'X\u{1FA00}'), 'X');
+    });
+
     testWidgets('a letter deleted from it', (t) async {
       final w = await titled(t, full, at(100));
       t.testTextInput.updateEditingValue(
