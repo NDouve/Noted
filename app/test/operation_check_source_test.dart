@@ -77,7 +77,8 @@ const _operations = {
   // A new binder: its folder, its first file, the removal. The claim on the
   // folder carries the check.
   '_makeBinderFolder', '_createBinder', '_publishFirst',
-  '_publishBinderFile', '_removeNewFolder', '_openBinder',
+  '_publishBinderFile', '_removeNewFolder', '_openBinder', '_newBinderFolder',
+  'createBinderFromTemplate', 'createBinderFromTemplateInDefault',
   // The copy beside a file, kept files and a merged conflict copy.
   '_publishConflictCopy', '_landKeptAssetsNow', '_landFiles',
   '_removeEmptyDirs', '_mergeConflictCopy', '_mergeOwnCopyRounds',
