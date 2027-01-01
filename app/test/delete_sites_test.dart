@@ -409,7 +409,7 @@ final List<Site> renameSites = [
   ),
   (
     'app/lib/src/page_title_field.dart',
-    'Future.microtask(() => nb.rename(id, typed).catchError((Object _) {}));',
+    'await nb.rename(id, typed);',
     1,
     _rename,
   ),

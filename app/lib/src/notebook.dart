@@ -10315,7 +10315,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     if (known != null && expectId != null && known.binder?.id != expectId) throw NotebookFolders._changedBinder;
     if (known != null) return (section: known, added: false, wasRemoved: false);
     _refuseWhileHeld();
-    if (await _openForWaiting(path, expectId) case final there?) return (section: there, added: false, wasRemoved: false);
+    if (_waitedFor().isEmpty ? null : await _openForWaiting(path, expectId) case final there?) return (section: there, added: false, wasRemoved: false);
     final claim = await _takeFolder(path, _FolderUse.adding);
     try {
       if (path == defaultFolderPath || _folders.containsKey(path)) {
@@ -12867,7 +12867,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
           }
         : null;
     final removed = List<String>.of(_removedBinders);
-    final copies = _copyRecords(), titles = _heldTitles.toJson();
+    final copies = _knownCopies.records(_waitedFor()), titles = _heldTitles.toJson();
     await _afterSaves(() async {
       await createFolderCoordinated(f.parent);
       _settings = _settings

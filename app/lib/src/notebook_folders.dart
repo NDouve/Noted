@@ -1103,16 +1103,16 @@ extension NotebookFolders on Notebook {
   // Whether a title or a cover change waits for the binder [id] listed in [path].
   bool _typedWaitsFor(String id, String path) => _heldTitles.anyIn(id) || (_coverPending[Notebook._key(path)]?.isNotEmpty ?? false);
 
-  // What `binders.json` keeps to tell copies from the folders of the binders that something waits for.
-  Map<String, Object?> _copyRecords() => _knownCopies.records({
+  // The ids of the listed binders that something waits for: `binders.json` keeps what tells their folders from copies.
+  Set<String> _waitedFor() => {
     for (final b in _binders.values)
       if (_binderIds[Notebook._key(b.path)] case final id? when _editKeptFor(b.path) || _typedWaitsFor(id, b.path)) id,
-  });
+  };
 
   // Saves that when it isn't on disk as it is now: something waits, or nothing does any more, or a copy was seen.
   Future<void> _saveKnownCopies() async {
     if (_disposed || _settingsHeld != null || bindersFile == null) return;
-    if (_knownCopies.due(_copyRecords(), now())) await _saveSettings();
+    if (_knownCopies.due(_knownCopies.records(_waitedFor()), now())) await _saveSettings();
   }
 
   // Whether [x] and [y] keep the same edit, whatever folder each is for.
