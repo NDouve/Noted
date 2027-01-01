@@ -135,7 +135,8 @@ void main() {
     });
   });
 
-  test('a picked file keeps its whole name', () async {
+  // Windows allows no `\` in a name.
+  test('a picked file keeps its whole name', skip: Platform.isWindows, () async {
     picker().files = [XFile.fromData(Uint8List.fromList([1]), name: r'a\b.png', path: r'a\b.png')];
     expect((await pickAttachments(imagesOnly: true)).single.name, r'a\b.png');
   });
