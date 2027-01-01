@@ -2,6 +2,7 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
+import 'package:flutter/material.dart';
 import 'package:noted_box_steward/noted_box_steward.dart';
 import 'package:noted_core/noted_core.dart' show StewardLevel;
 
@@ -54,11 +55,29 @@ class NotebookStewardActions implements StewardActions {
   @override
   List<StewardReplaceChoice> replaceChoices(String boxId) => [
     for (final r in _nb.stewardReplaceChoices(boxId))
-      StewardReplaceChoice(key: r.key, steward: r.steward, allow: r.allow, on: r.on, run: r.run),
+      StewardReplaceChoice(key: r.key, steward: r.steward, allow: r.allow, on: r.on, run: () => _told(r.run)),
   ];
 
   @override
   Future<void> chooseReplace(String boxId) => showReplaceChoicesDialog(replaceChoices(boxId));
+
+  // A refusal is told here: neither the box's menu nor the dialog of choices
+  // catches one. With no window to tell it in, it stays an error.
+  Future<void> _told(Future<void> Function() change) async {
+    try {
+      await change();
+    } on NotebookException catch (e) {
+      final context = previousVersionsContextOf?.call();
+      if (context == null || !context.mounted) rethrow;
+      await showDialog<void>(
+        context: context,
+        builder: (context) => AlertDialog(
+          content: SingleChildScrollView(child: Text(e.message)),
+          actions: [TextButton(onPressed: () => Navigator.of(context).pop(), child: const Text('OK'))],
+        ),
+      );
+    }
+  }
 
   @override
   bool hasPreviousVersions(String boxId) => _nb.hasPreviousVersions(boxId);

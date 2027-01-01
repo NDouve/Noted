@@ -6,6 +6,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -13,6 +14,8 @@ import 'package:noted/main.dart';
 import 'package:noted/src/ai/ai_access_service.dart';
 import 'package:noted/src/ai/ai_approval_dialog.dart';
 import 'package:noted/src/ai/ai_link_authority.dart';
+import 'package:noted/src/app_settings.dart';
+import 'package:noted/src/home.dart';
 import 'package:noted/src/notebook.dart';
 import 'package:noted/src/previous_versions_dialog.dart';
 import 'package:noted/src/replace_right.dart';
@@ -53,7 +56,7 @@ void main() {
 
   Notebook makeNotebook() => Notebook(
     GateStore(Directory('${data.path}/pages')..createSync()),
-    buildModules(aiAccess: service),
+    buildModules(aiAccess: service, steward: NotebookStewardActions(() => nb)),
     saveDelay: saveDelay,
     aiTimings: timings,
     pickFolder: () async => '${root.path}/Elsewhere',
@@ -1358,6 +1361,72 @@ void main() {
       await tester.tap(find.text('Stop Mine replacing text I wrote'));
       await until(tester, () => !jsonEncode(nb.current!.boxSettingsOf(box)).contains('replaceOthers'));
     });
+
+    // Switching off while the confirmations can't be written: the user is told.
+    for (final menu in [true, false]) {
+      testWidgets('a refusal of the choice picked ${menu ? "in the box's menu" : 'in the dialog of choices'} is shown (U-1)', (tester) async {
+        late String box;
+        // Closed at the end of the body: what the app started under the test's
+        // clock finishes only while frames are pumped, not in a tear-down.
+        addTearDown(
+          () => tester.runAsync(() async {
+            if (!booted) return;
+            booted = false;
+            await nb.flush();
+            nb.dispose();
+            service.dispose();
+            await deleteTestFolder(root);
+          }),
+        );
+        await tester.runAsync(() async {
+          await boot();
+          box = await note();
+          await nb.open(p1);
+          await nb.flush();
+        });
+        tester.view.physicalSize = const Size(1600, 1600);
+        tester.view.devicePixelRatio = 1;
+        addTearDown(tester.view.reset);
+        final BuildContext Function() at;
+        if (menu) {
+          await tester.pumpWidget(NotedApp(notebook: nb, settings: AppSettings(null)));
+          at = () => tester.element(find.byType(Home));
+        } else {
+          await tester.pumpWidget(const MaterialApp(home: Scaffold(body: SizedBox())));
+          at = () => tester.element(find.byType(Scaffold));
+        }
+        previousVersionsContextOf = at;
+        addTearDown(() => previousVersionsContextOf = null);
+        await tester.pump(const Duration(milliseconds: 300));
+        if (menu) {
+          await tester.runAsync(() => tester.tapAt(tester.getCenter(find.byKey(ValueKey('box-chrome-$box'))), buttons: kSecondaryButton, kind: PointerDeviceKind.mouse));
+        } else {
+          await tester.runAsync(() async => unawaited(showReplaceChoicesDialog(NotebookStewardActions(() => nb).replaceChoices(box))));
+        }
+        final stop = find.text('Stop Mine replacing text I wrote');
+        await until(tester, () => stop.evaluate().isNotEmpty);
+        await tester.pump(const Duration(milliseconds: 300));
+        // Only now: the choices' names are read from it.
+        service.store.file.writeAsStringSync('damaged');
+        await tester.runAsync(() => tester.tap(stop));
+        await until(tester, () => shows(replaceRightKeptText));
+        await tester.pump(const Duration(milliseconds: 300));
+        await tester.tap(find.text('OK'));
+        await tester.pumpAndSettle();
+        expect(find.textContaining(replaceRightKeptText), findsNothing);
+        await tester.pumpWidget(const SizedBox());
+        await tester.pump(const Duration(seconds: 1));
+        var flushed = false;
+        await tester.runAsync(() async => unawaited(nb.flush().then((_) => flushed = true)));
+        await until(tester, () => flushed);
+        booted = false;
+        nb.dispose();
+        service.dispose();
+        var deleted = false;
+        await tester.runAsync(() async => unawaited(deleteTestFolder(root).then((_) => deleted = true)));
+        await until(tester, () => deleted);
+      });
+    }
 
     testWidgets('the dialog refuses once another page is open, also one with the box id', (tester) async {
       final box = await versions(tester);
