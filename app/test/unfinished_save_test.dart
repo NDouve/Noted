@@ -899,6 +899,21 @@ void main() {
       expect(beside(), isEmpty);
     });
 
+    // Another writer may switch a type off after the app read the page's header.
+    test('a box type the page file has switched off meanwhile is copied undecoded', () async {
+      const flow =
+          '{"id":"00000000000000f1","type":"text","x":300,"y":40,"width":200,"height":60,"text":"Tracker",'
+          '"noted":{"type":"noted.flow","v":1,"rev":"00000000000000f2","data":{"view":"roadmap","layout":"auto","tracker":{"v":1,"applied":["proposal-1"]},"statuses":[],"lanes":[],"items":[],"links":[]}}}';
+      page().writeAsStringSync(_page([flow]));
+      temp().writeAsStringSync(_page([flow], title: 'Plan B'));
+      final nb = await start();
+      final there = readPage(_page([flow]));
+      page().writeAsStringSync(writePage(there.withMeta(there.meta.withBoxType('noted.flow', false))));
+      await nb.keepUnfinishedSave(temp().path);
+      final box = readPage(beside().single.readAsStringSync()).nodes.single as BoxRecord;
+      expect(box.data!.text, contains('proposal-1'));
+    });
+
     test('a box type the save disallows and the page allows is copied undecoded', () async {
       const flow =
           '{"id":"00000000000000f1","type":"text","x":300,"y":40,"width":200,"height":60,"text":"Tracker",'

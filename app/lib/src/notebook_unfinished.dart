@@ -907,7 +907,7 @@ extension NotebookUnfinishedSaves on Notebook {
   // The page made of [saved] in [loc] before a restart, if it is still as it was
   // made: whether it still is.
   Future<bool Function()?> _besidePageOf(NotedPage saved, NotedPage now, String loc) async {
-    final copied = asCopied(saved, modules.codecs, _typesOffUnder(saved.id, [saved.meta]));
+    final copied = asCopied(saved, modules.codecs, _typesOffUnder(saved.id, [saved.meta, now.meta]));
     final st = _storeOf(loc);
     for (final MapEntry(key: id, value: meta) in _metas.entries.toList()) {
       if (id == saved.id || _loc[id] != loc || meta.title != saved.meta.title) continue;
@@ -942,7 +942,7 @@ extension NotebookUnfinishedSaves on Notebook {
               ),
             ),
             modules.codecs,
-            _typesOffUnder(id, [saved.meta]),
+            _typesOffUnder(id, [saved.meta, now.meta]),
           ),
         ).instantiatePage(
           parentId: now.meta.parentId,
