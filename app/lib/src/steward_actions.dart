@@ -72,8 +72,11 @@ class NotebookStewardActions implements StewardActions {
       await showDialog<void>(
         context: context,
         builder: (context) => AlertDialog(
-          content: SingleChildScrollView(child: Text(e.message)),
-          actions: [TextButton(onPressed: () => Navigator.of(context).pop(), child: const Text('OK'))],
+          content: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 440),
+            child: SingleChildScrollView(child: Text(e.message)),
+          ),
+          actions: [TextButton(autofocus: true, onPressed: () => Navigator.of(context).pop(), child: const Text('OK'))],
         ),
       );
     }
