@@ -223,7 +223,12 @@ class PhotosDetailsPanel extends StatelessWidget {
   }
 
   List<Widget> _scale(Photo photo) {
-    final line = box.input.scaleLine, scale = photo.scale;
+    final scale = photo.scale;
+    // What is typed is for the line its field was opened on.
+    final line = switch (box.text) {
+      PhotosTextEntry(target: ScaleText(photo: final id), :final drawn) when id == photo.id => drawn,
+      _ => box.input.scaleLine,
+    };
     return [
       if (line != null || scale != null) ...[
         _field(

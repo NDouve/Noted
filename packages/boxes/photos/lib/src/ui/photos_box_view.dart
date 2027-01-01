@@ -272,7 +272,7 @@ class PhotosBoxViewState extends State<PhotosBoxView> {
   }
 
   void _endActive([PhotosModule? module]) {
-    final box = _active, active = (module ?? widget.module).active;
+    final box = _active, active = (module ?? widget.module).active, store = widget.box.attachments;
     if (box == null) return;
     _active = null;
     box.removeListener(_activeChanged);
@@ -280,7 +280,7 @@ class PhotosBoxViewState extends State<PhotosBoxView> {
     // while the tree is built.
     afterFrame(() {
       box.leave();
-      active.leave(box);
+      active.leave(box, notify: store?.notify);
       box.dispose();
     });
   }

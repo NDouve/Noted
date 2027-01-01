@@ -264,15 +264,16 @@ final class PhotosMachine extends ChangeNotifier {
     return const [];
   }
 
-  /// Drops everything that is under way.
-  void reset() {
+  /// Drops everything that is under way, but not [keeps], the line that waits
+  /// for its length.
+  void reset({(PhotoPoint, PhotoPoint)? keeps}) {
     if (_lineUp != null) {
       _lineUp = null;
       box.refresh();
     }
     _lineUpPoint = null;
     _placed = [];
-    _scaleLine = null;
+    _scaleLine = keeps;
     _hovered = null;
     _pointer = null;
     _cursor = null;

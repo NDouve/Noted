@@ -157,8 +157,9 @@ final class PhotosWorld {
     ValueListenable<bool>? pencilOnly,
     this.toolbar = ToolbarStyle.contextual,
     this.store,
+    PhotosModule? module,
   }) {
-    module = PhotosModule(newUnit: newUnit, pencilOnly: pencilOnly);
+    this.module = module ??= PhotosModule(newUnit: newUnit, pencilOnly: pencilOnly);
     if (!details) module.details.isOpen = false;
     var box = commitBox(createBox(module.codec, Bounds(40, 40, size.width, size.height)), module.codec, data);
     if (sealed) box = box.withSeal(BoxSeal(rev: box.rev, at: 5, by: 'steward'));
@@ -167,6 +168,17 @@ final class PhotosWorld {
       NotedPage.create(PageMeta.create(id: 'p', title: '', order: 0)).insertNode(box),
       ModuleRegistry()..register(module, isDefault: true),
     );
+    addTearDown(c.dispose);
+  }
+
+  /// The page of [last], opened again in the same app.
+  PhotosWorld.again(PhotosWorld last)
+    : t = last.t,
+      toolbar = last.toolbar,
+      store = last.store,
+      module = last.module,
+      id = last.id {
+    c = CanvasController(last.c.page, ModuleRegistry()..register(module, isDefault: true));
     addTearDown(c.dispose);
   }
 

@@ -40,10 +40,6 @@ final class PhotosNotice {
 sealed class PhotosTextTarget {
   const PhotosTextTarget();
 
-  /// Whether it is dropped where a text is written for the user: a number, a
-  /// length or a date.
-  bool get isNumber => false;
-
   /// The most characters that can be typed.
   int get most => 60;
 }
@@ -61,9 +57,6 @@ final class DateText extends PhotosTextTarget {
   const DateText(this.photo);
 
   final String photo;
-
-  @override
-  bool get isNumber => true;
 }
 
 /// The real length of the line that was drawn for the scale, or of the scale
@@ -72,9 +65,6 @@ final class ScaleText extends PhotosTextTarget {
   const ScaleText(this.photo);
 
   final String photo;
-
-  @override
-  bool get isNumber => true;
 }
 
 final class LabelText extends PhotosTextTarget {
@@ -101,9 +91,6 @@ final class PinNumberText extends PhotosTextTarget {
   const PinNumberText(this.mark);
 
   final String mark;
-
-  @override
-  bool get isNumber => true;
 }
 
 /// A new name that the mark is to follow.
@@ -131,6 +118,7 @@ final class PhotosTextEntry {
   PhotosTextEntry._(this.target, this.start)
     : isInPanel = false,
       _recall = null,
+      drawn = null,
       controller = TextEditingController.fromValue(
         TextEditingValue(
           text: start,
@@ -139,11 +127,15 @@ final class PhotosTextEntry {
       );
 
   // The panel's field has its controller for longer than this entry.
-  PhotosTextEntry._inPanel(this.target, this.start, this.controller, this._recall) : isInPanel = true;
+  PhotosTextEntry._inPanel(this.target, this.start, this.controller, this._recall, {this.drawn}) : isInPanel = true;
 
   final bool isInPanel;
   final VoidCallback? _recall;
   final PhotosTextTarget target;
+
+  /// The line that was drawn for the scale, when it is that one's length; null
+  /// for the length of the scale there is.
+  final (PhotoPoint, PhotoPoint)? drawn;
 
   /// The text it began with.
   final String start;
@@ -154,7 +146,18 @@ final class PhotosTextEntry {
   /// over the photo has a notice instead.
   String? get problem => _problem;
   String? _problem;
+
+  bool get _isEmpty => controller.text.trim().isEmpty;
+
+  // Whether there is something to write. An empty date, caption or label takes
+  // the old one away.
+  bool get _isTyped =>
+      controller.text != start && (!_isEmpty || target is CaptionText || target is DateText || target is LabelText);
 }
+
+/// What the user is told of [typed], which had no place in the box when its
+/// field was ended.
+String unsavedText(String typed) => 'This wasn\'t saved: ${typed.trim().isEmpty ? 'an empty field' : typed}';
 
 /// What the user is told of a date that can't be read.
 const String dateProblem = 'Type a date such as 2026-05-01, or 2026-05-01 10:30.';
@@ -327,6 +330,34 @@ final class ActivePhotos extends ChangeNotifier {
   /// Says why something wasn't done.
   void refuse(String why) => say(PhotosNotice(why, isProblem: true));
 
+  // What was typed and couldn't be written, and the notice that says it.
+  (String, PhotosNotice)? _unsaved;
+
+  bool get _saysUnsaved => _unsaved != null && identical(_notice, _unsaved!.$2);
+
+  /// Says that [typed] wasn't saved. It is for assistive technology too, unless
+  /// the box is left already: it is said when the box is next edited then.
+  void sayUnsaved(String typed, {bool announces = true}) {
+    final notice = PhotosNotice(unsavedText(typed), isProblem: true);
+    _unsaved = (typed, notice);
+    _doomed = null;
+    _notice = notice;
+    if (announces && isInFocus && !_canvas.readOnly) announce(notice.text);
+    _tell();
+  }
+
+  /// What wasn't saved and is still said, for after this box is left; null for
+  /// nothing. It is given once.
+  String? takeUnsaved() {
+    final typed = _saysUnsaved ? _unsaved!.$1 : null;
+    _unsaved = null;
+    return typed;
+  }
+
+  /// Whether the box can be edited again on its page: it is there, and this
+  /// version of Noted may write it.
+  bool get isStillEditable => _live.isWritable(_canvas, boxId);
+
   // Another selection, or other data: the question isn't about it.
   void _dropQuestion() {
     if (_doomed == null) return;
@@ -358,15 +389,53 @@ final class ActivePhotos extends ChangeNotifier {
 
   // The box changed under the user.
   void _loaded(PhotosData data) {
-    var dropped = input.isBusy ? (input.lineUp == null ? 'what you were drawing' : 'the line-up you began') : null;
+    final dropped = input.isBusy ? (input.lineUp == null ? 'what you were drawing' : 'the line-up you began') : null;
+    final entry = _text, stays = entry != null && _isAsItWas(entry.target, data);
+    // A line that waits for its length stays with its field, or else with its
+    // photo.
+    final line = input.scaleLine, photo = this.photo;
+    final keepsLine =
+        line != null && photo != null && (entry?.target is ScaleText ? stays : _isSameFile(photo.id, data));
     _take(data);
-    input.reset();
-    if (_text case final entry? when entry.target.isNumber || !_isThere(entry.target)) {
+    final isInSight = keepsLine && this.photo?.id == photo.id;
+    input.reset(keeps: isInSight ? line : null);
+    if (entry != null && !stays) {
+      // The page came without asking for what is typed.
       _endText();
-      dropped = 'what you were typing';
+      if (entry._isTyped) sayUnsaved(entry.controller.text);
     }
-    if (dropped != null) say(PhotosNotice('The photos changed, so $dropped was dropped.'));
+    if (dropped != null && !isInSight && !_saysUnsaved) {
+      say(PhotosNotice('The photos changed, so $dropped was dropped.'));
+    }
     _tell();
+  }
+
+  bool _isSameFile(String photo, PhotosData now) {
+    final old = _data.photo(photo), next = now.photo(photo);
+    return old != null &&
+        next != null &&
+        (old.hash, old.width, old.height) == (next.hash, next.width, next.height);
+  }
+
+  // Whether what a field for [target] was opened on is the same in [now] as in
+  // the data that is shown.
+  bool _isAsItWas(PhotosTextTarget target, PhotosData now) {
+    final old = _data;
+    bool isSame<T>(T? before, T? after, Object? Function(T item) of) =>
+        before != null && after != null && of(before) == of(after);
+    return switch (target) {
+      CaptionText(:final photo) => isSame(old.photo(photo), now.photo(photo), (photo) => photo.caption),
+      DateText(:final photo) => isSame(old.photo(photo), now.photo(photo), (photo) => photo.date),
+      LabelText(:final mark) => isSame(old.mark(mark), now.mark(mark), (mark) => mark.label),
+      PinNumberText(:final mark) => isSame(old.mark(mark), now.mark(mark), (mark) => mark.number),
+      NewTrackText(:final mark) => isSame(old.mark(mark), now.mark(mark), (mark) => mark.trackId),
+      TrackText(:final track) => isSame(old.track(track), now.track(track), (track) => track.name),
+      NewMarkText(:final photo) => _isSameFile(photo, now),
+      ScaleText(:final photo) =>
+        _isSameFile(photo, now) &&
+            old.unit == now.unit &&
+            jsonEquals(old.photo(photo)!.json['scale'], now.photo(photo)!.json['scale']),
+    };
   }
 
   void _take(PhotosData data) {
@@ -395,12 +464,12 @@ final class ActivePhotos extends ChangeNotifier {
       _edit(change, done: done);
 
   // [tells] makes the notice of what was done, in place of the edit's own note,
-  // from what the box holds then.
+  // from what the box holds then. [entry] is the field the edit writes.
   PhotosOutcome? _edit(
     PhotosOutcome Function(PhotosCommands commands) change, {
     String? done,
     PhotosNotice Function(RawJson? left)? tells,
-    bool isText = false,
+    PhotosTextEntry? entry,
   }) {
     if (_isWriting || _isDisposed) return null;
     _isWriting = true;
@@ -413,8 +482,8 @@ final class ActivePhotos extends ChangeNotifier {
           return null;
         case LiveState.changed:
           _loaded(_live.outside!);
-          // A text is for the one item, if that is still there.
-          if (!isText || _text == null) {
+          // What is typed is for the one item, if that is still as it was.
+          if (entry == null || !identical(_text, entry)) {
             if (_notice == null) say(const PhotosNotice('The photos changed. Try again.'));
             return null;
           }
@@ -486,10 +555,11 @@ final class ActivePhotos extends ChangeNotifier {
   }
 
   void undo() {
-    input.reset();
-    // The page commits what is typed for a text first.
-    if (_text?.target.isNumber ?? false) _endText();
     _notice = null;
+    // What is typed is the step that is undone.
+    commitText(isForced: true);
+    if (!_saysUnsaved) _notice = null;
+    input.reset();
     _canvas.undo();
     _sync();
   }
@@ -1117,8 +1187,8 @@ final class ActivePhotos extends ChangeNotifier {
 
   void _opened(PhotosTextEntry entry) {
     _text = entry;
-    // A text must not be lost with the view; a number isn't written unasked.
-    if (!entry.target.isNumber) _canvas.addEditorCommit(_hostCommit, boxId: boxId);
+    // What is typed must not be lost with the view.
+    _canvas.addEditorCommit(_hostCommit, boxId: boxId, beforeExternal: _beforeExternal);
     if (!entry.isInPanel) {
       _asked = null;
       _opens(PhotosFieldOpening(), entry);
@@ -1141,15 +1211,6 @@ final class ActivePhotos extends ChangeNotifier {
     NewMarkText() || NewTrackText() => '',
   };
 
-  bool _isThere(PhotosTextTarget target) => switch (target) {
-    CaptionText(photo: final id) ||
-    DateText(photo: final id) ||
-    ScaleText(photo: final id) ||
-    NewMarkText(photo: final id) => photo?.id == id,
-    LabelText(:final mark) || PinNumberText(:final mark) || NewTrackText(:final mark) => _selection.contains(mark),
-    TrackText(:final track) => _data.track(track) != null,
-  };
-
   /// The user typed in the panel's field for [target]. It is the open field from
   /// then on, until it is written or left; null when it can't be, because of
   /// another one that was refused. [onRecall] brings the user back to it.
@@ -1161,53 +1222,53 @@ final class ActivePhotos extends ChangeNotifier {
       _tell();
       return open;
     }
-    if (open != null && !commitText()) {
-      if (!open.isInPanel) return null;
-      // The user went on to this one.
-      dropText();
-    }
-    _opened(PhotosTextEntry._inPanel(target, textOf(target), controller, onRecall));
+    // The user went on to this one, so what is refused in another is told.
+    if (open != null && !commitText(isForced: open.isInPanel)) return null;
+    final drawn = target is ScaleText ? input.scaleLine : null;
+    _opened(PhotosTextEntry._inPanel(target, textOf(target), controller, onRecall, drawn: drawn));
     return _text;
   }
 
-  /// The panel's fields go: a text is written and a number is dropped.
+  /// The panel's fields go: what is typed is written.
   void endPanelText([PhotosTextEntry? only]) {
     final entry = _text;
     if (entry == null || !entry.isInPanel || (only != null && !identical(entry, only))) return;
-    entry.target.isNumber ? dropText() : commitText(isForced: true);
+    commitText(isForced: true);
   }
 
   /// Writes what is typed in the open field. False when it stays open, because
-  /// it was refused; with [isForced] it never does.
+  /// it was refused; with [isForced] it never does, and the user is told what
+  /// wasn't saved.
   bool commitText({bool isForced = false}) {
     final entry = _text;
     if (entry == null) return true;
     if (_isWriting) return false;
     final typed = entry.controller.text, target = entry.target;
-    final isEmpty = typed.trim().isEmpty;
-    // An empty date, caption or label takes the old one away.
-    final clears = target is CaptionText || target is DateText || target is LabelText;
-    if (typed == entry.start || isEmpty && !clears) {
+    if (!entry._isTyped) {
       dropText();
       return true;
     }
     final outcome = switch (target) {
-      CaptionText(:final photo) => _edit((c) => c.setCaption(photo, typed), done: 'Caption changed', isText: true),
-      LabelText(:final mark) => _edit((c) => c.setLabel(mark, typed), done: 'Label changed', isText: true),
-      TrackText(:final track) => _edit((c) => c.renameTrack(track, typed), done: 'Name changed', isText: true),
-      NewTrackText(:final mark) => _edit((c) => _followNamed(c, mark, typed), done: 'Followed', isText: true),
-      NewMarkText(:final photo, :final at) => _addText(photo, at, typed),
-      DateText(:final photo) => _setTypedDate(photo, isEmpty ? null : typed),
-      ScaleText(:final photo) => _setScale(photo, typed),
+      CaptionText(:final photo) => _edit((c) => c.setCaption(photo, typed), done: 'Caption changed', entry: entry),
+      LabelText(:final mark) => _edit((c) => c.setLabel(mark, typed), done: 'Label changed', entry: entry),
+      TrackText(:final track) => _edit((c) => c.renameTrack(track, typed), done: 'Name changed', entry: entry),
+      NewTrackText(:final mark) => _edit((c) => _followNamed(c, mark, typed), done: 'Followed', entry: entry),
+      NewMarkText(:final photo, :final at) => _addText(entry, photo, at),
+      DateText(:final photo) => _setTypedDate(entry, photo),
+      ScaleText(:final photo) => _setScale(entry, photo),
       PinNumberText(:final mark) => _edit(
         (c) => c.setNumber(mark, int.tryParse(typed.trim()) ?? 0),
         done: 'Number changed',
+        entry: entry,
       ),
     };
-    // A change elsewhere may have dropped it.
+    // A change elsewhere may have ended it.
     if (!identical(_text, entry)) return _text == null;
-    if (isForced || (outcome != null && outcome is! PhotosRefused)) {
+    if (outcome != null && outcome is! PhotosRefused) {
       dropText();
+    } else if (isForced) {
+      dropText();
+      sayUnsaved(typed);
     } else if (entry.isInPanel && outcome is PhotosRefused) {
       // Said at the field, not over the photo.
       entry._problem = outcome.message;
@@ -1223,31 +1284,37 @@ final class ActivePhotos extends ChangeNotifier {
     return same == null ? commands.followNew(mark, name) : commands.follow(mark, same.id);
   }
 
-  PhotosOutcome? _addText(String photo, PhotoPoint at, String typed) {
+  PhotosOutcome? _addText(PhotosTextEntry entry, String photo, PhotoPoint at) {
     final color = this.color;
     final outcome = _edit(
-      (commands) => commands.addMark(photo, MarkKind.text, [at], color: color, label: typed),
+      (commands) => commands.addMark(photo, MarkKind.text, [at], color: color, label: entry.controller.text),
       done: 'Text added',
-      isText: true,
+      entry: entry,
     );
     _created(outcome);
     return outcome;
   }
 
-  PhotosOutcome? _setTypedDate(String photo, String? typed) => _edit((commands) {
-    final date = typed == null ? null : PhotoDate.parseTyped(typed);
-    return typed != null && date == null
-        ? const PhotosRefused(PhotosRefusalReason.invalidPhoto, dateProblem)
-        : commands.setDate(photo, date);
-  }, done: typed == null ? 'Date removed' : 'Date set');
+  PhotosOutcome? _setTypedDate(PhotosTextEntry entry, String photo) => _edit(
+    (commands) {
+      final date = entry._isEmpty ? null : PhotoDate.parseTyped(entry.controller.text);
+      return !entry._isEmpty && date == null
+          ? const PhotosRefused(PhotosRefusalReason.invalidPhoto, dateProblem)
+          : commands.setDate(photo, date);
+    },
+    done: entry._isEmpty ? 'Date removed' : 'Date set',
+    entry: entry,
+  );
 
-  PhotosOutcome? _setScale(String photo, String typed) {
+  PhotosOutcome? _setScale(PhotosTextEntry entry, String photo) {
     final old = _data.photo(photo)?.scale;
-    final line = input.scaleLine ?? (old == null ? null : (old.a, old.b));
+    final line = entry.drawn ?? (old == null ? null : (old.a, old.b));
     if (line == null) return null;
     final outcome = _edit(
-      (commands) => commands.setScale(photo, line.$1, line.$2, commands.data.unit.parse(typed) ?? 0),
+      (commands) =>
+          commands.setScale(photo, line.$1, line.$2, commands.data.unit.parse(entry.controller.text) ?? 0),
       done: 'Scale set',
+      entry: entry,
     );
     if (outcome is PhotosChanged) {
       input.reset();
@@ -1276,13 +1343,21 @@ final class ActivePhotos extends ChangeNotifier {
   // editing.
   void _hostCommit() => commitText(isForced: true);
 
-  /// Focus view is left, or the box can't be edited any more. What is under way
-  /// is dropped and a text is written.
+  // What is typed for something that [incoming] changes too is written before
+  // that comes, so both versions are kept (0020). Else the field stays open.
+  VoidCallback? _beforeExternal(BoxRecord current, BoxRecord? incoming) {
+    final entry = _text;
+    if (entry == null || incoming == null || !entry._isTyped) return null;
+    final next = _live.read(incoming);
+    return next != null && _isAsItWas(entry.target, next) ? null : _hostCommit;
+  }
+
+  /// Focus view is left, or the box can't be edited any more. What is typed is
+  /// written, and what is under way is dropped.
   void leave() {
     _opens(null);
-    input.reset();
-    if (_text?.target.isNumber ?? false) _endText();
     commitText(isForced: true);
+    input.reset();
   }
 
   /// Whether the box is still in Focus view on its page, for what took time.
@@ -1342,15 +1417,25 @@ final class PhotosInFocus extends ChangeNotifier {
 
   ActivePhotos? get box => _box;
 
+  // What was typed in a box that was left and couldn't be written, by the box's
+  // id. It is told when that box is edited again, and never saved.
+  final Map<String, String> _unsaved = {};
+
   void enter(ActivePhotos box) {
     if (identical(box, _box)) return;
     _box?.removeListener(notifyListeners);
     _box = box..addListener(notifyListeners);
+    // The view announces the notice of a box it starts to edit.
+    if (_unsaved.remove(box.boxId) case final typed?) box.sayUnsaved(typed, announces: false);
     notifyListeners();
   }
 
-  /// [box] isn't edited any more; nothing if another one is.
-  void leave(ActivePhotos box) {
+  /// [box] isn't edited any more. What wasn't saved is told with [notify] when
+  /// the box can't be edited again here.
+  void leave(ActivePhotos box, {void Function(String message)? notify}) {
+    if (box.takeUnsaved() case final typed?) {
+      box.isStillEditable ? _unsaved[box.boxId] = typed : notify?.call(unsavedText(typed));
+    }
     if (!identical(box, _box)) return;
     box.removeListener(notifyListeners);
     _box = null;

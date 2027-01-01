@@ -35,26 +35,36 @@ final class LiveRecord {
   /// The page's data after [LiveState.changed].
   PhotosData? outside;
 
-  LiveState check(CanvasController canvas, String boxId, PhotosData data) {
+  bool _takes(BoxRecord box) => !box.isSealed && box.typeId == codec.typeId && box.dataVersion <= codec.dataVersion;
+
+  /// Whether the box is one that can be written, whatever the page's state.
+  bool isWritable(CanvasController canvas, String boxId) {
     final node = canvas.page.node(boxId);
-    if (canvas.readOnly ||
-        node is! BoxRecord ||
-        node.isSealed ||
-        node.typeId != codec.typeId ||
-        !canvas.modules.codecs.isEnabled(node.typeId) ||
-        canvas.disallowedTypes.contains(node.typeId) ||
-        node.dataVersion > codec.dataVersion) {
-      return LiveState.blocked;
+    return node is BoxRecord &&
+        _takes(node) &&
+        canvas.modules.codecs.isEnabled(node.typeId) &&
+        !canvas.disallowedTypes.contains(node.typeId);
+  }
+
+  /// What [box] holds; null when it can't be read, or may not be written. It
+  /// changes nothing here.
+  PhotosData? read(BoxRecord box) {
+    final raw = box.data;
+    if (raw == null || !_takes(box)) return null;
+    try {
+      return codec.decode(raw.decode(), box.dataVersion);
+    } on Object {
+      return null;
     }
-    final raw = node.data;
+  }
+
+  LiveState check(CanvasController canvas, String boxId, PhotosData data) {
+    if (canvas.readOnly || !isWritable(canvas, boxId)) return LiveState.blocked;
+    final box = canvas.page.node(boxId)! as BoxRecord, raw = box.data;
     if (raw == null) return LiveState.blocked;
     if (identical(raw, own) || raw == own) return LiveState.same;
-    final PhotosData read;
-    try {
-      read = codec.decode(raw.decode(), node.dataVersion);
-    } on Object {
-      return LiveState.blocked;
-    }
+    final read = this.read(box);
+    if (read == null) return LiveState.blocked;
     own = raw;
     if (read == data) return LiveState.same;
     outside = read;

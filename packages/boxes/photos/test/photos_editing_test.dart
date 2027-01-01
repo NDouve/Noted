@@ -99,15 +99,15 @@ enum _Open {
   drag,
   outline,
   scaleStart,
-  length(isNumber: true),
-  date(isNumber: true),
+  length(isText: true),
+  date(isText: true),
   caption(isText: true),
   label(isText: true),
   name(isText: true);
 
-  const _Open({this.isNumber = false, this.isText = false});
+  const _Open({this.isText = false});
 
-  final bool isNumber;
+  /// Something typed: a number counts as one.
   final bool isText;
 }
 
@@ -179,8 +179,8 @@ void _expectWritten(PhotosWorld w, _Open what, {required bool isWritten}) {
 
 void main() {
   group('what an event does:', () {
-    /// One row of the table: [event] with each thing under way. A caption, a
-    /// label and a name are written when [writes]. Placed points stay when
+    /// One row of the table: [event] with each thing under way. What is
+    /// typed is written when [writes]. Placed points stay when
     /// [keepsPoints], for the user zooms in to place the next one.
     void row(
       String name,
@@ -214,7 +214,7 @@ void main() {
             await w.settle();
           }
           expect(_pinAt(w), at(100, 100));
-          final isOpen = keepsText && (what.isText || what.isNumber);
+          final isOpen = keepsText && what.isText;
           expect(active.text != null, isOpen);
           _expectWritten(w, what, isWritten: writes && what.isText);
           after?.call(w);
@@ -324,7 +324,9 @@ void main() {
         await w.settle();
         expect(w.saved, other, reason: 'nothing of the old data is written');
         expect(w.active.data, other);
-        expect(w.input.isBusy, isFalse);
+        // The line that was drawn waits with its length.
+        expect(w.input.scaleLine != null, what == _Open.length);
+        expect(w.input.isDrawing || w.input.previews.isNotEmpty, what == _Open.length);
         expect(w.active.text != null, what.isText);
         expect(find.byKey(photosNoticeKey), what.isText ? findsNothing : findsOneWidget);
         if (!what.isText) return;
@@ -341,8 +343,14 @@ void main() {
         await w.settle();
         await mouse?.up();
         await w.settle();
+        expect((w.active.text, w.record!.isConflicted), (null, what.isText));
+        if (what.isText) {
+          // What was typed is an edit, so both versions are kept (0020).
+          _expectWritten(w, what, isWritten: true);
+          return;
+        }
         expect(w.saved, other);
-        expect((w.active.text, w.active.photo?.id), (null, 'two'));
+        expect(w.active.photo?.id, 'two');
         expect(find.byKey(photosNoticeKey), findsOneWidget);
         expect(w.active.selection, isEmpty);
       });
@@ -360,7 +368,7 @@ void main() {
       });
     }
 
-    testWidgets('undo with nothing to undo drops a number too', (t) async {
+    testWidgets('undo with nothing else to undo takes a number back too', (t) async {
       final w = await _open(t);
       for (final what in [_Open.length, _Open.date]) {
         await _begin(w, what);

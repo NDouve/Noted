@@ -447,7 +447,7 @@ void main() {
     });
   });
 
-  testWidgets('a text in a field that goes is written, and a number is dropped', (t) async {
+  testWidgets('what is typed in a field that goes is written, a number too', (t) async {
     final w = await _open(t);
     await t.enterText(find.byKey(photosFieldKey('caption')), 'North wall');
     w.active.showsDetails = false;
@@ -458,6 +458,6 @@ void main() {
     await t.enterText(find.byKey(photosFieldKey('date')), '2020-01-01');
     w.active.showsDetails = false;
     await w.settle();
-    expect(w.saved.photo('one')!.date!.text, '2026-05-01');
+    expect(w.saved.photo('one')!.date!.text, '2020-01-01');
   });
 }
