@@ -81,6 +81,26 @@ void main() {
     expect(w.editor.records, ['d26', 'd27']);
   });
 
+  testWidgets('a clock that jumps to another day is seen within a minute', (t) async {
+    await open(t);
+    await wait(t, Duration.zero, midnight.subtract(const Duration(hours: 12)));
+    resume(t);
+    await wait(t, minute, midnight.add(const Duration(hours: 8)));
+    expect(w.editor.records, ['d25', 'd26']);
+  });
+
+  testWidgets('a look at the clock on the same day queries nothing', (t) async {
+    await open(t);
+    w.time = midnight.subtract(const Duration(hours: 12));
+    resume(t);
+    final queries = CollectionEditor.queries, reads = w.clockReads;
+    for (var i = 0; i < 10; i++) {
+      await t.pump(minute);
+    }
+    expect(w.clockReads, greaterThan(reads), reason: 'it looked');
+    expect(CollectionEditor.queries, queries);
+  });
+
   testWidgets('the selected record stays selected', (t) async {
     await open(t);
     await w.click('d25', 'number');

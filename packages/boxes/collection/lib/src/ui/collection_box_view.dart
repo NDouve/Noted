@@ -197,8 +197,10 @@ class CollectionBoxViewState extends State<CollectionBoxView>
     super.dispose();
   }
 
-  // Waits for the next midnight while the shown records change with the day.
-  // The clock may be set, or the device sleep, until then: the day is asked.
+  static const Duration _dayLook = Duration(minutes: 1);
+
+  // Waits for the next midnight while the shown records change with the day,
+  // a minute at most: a timer need not count a sleep, and the clock may be set.
   void _watchDay() {
     if (!_editor.isAboutDay) {
       _midnight?.cancel();
@@ -208,7 +210,8 @@ class CollectionBoxViewState extends State<CollectionBoxView>
     if (_midnight != null) return;
     final now = widget.module.clock();
     final next = (now.isUtc ? DateTime.utc : DateTime.new)(now.year, now.month, now.day + 1);
-    _midnight = Timer(next.difference(now), _checkDay);
+    final left = next.difference(now);
+    _midnight = Timer(left < _dayLook ? left : _dayLook, _checkDay);
   }
 
   void _checkDay() {
