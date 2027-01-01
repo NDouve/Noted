@@ -27,6 +27,7 @@ import 'package:noted_core/src/storage/dataless.dart' show debugMarkDataless, de
 import 'package:noted_mcp/noted_mcp.dart' show NotedLibrary;
 
 import 'support/alias_world.dart';
+import 'support/busy_retry.dart';
 import 'support/notebook_folder.dart';
 import 'support/real_io.dart';
 import 'support/trouble_world.dart' show FailStore, accessDenied;
@@ -67,19 +68,7 @@ void main() {
   String standalone(Notebook nb) => nb.tree.roots.firstWhere((p) => nb.binderOfPage(p.id) == null).id;
   File binders() => File('${root.path}${sep}app${sep}binders.json');
   String last(String p) => p.split(RegExp(r'[\\/]')).last;
-  // Windows refuses to open a file for the moment another one is put over it.
-  String textOf(File file) {
-    for (var tries = 0; ; tries++) {
-      try {
-        return file.readAsStringSync();
-      } on PathAccessException {
-        if (tries == 100) rethrow;
-        sleep(const Duration(milliseconds: 5));
-      }
-    }
-  }
-
-  Map<String, Object?> saved() => jsonDecode(textOf(binders())) as Map<String, Object?>;
+  Map<String, Object?> saved() => jsonDecode(savedText(binders())) as Map<String, Object?>;
   List<String> listedOnDisk() => [for (final p in saved()['binders'] as List) last(p as String)];
   String at(String name) => '${root.path}${sep}Shelf$sep$name';
   void renameOnDisk(String from, String to) => Directory(at(from)).renameSync(at(to));
@@ -271,13 +260,12 @@ void main() {
     // The titles saved on this device.
     List<Object?> heldOnDisk() => [for (final e in (saved()['heldTitles'] as List?) ?? const []) (e as Map)['title']];
 
-    // Null while there is no file, as for a moment when the page is replaced.
-    String? titleIn(String folder, String page) {
-      try {
-        return readPage(textOf(File('$folder$sep$page.canvas'))).meta.title;
-      } on PathNotFoundException {
-        return null;
-      }
+    Future<String> titleIn(String folder, String page) async => readPage(await textWhenThere(File('$folder$sep$page.canvas'))).meta.title;
+
+    // For a poll: null while there is no file, as for a moment when the page is replaced.
+    String? titleInNow(String folder, String page) {
+      final text = readNow(File('$folder$sep$page.canvas').readAsStringSync);
+      return text == null ? null : readPage(text).meta.title;
     }
 
     test('it is given to it when the folder is back, and goes with the binder when that is removed, which asks first', () async {
@@ -302,7 +290,7 @@ void main() {
       // no-fixed-wait: nothing may give the title in this time either
       await Future<void>.delayed(const Duration(milliseconds: 50));
       await t.nb.flush();
-      expect(titleIn(at('Copy'), t.page), 'Typed');
+      expect(await titleIn(at('Copy'), t.page), 'Typed');
     });
 
     test('another binder that holds a page of the same id does not get it', () async {
@@ -312,7 +300,7 @@ void main() {
         f.copySync('${other.path}$sep${last(f.path)}');
       }
       File('${other.path}$sep$binderFileName').writeAsStringSync(Binder.create(id: 'cccccccccccccccc', title: 'Other', color: 'red').write());
-      final was = titleIn(other.path, t.page);
+      final was = await titleIn(other.path, t.page);
       questions(t.nb, answer: true);
       await t.nb.removeBinder(at('Old'));
       await t.nb.addBinder(other.path);
@@ -321,7 +309,7 @@ void main() {
       await Future<void>.delayed(const Duration(milliseconds: 50));
       await t.nb.flush();
       expect(t.nb.binderOfPage(t.page), other.path);
-      expect(titleIn(other.path, t.page), was);
+      expect(await titleIn(other.path, t.page), was);
       expect(t.nb.heldTitleOf(t.page), isNull);
     });
 
@@ -345,7 +333,7 @@ void main() {
         await t.nb.checkFolders();
         await realIoUntil(() => t.nb.pageTitleOf(t.page) == 'Typed', 'the title');
         await t.nb.flush();
-        expect(titleIn(at('Old'), t.page), 'Typed');
+        expect(await titleIn(at('Old'), t.page), 'Typed');
       });
     }
 
@@ -377,7 +365,7 @@ void main() {
       await t.nb.checkFolders();
       await realIoUntil(() => t.nb.heldTitleOf(t.page) == null, 'the title');
       await t.nb.flush();
-      expect(titleIn(at('Garden plans'), t.page), 'Typed');
+      expect(await titleIn(at('Garden plans'), t.page), 'Typed');
       expect(said, hasLength(1));
     });
 
@@ -399,7 +387,7 @@ void main() {
       await t.nb.checkFolders();
       await realIoUntil(() => t.nb.heldTitleOf(t.page) == null, 'the title');
       await t.nb.flush();
-      expect(titleIn(at('Garden plans'), t.page), 'Typed');
+      expect(await titleIn(at('Garden plans'), t.page), 'Typed');
     });
 
     for (final late in [false, true]) {
@@ -494,7 +482,7 @@ void main() {
           await Future<void>.delayed(const Duration(milliseconds: 300));
           expect(saved, isFalse, reason: 'the save waits for this read');
         }
-        if (looked.length == names.length) savedByLast = titleIn(at('Old'), t.sub) == 'Saved meanwhile';
+        if (looked.length == names.length) savedByLast = await titleIn(at('Old'), t.sub) == 'Saved meanwhile';
       });
       await share.run();
       await saving;
@@ -616,7 +604,7 @@ void main() {
         final asked = questions(t.nb, answer: true);
         expect(await t.nb.prepareToExit(), isTrue);
         expect(asked, isEmpty);
-        expect(titleIn(at('Old'), t.page), renamed ? 'Theirs' : 'Typed');
+        expect(await titleIn(at('Old'), t.page), renamed ? 'Theirs' : 'Typed');
         expect(heldOnDisk(), renamed ? ['Typed'] : isEmpty);
         if (!renamed) return;
         await close(t.nb);
@@ -628,7 +616,7 @@ void main() {
         await realIoUntil(() => said.isNotEmpty, 'the notice');
         expect(said, ['The title "Typed" wasn\'t used: the page was renamed to "Theirs" meanwhile.']);
         await again.flush();
-        expect(titleIn(at('Old'), t.page), 'Theirs');
+        expect(await titleIn(at('Old'), t.page), 'Theirs');
         expect(heldOnDisk(), isEmpty);
       });
     }
@@ -653,7 +641,7 @@ void main() {
       var after = 0;
       for (var i = 0; i < 1000 && after < 20; i++) {
         final held = heldOnDisk(); // read first: a page that is saved stays so
-        expect(titleIn(at('Old'), page) == 'Typed' || held.contains('Typed'), isTrue, reason: 'the title is on disk');
+        expect(await titleIn(at('Old'), page) == 'Typed' || held.contains('Typed'), isTrue, reason: 'the title is on disk');
         if (done()) after++;
         // no-fixed-wait: polls both files, with the loop's condition
         await Future<void>.delayed(const Duration(milliseconds: 5));
@@ -674,7 +662,7 @@ void main() {
       await again.flush();
       await again.checkFolders();
       await realIoUntil(() => heldOnDisk().isEmpty, 'the title to be settled');
-      expect(titleIn(at('Old'), t.page), 'Typed');
+      expect(await titleIn(at('Old'), t.page), 'Typed');
     });
 
     for (final newer in [false, true]) {
@@ -697,12 +685,12 @@ void main() {
         // no-fixed-wait: nothing may take it out in this time either
         await Future<void>.delayed(const Duration(milliseconds: 100));
         expect(heldOnDisk(), [title]);
-        expect(titleIn(at('Old'), t.page), isNot(title));
+        expect(await titleIn(at('Old'), t.page), isNot(title));
         // Killed.
         File(recovery).deleteSync();
         final again = make();
         await again.load();
-        await realIoUntil(() => titleIn(at('Old'), t.page) == title && heldOnDisk().isEmpty, 'the title in the file, and settled');
+        await realIoUntil(() => titleInNow(at('Old'), t.page) == title && heldOnDisk().isEmpty, 'the title in the file, and settled');
         for (final s in stores) {
           s.failWith = null;
         }
@@ -747,7 +735,7 @@ void main() {
       bool caught() {
         if (files != null) return true;
         if ((saved()['heldTitles'] as List?)?.singleOrNull case final Map<dynamic, dynamic> e when e['title'] == titles.last && e['was'] == was) {
-          if (titleIn(at('Old'), page) == written) files = killed();
+          if (titleInNow(at('Old'), page) == written) files = killed();
         }
         return files != null;
       }
@@ -802,7 +790,7 @@ void main() {
           await again.load();
           await realIoUntil(() => heldOnDisk().isEmpty, 'the title to be settled');
           await again.flush();
-          expect(titleIn(at('Old'), page), titles.last);
+          expect(await titleIn(at('Old'), page), titles.last);
           expect(again.pageTitleOf(page), titles.last);
           expect(said, isEmpty);
         });
@@ -820,7 +808,7 @@ void main() {
         await again.load();
         await realIoUntil(() => heldOnDisk().isEmpty, 'the title to be settled');
         await again.flush();
-        expect(titleIn(at('Old'), page), 'Theirs');
+        expect(await titleIn(at('Old'), page), 'Theirs');
         expect(said, ['The title "Third" wasn\'t used: the page was renamed to "Theirs" meanwhile.']);
       });
     }
@@ -840,7 +828,7 @@ void main() {
       await t.nb.checkFolders();
       await realIoUntil(() => t.nb.heldTitleOf(t.page) == null, 'the title to be settled');
       await t.nb.flush();
-      expect(titleIn(at('Old'), t.page), 'Typed');
+      expect(await titleIn(at('Old'), t.page), 'Typed');
       expect(said, ['The title "Second" wasn\'t used: the page was renamed to "Typed" meanwhile.']);
     });
 
@@ -876,7 +864,7 @@ void main() {
       // Not read while it is being replaced: then there is no file for a moment.
       await realIoUntil(() => again.pageTitleOf(page) == 'Typed', 'the title');
       await again.flush();
-      expect(titleIn(pages.path, page), 'Typed');
+      expect(await titleIn(pages.path, page), 'Typed');
       await again.checkFolders();
       await realIoUntil(() => heldOnDisk().isEmpty, 'the title to be settled');
     });
@@ -904,7 +892,7 @@ void main() {
           await t.nb.flush();
         }
         expect(reads, 2);
-        expect(titleIn(at('Old'), t.page), 'Theirs');
+        expect(await titleIn(at('Old'), t.page), 'Theirs');
         expect(asked, isEmpty);
         expect(heldOnDisk(), exits ? ['Typed'] : isEmpty);
         expect(said, exits ? isEmpty : ['The title "Typed" wasn\'t used: the page was renamed to "Theirs" meanwhile.']);
@@ -936,7 +924,7 @@ void main() {
       go.complete();
       await realIoUntil(() => t.nb.heldTitleOf(t.page) == null, 'both titles to be given');
       await t.nb.flush();
-      expect(titleIn(at('Old'), t.page), 'Newer');
+      expect(await titleIn(at('Old'), t.page), 'Newer');
       expect(said, isEmpty);
       final before = writes;
       await t.nb.checkFolders();
@@ -999,7 +987,7 @@ void main() {
         await again.checkFolders();
         await realIoUntil(() => again.heldTitleOf(t.page) == null, 'the title');
         await again.flush();
-        expect(titleIn(at('Old'), t.page), renamed ? 'Theirs' : 'Typed');
+        expect(await titleIn(at('Old'), t.page), renamed ? 'Theirs' : 'Typed');
         expect(said, renamed ? [contains('renamed to "Theirs" meanwhile')] : isEmpty);
         expect(heldOnDisk(), isEmpty);
       });
@@ -1196,7 +1184,7 @@ void main() {
         if (f.path.endsWith('.entry')) f,
     ];
     List<String> keptFor() => [for (final f in entries()) last((jsonDecode(f.readAsStringSync()) as Map)['folder'] as String)]..sort();
-    String titleNow(String page) => readPage(File('${at('New')}$sep$page.canvas').readAsStringSync()).meta.title;
+    Future<String> titleNow(String page) async => readPage(await textWhenThere(File('${at('New')}$sep$page.canvas'))).meta.title;
 
     test('edits kept for pages that are in the folder it is in now go with it, and land there once', () async {
       final t = await started();
@@ -1210,7 +1198,7 @@ void main() {
       await t.nb.checkFolders();
       expect(both, ['New', 'New', 'Old', 'Old'], reason: 'the new entry is on disk before the old one goes');
       expect(last(byId(t.nb, t.id).path), 'New');
-      expect((titleNow(t.page), titleNow(t.sub)), ('Kept', 'Kept below'));
+      expect((await titleNow(t.page), await titleNow(t.sub)), ('Kept', 'Kept below'));
       expect(entries(), isEmpty);
     });
 
@@ -1405,7 +1393,7 @@ void main() {
         renameOnDisk('Old', 'New');
         final nb = await again();
         expect(last(byId(nb, t.id).path), 'New');
-        expect(titleNow(t.page), 'Kept');
+        expect(await titleNow(t.page), 'Kept');
         expect(entries(), isEmpty);
         expect(record(), isNull);
       });
@@ -1444,7 +1432,7 @@ void main() {
         final nb = make();
         await nb.load();
         await nb.checkFolders();
-        expect((last(byId(nb, t.id).path), titleNow(t.page)), ('New', 'Kept'), reason: 'the record as it was');
+        expect((last(byId(nb, t.id).path), await titleNow(t.page)), ('New', 'Kept'), reason: 'the record as it was');
       });
 
       for (final before in [false, true]) {
@@ -1619,7 +1607,7 @@ void main() {
       expect(gone.file.existsSync(), isTrue);
       file.writeAsStringSync(text);
       await t.nb.checkFolders();
-      expect((titleNow(t.page), titleNow(t.sub)), ('Kept', 'New page'));
+      expect((await titleNow(t.page), await titleNow(t.sub)), ('Kept', 'New page'));
     });
 
     test('an edit kept for a folder in the old one, or a recovery file that is no entry: the binder waits', () async {
@@ -1654,7 +1642,7 @@ void main() {
       ai.deleteSync();
       await t.nb.recoverNowForTest();
       await t.nb.checkFolders();
-      expect(titleNow(t.page), 'Kept');
+      expect(await titleNow(t.page), 'Kept');
     });
 
     test('an edit kept while the others are copied stops it, and the next look takes them all', () async {
@@ -1676,7 +1664,7 @@ void main() {
       stillAway(t.nb, t.id, 'an edit kept meanwhile');
       expect(keptFor(), ['Old', 'Old'], reason: 'the copies are taken back');
       await t.nb.checkFolders();
-      expect((titleNow(t.page), titleNow(t.sub)), ('Kept', 'Late'));
+      expect((await titleNow(t.page), await titleNow(t.sub)), ('Kept', 'Late'));
       expect(entries(), isEmpty);
     });
 
@@ -1697,7 +1685,7 @@ void main() {
       await nb.load();
       await nb.checkFolders();
       expect(last(byId(nb, t.id).path), 'New');
-      expect(titleNow(t.page), 'Kept');
+      expect(await titleNow(t.page), 'Kept');
       expect(entries(), isEmpty);
     });
 
@@ -1723,7 +1711,7 @@ void main() {
       await t.nb.checkFolders();
       t.nb.binderHook = null;
       t.nb.recoveryStoreForTest!.hook = null;
-      expect(titleNow(t.page) == 'Kept' || entries().any((f) => f.readAsStringSync().contains('Kept')), isTrue);
+      expect(await titleNow(t.page) == 'Kept' || entries().any((f) => f.readAsStringSync().contains('Kept')), isTrue);
     });
 
     test('a stop after the binder was listed there and before the old entries went: the edit lands once', () async {
@@ -1743,7 +1731,7 @@ void main() {
       final nb = make();
       await nb.load();
       await nb.recoverNowForTest();
-      expect(titleNow(t.page), 'Kept');
+      expect(await titleNow(t.page), 'Kept');
       expect(entries(), isEmpty, reason: 'an old entry left would be merged again, and keep the old name taken');
       await nb.open(t.page);
       expect(nb.readOnlyReason, isNull);
@@ -1773,11 +1761,11 @@ void main() {
 
       test('the edit lands, its old entry goes with it, and a start does not merge it again', () async {
         await t.nb.checkFolders();
-        expect((last(byId(t.nb, t.id).path), titleNow(t.page)), ('New', 'Kept'));
+        expect((last(byId(t.nb, t.id).path), await titleNow(t.page)), ('New', 'Kept'));
         expect(entries(), isEmpty);
         await t.nb.rename(t.page, 'Later');
         await startAgain();
-        expect(titleNow(t.page), 'Later');
+        expect(await titleNow(t.page), 'Later');
       });
 
       test('and the page can\'t be written: both entries stay, also over a start, and the edit lands once', () async {
@@ -1787,7 +1775,7 @@ void main() {
         await t.nb.checkFolders();
         expect(keptFor(), ['New', 'Old']);
         await startAgain();
-        expect(titleNow(t.page), 'Kept');
+        expect(await titleNow(t.page), 'Kept');
         expect(entries(), isEmpty);
       });
 
@@ -1804,7 +1792,7 @@ void main() {
           }
           await rec.transaction((tx) => tx.delete(copy()));
           await startAgain();
-          expect(titleNow(t.page), isNot(anyOf('Kept', 'Newer')));
+          expect(await titleNow(t.page), isNot(anyOf('Kept', 'Newer')));
           expect(entries(), isEmpty);
         });
       }
@@ -1852,7 +1840,7 @@ void main() {
         expect(keptFor(), ['New']);
         refused.clear();
         await t.nb.recoverNowForTest();
-        expect(titleNow(t.page), 'Kept');
+        expect(await titleNow(t.page), 'Kept');
         expect(entries(), isEmpty);
       });
     });

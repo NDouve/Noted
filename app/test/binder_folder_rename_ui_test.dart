@@ -18,6 +18,7 @@ import 'package:noted/src/save_trouble.dart';
 import 'package:noted/src/settings_panel.dart';
 import 'package:noted_core/noted_core.dart';
 
+import 'support/busy_retry.dart';
 import 'support/notebook_folder.dart';
 import 'support/real_io.dart';
 import 'support/settle_saves.dart';
@@ -425,7 +426,7 @@ void main() {
       await during(t, () async => left = await nb.prepareToExit(), 'the exit');
       expect(left, isTrue);
       expect(asked, removed ? [(UserQuestion.removeWithHeldTitles, '"Typed title"')] : isEmpty);
-      final list = jsonDecode(File(nb.bindersFile!.path).readAsStringSync()) as Map<String, Object?>;
+      final list = jsonDecode(savedText(File(nb.bindersFile!.path))) as Map<String, Object?>;
       expect((list['heldTitles']! as List).map((e) => (e as Map)['title']), ['Typed title']);
       await end(t);
     });

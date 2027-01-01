@@ -15,6 +15,7 @@ import 'package:noted/src/notebook.dart';
 import 'package:noted/src/save_trouble.dart';
 import 'package:noted_core/noted_core.dart';
 
+import 'support/busy_retry.dart';
 import 'support/trouble_world.dart';
 
 void main() {
@@ -27,7 +28,7 @@ void main() {
 
   tearDown(() => w.dispose());
 
-  Map<String, Object?> saved() => jsonDecode(w.settings.readAsStringSync()) as Map<String, Object?>;
+  Map<String, Object?> saved() => jsonDecode(savedText(w.settings)) as Map<String, Object?>;
 
   // A notebook with a binder (id [id]) whose open page can neither be saved
   // nor kept in recovery.

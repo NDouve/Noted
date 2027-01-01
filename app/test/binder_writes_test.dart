@@ -25,6 +25,7 @@ import 'package:noted/src/save_trouble.dart';
 import 'package:noted_core/noted_core.dart';
 
 import 'support/binder_seams.dart';
+import 'support/busy_retry.dart';
 import 'support/fake_cloud_folder_channel.dart';
 import 'support/real_io.dart';
 import 'support/scripted_coordinator.dart';
@@ -509,7 +510,7 @@ void main() {
       final s = nb.binders.single;
       expect(s.available, isTrue);
       expect(s.binder!.id, other.id);
-      final saved = jsonDecode(File('${root.path}/binders.json').readAsStringSync()) as Map;
+      final saved = jsonDecode(savedText(File('${root.path}/binders.json'))) as Map;
       expect((saved['binderIds'] as Map).values, [other.id]);
       await stop();
     });

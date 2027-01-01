@@ -30,6 +30,7 @@ import 'package:noted_core/src/storage/folder_walk.dart' show debugAppleMode;
 import 'package:noted_mcp/noted_mcp.dart' show NotedLibrary;
 
 import 'support/alias_world.dart';
+import 'support/busy_retry.dart';
 import 'support/fake_cloud_folder_channel.dart';
 import 'support/notebook_folder.dart';
 import 'support/real_io.dart';
@@ -66,7 +67,7 @@ void main() {
 
   File binders() => File('${root.path}${sep}app${sep}binders.json');
   String last(String p) => p.split(RegExp(r'[\\/]')).last;
-  Map<String, Object?> saved() => jsonDecode(binders().readAsStringSync()) as Map<String, Object?>;
+  Map<String, Object?> saved() => jsonDecode(savedText(binders())) as Map<String, Object?>;
   List<String> listedOnDisk() => [for (final p in saved()['binders'] as List) last(p as String)];
   String at(String name) => '${root.path}${sep}app${sep}binders$sep$name';
   List<String> folders() => [for (final e in Directory(at('')).listSync()) last(e.path)]..sort();
@@ -605,7 +606,7 @@ void main() {
       await nb.open(standalone(nb));
       await nb.flush();
       // The list can't be saved: its temp name is a folder.
-      final list = binders().readAsStringSync();
+      final list = savedText(binders());
       final id = nb.binderIdForTest(b.path)!;
       expect(nb.savedBinderIdForTest(b.path), id);
       final other = Directory('${root.path}${sep}Other')..createSync();
@@ -615,7 +616,7 @@ void main() {
       final c = await nb.createBinder();
       await title(nb, c.path, 'Later');
       expect(last(pathOf(nb, 'Later')), 'New binder 2', reason: 'its id is not on disk');
-      expect(binders().readAsStringSync(), list);
+      expect(savedText(binders()), list);
       block.deleteSync();
       await nb.saveSettingsForTest();
       await nb.checkFolders();

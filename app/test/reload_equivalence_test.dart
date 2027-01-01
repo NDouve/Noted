@@ -419,6 +419,7 @@ import '../../packages/boxes/encrypted/test/support.dart'
 import '../../packages/noted_sync/test/helpers.dart' show FakeClock;
 import 'support/android_publish.dart';
 import 'support/binder_seams.dart';
+import 'support/busy_retry.dart' show savedText;
 import 'support/real_io.dart' show realIoScale, realIoUntil;
 import 'support/page_save.dart';
 import 'support/notebook_folder.dart';
@@ -4702,7 +4703,7 @@ expect(nb.unreadable.any((u) => _norm(u.path) == _norm(dup!.path)), isTrue, reas
     if (pullOnly) return false;
     final s = nb.binders.where((b) => _norm(b.path) == _norm(pathA)).firstOrNull;
     if (s == null || !s.available) return false;
-    final lists = jsonDecode(settings.readAsStringSync()) as Map<String, Object?>;
+    final lists = jsonDecode(savedText(settings)) as Map<String, Object?>;
     return lists.containsKey('binderIds');
   }
 
@@ -5291,7 +5292,7 @@ expect(nb.unreadable.any((u) => _norm(u.path) == _norm(dup!.path)), isTrue, reas
     final listed = {for (final b in n.binders) _norm(b.path)};
     final wantListed = {_norm(pathA), _norm(pathB), ..._foundListed.keys};
     expect(listed, wantListed, reason: '$where: the binders listed');
-    final file = jsonDecode(settings.readAsStringSync()) as Map<String, Object?>;
+    final file = jsonDecode(savedText(settings)) as Map<String, Object?>;
     final ids = {
       for (final e in (file['binderIds']! as Map).entries) _norm(resolveStoredPath(e.key as String)): e.value as String,
     };

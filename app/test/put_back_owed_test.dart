@@ -19,6 +19,7 @@ import 'package:noted/src/recovery_store.dart';
 import 'package:noted/src/save_trouble.dart';
 import 'package:noted_core/noted_core.dart';
 
+import 'support/busy_retry.dart';
 import 'support/notebook_folder.dart';
 
 class _Refuser implements StorageCoordinator {
@@ -564,7 +565,7 @@ void main() {
       expect(again.assetsSeenForTest, isEmpty, reason: 'a source that can not be read is no verdict');
       storedReadObserver = null; // no file changed
       await again.checkFolders();
-      await until(() => live(a, 1).readAsBytesSync().length == 30 && damagedKeptFiles(a).isNotEmpty, what: 'the repair');
+      await until(() => readNow(live(a, 1).readAsBytesSync)?.length == 30 && damagedKeptFiles(a).isNotEmpty, what: 'the repair');
       expect(live(a, 1).readAsBytesSync(), bytesOf(1));
       expect(damagedKeptFiles(a).single.readAsBytesSync(), bytesOf(2), reason: 'the damaged bytes are kept');
     });
@@ -588,7 +589,7 @@ void main() {
         lock.closeSync();
       }
       await again.checkFolders(); // unlocked; no file changed
-      await until(() => live(a, 1).readAsBytesSync().length == 30 && damagedKeptFiles(a).isNotEmpty, what: 'the repair');
+      await until(() => readNow(live(a, 1).readAsBytesSync)?.length == 30 && damagedKeptFiles(a).isNotEmpty, what: 'the repair');
       expect(live(a, 1).readAsBytesSync(), bytesOf(1));
       expect(damagedKeptFiles(a).single.readAsBytesSync(), bytesOf(2), reason: 'the damaged bytes are kept');
     }, skip: Platform.isWindows ? false : 'a file lock blocks other reads on Windows only');
@@ -602,7 +603,7 @@ void main() {
       expect(again.assetsSeenForTest, isEmpty, reason: 'a refused move aside is no verdict');
       clear(); // no file changed
       await again.checkFolders();
-      await until(() => live(a, 1).readAsBytesSync().length == 30 && damagedKeptFiles(a).isNotEmpty, what: 'the repair');
+      await until(() => readNow(live(a, 1).readAsBytesSync)?.length == 30 && damagedKeptFiles(a).isNotEmpty, what: 'the repair');
       expect(live(a, 1).readAsBytesSync(), bytesOf(1));
     });
 

@@ -18,6 +18,7 @@ import 'package:noted/src/binder_zip/zip_extract.dart';
 import 'package:noted/src/notebook.dart';
 import 'package:noted_core/noted_core.dart';
 
+import 'support/busy_retry.dart';
 import 'support/crafted_zip.dart';
 import 'support/notebook_folder.dart';
 
@@ -842,7 +843,7 @@ void main() {
   // lists it again behind the user's back.
   group('a failed open keeps an earlier removal from the sidebar (VR-5)', () {
     List<Object?> removedOnDisk() =>
-        (jsonDecode(File('${app.path}${sep}binders.json').readAsStringSync()) as Map)['removedBinders'] as List? ?? const [];
+        (jsonDecode(savedText(File('${app.path}${sep}binders.json'))) as Map)['removedBinders'] as List? ?? const [];
 
     // A notebook that has listed and removed the binder the zip holds.
     Future<(Notebook, String)> removedBefore() async {

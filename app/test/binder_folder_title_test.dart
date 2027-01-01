@@ -19,6 +19,7 @@ import 'package:noted_core/noted_core.dart';
 import 'package:noted_mcp/noted_mcp.dart' show AliasReader, NotedToolbox;
 
 import 'support/alias_world.dart';
+import 'support/busy_retry.dart';
 import 'support/fake_cloud_folder_channel.dart';
 import 'support/notebook_folder.dart';
 import 'support/real_io.dart';
@@ -59,7 +60,7 @@ void main() {
   String at(String name) => '${root.path}${sep}Shelf$sep$name';
   List<String> folders() => [for (final e in Directory(at('')).listSync()) last(e.path)]..sort();
   List<String> listedOnDisk() => [
-    for (final p in (jsonDecode(binders().readAsStringSync()) as Map<String, Object?>)['binders'] as List) last(p as String),
+    for (final p in (jsonDecode(savedText(binders())) as Map<String, Object?>)['binders'] as List) last(p as String),
   ];
   String standalone(Notebook nb) => nb.tree.roots.firstWhere((p) => nb.binderOfPage(p.id) == null).id;
   String nameOf(Notebook nb, String title) => last(nb.binders.singleWhere((b) => b.title == title).path);

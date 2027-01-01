@@ -20,6 +20,7 @@ import 'package:noted/src/recovery_store.dart';
 import 'package:noted_core/noted_core.dart';
 import 'package:noted_core/src/storage/exclusive_move.dart' show debugNoFolderIdentity;
 
+import 'support/busy_retry.dart';
 import 'support/notebook_folder.dart';
 import 'support/real_io.dart';
 
@@ -506,7 +507,7 @@ void main() {
         'files': [for (final f in Directory(b.path).listSync()) last(f.path)]..sort(),
         'binderFile': norm(onDisk.write()),
         'tree': [for (final r in b.tree.roots) r.title],
-        'bindersJson': norm(binders().readAsStringSync()),
+        'bindersJson': norm(savedText(binders())),
         'recoveryEntries': nb.recoveryStoreForTest!.indexEntries.length,
       };
     }
@@ -1083,7 +1084,10 @@ void main() {
       await nb.checkBinderFile(file.path);
       await nb.flush();
       final landed = File('${s.path}$sep$page.canvas');
-      await realIoUntil(() => readPage(landed.readAsStringSync()).node(box) != null, 'the kept edits to land');
+      await realIoUntil(() {
+        final text = readNow(landed.readAsStringSync);
+        return text != null && readPage(text).node(box) != null;
+      }, 'the kept edits to land');
     });
 
     test('damaged right after it was listed: the creation fails, and nothing stays listed', () async {
@@ -1112,7 +1116,7 @@ void main() {
         await expectLater(nb.createBinder(), throwsA(isA<NotebookException>()));
         expect(made, isNotNull);
         expect(nb.binders, isEmpty);
-        expect(binders().existsSync() ? binders().readAsStringSync() : '', isNot(contains('New binder')), reason: 'not in binders.json');
+        expect(readNow(binders().readAsStringSync) ?? '', isNot(contains('New binder')), reason: 'not in binders.json');
         expect(File('$made/$binderFileName').readAsStringSync(), theirs);
         final again = make();
         await again.load();

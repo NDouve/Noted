@@ -628,7 +628,7 @@ void main() {
       await step(again, '${half.path}/${assetsFolderName(parent)}/a.bin', 'late');
       expect(listed(again).available, isTrue);
       expect(w.rec.existsSync() ? w.rec.listSync() : const [], isEmpty, reason: 'nothing kept for it either');
-      final file = jsonDecode(w.settings.readAsStringSync()) as Map<String, Object?>;
+      final file = jsonDecode(savedText(w.settings)) as Map<String, Object?>;
       expect((file['removedBinders'] as List?) ?? const [], isEmpty);
     });
   });
@@ -653,7 +653,7 @@ void main() {
       expect(nb.binderOfPage(w.pB), nb.binders.single.path);
       expect(nb.binderOfPage(w.pB2), nb.binders.single.path);
       expect(nb.binders.single.available, isTrue);
-      final file = jsonDecode(w.settings.readAsStringSync()) as Map<String, Object?>;
+      final file = jsonDecode(savedText(w.settings)) as Map<String, Object?>;
       expect((file['removedBinders'] as List?) ?? const [], isEmpty);
       expect((file['binderIds']! as Map).values, [id]);
       expect(newPath, isNotEmpty);

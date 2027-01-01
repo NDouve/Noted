@@ -16,6 +16,7 @@ import 'package:noted/main.dart';
 import 'package:noted/src/notebook.dart';
 import 'package:noted_core/noted_core.dart';
 
+import 'support/busy_retry.dart';
 import 'support/notebook_folder.dart';
 import 'support/settle_saves.dart';
 import 'support/trouble_world.dart';
@@ -86,7 +87,7 @@ void main() {
 
   // The titles saved on this device, each with the title it replaces.
   List<(Object?, Object?)> waiting() {
-    final list = jsonDecode(nb.bindersFile!.readAsStringSync()) as Map<String, Object?>;
+    final list = jsonDecode(savedText(nb.bindersFile!)) as Map<String, Object?>;
     return [for (final e in ((list['heldTitles'] ?? const []) as List).cast<Map<String, Object?>>()) (e['title'], e['was'])];
   }
 
@@ -271,7 +272,8 @@ void main() {
     expect(nb.current!.page.meta.title, 'Alpha');
     for (var i = 0; i < 60; i++) {
       final held = waiting();
-      expect(held.isNotEmpty || readPage(File('${work.path}$sep$id.canvas').readAsStringSync()).meta.title == 'Alpha', isTrue, reason: 'the title is on disk');
+      final text = (await t.runAsync(() => textWhenThere(File('${work.path}$sep$id.canvas'))))!;
+      expect(held.isNotEmpty || readPage(text).meta.title == 'Alpha', isTrue, reason: 'the title is on disk');
       await t.pump(const Duration(milliseconds: 10));
       await t.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 5)));
     }
