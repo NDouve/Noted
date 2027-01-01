@@ -420,12 +420,12 @@ extension NotebookUnfinishedSaves on Notebook {
       _nameOfFile(path).replaceFirst(_setAsideName, ''),
     )?[1];
     if (target == null) return false;
-    return target == '$id.canvas' ||
-        conflictCopyOriginalNames(target).contains('$id.canvas') ||
-        _pathId[Notebook._key(
-              '${File(path).parent.path}${Platform.pathSeparator}$target',
-            )] ==
-            id;
+    final names = [target, ...conflictCopyOriginalNames(target)];
+    if (names.contains('$id.canvas')) return true;
+    final file = '${File(path).parent.path}${Platform.pathSeparator}$target';
+    final listed = _pathId[Notebook._key(file)];
+    if (listed != null) return listed == id;
+    return namesNoOtherPage(names, id, () => _readSync(file));
   }
 
   static int _microsOf(String path) => int.parse(

@@ -312,6 +312,27 @@ void main() {
       files.forEach((f, text) => expect(f.readAsStringSync(), text));
     });
 
+    // A file with a name of its own names no page: gone or damaged, the save's
+    // text does. One that holds another page, or can be a newer one, is not it.
+    final others = {
+      'holds another page': _page([], id: 'bbbbbbbbbbbbbbbb'),
+      'is from a newer version': '{"nodes":[],"edges":[],"noted":{"format":99,"pageId":"$_id"}}',
+    };
+    for (final MapEntry(key: what, value: text) in others.entries) {
+      test('a save of a file that $what', () async {
+        File('${w.pages.path}/Trip.canvas').writeAsStringSync(text);
+        File('${w.pages.path}/Trip.canvas.$_begun-0.tmp').writeAsStringSync(_more);
+        final nb = await start();
+        expect(nb.unfinishedSaves, isEmpty);
+      });
+    }
+
+    test('a save of another page\'s file that is gone', () async {
+      File('${page('bbbbbbbbbbbbbbbb').path}.$_begun-0.tmp').writeAsStringSync(_more);
+      final nb = await start();
+      expect(nb.unfinishedSaves, isEmpty);
+    });
+
     test(
       'a save that runs now, also one that holds what the page holds',
       () async {
@@ -326,6 +347,24 @@ void main() {
         expect(temp(at: now + 1).readAsStringSync(), _old);
       },
     );
+  });
+
+  group('listed, of a file with a name of its own:', () {
+    for (final original in ['there', 'missing', 'damaged']) {
+      test('the file $original', () async {
+        final trip = File('${w.pages.path}/Trip.canvas');
+        if (original == 'there') trip.writeAsStringSync(_old);
+        if (original == 'damaged') trip.writeAsStringSync(_old.substring(0, 60));
+        File('${trip.path}.$_begun-0.tmp').writeAsStringSync(_more);
+        final nb = await start();
+        expect(nb.unfinishedSaves.single.pageId, _id);
+        final before = trip.existsSync() ? trip.readAsStringSync() : null;
+        await nb.keepUnfinishedSave(nb.unfinishedSaves.single.path);
+        final pages = w.pages.listSync().whereType<File>().where((f) => f.path.endsWith('.canvas'));
+        expect(pages.map((f) => f.readAsStringSync()).join(), contains('only in the save'));
+        if (original == 'damaged') expect(trip.readAsStringSync(), before);
+      });
+    }
   });
 
   test(

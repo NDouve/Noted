@@ -159,3 +159,26 @@ bool entryStands(RecoveryStore rec, RecoveryEntry e) {
     return false;
   }
 }
+
+/// Whether a save of the file whose names are [names], one that is listed as no
+/// page, may be page [id]'s: a file with a name of its own that is gone or
+/// damaged names no page, so the save's text does. One that can't be read now,
+/// or is from a newer version, may be another page's.
+bool namesNoOtherPage(List<String> names, String id, StoredRead Function() read) {
+  final idName = RegExp(r'^[0-9a-f]{16}\.canvas$');
+  if (names.any(idName.hasMatch)) return false;
+  switch (read()) {
+    case StoredMissing():
+      return true;
+    case StoredBytes(:final pageText):
+      try {
+        return readPage(pageText).id == id;
+      } on UnsupportedPageFormatException {
+        return false;
+      } on Object {
+        return true;
+      }
+    default:
+      return false;
+  }
+}
