@@ -116,17 +116,18 @@ final class ModelModule extends BoxModule<ModelData> {
   /// New boxes that ask for their file when they are first shown.
   final Set<String> wantsFile = {};
 
-  // Where the user left each box in Focus view, by box id. For this session
-  // only.
-  final Map<String, ModelPlace> _places = {};
+  // Where the user left each file in Focus view, by box id and content hash. For
+  // this session only.
+  final Map<(String, String), ModelPlace> _places = {};
 
-  ModelPlace? placeOf(String boxId) => _places[boxId];
+  ModelPlace? placeOf(String boxId, String? fileHash) => _places[(boxId, fileHash)];
 
-  void keepPlace(String boxId, ModelPlace? place) {
+  void keepPlace(String boxId, String? fileHash, ModelPlace? place) {
+    if (fileHash == null) return;
     if (place == null) {
-      _places.remove(boxId);
+      _places.remove((boxId, fileHash));
     } else {
-      _places[boxId] = place;
+      _places[(boxId, fileHash)] = place;
     }
   }
 

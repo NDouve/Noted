@@ -15,6 +15,7 @@ import 'model_module.dart';
 import 'model_navigation.dart';
 import 'model_panel.dart';
 import 'model_unit_dialog.dart';
+import 'model_viewport.dart';
 
 /// The least width of a box with the panel beside the drawing.
 const double modelPanelBreakpoint = 720;
@@ -84,6 +85,9 @@ class ModelBoxViewState extends State<ModelBoxView> {
   }
 
   String? _fileHash;
+
+  // Where the user left the box's file in Focus view.
+  ModelPlace? get _placeLeft => widget.module.placeOf(widget.box.boxId, _control!.data.fileHash);
 
   void _begin() {
     ModelControl? made;
@@ -161,8 +165,8 @@ class ModelBoxViewState extends State<ModelBoxView> {
     _navigation!.reset();
     // Focus view starts from the view as it was turned on the page.
     final turned = inFocus ? control.viewport.place : null;
-    if (turned != null) widget.module.keepPlace(widget.box.boxId, turned);
-    control.viewport.place = inFocus ? turned ?? widget.module.placeOf(widget.box.boxId) : null;
+    if (turned != null) widget.module.keepPlace(widget.box.boxId, control.loader.hash, turned);
+    control.viewport.place = inFocus ? turned ?? _placeLeft : null;
     if (inFocus) {
       _afterFrame(() {
         if (!_inFocusView) return;
@@ -242,6 +246,8 @@ class ModelBoxViewState extends State<ModelBoxView> {
       // A box that reads nothing says nothing of its new file itself.
       if (control.data.fileHash != _fileHash) {
         _fileHash = control.data.fileHash;
+        // A view is of the file it was turned on.
+        control.viewport.place = _inFocusView ? _placeLeft : null;
         widget.module.fileChanged();
       }
       if (widget.module.wantsFile.remove(widget.box.boxId)) {

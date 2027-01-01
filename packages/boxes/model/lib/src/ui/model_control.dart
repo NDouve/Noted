@@ -44,7 +44,7 @@ final class ModelControl extends ChangeNotifier {
     module.addLive(this);
     viewport = ModelViewport(
       onMoved: (place) {
-        if (isInFocusView) module.keepPlace(boxId, place);
+        if (isInFocusView) module.keepPlace(boxId, loader.hash, place);
       },
       onFailed: (renderer) => loader.failed(renderer),
     );
