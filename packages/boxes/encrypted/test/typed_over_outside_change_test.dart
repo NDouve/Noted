@@ -30,7 +30,8 @@ void main() {
   late BoxRecord record;
 
   // The page with one box, unlocked, its caret after 'mine'.
-  Future<void> open(WidgetTester t) async {
+  // [conflicts]: its recorded versions, as written.
+  Future<void> open(WidgetTester t, {String? conflicts}) async {
     debugAllowWeakKdf = true;
     t.view.physicalSize = const Size(1400, 900);
     t.view.devicePixelRatio = 1;
@@ -41,6 +42,10 @@ void main() {
       ..register(EncryptedModule(access: FakeEncryptedAccess(context: () => key.currentContext), derive: fakeDerive));
     final (data, _) = await sealedData(passphrase: _pass, inner: noteInner('mine'));
     record = encryptedRecord('e', data);
+    if (conflicts != null) {
+      final fields = record.fields.set('noted', record.noted.set('conflicts', RawJson.trusted(conflicts)).toRaw());
+      record = BoxRecord.tryRead(fields, fields.toRaw())!;
+    }
     saved = [];
     c = CanvasController(pageOf([record]), modules, onChanged: saved.add);
     await t.pumpWidget(
@@ -88,6 +93,18 @@ void main() {
     await t.pumpAndSettle();
     expect(reread().conflicts.single.deleted, isTrue);
     expect(await textOf(reread()), contains('mineTYPED'));
+  });
+
+  testWidgets('over a deletion, with recorded versions that are no list: flagged, and the box as stored is recorded', (t) async {
+    await open(t, conflicts: '{"v":2}');
+    final shown = c.page.node('e')!.toRaw();
+    c.applyExternal(c.page.removeNode('e'), save: false);
+    await editor.insertTextAtCurrentSelection('TYPED');
+    await t.pumpAndSettle();
+    final box = reread();
+    expect(await textOf(box), contains('mineTYPED'));
+    expect(box.conflicts.where((k) => k.deleted), hasLength(1), reason: 'the deletion is not lost');
+    expect(box.conflicts.singleWhere((k) => !k.deleted).node, shown, reason: 'its field is as stored');
   });
 
   testWidgets('over the same content sealed: it is recorded beside what was certified', (t) async {

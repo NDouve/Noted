@@ -127,4 +127,29 @@ void main() {
     expect(now.noted['conflicts']!.text, startsWith('[$_unreadable,'), reason: 'as written');
     expect(now.conflicts.single.deleted, isTrue, reason: 'the deletion can still be chosen');
   });
+
+  test('a draft in a box deleted elsewhere whose recorded versions are no list: the deletion shows, the box as stored is recorded', () {
+    final fields = box.fields.set('noted', box.noted.set('conflicts', const RawJson.trusted('{"v":2}')).toRaw());
+    final held = BoxRecord.tryRead(fields, fields.toRaw())!;
+    final c = open(tpage([held]));
+    c.addEditorCommit(() => c.commit('a', 'typed'), boxId: 'a');
+    c.applyExternal(tpage([]));
+    final now = readPage(writePage(c.page)).node('a')! as BoxRecord;
+    expect(now.data!.decode(), 'typed');
+    expect(now.conflicts.where((k) => k.deleted), hasLength(1), reason: 'the deletion is not lost');
+    expect(now.conflicts.singleWhere((k) => !k.deleted).node, held.toRaw(), reason: 'its field is as stored');
+  });
+
+  test('the same with records nested to the limit of the reader: the page still reads, the edit and the records stay', () {
+    final deep = '{"v":${'[' * 506}${']' * 506}}';
+    final fields = box.fields.set('noted', box.noted.set('conflicts', RawJson.trusted(deep)).toRaw());
+    final page = tpage([BoxRecord.tryRead(fields, fields.toRaw())!]);
+    expect(pageReadProblem(page), isNull);
+    final c = open(page);
+    c.addEditorCommit(() => c.commit('a', 'typed'), boxId: 'a');
+    c.applyExternal(tpage([]));
+    final now = readPage(writePage(c.page)).node('a')! as BoxRecord;
+    expect(now.data!.decode(), 'typed');
+    expect(now.noted['conflicts']!.text, deep);
+  });
 }

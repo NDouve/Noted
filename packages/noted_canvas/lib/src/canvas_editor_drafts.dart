@@ -247,17 +247,28 @@ extension _EditorDrafts on CanvasController {
   // [merged], with the boxes [ids] that [mine] edited and [theirs] deleted as
   // they are in [mine] when the merge would drop a recorded version this build
   // can't read (invariant 2): the deletion is added after their records, which
-  // stay as written. Records that aren't a list take none; the edit stays.
+  // stay as written. Records that aren't a list can't take it: the box as it was
+  // in [before] is recorded whole, its field in it as written, and the deletion
+  // after it. Only where that page couldn't be read back (data nested to the
+  // reader's limit) does the edit stay without the deletion.
   NotedPage _withRecordsOf(Set<String> ids, NotedPage before, NotedPage mine, NotedPage theirs, NotedPage merged) {
     if (mergeLosesRecord(base: before, mine: mine, theirs: theirs, merged: merged) == null) return merged;
     for (final id in ids) {
       final box = mine.node(id), flagged = merged.node(id);
       if (box is! BoxRecord || flagged is! BoxRecord || !box.hasRecordedConflicts) continue;
+      final deletions = [for (final k in flagged.conflicts) if (k.deleted) k];
       final records = box.rawConflicts;
+      if (records == null) {
+        final was = before.node(id);
+        final whole = was is BoxRecord && was.noted['conflicts']?.text == box.noted['conflicts']?.text ? was : box;
+        final at = deletions.isEmpty ? _clock() : deletions.first.at;
+        final stored = BoxConflict.other(node: whole.toRaw(), at: at, device: whole.device);
+        final next = merged.replaceNode(box.withConflicts([stored, ...deletions]));
+        merged = pageReadProblem(next) == null ? next : merged.replaceNode(box);
+        continue;
+      }
       merged = merged.replaceNode(
-        records == null || box.conflicts.any((k) => k.deleted && k.node == null)
-            ? box
-            : box.withRawConflicts([...records, for (final k in flagged.conflicts) if (k.deleted) k.raw]),
+        box.conflicts.any((k) => k.deleted && k.node == null) ? box : box.withRawConflicts([...records, for (final k in deletions) k.raw]),
       );
     }
     return merged;
