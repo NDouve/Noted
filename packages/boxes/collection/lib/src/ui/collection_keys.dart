@@ -90,7 +90,7 @@ extension _Keys on CollectionBoxViewState {
       case LogicalKeyboardKey.f2:
         _editor.isTyping = false;
       case LogicalKeyboardKey.arrowUp || LogicalKeyboardKey.arrowDown when isPlain && _isChoosing:
-        final field = _editor.data.field(_editor.draft!.field)!;
+        final field = _editor.draftField!;
         final last = ChoiceOptions(field, text.text).length - 1;
         _highlight.value = (_highlight.value + (key == LogicalKeyboardKey.arrowDown ? 1 : -1)).clamp(
           math.min(0, last),

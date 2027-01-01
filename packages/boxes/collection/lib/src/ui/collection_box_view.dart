@@ -326,8 +326,12 @@ class CollectionBoxViewState extends State<CollectionBoxView>
   // The first choice that fits the typed text is the one Enter takes.
   void _typed() {
     final draft = _editor.draft;
-    final field = draft == null ? null : _editor.data.field(draft.field);
-    if (field == null || !(field.type?.hasChoices ?? false)) return;
+    final field = draft == null ? null : _editor.draftField;
+    if (field == null) return;
+    if (!(field.type?.hasChoices ?? false)) {
+      _highlight.value = -1;
+      return;
+    }
     final typed = _editor.text.text, options = ChoiceOptions(field, typed);
     final named = field.choiceNamed(typed);
     _highlight.value = typed.trim().isEmpty || options.length == 0
@@ -400,12 +404,12 @@ class CollectionBoxViewState extends State<CollectionBoxView>
 
   bool get _isChoosing {
     final draft = _editor.draft;
-    return draft != null && (_editor.data.field(draft.field)?.type?.hasChoices ?? false);
+    return draft != null && draft.type.hasChoices;
   }
 
   // Enter or Tab in a list of choices: takes the one that is highlighted.
   void _takeHighlighted(int rows, int columns, {required bool isTab}) {
-    final draft = _editor.draft!, field = _editor.data.field(draft.field)!;
+    final draft = _editor.draft!, field = _editor.draftField!;
     final options = ChoiceOptions(field, _editor.text.text), at = _highlight.value;
     if (at < 0 || at >= options.length) return _commitAndMove(rows, columns);
     final isMore = field.type == CollectionFieldType.choices && !isTab;

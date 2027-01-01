@@ -398,8 +398,9 @@ final class CollectionCommands {
 
   /// Adds a record at the end with a rescued [text] in the field [field]. When
   /// that one is gone, or is the first, the text is in the first field;
-  /// otherwise the first says [recoveredName]. No cap stops it.
-  CollectionOutcome addRecovered(String field, String text) {
+  /// otherwise the first says [recoveredName]. No cap stops it. Only a field of
+  /// the type [typedFor] reads it as a value; any other one keeps it as it is.
+  CollectionOutcome addRecovered(String field, String text, {CollectionFieldType? typedFor}) {
     CollectionField? name = data.fields.firstOrNull;
     final fields = <CollectionField>[];
     if (name == null) {
@@ -407,13 +408,14 @@ final class CollectionCommands {
       fields.add(name);
     }
     final own = data.field(field) ?? name;
-    Object? stored(CollectionField of, String text) => _reader(of, typed: true).readOrKeep(text).json;
+    CollectionCell read(CollectionField of, String text) => _reader(of, typed: true).readOrKeep(text);
+    final isValue = own.type == typedFor || (own.type?.isText ?? false);
     final record = CollectionRecord(
       id: newId(),
       made: _stamp,
       values: Map.unmodifiable({
-        if (own.id != name.id) name.id: stored(name, recoveredName),
-        own.id: stored(own, text),
+        if (own.id != name.id) name.id: read(name, recoveredName).json,
+        own.id: (isValue ? read(own, text) : KeptCell(text)).json,
       }),
     );
     return _apply(

@@ -298,7 +298,10 @@ final class CollectionEditor extends ChangeNotifier {
       _viewId = module.shownView(_data, boxId)?.id;
       _isOpen = false;
     }
-    if (_draft case final draft?) _draftField = _data.field(draft.field) ?? _draftField;
+    if (_draft case final draft?) {
+      final now = _data.field(draft.field);
+      if (now?.type == draft.type) _draftField = now;
+    }
     final view = this.view, before = _records, ids = _ids;
     _groups = null;
     if (view == null) {
@@ -531,7 +534,8 @@ final class CollectionEditor extends ChangeNotifier {
   CollectionDraft? get draft => _draft;
   CollectionDraft? _draft;
 
-  /// The field of the draft; as it was last, when it was deleted elsewhere.
+  /// The field of the draft; as it was last, when it was deleted or got another
+  /// type elsewhere.
   CollectionField? get draftField => _draftField;
   CollectionField? _draftField;
 
@@ -643,7 +647,7 @@ final class CollectionEditor extends ChangeNotifier {
           // Taking a choice away from a value that changed takes nothing.
           : name.isEmpty
           ? const CollectionUnchanged()
-          : commands.addRecovered(draft.field, name),
+          : commands.addRecovered(draft.field, name, typedFor: draft.type),
       oneCell: true,
     );
     if (outcome == null || outcome is CollectionRefused) return false;
