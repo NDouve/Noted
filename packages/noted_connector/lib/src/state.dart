@@ -7,11 +7,20 @@ import 'dart:typed_data';
 
 import 'package:noted_mcp/noted_mcp.dart' show Binding, Fallback, InboxProgress, InboxReceipt, Permission;
 
+import 'request_writer.dart' show RequestReceipt;
 import 'storage.dart' show OneDriveAccount, OneDriveChoice, folderNameOf;
 
 /// What is allowed in a binder, and the one folder it is allowed in:
 /// `<binder id>/<the folder's key>`.
 typedef BinderGrant = ({Permission permission, String folderId});
+
+/// Which changes a connection may ask for in a binder's AI boxes: to add, or every
+/// mode.
+enum RequestLevel { append, change }
+
+/// A connection may ask for changes in one binder, in the folder it was allowed in,
+/// which had [identity] then. With [ask], each change is to be asked about.
+typedef RequestGrant = ({RequestLevel level, bool ask, String folderId, String identity});
 
 /// An authorization code that was given out: its hash and all it is bound to.
 final class IssuedCode {
@@ -47,6 +56,7 @@ final class ConnectionRecord {
     this.previousRefresh,
     this.spentRefresh = const [],
     this.access = const {},
+    this.requests = const {},
   });
 
   final String id;
@@ -83,6 +93,10 @@ final class ConnectionRecord {
   final String? previousRefresh;
   final List<String> spentRefresh;
 
+  /// In which binders it may ask for changes, by binder id. Nothing by default, and
+  /// only where it may read.
+  final Map<String, RequestGrant> requests;
+
   /// The access tokens given out, with the time each ends.
   final Map<String, int> access;
 
@@ -92,6 +106,7 @@ final class ConnectionRecord {
     String? label,
     int? revision,
     Map<String, BinderGrant>? grants,
+    Map<String, RequestGrant>? requests,
     bool? codeUsed,
     ({String? refresh, String? previous, List<String> spent, Map<String, int> access})? tokens,
   }) => ConnectionRecord(
@@ -112,6 +127,11 @@ final class ConnectionRecord {
     previousRefresh: tokens == null ? previousRefresh : tokens.previous,
     spentRefresh: tokens == null ? spentRefresh : tokens.spent,
     access: tokens == null ? access : tokens.access,
+    // Only beside a permission to read, in the same folder.
+    requests: {
+      for (final r in (requests ?? this.requests).entries)
+        if ((grants ?? this.grants)[r.key]?.folderId == r.value.folderId) r.key: r.value,
+    },
   );
 
   Map<String, Object?> toJson() => {
@@ -132,6 +152,12 @@ final class ConnectionRecord {
     'previousRefresh': previousRefresh,
     'spentRefresh': spentRefresh,
     'access': access,
+    // Left out when there are none, so that a store without them is as before.
+    if (requests.isNotEmpty)
+      'requests': {
+        for (final r in requests.entries)
+          r.key: {'level': r.value.level.name, 'ask': r.value.ask, 'folder': r.value.folderId, 'identity': r.value.identity},
+      },
   };
 
   static ConnectionRecord fromJson(Map<String, Object?> j, {int? revision, Map<String, BinderGrant>? grants}) {
@@ -161,6 +187,10 @@ final class ConnectionRecord {
       previousRefresh: j['previousRefresh'] as String?,
       spentRefresh: [for (final s in j['spentRefresh'] as List<Object?>? ?? const []) s! as String],
       access: {for (final e in (j['access'] as Map<String, Object?>? ?? const {}).entries) e.key: e.value! as int},
+      requests: {
+        for (final e in (j['requests'] as Map<String, Object?>? ?? const {}).entries)
+          e.key: _requestGrant(e.key, e.value! as Map<String, Object?>),
+      },
     );
   }
 }
@@ -182,6 +212,7 @@ final class ConnectorState {
     this.callbacks = const [],
     this.connections = const {},
     this.filings = const {},
+    this.asked = const {},
   });
 
   final String ownerHash;
@@ -217,6 +248,9 @@ final class ConnectorState {
   /// The receipts of each connection's filings, by its own entry ids. Only one
   /// whose write may still land has the entry's text.
   final Map<String, Map<String, InboxReceipt>> filings;
+
+  /// The receipts of each connection's change requests, by request id.
+  final Map<String, Map<String, RequestReceipt>> asked;
 
   /// The state after the change [event] with [data], recorded as number [seq].
   /// [before] is null for the first. Throws a [FormatException] for a change
@@ -324,7 +358,8 @@ final class ConnectorState {
         return s._with(bindings: {...s.bindings}..remove(binder), revision: seq, touched: (seq, binder));
       case 'connect':
         // A copy of the defaults as they are at this row.
-        final c = ConnectionRecord.fromJson(d, revision: seq, grants: {...s.defaults});
+        // It may ask for no changes, whatever the row says.
+        final c = ConnectionRecord.fromJson(d, revision: seq, grants: {...s.defaults})._with(requests: const {});
         if (c.id.isEmpty || s.connections.containsKey(c.id) || c.code == null) throw const FormatException('Not a new connection.');
         return put(c, settings: true);
       case 'label':
@@ -337,9 +372,35 @@ final class ConnectorState {
           grants: d['permission'] == null ? ({...c.grants}..remove(binder)) : {...c.grants, binder: _grant(binder, d)},
         );
         return s._with(names: named(binder), connections: {...s.connections, c.id: next}, revision: seq);
+      case 'requests':
+        final c = connection();
+        final binder = d['binder']! as String;
+        final RequestGrant? asked = d['level'] == null ? null : _requestGrant(binder, d);
+        // It stands beside a permission to read, in that folder.
+        if (asked != null && c.grants[binder]?.folderId != asked.folderId) throw const FormatException('Not a folder it may read.');
+        final next = c._with(
+          revision: seq,
+          requests: asked == null ? ({...c.requests}..remove(binder)) : {...c.requests, binder: asked},
+        );
+        return s._with(connections: {...s.connections, c.id: next}, revision: seq);
       case 'revoke':
         final id = connection().id;
-        return s._with(connections: {...s.connections}..remove(id), filings: {...s.filings}..remove(id), revision: seq);
+        return s._with(
+          connections: {...s.connections}..remove(id),
+          filings: {...s.filings}..remove(id),
+          asked: {...s.asked}..remove(id),
+          revision: seq,
+        );
+      case 'asked':
+        final id = connection().id;
+        // What finished 90 days before this change is let go of.
+        final before = (d['now']! as int) - requestReceiptsKept.inMilliseconds;
+        return s._with(
+          asked: {
+            for (final c in s.asked.entries) c.key: _unexpired(c.value, before),
+            id: {..._unexpired(s.asked[id] ?? const {}, before), d['id']! as String: _requestReceipt(d)},
+          },
+        );
       case 'filing':
         final id = connection().id;
         return s._with(
@@ -413,6 +474,7 @@ final class ConnectorState {
     List<String>? callbacks,
     Map<String, ConnectionRecord>? connections,
     Map<String, Map<String, InboxReceipt>>? filings,
+    Map<String, Map<String, RequestReceipt>>? asked,
     (int, String?)? touched,
   }) {
     final all = connections ?? this.connections;
@@ -436,6 +498,7 @@ final class ConnectorState {
       bindings: bindings ?? this.bindings,
       callbacks: callbacks ?? this.callbacks,
       filings: filings ?? this.filings,
+      asked: asked ?? this.asked,
       connections: touched == null
           ? all
           : {for (final c in all.values) c.id: touched.$2 == null || c.grants.containsKey(touched.$2) ? c._with(revision: touched.$1) : c},
@@ -467,6 +530,11 @@ final class ConnectorState {
         for (final c in filings.entries)
           for (final r in c.value.entries) receiptJson(c.key, r.key, r.value),
       ],
+    if (asked.isNotEmpty)
+      'asked': [
+        for (final c in asked.entries)
+          for (final r in c.value.entries) requestJson(c.key, r.key, r.value),
+      ],
   };
 
   static ConnectorState _fromJson(Map<String, Object?> d) => ConnectorState._(
@@ -488,7 +556,25 @@ final class ConnectorState {
         (c! as Map<String, Object?>)['id']! as String: ConnectionRecord.fromJson(c as Map<String, Object?>),
     },
     filings: _filings(d['filings'] as List<Object?>? ?? const []),
+    asked: _asked(d['asked'] as List<Object?>? ?? const []),
   );
+
+  /// What an `asked` change holds of the receipt [r] of a connection's request.
+  static Map<String, Object?> requestJson(String connection, String id, RequestReceipt r) => {
+    'connection': connection,
+    'id': id,
+    'binder': r.binderId,
+    'folder': r.folderId,
+    'page': r.page,
+    'box': r.box,
+    'hash': r.hash,
+    'at': r.at,
+    'label': r.label,
+    'file': ?r.file,
+    'base': ?r.base,
+    if (r.isLanded) 'landed': true,
+    'done': ?r.done,
+  };
 
   /// What a `filing` change holds of the receipt [r] of a connection's entry.
   static Map<String, Object?> receiptJson(String connection, String entry, InboxReceipt r) => {
@@ -549,6 +635,45 @@ BinderGrant _grant(String binder, Map<String, Object?> d) {
 Map<String, BinderGrant> _grants(Object? json) => {
   for (final e in (json! as Map<String, Object?>).entries) e.key: _grant(e.key, e.value! as Map<String, Object?>),
 };
+
+/// How long the receipt of a finished request is kept.
+const Duration requestReceiptsKept = Duration(days: 90);
+
+Map<String, RequestReceipt> _unexpired(Map<String, RequestReceipt> of, int before) => {
+  for (final r in of.entries)
+    if ((r.value.done ?? before) >= before) r.key: r.value,
+};
+
+RequestReceipt _requestReceipt(Map<String, Object?> d) => RequestReceipt(
+  binderId: d['binder']! as String,
+  folderId: d['folder']! as String,
+  page: d['page']! as String,
+  box: d['box']! as String,
+  hash: d['hash']! as String,
+  at: d['at']! as String,
+  label: d['label']! as String,
+  file: d['file'] as String?,
+  base: d['base'] as String?,
+  isLanded: d['landed'] == true,
+  done: d['done'] as int?,
+);
+
+Map<String, Map<String, RequestReceipt>> _asked(List<Object?> all) {
+  final out = <String, Map<String, RequestReceipt>>{};
+  for (final Object? raw in all) {
+    final r = raw! as Map<String, Object?>;
+    (out[r['connection']! as String] ??= {})[r['id']! as String] = _requestReceipt(r);
+  }
+  return out;
+}
+
+RequestGrant _requestGrant(String binder, Map<String, Object?> d) {
+  final folder = d['folder']! as String, end = folder.lastIndexOf('/');
+  if (end <= 0 || folder.substring(0, end) != binder || end == folder.length - 1) throw const FormatException('Not a folder of the binder.');
+  final level = RequestLevel.values.where((l) => l.name == d['level']).firstOrNull ?? (throw const FormatException('Not a level.'));
+  // A missing `ask` asks.
+  return (level: level, ask: d['ask'] != false, folderId: folder, identity: d['identity']! as String);
+}
 
 Map<String, Object?> _grantsJson(Map<String, BinderGrant> grants) => {
   for (final g in grants.entries) g.key: {'permission': g.value.permission.name, 'folder': g.value.folderId},

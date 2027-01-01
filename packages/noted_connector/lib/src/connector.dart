@@ -6,6 +6,7 @@ import 'package:noted_mcp/noted_mcp.dart';
 
 import 'access_log.dart';
 import 'authority.dart';
+import 'change_requests.dart';
 import 'client_metadata.dart';
 import 'consent.dart';
 import 'data_folder.dart';
@@ -22,7 +23,7 @@ import 'web.dart' show maxBodyTime;
 /// sign-in may touch stays in [Authority] and [OwnerSessions]: the tools get the
 /// grants, the folders, the inboxes and the log, and nothing else.
 final class Connector {
-  Connector._(this.authority, this.sessions, this._files, this._storage, this._derivations, this._endpoint, this._server);
+  Connector._(this.authority, this.sessions, this.requests, this._files, this._storage, this._derivations, this._endpoint, this._server);
 
   static Future<Connector> start({
     required StoreFiles files,
@@ -36,12 +37,25 @@ final class Connector {
     String address = '127.0.0.1',
     int port = 0,
     Duration bodyTime = maxBodyTime,
+    ChangeSwitch? changes,
   }) async {
     final authority = Authority(store, metadata ?? ClientMetadata(), clock, origin: origin);
     final sessions = OwnerSessions(store, clock);
     final grants = ConnectionGrants(store, storage.kind, refusals: () => storage.refusals);
     final derivations = derive == null ? Derivations() : Derivations(derive);
-    final log = AccessLog(files, clock);
+    final log = AccessLog(files, clock, requests: changes == null ? const {} : ChangeRequests.names);
+    final requests = changes == null
+        ? null
+        : ChangeRequests(
+            changes,
+            store: store,
+            grants: grants,
+            storage: storage,
+            derivations: derivations,
+            log: log,
+            clock: clock,
+            isStopping: () => files.isStopping,
+          );
     bool mayFile(InboxRequest r) => !files.isStopping && grants.revisionOf(r.connectionId) == r.revision;
     final tools = RemoteTools(
       grants,
@@ -58,17 +72,18 @@ final class Connector {
       tools.call,
       log.refused,
       canFile: () => storage.canFile,
+      requests: requests,
     );
     // What was allowed in another storage's binders isn't in this one's.
     Future<FoundBinders> discover() async => switch (store.state.storage) {
       final kind? when kind != storage.kind => const FoundBinders([], settled: false, note: 'The settings are for another storage. Choose this one on the setup page first.'),
       _ => storage.discover(),
     };
-    final setup = SetupPages(store, sessions, storage, derivations);
+    final setup = SetupPages(store, sessions, storage, derivations, changes: changes);
     final server = await ConnectorServer.start(
       store: store,
       authority: authority,
-      consent: ConsentPages(store, authority, sessions, discover, canFile: () => storage.canFile),
+      consent: ConsentPages(store, authority, sessions, discover, canFile: () => storage.canFile, changes: changes),
       mcp: endpoint.handle,
       setup: (show: setup.show, answer: setup.answer),
       problem: problem,
@@ -76,11 +91,14 @@ final class Connector {
       port: port,
       bodyTime: bodyTime,
     );
-    return Connector._(authority, sessions, files, storage, derivations, endpoint, server);
+    return Connector._(authority, sessions, requests, files, storage, derivations, endpoint, server);
   }
 
   final Authority authority;
   final OwnerSessions sessions;
+
+  /// Null without `--change-requests`.
+  final ChangeRequests? requests;
   final StoreFiles _files;
   final ConnectorStorage _storage;
   final Derivations _derivations;

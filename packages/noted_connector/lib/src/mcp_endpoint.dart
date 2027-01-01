@@ -11,6 +11,7 @@ import 'package:dart_mcp/stdio.dart';
 import 'package:noted_mcp/noted_mcp.dart' show RemoteOutput, RemoteTools, ToolOutput;
 
 import 'authority.dart';
+import 'change_requests.dart';
 import 'cut.dart';
 import 'derivations.dart';
 import 'store.dart';
@@ -27,7 +28,12 @@ typedef RunTool = Future<RemoteOutput> Function(String connectionId, String tool
 /// one request. Only what is listed here reaches it, and no text of it or of a
 /// request comes back in an error.
 final class McpEndpoint {
-  McpEndpoint(this._authority, this._grants, this._derivations, this._run, this._logRefused, {required this._canFile});
+  McpEndpoint(this._authority, this._grants, this._derivations, this._run, this._logRefused, {required this._canFile, this._requests});
+
+  // Null without `--change-requests`.
+  final ChangeRequests? _requests;
+
+  bool _offers(String connectionId) => _requests?.offers(connectionId) ?? false;
 
   final Authority _authority;
   final ConnectionGrants _grants;
@@ -46,9 +52,9 @@ final class McpEndpoint {
   static const String latest = '2025-11-25';
   static const Set<String> versions = {'2025-03-26', '2025-06-18', latest};
 
-  /// The outcomes of a filing: given out even when the grants changed since, so
-  /// what was filed is never told as something else.
-  static const Set<String> _outcomes = {'filed', 'already_filed', 'not_filed', 'unknown'};
+  /// The outcomes of a filing or a change request: given out even when the grants changed since, so
+  /// what was sent is never told as something else.
+  static const Set<String> _outcomes = {'filed', 'already_filed', 'not_filed', 'unknown', 'queued', 'already_queued', 'not_queued'};
 
   void close() {
     for (final s in [..._open]) {
@@ -100,12 +106,12 @@ final class McpEndpoint {
       case 'initialize':
         final asked = params['protocolVersion'];
         if (asked is! String) return _error(id, -32602, 'Invalid params');
-        return Reply.json(await _dispatch(id, method, const {}, versions.contains(asked) ? asked : latest));
+        return Reply.json(await _dispatch(id, method, const {}, versions.contains(asked) ? asked : latest, caller.connectionId));
       case 'ping' || 'tools/list':
-        return Reply.json(await _dispatch(id, method, const {}, version));
+        return Reply.json(await _dispatch(id, method, const {}, version, caller.connectionId));
       case 'tools/call':
         final tool = params['name'], arguments = params['arguments'] ?? const <String, Object?>{};
-        final known = RemoteTools.tools.any((t) => t.name == tool);
+        final known = RemoteTools.tools.any((t) => t.name == tool) || _offers(caller.connectionId) && ChangeRequests.names.contains(tool);
         if (arguments is! Map<String, Object?> || !known) {
           _logRefused(caller.connectionId, tool, known ? 'invalid_arguments' : 'no_such_tool');
           return _error(id, -32602, 'Unknown tool or invalid arguments');
@@ -160,8 +166,10 @@ final class McpEndpoint {
     unawaited(socket.done.then<void>((_) {}, onError: (_) {}));
     try {
       String? status;
-      final json = await _dispatch(id, 'tools/call', {'name': tool, 'arguments': arguments}, version, (name, args) async {
-        final out = await _run(caller.connectionId, name, args, revision: revision);
+      final json = await _dispatch(id, 'tools/call', {'name': tool, 'arguments': arguments}, version, caller.connectionId, (name, args) async {
+        final out = ChangeRequests.names.contains(name)
+            ? await _requests!.call(caller.connectionId, name, args, revision: revision)
+            : await _run(caller.connectionId, name, args, revision: revision);
         status = (jsonDecode(out.text) as Map<String, Object?>)['status']! as String;
         return (text: cutAnswer(name, out), isError: out.isError);
       });
@@ -180,7 +188,7 @@ final class McpEndpoint {
       // One uninterrupted step: what the owner has taken back meanwhile isn't
       // given out.
       final Reply reply;
-      if (_outcomes.contains(status) && (status != 'not_filed' || _authority.stands(caller))) {
+      if (_outcomes.contains(status) && (status != 'not_filed' && status != 'not_queued' || _authority.stands(caller))) {
         reply = answer;
       } else if (!_authority.stands(caller)) {
         reply = _unauthorized;
@@ -213,11 +221,12 @@ final class McpEndpoint {
     Object? id,
     String method,
     Map<String, Object?> params,
-    String version, [
+    String version,
+    String connectionId, [
     Future<ToolOutput> Function(String tool, Map<String, Object?> arguments)? run,
   ]) async {
     final input = StreamController<List<int>>(), output = StreamController<List<int>>();
-    final server = _Server(stdioChannel(input: input.stream, output: output.sink), run, canFile: _canFile());
+    final server = _Server(stdioChannel(input: input.stream, output: output.sink), run, canFile: _canFile(), requests: _offers(connectionId));
     final answers = StreamIterator(output.stream.transform(utf8.decoder).transform(const LineSplitter()));
     Future<Object?> ask(String method, Map<String, Object?> params) async {
       input.add(utf8.encode('${jsonEncode({'jsonrpc': '2.0', 'id': 1, 'method': method, 'params': params})}\n'));
@@ -255,11 +264,11 @@ final class McpEndpoint {
 }
 
 base class _Server extends MCPServer with ToolsSupport {
-  _Server(super.channel, this._run, {required bool canFile})
-    : _tools = RemoteTools.toolsFor(canFile: canFile),
+  _Server(super.channel, this._run, {required bool canFile, required bool requests})
+    : _tools = [...RemoteTools.toolsFor(canFile: canFile), if (requests) ...ChangeRequests.tools],
       super.fromStreamChannel(
         implementation: Implementation(name: 'noted', version: '1.0.0'),
-        instructions: RemoteTools.instructionsFor(canFile: canFile),
+        instructions: '${RemoteTools.instructionsFor(canFile: canFile)}${requests ? ' ${ChangeRequests.instructions}' : ''}',
       );
 
   final List<Tool> _tools;

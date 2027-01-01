@@ -58,6 +58,7 @@ export 'src/format/note_snapshot.dart';
 export 'src/format/page_format.dart'
     hide pageParseCount, resetPageParseCount;
 export 'src/format/page_splice.dart';
+export 'src/format/request_queue.dart';
 export 'src/format/snapshot_box_text.dart';
 export 'src/json/raw_json.dart';
 export 'src/merge/conflict_copy.dart' hide recordedForm;

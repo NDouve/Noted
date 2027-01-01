@@ -97,9 +97,12 @@ void main() {
 
   test('what noted_mcp has for local use is not used: the closed-app writer, codes, aliases, the link and its toolbox', () {
     final names = RegExp(
-      r'\b(Closed\w+|AliasReader|AiLinkClient|LockGate|LockHold|NotedMcpServer|NotedToolbox|publishExclusive\w*|dropVerified)\b',
+      r'\b(Closed\w+|AliasReader|AiLinkClient|LockHold|NotedMcpServer|NotedToolbox|publishExclusive\w*|dropVerified)\b',
     );
     expect(uses(names), isEmpty);
+    // The one lock of Noted's that is taken: the change requests' writer holds it
+    // through its write (0144).
+    expect(uses(RegExp(r'\bLockGate\b')), {'request_writer.dart': 2}, reason: 'the import and the one take');
   });
 
   test('noted_sync and noted_auth are used in the OneDrive libraries only, and only what reads and the inbox', () {
@@ -133,7 +136,7 @@ void main() {
     expect(uses(RegExp(r'badCertificateCallback')), isEmpty);
   });
 
-  test('files: only the data folder\'s library writes, and only there', () {
+  test('files: only the data folder\'s library and the change requests\' writer write, each only its own', () {
     final writes = RegExp(
       r'\.(create|createTemp|rename|delete|copy|setLastModified|truncate|setPosition|lock)(Sync)?\s*\(|\.write(From|String|Byte|AsBytes|AsString)(Sync)?\s*\(|\bopenWrite\b|FileMode\.\w+|\.open(Sync)?\s*\(',
     );
@@ -145,8 +148,27 @@ void main() {
     );
     expect({
       for (final e in sources.entries)
-        if (e.key != 'data_folder.dart' && writes.hasMatch(e.value.replaceAll(own, 'own('))) e.key,
+        if (e.key != 'data_folder.dart' && e.key != 'request_writer.dart' && writes.hasMatch(e.value.replaceAll(own, 'own('))) e.key,
     }, isEmpty);
+    // The change requests' writer: a new file of its own beside the month's
+    // file, and only the core's replacing and publishing of that.
+    final requests = sources['request_writer.dart']!;
+    int made(String of) => of.allMatches(requests).length;
+    expect(made('.createSync('), 1);
+    expect(made('createSync(exclusive: true)'), 1, reason: 'never over a file');
+    expect(made('.openSync('), 1);
+    expect(made('.writeFromSync('), 1);
+    expect(made('.deleteSync('), 1, reason: 'a temporary file of its own');
+    expect(requests, matches(RegExp(r'raf\.writeFromSync\(bytes\);\s+raf\.flushSync\(\);')));
+    expect(RegExp(r'FileMode\.(?!writeOnlyAppend\b)\w+').hasMatch(requests), isFalse);
+    expect(RegExp(r'\.(createTemp|rename|copy|truncate|setPosition|lock|setLastModified)(Sync)?\s*\(|\bopenWrite\b|Directory\([^)]*\)\.create').hasMatch(requests), isFalse);
+    expect(uses(RegExp(r'\breplaceIfUnchanged\s*\('))['request_writer.dart'], 4, reason: 'the header, the append, the probe, the put back');
+    // The names: the month's queue file, its temporary ones, and a set-aside one
+    // put back. Never a page, a binder file, Inbox.md or a results file.
+    expect(requests, contains("File('\$folder\$_sep.\$name.noted_connector-\${newId()}.tmp')"));
+    expect(requests, contains('if (!isRequestMonthName(name)) return _sent(send, _not(cantWrite));'));
+    expect(requests, contains('if (!isRequestMonthName(name)) return false;'));
+    expect(RegExp(r'Inbox|binder\.json|\.md\b|requestResults\w*Name\(').hasMatch(requests), isFalse);
     final src = sources['data_folder.dart']!;
     int count(String of) => of.allMatches(src).length;
     expect(count('folder.createSync('), 1);
@@ -167,9 +189,9 @@ void main() {
     expect(uses(RegExp('lookupFunction')), {'data_folder.dart': 1});
   });
 
-  test('the folders, the queue, the log and the cut never reach the tokens, the store or the sign-in', () {
+  test('the folders, the queues, the log and the cut never reach the tokens, the store or the sign-in', () {
     const signIn = {'state', 'store', 'journal', 'authority', 'owner_sessions', 'consent', 'setup', 'tokens', 'clients', 'client_metadata'};
-    for (final name in ['storage', 'binder_folders', 'local_storage', 'outgoing', 'microsoft', 'mirror', 'filing', 'onedrive', 'derivations', 'access_log', 'cut']) {
+    for (final name in ['storage', 'binder_folders', 'local_storage', 'outgoing', 'microsoft', 'mirror', 'filing', 'onedrive', 'derivations', 'access_log', 'cut', 'request_writer']) {
       final reached = reachable(Uri.parse('$mine$name.dart'), own: true);
       expect(
         {
