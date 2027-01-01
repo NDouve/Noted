@@ -91,8 +91,9 @@ Future<T> _inFolder<T>(Future<T> Function() step) async {
 
 // The folder in [parent] that holds the sample binder, or null. Reads only; a
 // folder whose binder file can't be read is not one. Hidden folders are an
-// open's staging. Throws if none is found and the binder file in the folder of
-// the sample's name is there but can't be read: it may be the sample.
+// open's staging. Throws if several hold it, or if none is found and the binder
+// file in the folder of the sample's name is there but can't be read: it may be
+// the sample.
 Future<String?> _earlierCopy(String parent) async {
   final dir = Directory(parent);
   if (!await dir.exists()) return null;
@@ -100,10 +101,16 @@ Future<String?> _earlierCopy(String parent) async {
     await for (final e in dir.list(followLinks: false))
       if (e is Directory && !e.uri.pathSegments.lastWhere((s) => s.isNotEmpty).startsWith('.')) e.path,
   ]..sort();
+  final copies = <String>[];
   for (final path in folders) {
     final read = await BinderStore(Directory(path)).read();
-    if (read is BinderFound && read.binder.id == gettingStartedBinderId) return path;
+    if (read is BinderFound && read.binder.id == gettingStartedBinderId) copies.add(path);
   }
+  // An id in two folders adds neither (0140).
+  if (copies.length > 1) {
+    throw const NotebookException('There are several copies of $_folderName. Use Open binder… to choose one.');
+  }
+  if (copies.isNotEmpty) return copies.single;
   final own = await BinderStore(Directory('$parent${Platform.pathSeparator}$_folderName')).read();
   if (own is BinderUnreadable) {
     throw const NotebookException("$_folderName can't be opened yet: its file isn't downloaded or can't be read.");

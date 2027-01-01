@@ -537,6 +537,23 @@ void main() {
     await until(t, () => find.text(notice).evaluate().isNotEmpty, notice);
   }
 
+  testWidgets('with two copies there, neither is added and the notice says how to choose', (t) async {
+    await start(t);
+    final first = await openSample(t);
+    await removeSample(t, first);
+    final second = Directory('${device.binders.path}${_sep}Mine')..createSync();
+    for (final f in Directory(first.path).listSync().whereType<File>()) {
+      f.copySync('${second.path}$_sep${f.uri.pathSegments.last}');
+    }
+    final before = contents(device.binders.path);
+
+    await openSaying(t, 'There are several copies of Getting started. Use Open binder… to choose one.');
+    expect(nb.binders, isEmpty);
+    expect(binderFolders(), ['Getting started', 'Mine']);
+    expect(contents(device.binders.path), before);
+    await close(t);
+  });
+
   for (final (what, name, text, notice) in [
     ('is damaged', binderFileName, '{damaged', "Getting started can't be opened yet: its file isn't downloaded or can't be read."),
     ('is not downloaded', stubNameOf(binderFileName), 'stub', "Getting started can't be opened yet: its file isn't downloaded or can't be read."),
