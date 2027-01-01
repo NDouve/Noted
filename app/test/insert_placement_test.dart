@@ -20,6 +20,7 @@ void main() {
       'noted.flow.insert',
       'noted.sheet.insert',
       'noted.plan.insert',
+      'noted.map.insert',
       'noted.textfile.new',
       'noted.code.insert',
       'noted.ai.insert',
