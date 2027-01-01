@@ -330,9 +330,9 @@ void main() {
     expect((w.map.selected?.id, w.map.atPlace), ('plots', (2, 2)));
   });
 
-  testWidgets('a step passes over a layer that isn\'t held now, which is back with its data', (t) async {
+  Future<MapWorld> overPlotInLittleRoom(WidgetTester t) {
     const desktop = MapLimits.desktop;
-    final w = await overPlot(
+    return overPlot(
       t,
       limits: MapLimits(
         shpBytes: desktop.shpBytes,
@@ -346,14 +346,23 @@ void main() {
         allHeldBytes: desktop.heldBytes,
       ),
     );
-    final files = PageMapFiles(w.folder);
-    // This map was off the screen while another one took all the room.
+  }
+
+  // This map was off the screen while another one took all the room.
+  Future<MapShare> takeRoom(MapWorld w) async {
+    final files = PageMapFiles(w.folder), bytes = MapLimits.desktop.heldBytes;
     final other = w.module.budget.share(onEvicted: (_) {})..show(onScreen: true, focused: true);
     w.state.loader.show(w.map.data.shownLayers, files, onScreen: false);
-    expect(other.take('x', (bytes: desktop.heldBytes, features: 1, vertices: 1)), isTrue);
+    expect(other.take('x', (bytes: bytes, features: 1, vertices: 1)), isTrue);
     w.state.loader.show(w.map.data.shownLayers, files, onScreen: true, focused: true);
     await w.settle();
     expect(w.state.loader.scene, isEmpty);
+    return other;
+  }
+
+  testWidgets('a step passes over a layer that isn\'t held now, which is back with its data', (t) async {
+    final w = await overPlotInLittleRoom(t);
+    final other = await takeRoom(w);
     await expectPinAlone(w);
 
     other.dispose();
@@ -362,6 +371,18 @@ void main() {
     w.map.cycle();
     await w.settle();
     expect((w.map.selected?.id, w.map.atPlace), ('plots', (2, 2)));
+  });
+
+  testWidgets('a selected feature counts at its place while its layer isn\'t held', (t) async {
+    final w = await overPlotInLittleRoom(t);
+    w.map.cycle();
+    await w.settle();
+    expect((w.map.selected?.id, w.map.atPlace), ('plots', (2, 2)));
+    final other = await takeRoom(w);
+    expect(w.map.atPlace, (2, 2));
+    other.dispose();
+    await w.settle();
+    expect(w.map.atPlace, (2, 2));
   });
 
   testWidgets('a touch finds a pin from farther than a mouse', (t) async {

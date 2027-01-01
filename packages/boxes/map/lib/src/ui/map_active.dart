@@ -803,10 +803,11 @@ final class ActiveMap extends ChangeNotifier {
 
   /// Which of the features at the clicked place is selected, and how many
   /// there are. Those of a layer that isn't held now aren't counted until it is
-  /// read again.
+  /// read again, but for the selected one.
   (int, int) get atPlace {
     final isDrawn = _drawn();
-    return (_hits.take(_hit).where(isDrawn).length + 1, _hits.where(isDrawn).length);
+    final before = _hits.take(_hit).where(isDrawn).length, after = _hits.skip(_hit + 1).where(isDrawn).length;
+    return (before + 1, _hits.isEmpty ? 0 : before + 1 + after);
   }
 
   // Whether a hit is on the drawing now. Its pin is, or it would have been
