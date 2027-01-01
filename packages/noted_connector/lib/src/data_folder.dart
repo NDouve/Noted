@@ -79,8 +79,10 @@ final class DataFolder {
   /// write one folder.
   ///
   /// Asked in the process that holds it on Windows, where a lock belongs to a handle;
-  /// on macOS and Linux only ever in another one.
+  /// on macOS and Linux only ever in another one. Where there is no lock file, none
+  /// is made and the answer is no.
   static bool isLockRefused(String path) {
+    if (!File('$path/$lockName').existsSync()) return false;
     final RandomAccessFile file;
     try {
       file = File('$path/$lockName').openSync(mode: FileMode.append);

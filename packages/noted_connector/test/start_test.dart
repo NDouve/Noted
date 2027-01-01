@@ -111,6 +111,14 @@ void main() {
       expect(err, contains(says), reason: '$arguments');
     }
 
+    test('by the lock check where there is no lock', () async {
+      File('$binder/$binderFileName').writeAsStringSync('{}');
+      final before = tree();
+      final (code, _, _) = await run(['is-lock-refused', '--data-dir', binder]);
+      expect(tree(), before);
+      expect(code, 1, reason: 'no lock was refused');
+    });
+
     const inBinder = 'is a binder, or lies in one';
     for (final (what, name) in [
       ('a binder', binderFileName),
