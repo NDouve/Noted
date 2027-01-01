@@ -29,6 +29,7 @@ import 'support/notebook_folder.dart';
 import 'support/raw_fields.dart';
 import 'support/real_io.dart';
 import 'support/trouble_world.dart';
+import 'support/user_move.dart';
 
 /// Opens a draft in [c], as an editor does; it ends when it is committed.
 void openDraft(CanvasController c, VoidCallback write, {String? boxId}) {
@@ -130,11 +131,11 @@ void main() {
     });
 
     test('folder goes away: it is in the page, and lands when the folder is back', () async {
-      folder.renameSync(awayFrom(folder.path));
+      await userMove(folder, awayFrom(folder.path));
       await nb.checkFolders();
       expect((nb.current!.readOnly, typedIn(nb.current!.page)), (true, true));
       expect(folder.existsSync(), isFalse);
-      Directory(awayFrom(folder.path)).renameSync(folder.path);
+      await userMove(Directory(awayFrom(folder.path)), folder.path);
       await nb.checkFolders();
       await nb.flush();
       expect(nb.current!.readOnly, isFalse);
@@ -394,7 +395,7 @@ void main() {
     // Each way the open page locks, by the check that finds it.
     Future<void> lock(String how) async {
       if (how == 'gone') {
-        folder.renameSync(awayFrom(folder.path));
+        await userMove(folder, awayFrom(folder.path));
         await nb.checkFolders();
       } else {
         pageFile().writeAsStringSync('garbage');
@@ -460,6 +461,27 @@ void main() {
       });
     }
 
+    test('folder goes away while the page goes on changing, and it is left: it is frozen from the last look until both are over', () async {
+      final gate = Completer<void>();
+      Future<void>? held;
+      // Something new at each commit: two for each of the five looks, and in the
+      // last one the page is read-only. Its save waits until the leave gave up.
+      var times = 0;
+      nb.current!.addEditorCommit(() {
+        if (times > 8) return;
+        write('typed ${++times}');
+        if (times == 9) held = nb.runOnChainForTest(() => gate.future);
+      });
+      final locking = lock('gone');
+      await realIoUntil(() => nb.current!.readOnly, 'the last look');
+      expect(nb.isFrozenForTest, isTrue, reason: 'a change to a box\'s settings waits for it');
+      await nb.createPage();
+      gate.complete();
+      await held;
+      await locking;
+      expect(nb.isFrozenForTest, isFalse);
+    });
+
     for (final how in ['gone', 'unreadable']) {
       test('$how, with a deletion undone while it is kept: the box is there when the page is opened again', () async {
         final c = nb.current!..commitOpenEditors();
@@ -507,7 +529,7 @@ void main() {
         final c = nb.current!;
         if (!c.hasOpenEditorCommits) draft('typed');
         final was = (c.page, c.canUndo);
-        elsewhere.renameSync(awayFrom(elsewhere.path));
+        await userMove(elsewhere, awayFrom(elsewhere.path));
         await nb.checkFolders();
         final gone = kind == 'binder'
             ? nb.binders.singleWhere((b) => b.path != folder.path).status == BinderStatus.unavailable
@@ -536,7 +558,7 @@ void main() {
     await nb.flush();
     final c = nb.current!;
     openDraft(c, () => c.createBoxAt(const Bounds(300, 300, 0, 0)));
-    w.pages.renameSync('${w.pages.path}-away');
+    await userMove(w.pages, '${w.pages.path}-away');
     await nb.checkFolders();
     expect((c.readOnly, boxCount(c.page)), (true, 1));
     expect([for (final e in nb.recoveryStoreForTest!.indexEntries) boxCount(e.page)], [1]);
@@ -554,7 +576,7 @@ void main() {
     openDraft(c, () => c.createBoxAt(const Bounds(300, 300, 0, 0)));
     final gate = Completer<void>();
     final held = nb.recoveryStoreForTest!.transaction((_) => gate.future);
-    w.pages.renameSync('${w.pages.path}-away');
+    await userMove(w.pages, '${w.pages.path}-away');
     final checking = nb.checkFolders();
     await realIoUntil(() => !c.hasOpenEditorCommits, 'the first draft to be committed');
     openDraft(c, () => c.createBoxAt(const Bounds(600, 300, 0, 0)));
@@ -791,7 +813,7 @@ void main() {
           return;
         }
         if (how == 'gone') {
-          folder.renameSync(awayFrom(folder.path));
+          await userMove(folder, awayFrom(folder.path));
           await nb.checkFolders();
         } else {
           final file = File('${folder.path}$sep$page.canvas')..writeAsStringSync('garbage');

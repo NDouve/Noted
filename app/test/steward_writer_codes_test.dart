@@ -25,6 +25,7 @@ import 'support/gate_store.dart';
 import 'support/notebook_folder.dart';
 import 'support/raw_fields.dart';
 import 'support/real_io.dart';
+import 'support/user_move.dart';
 
 // The steward creates AI boxes and asks for their Writer codes (run
 // 2026-12-07-02; amends 0108, 0110/0225 and 0115): create_box with type "ai",
@@ -755,7 +756,7 @@ void main() {
       expect(((await write(token, box, AiLinkMode.append)) as AiLinkError).code, AiLinkCode.busy);
       file.writeAsStringSync(good);
       expect(await nb.aiFindCode(id), isNotNull);
-      file.deleteSync();
+      await userDelete(file);
       expect(await nb.aiFindCode(id), isNull, reason: 'a file that is gone holds nothing');
     });
 

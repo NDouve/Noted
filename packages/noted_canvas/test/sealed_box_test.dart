@@ -113,6 +113,7 @@ void main() {
       expect(r(() => c.editBox(_id, 'x', undo: const _SetText('sealed text'))), isNull);
       expect(r(() => c.replaceBoxData({_id: 'x'})), 0);
       expect(r(() => c.putBoxRecord(_read('"type":"test.note","v":1,"rev":"s2","data":"x"'))), isFalse);
+      expect(r(() => c.putRepairedBoxes([_read('"type":"test.note","v":1,"rev":"s2","data":"x"')])), isFalse);
       expect(r(() => c.commitBoxSettings(_id, {'v': 1})), isNull);
       expect(writePage(c.page), before);
       expect(c.canUndo, isFalse);
@@ -139,6 +140,46 @@ void main() {
           c.dispose();
         });
       }
+    }
+
+    test('repaired boxes are shown at once, are no undo step and leave the steps valid', () {
+      final c = controller([_read('"type":"test.note","v":1,"rev":"r1","data":"first"')]);
+      expect(c.editBox(_id, 'second', undo: const _SetText('first')), isNotNull);
+      final now = c.page.node(_id)! as BoxRecord;
+      var told = 0;
+      c.addListener(() => told++);
+      final repaired = commitBox(now, const _Codec(), 'second');
+      expect(c.putRepairedBoxes([repaired]), isTrue);
+      expect(told, 1);
+      expect((c.page.node(_id)! as BoxRecord).rev, repaired.rev);
+      c.undo();
+      expect((c.page.node(_id)! as BoxRecord).data, RawJson.encode('first'));
+      expect(c.canUndo, isFalse, reason: 'the repair is no step of its own');
+      c.redo();
+      expect((c.page.node(_id)! as BoxRecord).data, RawJson.encode('second'));
+      // A conversion's step expects the box's content as it left it.
+      expect(c.replaceBoxData({_id: 'moved'}), 1);
+      c.putRepairedBoxes([commitBox(c.page.node(_id)! as BoxRecord, const _Codec(), 'embedded again')]);
+      c.undo();
+      expect((c.page.node(_id)! as BoxRecord).data, RawJson.encode('second'));
+      c.readOnly = true;
+      expect(c.putRepairedBoxes([repaired]), isFalse);
+      c.dispose();
+    });
+
+    for (final sealed in [true, false]) {
+      test('settings taken back from a deleted ${sealed ? 'sealed box: it comes back as sealed' : 'box: it comes back without them'}', () {
+        final c = controller([sealed ? _sealed() : _plain()]);
+        final before = c.page.node(_id)!.toRaw().text;
+        c.delete(_id);
+        c.changeRemovedBoxSettings(_id, (_) => null);
+        c.undo();
+        final back = c.page.node(_id)! as BoxRecord;
+        expect(back.data!.decode(), sealed ? 'sealed text' : 'plain text+settings');
+        if (sealed) expect(back.toRaw().text, before);
+        expect(c.canUndo, isFalse);
+        expect(c.canRedo, isTrue);
+      });
     }
 
     test('merged content is refused, also at acceptance after a synced change sealed the box', () {

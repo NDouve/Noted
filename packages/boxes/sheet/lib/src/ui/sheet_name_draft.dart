@@ -248,8 +248,12 @@ extension _KeptText on SheetBoxViewState {
       if (typed.isNotEmpty) _keepBeside(canvas, id, typed);
       return;
     }
-    if (change(SheetCommands(now)) case SheetChanged(:final data, :final undo)) {
-      canvas.editBox(id, data, undo: undo);
+    switch (change(SheetCommands(now))) {
+      case SheetChanged(:final data, :final undo):
+        canvas.editBox(id, data, undo: undo);
+      case SheetRefused(:final message) when typed.isNotEmpty:
+        _offer(typed, message);
+      case _:
     }
   }
 

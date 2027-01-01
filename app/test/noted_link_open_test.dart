@@ -76,6 +76,7 @@ void main() {
       await t.pump(const Duration(milliseconds: 100));
       await t.runAsync(() => realIoPause(30));
     }
+    await letWorkEnd(t, nb);
   }
 
   Future<void> start(WidgetTester t) async {

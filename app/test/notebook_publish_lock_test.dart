@@ -14,6 +14,8 @@ import 'package:noted/src/save_trouble.dart';
 import 'package:noted_core/noted_core.dart';
 
 import 'support/notebook_folder.dart';
+import 'support/real_io.dart' show Polled;
+import 'support/user_move.dart';
 
 /// A store whose delete and new-page publish can be intercepted.
 class HookedStore extends PageStore {
@@ -74,8 +76,9 @@ Future<void> pump() => Future<void>.delayed(const Duration(milliseconds: 50));
 /// Waits until [ok] holds, polling; fails the test after [limit] rather than hanging.
 Future<void> until(bool Function() ok, {Duration limit = const Duration(seconds: 10)}) async {
   final clock = Stopwatch()..start();
-  while (!ok()) {
-    if (clock.elapsed > limit) fail('the condition did not hold within $limit');
+  final asked = Polled(ok);
+  while (!asked.holds()) {
+    if (clock.elapsed > limit) fail('the condition did not hold within $limit${asked.lastError}');
     await Future<void>.delayed(const Duration(milliseconds: 10));
   }
 }
@@ -261,7 +264,7 @@ void main() {
       onError: (Object e) => error = e,
     );
     await pump();
-    pages.deleteSync(recursive: true);
+    await userDelete(pages, recursive: true);
     gate.complete();
     await held;
     await create.timeout(const Duration(seconds: 10));
@@ -707,6 +710,7 @@ void main() {
       binderPath: section.path,
       dir: src,
     );
+    nb.questioner = (_, _) async => true; // its pages wait to be put back
     await nb.removeBinder(section.path).timeout(const Duration(seconds: 10));
     events.clear();
     gate.complete();

@@ -25,6 +25,12 @@ const String _primitive = 'the checked primitive itself';
 
 const List<Site> deleteSites = [
   (
+    'packages/boxes/attachments/lib/src/image_module.dart',
+    'await tmp.delete();',
+    1,
+    '$_private: a temporary file of the display-copy cache, its own or one that a write of the same picture left',
+  ),
+  (
     'packages/boxes/plan/lib/src/ui/active_plan.dart',
     '(commands) => commands.delete(marks.selected, places: marks.places),',
     1,
@@ -65,7 +71,7 @@ const List<Site> deleteSites = [
   (
     'app/lib/src/attachment_copy.dart',
     'if (await tmp.exists()) await tmp.delete();',
-    2,
+    3,
     _unique,
   ),
   (
@@ -90,25 +96,55 @@ const List<Site> deleteSites = [
     'app/lib/src/notebook.dart',
     'await tx.delete(e);',
     1,
-    'a recovery-store transaction (app-private): a keep removes an entry that is done or landed',
+    'a recovery-store transaction (app-private): an entry whose files kept copies hold now',
   ),
   (
     'app/lib/src/notebook.dart',
-    'await tx.delete(e, guarded: pageHolds != null);',
+    'await tx.delete(e, guarded: !landed);',
     1,
-    'a recovery-store transaction (app-private)',
-  ),
-  (
-    'app/lib/src/notebook.dart',
-    'await rec.transaction((tx) => tx.delete(e, guarded: stillHeld != null));',
-    1,
-    'a recovery-store transaction (app-private)',
+    'a recovery-store transaction (app-private): a keep deletes an older entry only while the one it wrote is read again and holds, or one that is done or landed',
   ),
   (
     'app/lib/src/notebook.dart',
     'await tx.delete(e, guarded: true);',
-    2,
-    'a recovery-store transaction (app-private): the user deletes a held AI write after confirming (0235); only that generation; a keep deletes an older entry only while the one it wrote is read again and holds',
+    1,
+    'a recovery-store transaction (app-private): an entry whose files kept copies hold now, while its page still holds its edits',
+  ),
+  (
+    'app/lib/src/notebook.dart',
+    'await tx.delete(x);',
+    1,
+    'a recovery-store transaction (app-private): a kept copy made just before, with the check of its files at the unlink',
+  ),
+  (
+    'app/lib/src/notebook.dart',
+    'await tx.delete(x, guarded: true, byUser: true);',
+    1,
+    'a recovery-store transaction (app-private): a kept copy made just before, only while the entry it is of still holds it all',
+  ),
+  (
+    'app/lib/src/notebook.dart',
+    'await rec.delete(e);',
+    1,
+    'the recovery store (app-private): a kept copy, with the check of its files at the unlink',
+  ),
+  (
+    'app/lib/src/notebook.dart',
+    'await tx.delete(e, guarded: pageHolds != null, byUser: byUser?.call(e) ?? false);',
+    1,
+    'a recovery-store transaction (app-private)',
+  ),
+  (
+    'app/lib/src/notebook.dart',
+    'return tx.delete(e, guarded: guarded);',
+    1,
+    'a recovery-store transaction (app-private)',
+  ),
+  (
+    'app/lib/src/notebook.dart',
+    'await tx.delete(e, guarded: true, byUser: true);',
+    1,
+    'a recovery-store transaction (app-private): the user deletes a held AI write after confirming (0235); only that generation',
   ),
   (
     'app/lib/src/recovery_store.dart',
@@ -207,12 +243,6 @@ const List<Site> deleteSites = [
     // Delete… on a delete request in Binder settings' inbox: the same canvas
     // box delete, one undo step of the open page.
     'c.delete(box);',
-    1,
-    _call,
-  ),
-  (
-    'packages/boxes/drawing/lib/src/drawing_tools.dart',
-    'c.delete(id, undoTo: _before[id]);',
     1,
     _call,
   ),
@@ -415,6 +445,12 @@ final List<Site> renameSites = [
   ),
   (
     'app/lib/src/page_title_field.dart',
+    '_nb.rename(widget.pageId, t).ignore();',
+    1,
+    _rename,
+  ),
+  (
+    'app/lib/src/page_title_field.dart',
     'await nb.rename(id, t);',
     1,
     _rename,
@@ -502,7 +538,7 @@ final List<Site> renameSites = [
     'packages/boxes/attachments/lib/src/image_module.dart',
     'await tmp.rename(cache.path);',
     1,
-    'app-private: the display-copy cache entry, its own fixed-name temp renamed over it',
+    'app-private: the display-copy cache entry, a temp only this writer names renamed over it',
   ),
   (
     'packages/noted_connector/lib/src/data_folder.dart',
@@ -608,6 +644,7 @@ const List<Site> writeSites = [
     "$_tempMark: the hard-link probe's temp (a staging name), linked by publishExclusive and removed by deleteFileIfMatches",
   ),
   ('app/lib/src/attachment_copy.dart', 'final out = await dst.open(mode: FileMode.write);', 1, _freshTemp),
+  ('app/lib/src/attachment_copy.dart', 'final o = await step(tmp.open(mode: FileMode.write).then((f) => out = f));', 1, _freshTemp),
   (
     'app/lib/src/attachment_copy.dart',
     'await f.create(exclusive: true);',
@@ -778,7 +815,7 @@ const List<Site> writeSites = [
 /// `removeFolderCoordinated`) and `TemplateStore.save`. `moveExclusive` is not
 /// here: it answers `MoveOutcome.busy` itself and never throws a StorageBusy.
 final RegExp _coordinatedCall = RegExp(
-  r'\b(publishExclusive|replaceIfUnchanged|deleteFileIfUnchanged|deleteFileIfMatches|sweepAsideFiles|coordinated|\w+Coordinated|TemplateStore\([^)]*\)\.save|_mutateIn|into)\(',
+  r'\b(publishExclusive|publishNew|publishForAnswer|replaceIfUnchanged|deleteFileIfUnchanged|deleteFileIfMatches|sweepAsideFiles|coordinated|\w+Coordinated|TemplateStore\([^)]*\)\.save|_mutateIn|into)\(',
 );
 
 /// The 1-based line of each `try` in [source] whose body calls a storage
@@ -833,11 +870,12 @@ List<int> handlersWithoutStorageBusy(String source) {
 /// removal of staging temps and their asides. All are checked primitives; the
 /// export code has no raw delete or rename of its own.
 const List<Site> exportSites = [
-  ('app/lib/src/export/export_write.dart', 'this.publish = publishExclusive,', 1, 'the export publish: never replaces; the probe uses it too'),
+  ('app/lib/src/export/export_write.dart', 'this.publish = publishNew,', 1, 'the export publish: never replaces; the probe uses it too'),
   ('app/lib/src/export/export_write.dart', 'published = await publish(tmp, target);', 2, 'the export publish of the staging temp (bytes, or a file: a binder .zip)'),
   ('app/lib/src/export/export_write.dart', 'await deleteFileIfMatches(tmp.path, identity: identity);', 1, "the removal of an unpublished temp streamed from a file, against that file's identity"),
   ('app/lib/src/export/exclusive_create.dart', 'final r = await deleteFileIfMatches(path, identity: head);', 1, "the streamed exclusive create's cleanup: a partial file removed only when it holds the bytes written"),
-  ('app/lib/src/export/export_write.dart', 'replaceIfUnchanged(tmp, target, null, identity: identity);', 1, 'the checked replace, against the identity read before the prompt'),
+  ('app/lib/src/export/export_write.dart', 'final r = await deleteFileIfMatches(path, identity: previous, readInTurns: true, stillRedundant: () => fileStamp(target) == stamp);', 1, 'the kept copy of the replaced file, against its bytes, while the target is the file read to hold the export'),
+  ('app/lib/src/export/export_write.dart', 'replaceIfUnchanged(tmp, target, null, identity: identity, readInTurns: true);', 1, 'the checked replace, against the identity read before the prompt'),
   ('app/lib/src/export/export_write.dart', 'await deleteFileIfMatches(path, bytes: bytes);', 1, "the removal of an unpublished temp (and of the probe's names), against the bytes written"),
   ('app/lib/src/export/export_write.dart', 'linked = await publish(a, linkPath);', 1, "the probe's link"),
   ('app/lib/src/export/export_write.dart', 'await publish(File(aside), target);', 1, 'the Put back publish: never over a file at the name'),
@@ -935,7 +973,7 @@ void main() {
   test('the export code publishes, replaces and removes only through the checked primitives', () {
     final calls = <(String, String), int>{};
     final raw = <String>[];
-    final call = RegExp(r'\bpublish\(|publishExclusive,|replaceIfUnchanged\(tmp|deleteFileIfMatches\(|\bawait createExclusive\(');
+    final call = RegExp(r'\bpublish\(|publishNew,|replaceIfUnchanged\(tmp|deleteFileIfMatches\(|\bawait createExclusive\(');
     for (final f in Directory('${root.path}/app/lib/src/export').listSync().whereType<File>()) {
       if (!f.path.endsWith('.dart')) continue;
       final rel = f.path.substring(root.path.length + 1).replaceAll(r'\', '/');

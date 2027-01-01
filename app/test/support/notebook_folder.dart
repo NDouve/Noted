@@ -105,9 +105,18 @@ Future<void> settleNotebooks({
       if (clock.elapsed > scaled) fail('Notebook work did not finish within $scaled: $busy.');
     }
     if (tester != null) {
-      final delay = [for (final n in list) n.saveDelay].fold(Duration.zero, (a, b) => a > b ? a : b);
-      // Runs the timer of a save scheduled in the fake zone.
-      await tester.pump(delay + const Duration(milliseconds: 1));
+      // Runs the timer of a save scheduled in the fake zone. A long delay only
+      // then: an hour for each of these short real delays makes every save look
+      // like one that hangs.
+      const short = Duration(milliseconds: 100);
+      final delay = [
+        for (final n in list)
+          n.saveDelay <= short || (n.unsavedDescription?.contains('autosave timer') ?? false) ? n.saveDelay : short,
+      ].fold(Duration.zero, (a, b) => a > b ? a : b);
+      // With work under way at least as long as the real delay below: it can be in a
+      // pause before it tries a file again, of up to 800 ms of the test's time.
+      const pace = Duration(milliseconds: 30);
+      await tester.pump(busy != null && delay < pace ? pace : delay + const Duration(milliseconds: 1));
       await tester.runAsync(() => realIoPause(busy == null ? 10 : 30));
     } else {
       await realIoPause(busy == null ? 10 : 30);

@@ -19,6 +19,7 @@ import 'support/armed_module.dart';
 import 'support/notebook_folder.dart';
 import 'support/raw_fields.dart';
 import 'support/page_save.dart';
+import 'support/user_move.dart';
 
 Map<String, Object?> doc(String text) => {
   'document': {
@@ -37,6 +38,7 @@ Map<String, Object?> doc(String text) => {
 };
 
 void main() {
+  TestWidgetsFlutterBinding.ensureInitialized(); // the canvas asks the scheduler
   late ModuleRegistry modules;
   BoxCodec<Object?> note() => modules.codecs.codecFor('noted.note')!;
 
@@ -285,9 +287,9 @@ void main() {
       final settledPage = writePage(c.page);
       final settledBase = nb.baseTextForTest;
       final pagesDir = Directory('${dir.path}${Platform.pathSeparator}pages');
-      pagesDir.renameSync('${pagesDir.path}-away');
+      await userMove(pagesDir, '${pagesDir.path}-away');
       await nb.checkFolders();
-      Directory('${pagesDir.path}-away').renameSync(pagesDir.path);
+      await userMove(Directory('${pagesDir.path}-away'), pagesDir.path);
       await nb.checkFolders();
       await nb.flush();
       expect(writePage(nb.current!.page), settledPage);
@@ -530,11 +532,11 @@ void main() {
       final w = await armedConflict();
       final pages = Directory('${dir.path}${Platform.pathSeparator}pages');
       final away = '${pages.path}-away';
-      pages.renameSync(away);
+      await userMove(pages, away);
       ArmedCodec.armed = true;
       await nb.checkFolders(); // notices the folder is gone (its flush meets the armed merge too)
       // The file changes while the folder is away.
-      Directory(away).renameSync(pages.path);
+      await userMove(Directory(away), pages.path);
       final before = nb.knownTextForTest(w.path);
       final baseBefore = nb.baseTextForTest;
       ArmedCodec.armed = true;

@@ -5,13 +5,14 @@
 import 'dart:io';
 
 import 'package:noted_core/noted_core.dart' show isSharingViolation;
+import 'io_trace.dart' show openFilesStay;
 
 /// Runs [op], trying again while Windows reports the file as in use (the
 /// watching notebook reads these files at the same moment, and a rename or
 /// delete over a file being read is refused), or reports a folder being deleted
 /// as not empty (a save that was still finishing wrote into it). Gives up after
-/// a deadline.
-Future<T> busyRetry<T>(Future<T> Function() op) async {
+/// a deadline. [windows] stands in for the platform, for a test.
+Future<T> busyRetry<T>(Future<T> Function() op, {bool? windows}) async {
   final end = DateTime.now().add(const Duration(seconds: 20));
   while (true) {
     try {
@@ -22,7 +23,7 @@ Future<T> busyRetry<T>(Future<T> Function() op) async {
       // deleted) on Windows are transient here; anything else is a real
       // failure and is reported at once.
       final code = e.osError?.errorCode;
-      final busy = Platform.isWindows && (code == 5 || code == 32 || code == 145);
+      final busy = (windows ?? openFilesStay) && (code == 5 || code == 32 || code == 145);
       if (!busy || DateTime.now().isAfter(end)) rethrow;
       await Future<void>.delayed(const Duration(milliseconds: 25));
     }
@@ -63,6 +64,24 @@ String savedText(File file) {
     sleep(const Duration(milliseconds: 1));
   }
   return readInUse(file.readAsStringSync);
+}
+
+/// The text of [file], which was listed a moment ago, or null when it went since (errno 2 or
+/// 3). Synchronous, for a condition that is polled: it waits out a brief hold on Windows
+/// itself, for at most a second. Any other failure is thrown.
+///
+/// [windows] is for the helper's own tests.
+String? textIfThere(File file, {bool? windows}) {
+  for (var left = 40; ; left--) {
+    try {
+      return file.readAsStringSync();
+    } on FileSystemException catch (e) {
+      final code = e.osError?.errorCode;
+      if (code == 2 || code == 3) return null;
+      if (!(windows ?? Platform.isWindows) || !const {5, 32, 33}.contains(code) || left == 0) rethrow;
+      sleep(const Duration(milliseconds: 25));
+    }
+  }
 }
 
 /// What [read] gives for one look of a poll, or null while the file isn't there.

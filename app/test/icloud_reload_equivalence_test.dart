@@ -62,10 +62,12 @@ import '../../packages/noted_mcp/lib/src/closed_writer.dart';
 
 import 'support/busy_retry.dart';
 import 'support/icloud_world.dart';
-import 'support/io_trace.dart' show IoTrace, TracingIoOverrides, listOrderForTest;
+import 'support/io_trace.dart' show IoTrace, TracingIoOverrides, listOrderForTest, openFilesStay;
 import 'support/pending_excuse.dart';
 import 'support/notebook_folder.dart' show deleteTestFolder, inFlightOf;
 import 'support/preservation.dart';
+import 'support/real_io.dart';
+import 'support/same_path.dart';
 
 const int _extraSeeds = int.fromEnvironment('ICLOUD_SEEDS', defaultValue: 0);
 const int _fixedSeeds = 40;
@@ -788,7 +790,11 @@ class _Sim {
         final live = Directory('${w.root.path}/$name');
         if (live.existsSync()) {
           for (final e in live.listSync(followLinks: false)) {
-            await busyRetry(() => e.delete(recursive: true));
+            try {
+              await busyRetry(() => e.delete(recursive: true));
+            } on PathNotFoundException {
+              // The killed app's own last unlink, already under way, ended first.
+            }
           }
         }
         final saved = Directory('${s.dir.path}/$name');
@@ -930,7 +936,9 @@ class _Sim {
   // Since the coordinator was put in place, the channel got one `coordinate`
   // for each call the coordinator had: the hook is called once per outermost
   // call, and nothing else asks the channel.
-  void checkSegment() {
+  Future<void> checkSegment() async {
+    // A call the coordinator just had reaches the channel within this turn.
+    await Future<void>.delayed(Duration.zero);
     final channel = w.channel.callsOf('coordinate').length - _segChannel;
     final ours = coordCalls - _segCoord;
     if (channel != ours) {
@@ -1052,7 +1060,7 @@ class _Sim {
     nb.dispose();
     _launched =
         false; // what is still running after this is a process that is gone
-    checkSegment();
+    await checkSegment();
     w.notebooks.remove(nb);
     f.dispose();
     onEnded?.call();
@@ -1158,7 +1166,7 @@ class _Sim {
       } on FileSystemException catch (e) {
         final code = e.osError?.errorCode;
         final busy =
-            Platform.isWindows &&
+            openFilesStay &&
             (code == 5 || code == 32 || code == 33 || code == 145);
         if (!busy || i > 400) rethrow;
         sleep(const Duration(milliseconds: 5));
@@ -2568,7 +2576,7 @@ class _Sim {
       // stub's event nor a folder check (it does not rescan the pages) makes the
       // app list the page or a "Still downloading" row: that waits for the next
       // scan. Reported with the t3a review; the scenario is about the entry.
-      if (evictMode == 'stub' && p == consumedPath) continue;
+      if (evictMode == 'stub' && consumedPath != null && samePath(p, consumedPath!)) continue;
       if (listed.contains(id) || unreadable.contains(_norm(_base(p)))) continue;
       violations.add(
         '${_base(p)} is only a stub, and the app lists neither the page nor the file',
@@ -2824,7 +2832,7 @@ class _Sim {
       if (round >= 4) {
         throw StateError('seed $seed: the re-check of consumed copies still skipped busy marks after 5 rounds: $left');
       }
-      final end = DateTime.now().add(const Duration(seconds: 10));
+      final end = DateTime.now().add(const Duration(seconds: 10) * realIoScale);
       bool busy() => nb.consumedCopiesForTest.keys.any(left!.contains) &&
           [for (final e in nb.recoveryStoreForTest!.indexEntries) if (left.contains(e.gen)) e.pageId].any(nb.isBusy);
       while (busy()) {
@@ -3081,7 +3089,7 @@ class _Sim {
         );
       }
     }
-    checkSegment();
+    await checkSegment();
     await releaseDeclinedStrays();
     problems.addAll(await attachmentProblems());
     auditTemplates();

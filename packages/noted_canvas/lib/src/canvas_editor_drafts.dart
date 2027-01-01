@@ -54,18 +54,46 @@ extension _EditorDrafts on CanvasController {
   // What to run before [page] is taken in, in the order of registration: the
   // drafts in the boxes it deletes or disallows, and those that collide with
   // the version it brings of their box.
-  List<VoidCallback> _draftsBefore(NotedPage page) {
+  // Those in the boxes [shutting] ([_shutBy]) too, whatever their editors say.
+  List<VoidCallback> _draftsBefore(NotedPage page, {Set<String> shutting = const {}}) {
     if (_readOnly || !hasOpenEditorCommits) return const [];
+    final gone = _goneBy(page);
+    return [
+      for (final MapEntry(key: commit, value: id) in _editorCommits.entries.toList())
+        if (gone.contains(id ?? _focusViewId))
+          _whenGone(commit)
+        else
+          ?_whenReplaced(commit, page) ?? (shutting.contains(id ?? _focusViewId) ? commit : null),
+    ];
+  }
+
+  // The boxes with a draft that [page] deletes or disallows.
+  Set<String> _goneBy(NotedPage page) {
     final disallowed = fileDisallowedBoxTypes([page.meta]).difference(fileDisallowedBoxTypes([_page.meta]));
-    final gone = {
+    return {
       for (final id in _draftBoxes)
         if (_page.node(id) != null && page.node(id) == null) id,
       ..._draftBoxesOf(disallowed),
     };
-    return [
-      for (final MapEntry(key: commit, value: id) in _editorCommits.entries.toList())
-        if (gone.contains(id ?? _focusViewId)) _whenGone(commit) else ?_whenReplaced(commit, page),
-    ];
+  }
+
+  // The others with a draft whose editor can write nothing once [page] is taken
+  // in: [page] has the box sealed, of another type or at a newer data version than
+  // its codec reads.
+  Set<String> _shutBy(NotedPage page) {
+    final gone = _goneBy(page);
+    return {
+      for (final id in _draftBoxes)
+        if (!gone.contains(id))
+          if ((_page.node(id), page.node(id)) case (final BoxRecord box, final BoxRecord next))
+            if (!box.isSealed && _isShutBy(box, next)) id,
+    };
+  }
+
+  bool _isShutBy(BoxRecord box, BoxRecord next) {
+    final codec = modules.codecs.codecFor(box.typeId);
+    if (codec == null) return false;
+    return next.isSealed || next.typeId != box.typeId || next.dataVersion > codec.dataVersion;
   }
 
   // What closes the editor of [commit], whose box goes or won't be read, or
@@ -112,19 +140,44 @@ extension _EditorDrafts on CanvasController {
     }
   }
 
-  // [page] merged with the drafts of [_draftsBefore]; null when there is
-  // nothing to keep.
-  NotedPage? _withDrafts(NotedPage page) {
-    final drafts = _draftsBefore(page);
-    if (drafts.isEmpty) return null;
+  // Commits the drafts of [_draftsBefore] and those open in the boxes [page] shuts
+  // to their editors ([_shutBy]). `kept` is [page] merged with the first, null when
+  // there is nothing to keep; `shut` are the others that a draft changed, each
+  // before and after it.
+  ({NotedPage? kept, List<({BoxRecord base, BoxRecord mine})> shut}) _withDrafts(NotedPage page) {
+    if (_readOnly || !hasOpenEditorCommits) return (kept: null, shut: const []);
+    final gone = _goneBy(page), shutting = _shutBy(page);
+    final drafts = _draftsBefore(page, shutting: shutting);
+    if (drafts.isEmpty) return (kept: null, shut: const []);
     final before = _page;
     _holdChanged = true;
+    _shutting = shutting;
+    _outdated = {
+      for (final id in shutting)
+        if (page.node(id) case final BoxRecord next when !next.isSealed && next.typeId == (_page.node(id)! as BoxRecord).typeId) id,
+    };
     try {
       _runCommits(drafts);
     } finally {
       _holdChanged = false;
+      _shutting = const {};
+      _outdated = const {};
     }
-    if (identical(_page, before)) return null;
+    final shut = <({BoxRecord base, BoxRecord mine})>[];
+    var mine = _page;
+    for (final id in shutting) {
+      final was = before.node(id)! as BoxRecord, now = mine.node(id);
+      if (now is! BoxRecord) continue;
+      if (now.data != was.data) shut.add((base: was, mine: now));
+      mine = mine.replaceNode(was);
+    }
+    return (kept: _keepingDrafts(gone, before, mine, page), shut: shut);
+  }
+
+  // [page] merged with what the drafts of [mine] changed in [before], the boxes
+  // [gone] deleted by [page] among it; null when that is nothing.
+  NotedPage? _keepingDrafts(Set<String> gone, NotedPage before, NotedPage mine, NotedPage page) {
+    if (mine.nodes.length == before.nodes.length && before.nodes.every((n) => identical(mine.node(n.id), n))) return null;
     // A type either page disallows is never decoded (0166).
     final off = {
       ..._blocked,
@@ -135,6 +188,20 @@ extension _EditorDrafts on CanvasController {
     for (final c in modules.codecs.codecs) {
       codecs.register(c, enabled: modules.codecs.isEnabled(c.typeId) && !off.contains(c.typeId));
     }
-    return mergePage(before, _page, page, codecs, theirsTime: _clock()).page;
+    final merged = mergePage(before, mine, page, codecs, theirsTime: _clock()).page;
+    return _withRecordsOf(gone, before, mine, page, merged);
+  }
+
+  // [merged], with the boxes [ids] that [mine] edited and [theirs] deleted as
+  // they are in [mine] when the merge would drop a recorded version this build
+  // can't read (invariant 2): marking the deletion writes their records again.
+  NotedPage _withRecordsOf(Set<String> ids, NotedPage before, NotedPage mine, NotedPage theirs, NotedPage merged) {
+    if (mergeLosesRecord(base: before, mine: mine, theirs: theirs, merged: merged) == null) return merged;
+    for (final id in ids) {
+      final box = mine.node(id);
+      if (box is! BoxRecord || merged.node(id) is! BoxRecord || !box.hasRecordedConflicts) continue;
+      merged = merged.replaceNode(box);
+    }
+    return merged;
   }
 }

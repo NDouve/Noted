@@ -10,6 +10,8 @@ import 'package:noted_box_plan/noted_box_plan.dart';
 import 'package:noted_box_plan/src/ui/plan_controls.dart';
 import 'package:noted_box_plan/src/ui/plan_overlay.dart';
 import 'package:noted_box_plan/src/ui/plan_painter.dart';
+import 'package:noted_canvas/noted_canvas.dart' show typedTextNoticeCount;
+import 'package:noted_core/noted_core.dart' show BoxRecord, readNode;
 
 import 'plan_rig.dart' show SpotPreview, furnished, hasWall;
 import 'plan_test_support.dart';
@@ -23,6 +25,8 @@ Future<PlanWorld> _open(WidgetTester t, [PlanData? data]) async {
   await w.enter();
   return w;
 }
+
+const Key _lostKey = ValueKey('typed-text-notice');
 
 /// What is under way when an event comes.
 enum _Open { drag, number, name, label }
@@ -217,6 +221,21 @@ void main() {
         expect(_placeOf(w.saved), const PlanPoint(4, 2));
       });
 
+      if (what == _Open.label) {
+        testWidgets('the same label changed elsewhere in the frame of Enter: both versions are kept', (t) async {
+          final w = await _open(t);
+          await _begin(w, what);
+          final other = (PlanCommands(w.saved).changeSymbol('chair', label: 'Theirs') as PlanChanged).data;
+          w.outside(other);
+          await t.testTextInput.receiveAction(TextInputAction.done);
+          await w.settle();
+          expect(_labelOf(w.saved), 'Armchair');
+          expect(w.record!.conflicts.single.node!.text, contains('Theirs'));
+          w.plan.select(['chair']);
+          expect(w.plan.textOf(const SymbolLabel('chair')), 'Armchair');
+        });
+      }
+
       testWidgets('an outside change that takes the item away, with a ${what.name} open', (t) async {
         final w = await _open(t);
         final mouse = await _begin(w, what);
@@ -234,6 +253,70 @@ void main() {
         expect(find.byKey(planNoticeKey), findsOneWidget);
         if (!wrote) expect(w.plan.selection.isEmpty, isTrue);
       });
+
+      if (what == _Open.name || what == _Open.label) {
+        final typed = what == _Open.name ? 'Kitchen' : 'Armchair';
+        for (final how in ['Enter', 'the host\'s commit', 'the box taken off the screen', 'a frame and the box taken off the screen']) {
+          testWidgets('the item deleted elsewhere, then $how: the ${what.name} is kept, and so is the other version', (t) async {
+            final w = await _open(t);
+            await _begin(w, what);
+            final other = planOf(walls: [wall('s', 1, 1, 5, 1)]);
+            w.outside(other);
+            switch (how) {
+              case 'Enter':
+                await t.testTextInput.receiveAction(TextInputAction.done);
+              case 'the host\'s commit':
+                w.c.commitOpenEditors();
+              default:
+                if (how.startsWith('a frame')) await w.settle();
+                w.c.commitOpenEditors();
+                w.c.leaveFocusView();
+            }
+            await w.settle();
+            await t.pump(const Duration(minutes: 5));
+            expect(what == _Open.name ? w.saved.rooms.single.name : _labelOf(w.saved), typed);
+            expect(const PlanCodec().decode((readNode(w.record!.conflicts.single.node!, fallbackId: w.id) as BoxRecord).data!.decode(), 1), other);
+            expect(find.byKey(_lostKey), findsNothing);
+            expect(t.takeException(), isNull);
+          });
+        }
+
+        testWidgets('its layer locked elsewhere, then the host\'s commit: the ${what.name} is kept, and so is the other version', (t) async {
+          final w = await _open(t);
+          await _begin(w, what);
+          final layer = what == _Open.name ? PlanLayer.structure : PlanLayer.furniture;
+          w.outside((PlanCommands(w.saved).setLayer(layer, locked: true) as PlanChanged).data);
+          w.c.commitOpenEditors();
+          await w.settle();
+          await t.pump(const Duration(minutes: 5));
+          expect(what == _Open.name ? w.saved.rooms.single.name : _labelOf(w.saved), typed);
+          expect(w.record!.conflicts, hasLength(1));
+        });
+
+        testWidgets('refused when the host commits it: the ${what.name} is in a notice that stays, once', (t) async {
+          final w = await _open(t);
+          await _begin(w, what);
+          String? copied;
+          t.binding.defaultBinaryMessenger.setMockMethodCallHandler(SystemChannels.platform, (call) async {
+            if (call.method == 'Clipboard.setData') copied = (call.arguments as Map)['text'] as String?;
+            return null;
+          });
+          final long = '$typed ' * 60;
+          // Typing stops at the limit.
+          w.plan.text!.controller.text = long;
+          final said = typedTextNoticeCount;
+          w.c
+            ..commitOpenEditors()
+            ..commitOpenEditors();
+          w.c.leaveFocusView();
+          await w.settle();
+          await t.pump(const Duration(minutes: 5));
+          expect((find.byKey(_lostKey).evaluate().length, typedTextNoticeCount - said), (1, 1));
+          await t.tap(find.text('Copy'));
+          await t.pump();
+          expect(copied, long);
+        });
+      }
 
       testWidgets('the box deleted by sync, with a ${what.name} open', (t) async {
         final w = await _open(t);

@@ -13,6 +13,7 @@ import 'package:noted_core/noted_core.dart';
 import 'support/real_io.dart';
 import 'support/settle_saves.dart';
 import 'support/notebook_folder.dart';
+import 'support/user_move.dart';
 
 void main() {
   late Directory root;
@@ -149,7 +150,7 @@ void main() {
       final binderId = section.binder!.id;
       nb.showCover(section.path);
       expect(nb.coverPath, section.path);
-      await binderFile().delete();
+      await userDelete(binderFile());
       await nb.checkBinderFile(binderFile().path);
       expect(section.status, BinderStatus.unavailable);
       expect(nb.coverPath, isNull);
@@ -193,7 +194,7 @@ void main() {
           ],
         },
       }, 1));
-      await binderFile().delete();
+      await userDelete(binderFile());
       await nb.checkBinderFile(binderFile().path);
       // Nothing was written to the folder: the box is kept in recovery.
       expect(pageFile.readAsStringSync(), before);
@@ -206,7 +207,7 @@ void main() {
       await nb.flush();
       final saved = readPage(pageFile.readAsStringSync());
       expect(saved.node(box.id), isNotNull);
-      expect(nb.recoveryStoreForTest!.indexEntries.where((e) => e.pageId == inBinder), isEmpty);
+      await realIoUntil(() => !nb.recoveryStoreForTest!.indexEntries.any((e) => e.pageId == inBinder), 'the entry to be retired');
       await stop();
     });
 

@@ -23,6 +23,8 @@ import 'package:noted_core/noted_core.dart';
 import 'support/page_save.dart';
 import 'support/scripted_coordinator.dart';
 import 'support/notebook_folder.dart';
+import 'support/real_io.dart';
+import 'support/user_move.dart';
 
 Map<String, Object?> doc(String text) => {
   'document': {
@@ -1110,7 +1112,7 @@ void main() {
           // already holds its binder file.
           await binderAt('staging/Arrived', a1);
           final target = routed == 'a root watcher' ? at('binders/Arrived') : at('pages/Arrived');
-          Directory(at('staging/Arrived')).renameSync(target);
+          await userMove(Directory(at('staging/Arrived')), target);
           final end = DateTime.now().add(const Duration(seconds: 15));
           while (nb.binders.isEmpty && DateTime.now().isBefore(end)) {
             await Future<void>.delayed(const Duration(milliseconds: 50));
@@ -1258,7 +1260,7 @@ void main() {
     );
 
     Future<void> until(bool Function() done, {String? what}) async {
-      final end = DateTime.now().add(const Duration(seconds: 10));
+      final end = DateTime.now().add(const Duration(seconds: 10) * realIoScale);
       while (!done()) {
         if (DateTime.now().isAfter(end)) fail('timed out waiting for ${what ?? 'a condition'}');
         await Future<void>.delayed(const Duration(milliseconds: 10));
@@ -1433,7 +1435,7 @@ void main() {
         final (nb, hooks) = await startHeld(locked: false, file: file);
         final t = DateTime(2030);
         nb.now = () => t;
-        file.deleteSync();
+        await userDelete(file);
         return (nb, hooks, () => t);
       }
 
@@ -1443,7 +1445,7 @@ void main() {
         settingsFile().writeAsStringSync('{oops');
         final (nb, hooks) = await startHeld(locked: false);
         nb.now = () => t;
-        settingsFile().deleteSync();
+        await userDelete(settingsFile());
         expect(await nb.retrySettings(), isFalse);
         expect(nb.settingsHoldForTest, 'damaged');
         expect(heldNotes(nb), [checkingNote]);

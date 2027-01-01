@@ -19,6 +19,8 @@ import 'package:noted_box_note/noted_box_note.dart';
 import 'package:noted_core/noted_core.dart';
 
 import 'notebook_folder.dart';
+import 'real_io.dart';
+import 'settle_saves.dart';
 import 'test_watchdog.dart';
 
 /// The app window over a real notebook in a temp folder, for the menu bar,
@@ -47,6 +49,8 @@ class ShellWorld {
     FilePicker? picker,
     Duration saveDelay = Duration.zero,
     ModuleRegistry Function()? modules,
+    Future<String?> Function()? pickFolder,
+    Duration longestSaveWait = const Duration(seconds: 5),
   }) async {
     t.view.physicalSize = size * dpr;
     t.view.devicePixelRatio = dpr;
@@ -61,11 +65,13 @@ class ShellWorld {
         PageStore(Directory('${dir.path}/pages')..createSync()),
         (modules ?? buildModules)(),
         saveDelay: saveDelay,
+        longestSaveWait: longestSaveWait,
         // The frames' clock runs faster than the disk: with the app's 5 s, a slow save
         // on leaving a page brings up the question about unsaved changes.
         leaveSaveLimit: const Duration(minutes: 10),
         bindersFile: picker == null ? null : File('${dir.path}/app/binders.json'),
         attachmentPicker: picker,
+        pickFolder: pickFolder,
       );
       if (checked) {
         await nb.loadChecked();
@@ -95,6 +101,7 @@ class ShellWorld {
       await t.pump(const Duration(milliseconds: 50));
       await t.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 20)));
     }
+    await letWorkEnd(t, nb);
     await t.pump(const Duration(milliseconds: 100));
   }
 
@@ -216,6 +223,23 @@ extension ShellWorldOpen on ShellWorld {
 
   /// Opens page [id] like a click in the tree.
   Future<void> openPage(WidgetTester t, String id) => run(t, () => nb.open(id));
+
+  /// Real time until page [id], whose opening has begun, is open; then settles.
+  /// The page left is saved first, and that save's limit (`leaveSaveLimit`, 5 s)
+  /// runs on the test clock: rounds of [settle] use it up in under 2 s of real
+  /// time, and on a slow disk the user is then asked whether to lose the
+  /// changes. So the test clock moves 1 ms a round here.
+  Future<void> untilOpen(WidgetTester t, String id) async {
+    stepForTest('ShellWorld.untilOpen: waiting for the page to open');
+    final end = DateTime.now().add(const Duration(seconds: 20) * realIoScale);
+    while (nb.currentId != id) {
+      if (DateTime.now().isAfter(end)) {
+        fail('timed out waiting for page $id to open; in flight: ${nb.inFlightForTest ?? 'nothing'}');
+      }
+      await pumpIoRound(t);
+    }
+    await settle(t);
+  }
 }
 
 /// The note editor (appflowy's `AppFlowyEditor`), found by its name: the app

@@ -46,6 +46,17 @@ void main() {
     });
   });
 
+  test('followed: whether another job on the folder has started since the one that asks', () async {
+    final locks = FolderLocks();
+    final other = await Directory('${dir.path}${Platform.pathSeparator}other').create();
+    final followed = await locks.run(dir, () async => FolderLocks.followed());
+    expect(followed(), isFalse);
+    await locks.run(other, () async {});
+    expect(followed(), isFalse, reason: 'a job on another folder');
+    await locks.run(dir, () async => expect(followed(), isTrue));
+    expect(followed(), isTrue);
+  });
+
   group('FolderLocks.run', () {
     test('one key serialises', () async {
       final locks = FolderLocks();

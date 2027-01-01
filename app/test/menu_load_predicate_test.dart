@@ -16,6 +16,7 @@ import 'package:noted/main.dart';
 import 'package:noted/src/notebook.dart';
 import 'package:noted_core/noted_core.dart';
 
+import 'support/real_io.dart';
 import 'support/settle_saves.dart';
 import 'support/notebook_folder.dart';
 
@@ -87,7 +88,7 @@ void main() {
 
       // The Retry succeeds: File turns on while the menu is open.
       hang.complete();
-      for (var i = 0; i < 60 && !_on(t, 'app.page.new'); i++) {
+      for (final going = inRealTime(); !_on(t, 'app.page.new') && going();) {
         await _frames(t, 1);
       }
       expect(_on(t, 'app.page.new'), isTrue);

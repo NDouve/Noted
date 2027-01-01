@@ -26,6 +26,9 @@ dev_dependencies:
   # The editor-released test forces a full GC and walks retaining paths: a
   # Flutter team package already in the lock file (it ships with flutter_test).
   leak_tracker: 11.0.2
+  # The plaintext tests read the program's heap (test/heap_text.dart). A Dart
+  # team package already in the lock file (BSD-3-Clause), pinned to that version.
+  vm_service: 15.4.0
   # The tests build an editor and press keys in it; same pinned ref as the
   # note box (an existing dependency).
   appflowy_editor:

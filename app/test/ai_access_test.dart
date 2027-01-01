@@ -11,6 +11,7 @@ import 'package:noted_core/noted_core.dart';
 import 'package:noted_core/src/storage/dataless.dart' show debugDatalessPaths, debugMarkDataless, debugUnmarkDataless;
 import 'support/notebook_folder.dart';
 import 'support/raw_fields.dart';
+import 'support/user_move.dart';
 
 void main() {
   late Directory root;
@@ -235,7 +236,7 @@ void main() {
       await nb.open(grandchild);
       await nb.checkFile(other.path);
       expectHeld();
-      other.deleteSync();
+      await userDelete(other);
       await nb.checkFile(other.path);
       expectHeld();
       file.writeAsStringSync(text);
@@ -271,7 +272,7 @@ void main() {
       addPageField(file, '"nodes":[]');
       await nb.checkFile(file.path);
       expectHeld();
-      file.deleteSync();
+      await userDelete(file);
       await nb.checkFile(file.path);
       final other = File('${file.parent.path}/other.canvas')..writeAsStringSync(text);
       await nb.checkFile(other.path);

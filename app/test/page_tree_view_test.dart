@@ -14,12 +14,13 @@ import 'package:noted/src/app_commands.dart';
 import 'package:noted/src/notebook.dart';
 import 'package:noted/src/page_tree_view.dart';
 import 'package:noted/src/sidebar_tree_rows.dart';
-import 'package:noted_canvas/noted_canvas.dart' show NotedMenuItem, notedThemeData;
+import 'package:noted_canvas/noted_canvas.dart' show NotedMenuItem, NotedMessenger, notedThemeData, showTypedTextNotice;
 import 'package:noted_core/noted_core.dart';
 import 'support/busy_retry.dart';
 import 'support/real_io.dart';
 import 'support/settle_saves.dart';
 import 'support/notebook_folder.dart';
+import 'support/user_move.dart';
 
 /// A store that runs [beforeDelete] once, right before the next
 /// compare-and-delete: a sync client landing a newer version of the file.
@@ -179,6 +180,7 @@ void main() {
       await tester.pump(const Duration(milliseconds: 400));
       await tester.runAsync(() => realIoPause(50));
     }
+    await letWorkEnd(tester, nb);
     await tester.pumpAndSettle();
   }
 
@@ -195,7 +197,8 @@ void main() {
     String what = 'the condition',
     bool frozenClock = false,
   }) async {
-    for (var i = 0; i < 300 && !done(); i++) {
+    final going = inRealTime();
+    while (!done() && going()) {
       await tester.pump(frozenClock ? Duration.zero : const Duration(milliseconds: 50));
       await tester.runAsync(() => realIoPause(30));
     }
@@ -227,7 +230,8 @@ void main() {
         bindersFile: appDir == null ? null : File('${appDir.path}/binders.json'),
         watchFiles: watch,
         watchDebounce: const Duration(milliseconds: 40),
-        folderCheckInterval: watch ? const Duration(milliseconds: 100) : Duration.zero,
+        // Longer than a check takes: each tick queues one more.
+        folderCheckInterval: watch ? const Duration(seconds: 1) : Duration.zero,
       );
       final s = nb.store;
       if (s is _FailingStore) {
@@ -244,6 +248,7 @@ void main() {
     await tester.pumpWidget(
       MaterialApp(
         theme: theme,
+        builder: (_, child) => NotedMessenger(child: child!),
         home: Scaffold(
           body: SizedBox(
             width: 260,
@@ -387,6 +392,7 @@ void main() {
     await tester.pump();
     expect(rootIds(), [a, c]);
     await dragTo(tester, b, const Offset(100, 400));
+    await until(tester, () => rootIds().length == 3, what: 'the move');
     expect(rootIds(), [a, c, b]);
     await finish(tester);
   });
@@ -422,6 +428,28 @@ void main() {
     await until(tester, () => rootIds().length == 3 && File('${dir.path}/$b.canvas').existsSync());
     expect(rootIds(), [a, b, c]);
     expect(File('${dir.path}/$b.canvas').existsSync(), isTrue);
+    await finish(tester);
+  });
+
+  testWidgets('a delete keeps a notice about typed text that waits behind another', (tester) async {
+    tester.view.physicalSize = const Size(800, 1400);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    await start(tester);
+    final messenger = ScaffoldMessenger.of(tester.element(find.byType(PageTreeView)));
+    messenger.showSnackBar(const SnackBar(content: Text('Ordinary'), persist: true));
+    messenger.showSnackBar(const SnackBar(content: Text('Ordinary, waiting')));
+    showTypedTextNotice(messenger, message: 'Not saved.', text: 'typed');
+    await rightClick(tester, b);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Delete'));
+    await settle(tester);
+    await tester.tap(find.widgetWithText(OutlinedButton, 'Delete'));
+    await tester.pump();
+    await until(tester, () => find.text('Undo').evaluate().isNotEmpty);
+    await tester.pump(const Duration(seconds: 11)); // the Deleted bar ends
+    await until(tester, () => find.text('typed').evaluate().isNotEmpty);
+    expect(find.textContaining('Ordinary'), findsNothing);
     await finish(tester);
   });
 
@@ -548,7 +576,8 @@ void main() {
     await settle(tester);
     await tester.tap(find.widgetWithText(OutlinedButton, 'Delete'));
     await tester.pump();
-    await until(tester, () => find.textContaining('Recovery could not keep').evaluate().isNotEmpty);
+    await until(tester, () => find.textContaining('Recovery could not keep').evaluate().isNotEmpty, frozenClock: true);
+    await tester.pump(const Duration(milliseconds: 600));
     expect(find.textContaining('Recovery holds'), findsNothing);
     expect(find.text('Undo'), findsOneWidget);
     expect(File('${dir.path}/$b.canvas').existsSync(), isFalse);
@@ -567,7 +596,7 @@ void main() {
 
     failing.failNew.clear();
     await tester.runAsync(() => tester.tap(find.text('Undo')));
-    await until(tester, () => File('${dir.path}/$b.canvas').existsSync());
+    await until(tester, () => File('${dir.path}/$b.canvas').existsSync() && rootIds().contains(b));
     expect(rootIds(), contains(b));
     await finish(tester);
   });
@@ -610,7 +639,7 @@ void main() {
     await settle(tester);
     await tester.tap(find.widgetWithText(OutlinedButton, 'Delete'));
     await tester.pump();
-    await until(tester, () => find.text('Deleted "$title"').evaluate().isNotEmpty);
+    await until(tester, () => find.text('Deleted "$title"').evaluate().isNotEmpty, frozenClock: true);
     await tester.pump(const Duration(milliseconds: 600));
   }
 
@@ -635,7 +664,7 @@ void main() {
     final discardedBefore = spy.discarded.length;
 
     release.complete();
-    await until(tester, () => !spy.undoRunning, what: 'the first Undo to end');
+    await until(tester, () => !spy.undoRunning, what: 'the first Undo to end', frozenClock: true);
     await tester.pump(const Duration(milliseconds: 600));
 
     expect(find.text('Deleted "Gamma"'), findsOneWidget, reason: 'the newer delete\'s bar was not hidden');
@@ -664,7 +693,7 @@ void main() {
     failing.failNew.clear();
     await tester.pump(const Duration(milliseconds: 600));
     await tester.runAsync(() => tester.tap(find.text('Undo')));
-    await until(tester, () => File('${dir.path}/$b.canvas').existsSync(), what: 'the held pages to come back');
+    await until(tester, () => File('${dir.path}/$b.canvas').existsSync() && rootIds().contains(b), what: 'the held pages to come back');
     expect(rootIds(), contains(b));
     await finish(tester);
   });
@@ -990,7 +1019,7 @@ void main() {
       await nb.flush();
       try {
         // A file in it can be open for a moment.
-        await busyRetry(() async => folder.renameSync(awayFrom(folder.path)));
+        await userMove(folder, awayFrom(folder.path));
       } on FileSystemException catch (e) {
         fail('the folder could not be renamed: $e');
       }
@@ -1075,6 +1104,30 @@ void main() {
     expect(find.text('Remove from sidebar'), findsOneWidget);
     await tester.tapAt(const Offset(790, 5));
     await tester.pumpAndSettle();
+    await finish(tester);
+  });
+
+  testWidgets('another version of a listed page has a row that says where both are, and shows it', (tester) async {
+    await start(tester);
+    late File other;
+    await tester.runAsync(() async {
+      await nb.flush();
+      final folder = await Directory('${dir.path}/Elsewhere').create();
+      other = File('${folder.path}/$a.canvas');
+      final page = readPage(File('${dir.path}/$a.canvas').readAsStringSync());
+      other.writeAsStringSync(writePage(page.withMeta(page.meta.withTitle('Alpha, changed there'))));
+      await nb.addStandaloneFolder(folder.path);
+    });
+    await tester.pumpAndSettle();
+    final row = find.text('In Elsewhere. The one in Pages is shown.');
+    expect(row, findsOneWidget);
+    expect(find.text('OTHER VERSIONS'), findsOneWidget);
+    expect(find.text("CAN'T OPEN"), findsNothing, reason: 'it opens');
+    expect(find.text('Alpha, changed there'), findsNothing);
+    await tester.tap(row);
+    await until(tester, () => nb.pageTitleOf(a) == 'Alpha, changed there' && nb.currentId == a, what: 'the other version');
+    expect(find.text('In Pages. The one in Elsewhere is shown.'), findsOneWidget);
+    expect(find.text('Showing the version in Elsewhere until Noted closes.'), findsOneWidget);
     await finish(tester);
   });
 }

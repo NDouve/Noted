@@ -12,7 +12,8 @@ export 'src/encrypted_module.dart'
         EncryptedCommands,
         EncryptedModule,
         KekDeriver,
-        encryptedHeaderHeight;
+        encryptedHeaderHeight,
+        encryptedTextLostNotice;
 export 'src/encrypted_passphrase.dart' show PassphraseAnswer, minPassphraseLength, showPassphraseDialog;
 export 'src/key_session.dart';
 export 'src/scope_references.dart';

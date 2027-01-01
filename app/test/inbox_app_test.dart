@@ -18,6 +18,8 @@ import 'support/binder_seams.dart';
 import 'support/marked_file.dart';
 import 'support/notebook_folder.dart';
 import 'support/real_io.dart';
+import 'support/same_path.dart';
+import 'support/user_move.dart';
 
 // The binder inbox through the running app (design 2026-12-17-01-t4-inbox-part1):
 // Create Inbox.md, Use Inbox.md as the inbox, File to page… and Dismiss, what
@@ -165,7 +167,7 @@ void main() {
       final d = await refresh();
       expect(d.problems.single, startsWith('Inbox.md.$hex.noted-tmp'));
       // Five taken names in a row: busy, nothing published.
-      inboxFile().deleteSync();
+      await userDelete(inboxFile());
       for (var i = 0; i < 5; i++) {
         final p = Random(9);
         // The draws of attempt i of a fresh seeded Random(9).
@@ -603,7 +605,7 @@ void main() {
       try {
         final d = await refresh();
         expect(d.items, isEmpty, reason: 'held: an unreadable page says nothing about the box');
-        expect(asked, contains(path));
+        expect(asked, contains(isPath(path)));
       } finally {
         debugUnmarkDataless(path);
         nb.askDownload = null;
@@ -1114,7 +1116,7 @@ void main() {
       storedReadObserver = seen.add;
       await refresh();
       await nb.inboxTickForTest();
-      expect(seen.where((p) => p == copy.path), isEmpty);
+      expect(seen.where(isAt(copy.path)), isEmpty);
     });
 
     test('Inbox.md changes only by Create: Dismiss, File and Adopt leave its bytes', () async {
@@ -1183,7 +1185,7 @@ void main() {
       debugMarkDataless(inboxFile().path);
       try {
         final d = await refresh();
-        expect(asked, contains(inboxFile().path));
+        expect(asked, contains(isPath(inboxFile().path)));
         expect(d.canCreate, isFalse);
         expect(d.notice, contains('downloading'));
       } finally {
@@ -1336,7 +1338,7 @@ void main() {
 
     test('binder folder renamed outside Noted at the seam: box, no record at either path (the rehome is the pull-only group)', () async {
       final to = '${root.path}${sep}Work-renamed';
-      await fileDuring(() => Directory(binderPath).renameSync(to));
+      await fileDuring(() => userMove(Directory(binderPath), to));
       expect(File('$to$sep$pageId.canvas').existsSync(), isTrue);
       expect(state(to).record(h), isNull, reason: 'no record at the new path');
       expect(Directory(binderPath).existsSync(), isFalse, reason: 'and none at the old one');
@@ -1450,7 +1452,7 @@ void main() {
       expect(d.items, isEmpty);
       expect(d.notice, "Inbox.md isn't a regular file, so Noted doesn't read it.");
       expect(d.canCreate, isFalse);
-      expect(seen.where((p) => p == inboxFile().path || p == target.path), isEmpty);
+      expect(seen.where((p) => samePath(p, inboxFile().path) || samePath(p, target.path)), isEmpty);
     });
 
     test('an oversized Inbox.md is not read and not offered for Create', () async {
@@ -1464,7 +1466,7 @@ void main() {
       expect(d.items, isEmpty);
       expect(d.notice, inboxTooLargeText(17));
       expect(d.canCreate, isFalse);
-      expect(seen.where((p) => p == inboxFile().path), isEmpty);
+      expect(seen.where(isAt(inboxFile().path)), isEmpty);
     });
 
     test('a pull-only folder with no Inbox.md: "isn\'t synced to this device yet.", no Create', () async {
@@ -1486,7 +1488,7 @@ void main() {
       await nb.inboxFileToPage(binderPath, h, pageId);
       await nb.flush();
       // The page is still the open one in the notebook, which holds the box in memory.
-      pageFile(pageId).deleteSync();
+      await userDelete(pageFile(pageId));
       final i = await item(h);
       expect(i.boxGone, isTrue);
       expect(i.openCount, 1);
@@ -1503,7 +1505,7 @@ void main() {
       final other = await Directory('${root.path}/Other2').create();
       await nb.addBinder(other.path);
       pageFile(pageId).copySync('${other.path}$sep$pageId.canvas');
-      pageFile(pageId).deleteSync();
+      await userDelete(pageFile(pageId));
       await nb.checkFolders();
       expect((await item(h)).boxGone, isTrue);
       expect(File('${other.path}$sep$pageId.canvas').readAsStringSync(), contains(inboxEntryId(h)));
@@ -1527,7 +1529,7 @@ void main() {
         expect((await nb2.refreshInbox(old)).items, hasLength(1));
         expect(nb2.inboxData(old), isNotNull);
         final moved = '${ro.path}${sep}Work-renamed';
-        Directory(old).renameSync(moved);
+        await userMove(Directory(old), moved);
         await nb2.discoverBinders();
         await nb2.discoveryIdle;
         expect(nb2.binders.map((b) => b.path), [moved], reason: 'Noted followed the folder');
@@ -1662,7 +1664,7 @@ void main() {
     }
 
     test('Create disposed after its temp is written: nothing is published', () async {
-      inboxFile(path).deleteSync();
+      await userDelete(inboxFile(path));
       final binderBefore = binderFile(path).readAsBytesSync();
       nb3.inboxSeamForTest = (s) {
         if (s == 'create-temp-written') nb3.dispose();
@@ -1673,7 +1675,7 @@ void main() {
     });
 
     test('Create disposed while it waits for the folder lock: no temp, no Inbox.md', () async {
-      inboxFile(path).deleteSync();
+      await userDelete(inboxFile(path));
       final before = Directory(path).listSync().map((e) => e.path).toList()..sort();
       final gate = Completer<void>();
       unawaited(nb3.folderLocks.run(Directory(path), () => gate.future));
@@ -1991,7 +1993,7 @@ void main() {
     });
 
     test('a target page whose file vanished before the read: a message, the entry stays open', () async {
-      pageFile(pageId).deleteSync();
+      await userDelete(pageFile(pageId));
       await expectLater(nb.inboxFileToPage(binderPath, h, pageId), throwsA(isA<NotebookException>()));
       expect((await refresh()).items.single.hash, h);
     });
@@ -2159,7 +2161,7 @@ void main() {
         if (mode == 'dataless') {
           debugMarkDataless(pagePath);
         } else {
-          File(pagePath).renameSync('$binderPath$sep.$pageId.canvas.icloud');
+          await userMove(File(pagePath), '$binderPath$sep.$pageId.canvas.icloud');
         }
         final asked = <String>[];
         final n = await startFresh(asked);
@@ -2231,11 +2233,11 @@ void main() {
       test('R-1 remainder, $mode: the target page exists only under a copy-shaped name: held, the download asked once, the copy not read, File to another page refused', () async {
         final other = await nb.createPage(binderPath: binderPath);
         await nb.flush();
-        File(pagePath).renameSync(copyPath());
+        await userMove(File(pagePath), copyPath());
         if (mode == 'dataless') {
           debugMarkDataless(copyPath());
         } else {
-          File(copyPath()).renameSync('$binderPath$sep.${copyName()}.icloud');
+          await userMove(File(copyPath()), '$binderPath$sep.${copyName()}.icloud');
         }
         final asked = <String>[];
         final n = await startFresh(asked);
@@ -2256,7 +2258,7 @@ void main() {
     }
 
     test('R-1 remainder: a copy-shaped file of the page that is not a page (unreadable) holds the entry, never absent', () async {
-      File(pagePath).deleteSync();
+      await userDelete(File(pagePath));
       File(copyPath()).writeAsStringSync('this is not a page');
       final n = await startFresh([]);
       final d = await n.refreshInbox(binderPath);
@@ -2268,7 +2270,7 @@ void main() {
       final other = await nb.createPage(binderPath: binderPath);
       await nb.flush();
       final otherBytes = pageFile(other).readAsBytesSync();
-      File(pagePath).deleteSync();
+      await userDelete(File(pagePath));
       File(copyPath()).writeAsBytesSync(otherBytes);
       addByteOrderMark(File(copyPath()));
       addByteOrderMark(File(copyPath()));
@@ -2282,7 +2284,7 @@ void main() {
       final other = await nb.createPage(binderPath: binderPath);
       await nb.flush();
       final otherBytes = pageFile(other).readAsBytesSync();
-      File(pagePath).deleteSync();
+      await userDelete(File(pagePath));
       File(copyPath()).writeAsBytesSync(otherBytes);
       final n = await startFresh([]);
       final i = (await n.refreshInbox(binderPath)).items.single;
@@ -2290,7 +2292,7 @@ void main() {
     });
 
     test('R-1 remainder: the signature covers the copy: its download is seen by an automatic refresh with nothing else changed', () async {
-      File(pagePath).renameSync(copyPath());
+      await userMove(File(pagePath), copyPath());
       debugMarkDataless(copyPath());
       addTearDown(() => debugUnmarkDataless(copyPath()));
       final n = await startFresh([]);
@@ -2323,7 +2325,7 @@ void main() {
         await nb.inboxFileToPage(binderPath, hashOf(t), pageId);
       }
       await nb.flush();
-      File(pagePath).deleteSync();
+      await userDelete(File(pagePath));
       final n = await startFresh([]);
       await n.refreshInbox(binderPath);
       final before = inboxListCountForTest;
@@ -2340,9 +2342,9 @@ void main() {
         await refresh();
         await nb.inboxFileToPage(binderPath, hashOf(t), p);
         await nb.flush();
-        File(pageFile(p).path).deleteSync();
+        await userDelete(File(pageFile(p).path));
       }
-      File(pagePath).deleteSync();
+      await userDelete(File(pagePath));
       final n = await startFresh([]);
       await n.refreshInbox(binderPath);
       final before = inboxListCountForTest;
@@ -2353,7 +2355,7 @@ void main() {
 
     test('VR-2: a failed listing holds the read as busy, with no further listings', () async {
       final bytes = File(pagePath).readAsBytesSync();
-      File(pagePath).deleteSync();
+      await userDelete(File(pagePath));
       final n = await startFresh([]);
       await n.refreshInbox(binderPath);
       File(pagePath).writeAsBytesSync(bytes);
@@ -2371,16 +2373,15 @@ void main() {
       final other = await nb.createPage(binderPath: binderPath);
       await nb.flush();
       final bytes = File(pagePath).readAsBytesSync();
-      File(pagePath).deleteSync();
+      await userDelete(File(pagePath));
       final n = await startFresh([]);
       File(pagePath).writeAsBytesSync(bytes);
       var renamed = false;
-      NotebookSteward.stewardPageReadHookForTest = (phase) {
+      NotebookSteward.stewardPageReadHookForTest = (phase) async {
         if (phase == 'reading' && !renamed) {
           renamed = true;
-          File(pagePath).renameSync(copyPath());
+          await userMove(File(pagePath), copyPath());
         }
-        return null;
       };
       addTearDown(() => NotebookSteward.stewardPageReadHookForTest = null);
       await expectLater(n.inboxFileToPage(binderPath, h, other), throwsA(isA<NotebookException>()));
@@ -2445,7 +2446,7 @@ void main() {
       await nb.flush();
       // The page is not registered when the notebook starts; its copy arrives readable afterwards.
       final bytes = File(pagePath).readAsBytesSync();
-      File(pagePath).deleteSync();
+      await userDelete(File(pagePath));
       final asked = <String>[];
       final n = await startFresh(asked);
       File(copyPath()).writeAsBytesSync(bytes);
@@ -2470,11 +2471,11 @@ void main() {
     test('D-1 (R-1): the page opened under a copy-shaped name, the copy then replaced by the original\'s stub: held, the original\'s download asked, File to another page refused', () async {
       final other = await nb.createPage(binderPath: binderPath);
       await nb.flush();
-      File(pagePath).renameSync(copyPath());
+      await userMove(File(pagePath), copyPath());
       final asked = <String>[];
       final n = await startFresh(asked);
       // Sync removes the copy and supplies the original's stub; the removal is processed.
-      File(copyPath()).renameSync('$binderPath$sep.$pageId.canvas.icloud');
+      await userMove(File(copyPath()), '$binderPath$sep.$pageId.canvas.icloud');
       await n.checkFile(copyPath());
       asked.clear();
       final d = await n.refreshInbox(binderPath);
@@ -2487,9 +2488,9 @@ void main() {
     });
 
     test('D-1 (R-1): the original\'s stub arriving is seen by an automatic refresh with the other files unchanged', () async {
-      File(pagePath).renameSync(copyPath());
+      await userMove(File(pagePath), copyPath());
       final n = await startFresh([]);
-      File(copyPath()).deleteSync();
+      await userDelete(File(copyPath()));
       await n.checkFile(copyPath());
       final first = await n.refreshInbox(binderPath);
       expect(first.items, hasLength(1), reason: 'nothing there: open');
@@ -2501,7 +2502,7 @@ void main() {
     });
 
     test('controls: a deleted target, and a target that is not a page, still show the entry open with its box gone', () async {
-      File(pagePath).deleteSync();
+      await userDelete(File(pagePath));
       var n = await startFresh([]);
       var i = (await n.refreshInbox(binderPath)).items.single;
       expect((i.boxGone, i.openCount), (true, 1));
@@ -2870,6 +2871,27 @@ void main() {
       expect((await refresh()).canCreate, isTrue, reason: 'the binder is still available: retrying works');
     });
 
+    for (final unusable in [false, true]) {
+      test('a state write published in doubt${unusable ? ', a state this build can\'t use put back' : ''} is told as "may have been saved", never as refused', () async {
+        final s = await seamed('doubt$unusable');
+        outsideAppend(entry('10:00', 'Tool', 'An entry'), s.path);
+        final data = await refresh(s.n, s.path);
+        await settleNotebooks(notebooks: [s.n]);
+        final older = binderFile(s.path).readAsStringSync();
+        final back = unusable ? older.replaceFirst('{', '{"inboxState":5,') : older;
+        var publishes = 0;
+        s.seams.beforeFinalCheck = (path) async {
+          if (!path.contains('.cas-')) return;
+          publishes++;
+          binderFile(s.path).writeAsStringSync(back);
+        };
+        final e = await ending(s.n.inboxDismiss(s.path, data.items.single.hash));
+        s.seams.beforeFinalCheck = null;
+        expect(publishes, unusable ? 1 : greaterThan(0));
+        expect(e, isA<NotebookException>().having((x) => x.message, 'message', '$binderUnconfirmedText.'));
+      });
+    }
+
     for (final kind in ['link', 'directory', 'long file']) {
       test('D-3: the temp is replaced by a $kind before the publish: it is never read, nothing is published', () async {
         final before = binderFile().readAsBytesSync();
@@ -2910,7 +2932,7 @@ void main() {
       expect(await ending(s.n.inboxCreateFile(s.path)), isA<NotebookException>());
       expect(inboxFile(s.path).readAsBytesSync(), inboxNewFileBytes(), reason: 'Create published the file before the state write, and never removes it');
       // The original is not put back while the coordination is gone: it is kept under its aside.
-      final aside = Directory(s.path).listSync().whereType<File>().where((f) => f.readAsBytesSync().length == before.length && _sameList(f.readAsBytesSync(), before) && f.path != binderFile(s.path).path).toList();
+      final aside = Directory(s.path).listSync().whereType<File>().where((f) => f.readAsBytesSync().length == before.length && _sameList(f.readAsBytesSync(), before) && !samePath(f.path, binderFile(s.path).path)).toList();
       expect(aside, isNotEmpty, reason: 'the original bytes are kept beside the binder file');
       s.n.dispose();
       registerCoordinator(real, _PassThrough());
@@ -2970,7 +2992,7 @@ void main() {
         unregisterCoordinator(real);
       };
       expect(await ending(s.n.inboxCreateFile(s.path)), isA<NotebookException>());
-      final aside = Directory(s.path).listSync().whereType<File>().where((f) => f.path != binderFile(s.path).path && _sameList(f.readAsBytesSync(), before)).toList();
+      final aside = Directory(s.path).listSync().whereType<File>().where((f) => !samePath(f.path, binderFile(s.path).path) && _sameList(f.readAsBytesSync(), before)).toList();
       expect(aside, isNotEmpty, reason: 'the original bytes are kept beside the binder file');
       registerCoordinator(real, _PassThrough());
       final fresh = await make(await Directory('${root.path}/data_r1b2').create());

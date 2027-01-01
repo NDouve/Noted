@@ -54,6 +54,7 @@ class AiCodeRow extends StatelessWidget {
     required this.onRevoke,
     this.approvalWhenExpired = false,
     this.boxCode = false,
+    this.waits = false,
     this.aliases = const [],
     this.onRemoveAlias,
   });
@@ -70,6 +71,9 @@ class AiCodeRow extends StatelessWidget {
   /// against a page or binder code. Only a box code can be a copy that grants
   /// nothing (0239) or live in the box's settings.
   final bool boxCode;
+
+  /// Whether the code isn't saved yet, so nothing can use it.
+  final bool waits;
 
   /// The names this code is saved under on this computer (0272), each with
   /// Remove ([onRemoveAlias]). Null [onRemoveAlias]: shown without Remove.
@@ -142,6 +146,11 @@ class AiCodeRow extends StatelessWidget {
           Padding(
             padding: EdgeInsets.only(left: m.icon + m.space2),
             child: Text('Copied, not active', key: ValueKey('$p-copied-${c.id}'), style: muted),
+          )
+        else if (waits)
+          Padding(
+            padding: EdgeInsets.only(left: m.icon + m.space2),
+            child: Text("Not saved yet, so it can't be used.", key: ValueKey('$p-waits-${c.id}'), style: muted),
           )
         else if (!expired || approvalWhenExpired)
           Padding(

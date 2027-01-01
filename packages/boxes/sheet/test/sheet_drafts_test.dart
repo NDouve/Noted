@@ -270,22 +270,10 @@ void main() {
     );
 
     const newer = {'v': 99, 'cells': 'x'}, unreadable = {'v': 1, 'sheets': 'x'};
-    for (final (name, version, data) in [('a newer version', 99, newer), ('unreadable', 1, unreadable)]) {
-      testWidgets('$name: the text goes to a new box below it', (t) async {
-        final w = await typing(t, text: '=1+2');
-        outside(w, version, data);
-        await t.pump();
-        await t.pump();
-        expect((w.record.dataVersion, w.record.data), (version, RawJson.encode(data)), reason: 'it stays as it came');
-        final added = w.c.page.nodes.last as BoxRecord;
-        expect(w.c.page.nodes, hasLength(2));
-        expect(added.bounds.y, greaterThan(w.record.bounds.bottom));
-        final kept = const SheetCodec().decode(added.data!.decode(), added.dataVersion);
-        expect(kept.sheets.single.name, 'Recovered text');
-        expect(contentAt(kept, 'A1'), 'TextValue(=1+2)');
-        w.c.undo();
-        expect(w.c.page.nodes, hasLength(1));
-      });
+    // Their version as the page keeps it beside ours (0051): byte for byte.
+    (int, RawJson?) theirs(SheetWorld w) {
+      final node = readNode(w.record.conflicts.single.node!, fallbackId: w.id) as BoxRecord;
+      return (node.dataVersion, node.data);
     }
 
     for (final key in ['encrypted', 'cipher']) {
@@ -304,6 +292,31 @@ void main() {
         expect(contentAt(const SheetCodec().decode(added.data!.decode(), added.dataVersion), 'A1'), 'TextValue(=1+2)');
       });
     }
+    testWidgets('a newer version: the canvas takes the text first, and keeps both', (t) async {
+      final w = await typing(t, text: '=1+2');
+      outside(w, 99, newer);
+      await t.pump();
+      await t.pump();
+      expect(w.c.page.nodes, hasLength(1));
+      expect(contentAt(w.saved, 'B2'), '=1+2');
+      expect(theirs(w), (99, RawJson.encode(newer)));
+    });
+
+    testWidgets('unreadable: the text goes to a new box below it', (t) async {
+      final w = await typing(t, text: '=1+2');
+      outside(w, 1, unreadable);
+      await t.pump();
+      await t.pump();
+      expect((w.record.dataVersion, w.record.data), (1, RawJson.encode(unreadable)), reason: 'it stays as it came');
+      final added = w.c.page.nodes.last as BoxRecord;
+      expect(w.c.page.nodes, hasLength(2));
+      expect(added.bounds.y, greaterThan(w.record.bounds.bottom));
+      final kept = const SheetCodec().decode(added.data!.decode(), added.dataVersion);
+      expect(kept.sheets.single.name, 'Recovered text');
+      expect(contentAt(kept, 'A1'), 'TextValue(=1+2)');
+      w.c.undo();
+      expect(w.c.page.nodes, hasLength(1));
+    });
 
     testWidgets('a sheet name that is typed is kept too', (t) async {
       final w = SheetWorld(t, start);
@@ -314,9 +327,33 @@ void main() {
       outside(w, 99, newer);
       await t.pump();
       await t.pump();
-      final added = w.c.page.nodes.last as BoxRecord;
-      expect(contentAt(const SheetCodec().decode(added.data!.decode(), 1), 'A1'), 'TextValue(Costs)');
+      expect((w.saved.sheets.single.name, theirs(w)), ('Costs', (99, RawJson.encode(newer))));
     });
+
+    // Such a name has no cell to go to: a notice has it.
+    for (final (name, what) in [('a/b', 'with a sign it can\'t have'), ('n' * 40, 'that is too long')]) {
+      for (final (how, end) in <(String, Future<void> Function(WidgetTester, SheetWorld))>[
+        ('a newer version', (t, w) async => outside(w, 99, newer)),
+        ('a page switch', (t, w) async => w.c.commitOpenEditors()),
+        ('the box taken away', (t, w) => t.pumpWidget(const MaterialApp(debugShowCheckedModeBanner: false, home: Scaffold()))),
+      ]) {
+        testWidgets('$how, and a sheet name $what: a notice has it', (t) async {
+          final w = SheetWorld(t, start);
+          await w.pump();
+          await w.click('B2');
+          await w.run(SheetTool.renameSheet.id);
+          await t.enterText(find.byKey(const ValueKey('sheet-name-field')), name);
+          await end(t, w);
+          await t.pump(const Duration(minutes: 5));
+          await t.pump(const Duration(seconds: 1));
+          expect(find.byKey(const ValueKey('typed-text-notice')), findsOneWidget);
+          expect(find.textContaining('What you typed isn\'t saved.'), findsOneWidget);
+          expect(find.text(name), findsOneWidget);
+          expect(find.text('Copy'), findsOneWidget);
+          expect(w.c.page.nodes, hasLength(1));
+        });
+      }
+    }
 
     testWidgets('a draft that changed nothing adds no box', (t) async {
       final w = await typing(t, text: 'e');
@@ -325,6 +362,63 @@ void main() {
       await t.pump();
       expect(w.c.page.nodes, hasLength(1));
     });
+  });
+
+  testWidgets('a first key in the frame that seals the sheet is recorded in it, and it is said', (t) async {
+    final w = SheetWorld(t, start);
+    await w.pump();
+    await w.click('B2');
+    w.c.applyExternal(
+      w.c.page.replaceNode(w.record.withSeal(BoxSeal(rev: w.record.rev, at: 5, by: 'steward'))),
+      save: false,
+    );
+    await t.sendKeyEvent(LogicalKeyboardKey.keyQ, character: 'q');
+    await t.pump();
+    expect((w.state.draft, find.byKey(sheetCellEditorKey).evaluate().length), (null, 0));
+    expect((w.cell('B2'), w.record.isCertifiedSeal), ('e', true));
+    final kept = readNode(w.record.conflicts.single.node!, fallbackId: w.id) as BoxRecord;
+    expect(kept.data!.text, contains('"q"'));
+    expect(find.text("This sheet can't be changed now."), findsOneWidget);
+  });
+
+  testWidgets('a first key in the frame that deletes the sheet brings it back, and typing goes on', (t) async {
+    final w = SheetWorld(t, start);
+    await w.pump();
+    await w.click('B2');
+    w.c.applyExternal(w.c.page.removeNode(w.id), save: false);
+    await t.sendKeyEvent(LogicalKeyboardKey.keyQ, character: 'q');
+    await t.pump();
+    expect((w.cell('B2'), w.record.conflicts.single.deleted), ('q', true));
+  });
+
+  testWidgets('a first key in the frame of another change is never written over it', (t) async {
+    final w = SheetWorld(t, start);
+    await w.pump();
+    await w.click('B2');
+    w.outside(edited(start, (c) => c.commitText(at(start, 'A3'), 'theirs')));
+    await t.sendKeyEvent(LogicalKeyboardKey.keyQ, character: 'q');
+    await t.pump();
+    expect((w.draftText, w.shown('A3')), ('q', 'theirs'));
+    await w.key(LogicalKeyboardKey.enter);
+    expect((w.cell('A3'), w.cell('B2')), ('theirs', 'q'));
+    // And when the same cell was changed.
+    await w.click('B2');
+    w.outside(edited(w.saved, (c) => c.commitText(at(start, 'B2'), 'theirs too')));
+    await t.sendKeyEvent(LogicalKeyboardKey.keyR, character: 'r');
+    await t.pump();
+    await w.key(LogicalKeyboardKey.enter);
+    expect(w.record.data!.text, allOf(contains('"r"'), contains('"theirs too"')));
+  });
+
+  testWidgets('a cell typed when the sheet is sealed is recorded in it', (t) async {
+    final w = await typing(t);
+    w.c.applyExternal(
+      w.c.page.replaceNode(w.record.withSeal(BoxSeal(rev: w.record.rev, at: 5, by: 'steward'))),
+      save: false,
+    );
+    await t.pump();
+    expect((w.cell('B2'), w.state.draft), ('e', null));
+    expect(w.record.conflicts.single.node!.text, contains('typed'));
   });
 
   testWidgets('Undo writes it first and takes that back; Redo leaves it open', (t) async {

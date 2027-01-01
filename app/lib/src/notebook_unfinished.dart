@@ -876,12 +876,12 @@ extension NotebookUnfinishedSaves on Notebook {
   // since Keep both looked: a title, a line or a page field of [e] that it has
   // not is on a page beside it first, made here if none is. An entry with a base
   // was merged with those; an AI write has only boxes.
-  Future<bool Function()> _heldWithBeside(
+  Future<_PageCheck> _heldWithBeside(
     RecoveryEntry e,
     String loc,
     NotedPage now,
     String label,
-    bool Function() held,
+    _PageCheck held,
   ) async {
     if (e.baseText != null || e.ai != null || !hasMoreThanBoxes(e.page, now)) return held;
     var beside = _besidePages[e.key];
@@ -901,7 +901,7 @@ extension NotebookUnfinishedSaves on Notebook {
       _noteBesidePage(e.key, beside);
     }
     final there = beside;
-    return () => held() && there();
+    return (path: held.path, holds: () => held.holds() && there());
   }
 
   // The page made of [saved] in [loc] before a restart, if it is still as it was
@@ -913,7 +913,7 @@ extension NotebookUnfinishedSaves on Notebook {
       final path = st.pathFor(id);
       if (await _read(path) case StoredBytes(:final pageText)) {
         final page = Notebook._tryRead(pageText);
-        if (page != null && isPageMadeOf(page, saved)) return _pageHolds(path, pageText);
+        if (page != null && isPageMadeOf(page, saved)) return _pageHolds(path, pageText).holds;
       }
     }
     return null;
@@ -982,7 +982,7 @@ extension NotebookUnfinishedSaves on Notebook {
     _metas[copy.id] = copy.meta;
     _loc[copy.id] = loc;
     _rebuildTree();
-    final holds = _pageHolds(st.pathFor(copy.id), writePage(copy));
+    final holds = _pageHolds(st.pathFor(copy.id), writePage(copy)).holds;
     if (!holds()) {
       throw const NotebookException(
         "The page made of the unfinished save couldn't be read back, so the save was left as it is.",
@@ -1014,7 +1014,7 @@ extension NotebookUnfinishedSaves on Notebook {
     }
     _pageCopies.add(copy);
     final text = writePage(page);
-    if (!await _deleteTemp(u, stillRedundant: _pageHolds(copy, text))) {
+    if (!await _deleteTemp(u, stillRedundant: _pageHolds(copy, text).holds)) {
       debugPrint('An unfinished save stays beside the page made of it.');
     }
     await adoptUnlistedPageFile(copy, u.pageId);

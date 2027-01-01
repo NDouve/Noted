@@ -19,6 +19,7 @@ import 'support/marked_file.dart';
 import 'support/notebook_folder.dart';
 import 'support/raw_fields.dart';
 import 'support/real_io.dart';
+import 'support/user_move.dart';
 
 // The steward in Binder settings, review round of run 2026-12-08-02 task 4:
 // Keep this one against a source that changes (Codex R-1), the controls after
@@ -553,7 +554,7 @@ void main() {
       await choose(t.entry.id, t.away, t.target.id);
       final text = pageFile(t.away).readAsStringSync();
       t.copy.writeAsStringSync(text);
-      pageFile(t.away).deleteSync();
+      await userDelete(pageFile(t.away));
 
       await expectLater(
         nb.fileStewardEntry(binderPath, t.entry.id),
@@ -771,6 +772,33 @@ void main() {
       expect(nb.current!.page.node(note.id), isNull);
     });
 
+    test('1b: Delete… on a box that sync replaced by a newer version, also while it asks, keeps it and says why', () async {
+      final code = await nb.connectBinderSteward(binderPath, 'Mine');
+      final note = createBox(nb.modules.codecs.codecFor('noted.note')!, const Bounds(40, 600, 300, 40));
+      final c = nb.current!..insertBox(note);
+      await nb.flush();
+      expect((await tool(code, 'request_delete', {'page_id': home, 'box_id': note.id, 'reason': 'old'})).ok, isTrue);
+      final entry = (await nb.stewardView(binderPath, settle: false))!.inbox!.data.entries.single.id;
+      final newer = note.withContent(data: const RawJson.trusted('{"later":[1, 2]}'), dataVersion: 99, snapshotText: 'newer', newRev: newId());
+      final says = throwsA(isA<NotebookException>().having((e) => e.message, 'message', 'This box was set up by a newer version of Noted.'));
+      await expectLater(
+        nb.deleteRequestedFromSettings(binderPath, entry, confirmBox: (_) async {
+          c.applyExternal(c.page.replaceNode(newer));
+          return true;
+        }),
+        says,
+      );
+      await expectLater(nb.deleteRequestedFromSettings(binderPath, entry, confirmBox: (_) async => true), says);
+      expect(c.page.node(note.id)!.toRaw(), newer.toRaw());
+      expect((await nb.stewardView(binderPath, settle: false))!.inbox!.data.findEntry(entry)!.status, 'open');
+      // Its page as a whole can be deleted.
+      final page = await nb.createPage(binderPath: binderPath);
+      nb.current!.applyExternal(nb.current!.page.insertNode(newer));
+      await nb.flush();
+      await nb.delete(page);
+      expect(nb.pageTitleOf(page), isNull);
+    });
+
     test('2: delete, Undo, delete again still merges what only the box holds', () async {
       final (box, _) = await olderBox();
       await nb.prepareStewardSettings(binderPath);
@@ -799,6 +827,23 @@ void main() {
       binderFile().writeAsStringSync(b.withSteward(stewardMigration(existing: null, boxId: box, versions: versions)!).write());
       final r = await tool(token, 'steward_info');
       expect(r.ok, isFalse, reason: 'codes in a migrated box are not used (rule 3)');
+    });
+
+    test('the consent to closed writes goes at once when they are turned off, and stays so over an On that is being saved', () async {
+      final code = await nb.connectBinderSteward(binderPath, 'Mine');
+      expect((await tool(code, 'steward_info')).ok, isTrue);
+      bool allowed() => service.store.read().stewardApproval(parseAiToken(code)!.id)!.grantedClosedWrites;
+      await nb.setBinderStewardClosedWrites(binderPath, true);
+      expect(allowed(), isTrue);
+      final off = nb.setBinderStewardClosedWrites(binderPath, false);
+      expect(allowed(), isFalse, reason: 'before it is saved');
+      await off;
+      final on = nb.setBinderStewardClosedWrites(binderPath, true);
+      final offAgain = nb.setBinderStewardClosedWrites(binderPath, false);
+      await on;
+      expect(allowed(), isFalse);
+      await offAgain;
+      expect(allowed(), isFalse);
     });
 
     test('4: a mirror that can\'t land runs a bounded number of times, and step (c) waits for (b)', () async {
@@ -839,7 +884,7 @@ void main() {
       final f = pageFile(home);
       final aside = File('${f.path}.1-00000000-00000000.cas-verified');
       final tmp = File('${f.path}.1-0.tmp');
-      f.renameSync(aside.path);
+      await userMove(f, aside.path);
       aside.copySync(tmp.path);
       final done = Future<void>.delayed(const Duration(milliseconds: 30), () {
         tmp.renameSync(f.path);
@@ -1267,11 +1312,11 @@ void main() {
       final f = pageFile(home);
       final away = '${root.path}/away.bin';
       NotebookSteward.filesListedHookForTest = (folder) async {
-        if (f.existsSync()) f.renameSync(away);
+        if (f.existsSync()) await userMove(f, away);
       };
       final r = await tool(code, 'steward_info');
       NotebookSteward.filesListedHookForTest = null;
-      File(away).renameSync(f.path);
+      await userMove(File(away), f.path);
       expect(r, isA<AiLinkError>());
       expect((r as AiLinkError).code, isNot(AiLinkCode.badCode), reason: 'blocked while unreadable, never every code refused');
       expect((await tool(code, 'steward_info')).ok, isTrue);
@@ -1488,7 +1533,7 @@ void main() {
       await nb.flush();
       // A save that crashed left its temporary; the page was deleted later.
       File('${pageFile(gone).path}.1796798159844180-7.tmp').writeAsStringSync('{"partial');
-      pageFile(gone).deleteSync();
+      await userDelete(pageFile(gone));
       // An older build deleted the migrated box: rule 4's state, not blocked.
       final p = disk(home).removeNode(box);
       pageFile(home).writeAsStringSync(writePage(p));
@@ -1555,15 +1600,18 @@ void main() {
       bool chip(String k) => t.widget<ChoiceChip>(find.byKey(ValueKey(k))).selected;
       expect(t.widget<TextButton>(find.byKey(const ValueKey('steward-apply-level'))).onPressed, isNull);
       await tap(t, const ValueKey('steward-level-write'));
+      await pumpRealUntil(t, () => chip('steward-level-write'), 'the level to be saved');
       expect(chip('steward-level-write'), isTrue);
       expect(t.widget<TextButton>(find.byKey(const ValueKey('steward-apply-level'))).onPressed, isNotNull);
       expect(find.byKey(const ValueKey('steward-layout-managed')), findsNothing);
       final closed = t.widget<SwitchListTile>(find.byKey(const ValueKey('steward-closed-writes'))).value;
       await tap(t, const ValueKey('steward-closed-writes'));
+      await pumpRealUntil(t, () => t.widget<SwitchListTile>(find.byKey(const ValueKey('steward-closed-writes'))).value != closed, 'the switch to be saved');
       expect(t.widget<SwitchListTile>(find.byKey(const ValueKey('steward-closed-writes'))).value, !closed);
       await t.enterText(find.byKey(const ValueKey('steward-rules')), 'File decisions under Plans.');
       await t.pump();
       await tap(t, const ValueKey('steward-rules-save'));
+      await pumpRealUntil(t, () => t.widget<TextButton>(find.byKey(const ValueKey('steward-rules-save'))).onPressed == null, 'the rules to be saved');
       expect(t.widget<TextButton>(find.byKey(const ValueKey('steward-rules-save'))).onPressed, isNull, reason: 'saved: nothing to save');
       expect(savedBinder().steward!.defaultLevel, StewardLevel.write);
     });
@@ -1602,11 +1650,8 @@ void main() {
       final entry = view.inbox!.data.entries.single.id;
       await t.pumpWidget(MaterialApp(home: Scaffold(body: InboxPage(notebook: nb, binderPath: binderPath))));
       await t.pump();
-      await t.runAsync(() async {
-        await t.tap(find.byKey(ValueKey('steward-entry-$entry-delete')));
-        await realIoPause(80);
-      });
-      await t.pump();
+      await t.runAsync(() => t.tap(find.byKey(ValueKey('steward-entry-$entry-delete'))));
+      await pumpRealUntil(t, () => find.textContaining('The steward asks to delete').evaluate().isNotEmpty, 'the question');
       await t.pump(const Duration(milliseconds: 300));
       expect(find.textContaining('The steward asks to delete'), findsOneWidget);
       await t.tap(find.byKey(const ValueKey('steward-delete-cancel')));

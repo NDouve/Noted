@@ -15,6 +15,7 @@ import 'package:noted_mcp/noted_mcp.dart';
 import 'ai_test.dart' show FakeNoted;
 import 'closed_test.dart' show DeniedFile, codeOf, idWriter, readLog, token, writeStore;
 import 'fixture.dart';
+import 'support/unreadable_file.dart';
 
 // A retried append with an `entry_id` lands once (run 2026-12-13-02, task 1):
 // the closed server, and what it sends to the app. Two server processes are in
@@ -114,6 +115,43 @@ void main() {
     expect((await append()).text, startsWith('Written to box aiA.'));
     expect(copies(), 1);
   });
+
+  // The publish of the page lands and loses its answer (a network folder).
+  for (final readable in [true, false]) {
+    test('an append whose publish lands and then fails, the page ${readable ? 'readable' : 'held'}: written once, its row kept', () async {
+      addTearDown(() {
+        debugPublishAsAndroid = null;
+        nonLinkPublisher = null;
+      });
+      var landed = false;
+      debugPublishAsAndroid = true;
+      nonLinkPublisher = (from, to, hook, {bool retainLink = false}) {
+        hook?.call();
+        if (FileSystemEntity.typeSync(to) != FileSystemEntityType.notFound) return false;
+        File(from).renameSync(to);
+        if (!to.endsWith('${Ids.aiOpen}.canvas')) return true;
+        landed = true;
+        throw const FileSystemException('lost', null, OSError('', 64));
+      };
+      final first = await IOOverrides.runZoned(
+        append,
+        createFile: (p) {
+          final real = Zone.root.run(() => File(p));
+          return !readable && landed && p.endsWith('${Ids.aiOpen}.canvas') ? UnreadableFile(real) : real;
+        },
+      );
+      expect(landed, isTrue);
+      if (readable) {
+        expect(first.text, startsWith('Written to box aiA.'));
+      } else {
+        expect(first.text, contains('may have been saved'));
+      }
+      expect([for (final r in rows()) r.state], [AiEntryState.started, if (readable) AiEntryState.landed]);
+      debugPublishAsAndroid = nonLinkPublisher = null;
+      expect((await append()).text, startsWith('Already written.'));
+      expect(copies(), 1);
+    });
+  }
 
   test('a crash between the publish and the landed row: the retry is a duplicate, and the row is added', () async {
     await append();

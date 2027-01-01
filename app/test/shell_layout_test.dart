@@ -24,6 +24,7 @@ import 'package:noted/src/status_strip.dart';
 import 'package:noted_canvas/noted_canvas.dart';
 import 'package:noted_core/noted_core.dart';
 
+import 'support/real_io.dart';
 import 'support/settle_saves.dart';
 import 'support/shell_world.dart';
 import 'support/trouble_world.dart';
@@ -619,13 +620,7 @@ void main() {
         expect(line(t), isNot(startsWith('Read-only')));
         await t.runAsync(() async {
           tw.storeFor(tw.pages).failWith = null;
-          for (
-            var i = 0;
-            i < 100 && nb.trouble.kind != TroubleKind.saved;
-            i++
-          ) {
-            await Future<void>.delayed(const Duration(milliseconds: 50));
-          }
+          await realIoUntil(() => nb.trouble.kind == TroubleKind.saved, 'the kept changes to land', limit: const Duration(seconds: 20));
         });
         await t.pump();
         expect(nb.trouble.kind, TroubleKind.saved);

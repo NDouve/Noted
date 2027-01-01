@@ -19,6 +19,7 @@ import 'package:noted_canvas/noted_canvas.dart';
 import 'package:noted_core/noted_core.dart';
 
 import 'support/notebook_folder.dart';
+import 'support/user_move.dart';
 
 Map<String, Object?> _doc(String text) => {
   'document': {
@@ -184,7 +185,7 @@ void main() {
     test('through _reopenBinder: the first re-check after it does not retire; it retires one wait later', () async {
       await start();
       final original = binderFile().readAsStringSync();
-      binderFile().deleteSync();
+      await userDelete(binderFile());
       await nb.checkBinderFile(binderFile().path);
       clock = clock.add(const Duration(hours: 2));
       binderFile().writeAsStringSync(original);
@@ -217,10 +218,10 @@ void main() {
   test('(q) the binder folder itself gone and back (_binderBack): the first re-check after it does not retire; it retires one wait later', () async {
     await start();
     final away = Directory(awayFrom(folder.path)); // not beside it, where it would be found again (0280)
-    folder.renameSync(away.path);
+    await userMove(folder, away.path);
     await nb.checkFolders();
     clock = clock.add(const Duration(hours: 2)); // the wait is over while the folder is away
-    away.renameSync(folder.path);
+    await userMove(away, folder.path);
     await nb.checkFolders();
     await nb.recoverNowForTest();
     expect(await entries(), hasLength(1), reason: 'the wait started again when the folder was back');
@@ -233,7 +234,7 @@ void main() {
     await start();
     final original = binderFile().readAsStringSync();
     await nb.delete(pageId);
-    binderFile().deleteSync();
+    await userDelete(binderFile());
     await nb.checkBinderFile(binderFile().path);
     await nb.discardPendingDelete();
     expect(await entries(), hasLength(1));

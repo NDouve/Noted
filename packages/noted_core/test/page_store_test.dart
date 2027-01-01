@@ -140,6 +140,212 @@ void main() {
     });
   });
 
+  test('a page keeps its file while a scan reads the folder', () async {
+    final page = NotedPage.create(PageMeta.create(id: 'p1', title: 'One', order: 0));
+    File('${dir.path}/Named.canvas').writeAsStringSync(writePage(page));
+    final store = PageStore(dir);
+    await store.scan();
+    expect(store.pathFor('p1'), endsWith('Named.canvas'), reason: 'set-up');
+    final during = <String>[];
+    await store.scan(stamps: true, afterFileRead: (_) => during.add(store.pathFor('p1')));
+    expect(during.single, endsWith('Named.canvas'));
+  });
+
+  test('a file adopted while a scan reads the folder, which did not list it, is the one kept', () async {
+    File('${dir.path}/other.canvas')
+        .writeAsStringSync(writePage(NotedPage.create(PageMeta.create(id: 'p2', title: 'Two', order: 0))));
+    final store = PageStore(dir);
+    final late = '${dir.path}/Late.canvas';
+    await store.scan(
+      stamps: true,
+      afterFileRead: (_) {
+        File(late).writeAsStringSync(writePage(NotedPage.create(PageMeta.create(id: 'p1', title: 'One', order: 0))));
+        store.adopt('p1', late);
+      },
+    );
+    expect(store.pathFor('p1'), late);
+  });
+
+  group('a page placed while a scan reads the folder', () {
+    late PageStore store;
+    late String old, named;
+    String text(String title, {String id = 'p1'}) => writePage(NotedPage.create(PageMeta.create(id: id, title: title, order: 0)));
+
+    setUp(() {
+      store = PageStore(dir);
+      old = '${dir.path}/p1.canvas';
+      named = '${dir.path}/Named.canvas';
+      File(old).writeAsStringSync(text('One'));
+    });
+
+    // A scan in which [then] runs once `p1.canvas` was read.
+    Future<List<PageEntry>> scanning(void Function() then) {
+      var ran = false;
+      return store.scan(
+        stamps: true,
+        afterFileRead: (path) {
+          if (ran || !path.endsWith('p1.canvas')) return;
+          ran = true;
+          then();
+        },
+      );
+    }
+
+    test('keeps its new file, in the next scan too', () async {
+      await scanning(() {
+        File(old).renameSync(named);
+        store.place('p1', named);
+      });
+      expect(store.pathFor('p1'), named);
+      String? during;
+      await store.scan(stamps: true, afterFileRead: (_) => during = store.pathFor('p1'));
+      // Read from the folder now, which on Windows spells it with '\'.
+      String? spelled(String? path) => path?.replaceAll(RegExp(r'[/\\]+'), '/');
+      expect((spelled(during), spelled(store.pathFor('p1'))), (spelled(named), spelled(named)));
+      expect(store.adoptionOf('p1'), isNull, reason: 'placed, not chosen');
+    });
+
+    test('keeps it over another file of its id that was read', () async {
+      await scanning(() {
+        File(old).copySync(named);
+        File(old).writeAsStringSync(text('Another'));
+        store.place('p1', named);
+      });
+      expect(store.pathFor('p1'), named);
+    });
+
+    test('and whose new file was read as well: it is the one listed, the other one is a duplicate', () async {
+      File(named).writeAsStringSync(text('One'));
+      final entries = await scanning(() => store.place('p1', named));
+      expect(store.pathFor('p1'), named);
+      expect(entries.whereType<ReadablePage>().map((e) => e.path), [endsWith('Named.canvas')]);
+      expect(entries.whereType<UnreadablePage>().map((e) => e.path), [endsWith('p1.canvas')]);
+    });
+
+    test('and whose file is gone again before the scan ends: the file does not come back', () async {
+      await scanning(() {
+        File(old).copySync(named);
+        store.place('p1', named);
+        File(named).deleteSync();
+      });
+      expect(store.pathFor('p1'), endsWith('p1.canvas'));
+    });
+
+    test('and is moved again before the scan ends: the last file counts', () async {
+      final last = '${dir.path}/Last.canvas';
+      await scanning(() {
+        File(old).renameSync(named);
+        store.place('p1', named);
+        File(named).renameSync(last);
+        store.place('p1', last);
+      });
+      expect(store.pathFor('p1'), last);
+    });
+
+    test('and whose new file the scan reads as another page: not that file', () async {
+      File(named).writeAsStringSync(text('Two', id: 'p2'));
+      await scanning(() => store.place('p1', named));
+      expect(store.pathFor('p1'), endsWith('p1.canvas'));
+      expect(store.pathFor('p2'), endsWith('Named.canvas'));
+    });
+
+    test('and that has a chosen file: the choice stays, before and after', () async {
+      final chosen = '${dir.path}/Chosen.canvas';
+      File(chosen).writeAsStringSync(text('Chosen'));
+      File(named).writeAsStringSync(text('Another'));
+      store.adopt('p1', chosen);
+      await scanning(() => store.place('p1', named));
+      expect(store.adoptionOf('p1'), chosen);
+      expect(store.pathFor('p1'), endsWith('Chosen.canvas'));
+    });
+
+    test('and whose chosen file was gone, and is back before the scan ends: the choice counts', () async {
+      final chosen = '${dir.path}/Chosen.canvas';
+      store.adopt('p1', chosen);
+      await scanning(() {
+        File(old).copySync(named);
+        store.place('p1', named);
+        File(old).copySync(chosen);
+      });
+      expect(store.adoptionOf('p1'), chosen);
+      expect(store.pathFor('p1'), chosen);
+      await store.scan();
+      expect(store.pathFor('p1'), endsWith('Chosen.canvas'));
+    });
+
+    test('and whose chosen file goes after it was read: the new file counts, the choice stays', () async {
+      final chosen = '${dir.path}/Chosen.canvas';
+      File(chosen).writeAsStringSync(text('Chosen'));
+      store.adopt('p1', chosen);
+      final seen = <String>[];
+      await store.scan(
+        stamps: true,
+        afterFileRead: (path) {
+          seen.add(path);
+          if (seen.length < 2) return;
+          File(chosen).renameSync(named);
+          store.place('p1', named);
+        },
+      );
+      expect(seen, hasLength(2), reason: 'set-up');
+      expect((store.pathFor('p1'), store.adoptionOf('p1')), (named, chosen));
+    });
+
+    for (final sweep in [true, false]) {
+      test('and one placed before the scan got to read (sweep: $sweep): the new file counts', () async {
+        File(named).writeAsStringSync(text('One'));
+        final scan = store.scan(sweep: sweep, registered: {'p1': old});
+        store.place('p1', named);
+        await scan;
+        expect(store.pathFor('p1'), endsWith('Named.canvas'));
+      });
+    }
+
+    test('and one placed before the scan began: the scan decides, as the caller has it registered', () async {
+      File(named).writeAsStringSync(text('Another'));
+      store.place('p1', named);
+      await store.scan(registered: {'p1': old});
+      expect(store.pathFor('p1'), endsWith('p1.canvas'));
+    });
+
+    test('a choice made after it, during the same scan, counts; taken back, neither does', () async {
+      final chosen = '${dir.path}/Chosen.canvas';
+      await scanning(() {
+        File(old).copySync(named);
+        File(old).copySync(chosen);
+        store.place('p1', named);
+        store.adopt('p1', chosen);
+      });
+      expect((store.adoptionOf('p1'), store.pathFor('p1')), (chosen, chosen));
+      store.unadopt('p1');
+      File(named).deleteSync();
+      File(chosen).deleteSync();
+      await scanning(() {
+        File(old).copySync(named);
+        File(old).copySync(chosen);
+        store.place('p1', named);
+        store.adopt('p1', chosen);
+        store.unadopt('p1');
+      });
+      expect(store.adoptionOf('p1'), isNull);
+      expect(store.pathFor('p1'), endsWith('p1.canvas'), reason: 'as the scan ranks them');
+    });
+  });
+
+  test('a page is placed at once; a chosen file stays the page\'s while it is there, and chosen when it is not', () {
+    final store = PageStore(dir);
+    final named = '${dir.path}/Named.canvas', chosen = '${dir.path}/Chosen.canvas';
+    File(chosen).writeAsStringSync('');
+    store.place('p1', named);
+    expect((store.pathFor('p1'), store.adoptionOf('p1')), (named, null));
+    store.adopt('p1', chosen);
+    store.place('p1', named);
+    expect((store.pathFor('p1'), store.adoptionOf('p1')), (chosen, chosen));
+    File(chosen).deleteSync();
+    store.place('p1', named);
+    expect((store.pathFor('p1'), store.adoptionOf('p1')), (named, chosen));
+  });
+
   test('unadopt forgets the choice', () async {
     final page = NotedPage.create(PageMeta.create(id: 'p1', title: 'One', order: 0));
     final text = writePage(page);

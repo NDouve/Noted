@@ -132,8 +132,13 @@ extension NotebookCorrect on Notebook {
     final pageId = c.page.id;
     final loc = _loc[pageId];
     final binderId = (loc == null ? null : _binders[loc]?.binder)?.id ?? '';
-    await _commitStewardSettings(c, boxId, boxSettingsWithReplaceOthers(c.boxSettingsOf(boxId), ref, on: false));
-    aiAccess?.store.confirmStewardReplaceFor(binder: binderId, steward: ref.id, page: pageId, box: boxId, on: false);
+    await _commitStewardSettings(
+      c,
+      boxId,
+      (s) => boxSettingsWithReplaceOthers(s, ref, on: false),
+      withdrawal: true,
+      inForce: () => aiAccess?.store.confirmStewardReplaceFor(binder: binderId, steward: ref.id, page: pageId, box: boxId, on: false),
+    );
   }
 
   /// *Allow replacing text I wrote* for the steward of [code] in box [boxId] on
@@ -143,8 +148,13 @@ extension NotebookCorrect on Notebook {
     final at = _replaceOthersBox(boxId, code);
     if (at == null) throw const NotebookException('Open the page with that box first.');
     final pageId = at.c.page.id;
-    await _commitStewardSettings(at.c, boxId, boxSettingsWithReplaceOthers(at.c.boxSettingsOf(boxId), at.ref, on: on));
-    aiAccess?.store.confirmStewardReplaceFor(binder: at.binderId, steward: at.ref.id, page: pageId, box: boxId, on: on);
+    await _commitStewardSettings(
+      at.c,
+      boxId,
+      (s) => boxSettingsWithReplaceOthers(s, at.ref, on: on),
+      withdrawal: !on,
+      inForce: () => aiAccess?.store.confirmStewardReplaceFor(binder: at.binderId, steward: at.ref.id, page: pageId, box: boxId, on: on),
+    );
   }
 
   bool _replaceConfirmed(StewardHit hit, String pageId, String boxId) => _replaceConfirmedFor(_stewardRef(hit), hit.binderId, pageId, boxId);

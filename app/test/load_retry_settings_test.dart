@@ -10,6 +10,7 @@ import 'package:noted/main.dart';
 import 'package:noted/src/notebook.dart';
 import 'package:noted_core/noted_core.dart';
 import 'support/notebook_folder.dart';
+import 'support/user_move.dart';
 
 // A Retry of a load that failed after the binder list was settled: the lists
 // are rebuilt, so nothing may be written from them and no AI write may run
@@ -58,7 +59,7 @@ void main() {
   // notebook: after the list is settled and the folder timer has started.
   Future<Notebook> failedLaunch() async {
     for (final e in Directory('${dir.path}/pages').listSync()) {
-      if (e is File) e.deleteSync();
+      if (e is File) await userDelete(e);
     }
     final store = _ReadStore(Directory('${dir.path}/pages'))..failWrite = true;
     final nb = make(store);

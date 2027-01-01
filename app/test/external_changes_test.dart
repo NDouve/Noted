@@ -13,6 +13,7 @@ import 'package:noted_canvas/noted_canvas.dart';
 import 'package:noted_core/noted_core.dart';
 import 'support/page_save.dart';
 import 'support/notebook_folder.dart';
+import 'support/user_move.dart';
 
 Map<String, Object?> doc(String text) => {
   'document': {
@@ -96,7 +97,7 @@ void main() {
       expect(nb.currentId, 'fresh');
       await nb.open(nb.tree.roots.first.id == 'fresh' ? nb.tree.roots.last.id : nb.tree.roots.first.id);
 
-      await File(pathOf('fresh')).delete();
+      await userDelete(File(pathOf('fresh')));
       await nb.checkFile(pathOf('fresh'));
       expect(nb.tree['fresh'], isNull);
     });
@@ -108,7 +109,7 @@ void main() {
       await nb.checkFile(bad);
       expect(nb.unreadable.map((u) => u.path), [bad]);
       // Fixing it brings it back.
-      await File(bad).delete();
+      await userDelete(File(bad));
       await nb.checkFile(bad);
       expect(nb.unreadable, isEmpty);
     });
@@ -267,7 +268,7 @@ void main() {
       final box = c.createBoxAt(const Bounds(10, 10, 0, 0));
       c.commit(box.id, modules.codecs.codecFor('noted.note')!.decode(doc('keep me'), 1));
       await nb.flush();
-      await File(pathOf(id)).delete();
+      await userDelete(File(pathOf(id)));
       final before = c.page;
       await nb.checkFile(pathOf(id));
       expect(nb.current, same(c));

@@ -204,6 +204,14 @@ class FakeCloudFolderChannel implements CloudFolderChannel {
     return v.id;
   }
 
+  /// The versions of [from] belong to [to] now, as if they followed the file when
+  /// it was renamed. Whether iCloud does so is not known (probe I5 of 0190):
+  /// without this call they stay with the path.
+  void versionsFollow(String from, String to) {
+    final moved = _versions.remove(_vkey(from));
+    if (moved != null) (_versions[_vkey(to)] ??= []).addAll(moved);
+  }
+
   /// The versions of [path], resolved or not.
   List<FakeVersion> versionsOf(String path) => List.unmodifiable(_versions[_vkey(path)] ?? const []);
 

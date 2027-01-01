@@ -21,8 +21,11 @@ import 'package:noted/src/recovery_store.dart';
 import 'package:noted_canvas/noted_canvas.dart';
 import 'package:noted_core/noted_core.dart';
 
+import 'support/held_reads.dart';
 import 'support/io_trace.dart';
 import 'support/notebook_folder.dart';
+import 'support/real_io.dart';
+import 'support/user_move.dart';
 
 const markP = 'MARK_P_pre_delete';
 const markA = 'MARK_A_duplicate_content';
@@ -233,7 +236,7 @@ void main() {
     final String a, b;
     if (chosen) {
       b = '${dir.path}${sep}chosen.canvas';
-      File(canonical).renameSync(b);
+      await userMove(File(canonical), b);
       await nb.checkFile(canonical);
       await nb.checkFile(b);
       await nb.adoptUnlistedPageFile(b, p);
@@ -332,9 +335,9 @@ void main() {
       expect(w.nb.tree[w.p], isNull, reason: 'A in a joined folder is not P');
       expect(w.nb.deleteHoldsForTest(w.p), isTrue);
       final away = '${xdir.path}_away';
-      xdir.renameSync(away);
+      await userMove(xdir, away);
       await w.nb.checkFolders();
-      Directory(away).renameSync(xdir.path);
+      await userMove(Directory(away), xdir.path);
       await w.nb.checkFolders(); // _folderBack -> _openFolder
       await w.nb.checkFolders();
       expect(
@@ -426,9 +429,9 @@ void main() {
       );
       expect(w.nb.isHeldDelete(d), isTrue);
       final away = '${dir.path}_away';
-      dir.renameSync(away);
+      await userMove(dir, away);
       await w.nb.checkFolders();
-      Directory(away).renameSync(dir.path);
+      await userMove(Directory(away), dir.path);
       await w.nb.checkFolders();
       await w.nb.checkFolders();
       await w.nb.checkFolders();
@@ -544,7 +547,7 @@ void main() {
     int ms = 5000,
     String what = 'the condition',
   }) async {
-    final end = DateTime.now().add(Duration(milliseconds: ms));
+    final end = DateTime.now().add(Duration(milliseconds: ms) * realIoScale);
     while (!ok()) {
       if (DateTime.now().isAfter(end)) fail('timed out waiting for $what');
       await Future<void>.delayed(const Duration(milliseconds: 20));
@@ -609,7 +612,7 @@ void main() {
 
     test('10. guard: a hold that starts inside confirm-gone-read or promote-duplicate-read gives no release and no adopt', () async {
       final w = await world(chosen: true);
-      File(w.b).deleteSync(); // another device deleted the chosen file
+      await userDelete(File(w.b)); // another device deleted the chosen file
       await w.nb.checkFile(w.b);
       var confirmRead = false;
       hook = (point, path) async {
@@ -727,7 +730,7 @@ void main() {
       await nb.createPage(); // another page stays open
       await nb.flush();
       final b = '${x.path}${sep}chosen_sub.canvas';
-      File('${dir.path}$sep$sub.canvas').renameSync(b);
+      await userMove(File('${dir.path}$sep$sub.canvas'), b);
       await nb.checkFile('${dir.path}$sep$sub.canvas');
       await nb.checkFile(b);
       expect(nb.tree.childrenOf(a).map((m) => m.id), [sub]);
@@ -795,7 +798,7 @@ void main() {
 
     test('12b. A at <id>.canvas in the root\'s folder: the -undo- copy merges into A (known gap) and nothing is lost', () async {
       final s = await split(aName: 'placeholder.canvas');
-      File(s.aPath).deleteSync();
+      await userDelete(File(s.aPath));
       final canonical = '${dir.path}$sep${s.sub}.canvas';
       File(canonical).writeAsStringSync(s.aText);
       await s.nb.checkFile(s.aPath);
@@ -984,6 +987,54 @@ void main() {
       expect(dupListed(w.nb, w.a), isTrue);
     });
 
+    // The rollback's read of B, slow enough to let the folder's lock go, answers
+    // with P's version, but B holds another file by then.
+    for (final (what, there) in [('the restored page', false), ('a file that holds it already', true)]) {
+      test('14. the rollback reads $what slowly, and it changes meanwhile: the deleted version is still kept', () async {
+        final (w, _) = await withChild();
+        final pText = File(w.b).readAsStringSync();
+        final other = versionOf(pText, markY, y: 300);
+        final reads = HeldReads.install();
+        HeldRead? read;
+        hook = (point, path) async {
+          if (point != 'delete-rollback-keep') return;
+          if (there) File(w.b).writeAsStringSync(pText);
+          read = reads.hold(w.b);
+        };
+        final deleted = w.nb.delete(w.p).then<Object?>((_) => null, onError: (Object e) => e);
+        await realIoUntil(() => read?.asked ?? false, 'the rollback to read B');
+        await w.nb.folderLocks.run(dir, () async => File(w.b).writeAsStringSync(other)).timeout(const Duration(seconds: 5));
+        read!.end();
+        expect(await deleted, isNotNull);
+        final inFolder = [for (final f in dir.listSync().whereType<File>()) f.readAsStringSync()];
+        final inRecovery = [for (final e in (await w.nb.recoveryStoreForTest!.list()).entries) e.pageText];
+        // Beside the file that isn't it, or, where it was put back, in recovery.
+        expect((there ? inFolder : [...inFolder, ...inRecovery]).where((t) => t.contains(markP)), isNotEmpty);
+        expect(inFolder.where((t) => t.contains(markY)), isNotEmpty);
+      });
+    }
+
+    test('14. a slow read of a deleted page: a file the store takes for the page meanwhile is still its choice after it', () async {
+      final (w, child) = await withChild();
+      w.store.failDelete.clear();
+      final childFile = '${dir.path}$sep$child.canvas', found = '${dir.path}${sep}found.canvas';
+      final reads = HeldReads.install();
+      final first = reads.hold(w.b), second = reads.hold(childFile);
+      String? choice;
+      hook = (point, path) async {
+        if (point == 'delete-before-unlink') choice ??= w.store.adoptionOf(child);
+      };
+      final deleted = w.nb.delete(w.p);
+      await realIoUntil(() => first.asked, 'the read of the page');
+      w.store.unadopt(child); // as a scan does; the read maps it for itself
+      first.end();
+      await realIoUntil(() => second.asked, 'the read of its subpage');
+      await w.nb.folderLocks.run(dir, () async => w.store.adopt(child, found)).timeout(const Duration(seconds: 5));
+      second.end();
+      await deleted;
+      expect(choice, found);
+    });
+
     test('14. a change between the first unlink and the rollback: A is not registered; P is back at B', () async {
       final (w, _) = await withChild();
       var calls = 0;
@@ -1147,9 +1198,9 @@ void main() {
         reason: 'the copy is deferred first',
       );
       final away = '${dir.path}_away';
-      dir.renameSync(away);
+      await userMove(dir, away);
       await w.nb.checkFolders();
-      Directory(away).renameSync(dir.path);
+      await userMove(Directory(away), dir.path);
       await w.nb.checkFolders();
       await w.nb.checkFolders();
       await w.nb.checkFile(aPath);
@@ -1534,7 +1585,7 @@ void main() {
         // A delete can't start while the save is busy (the guard), so the hold is the seam's: B
         // is unlinked as the delete would, and a rescan makes A the store's path of P.
         w.nb.holdDeleteForTest(w.p);
-        File(w.b).deleteSync();
+        await userDelete(File(w.b));
         await w.nb.scanLocationForTest('');
         expect(
           same(w.store.pathFor(w.p), w.a),

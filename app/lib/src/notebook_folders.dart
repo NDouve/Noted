@@ -169,6 +169,19 @@ extension NotebookFolders on Notebook {
   // Whether recovery holds an edit for a folder at or under [path], as last listed.
   bool _editKeptFor(String path) => _recovery?.indexEntries.any((e) => FolderReservations.within(e.folder, path)) ?? false;
 
+  // As [_editKeptFor], but for more than kept copies ([Notebook._isKeptCopy]): those
+  // hold no edit, and go along when the folder gets another name ([_carryCopies]).
+  // With [kept] also for a file there that is not known as such a copy.
+  bool _editHolds(String path, [FolderReservations? kept]) {
+    final there = [
+      for (final e in _recovery?.indexEntries ?? const <RecoveryEntry>[])
+        if (FolderReservations.within(e.folder, path)) e,
+    ];
+    if (!there.every(Notebook._isKeptCopy)) return true;
+    final copies = {for (final e in there) e.file.path};
+    return kept?.filesFor(path).any((f) => !copies.contains(f)) ?? false;
+  }
+
   static const _beingMade = NotebookException('That folder is being made into a binder. Try again.');
   static const _beingOpened = NotebookException('That folder is being opened. Try again.');
 
@@ -200,6 +213,22 @@ extension NotebookFolders on Notebook {
       claim._kept = await _reservationsForNames();
     } on NotebookException catch (e) {
       claim._refusal = e;
+    }
+  }
+
+  // Runs [make], which makes a binder in the folder of [claim] that the user picked. It is
+  // refused when anything in recovery changed since that was read, also when Noted itself
+  // let go of the entry of a page that is saved now: a landed save does that in the
+  // background, in more than one step. Then recovery is read again and [make] runs again. An
+  // edit kept for the folder, or a file that can't be read, refuses it for good.
+  Future<T> _whileKeptHolds<T>(FolderClaim claim, Future<T> Function() make) async {
+    for (var again = 3; ; again--) {
+      try {
+        return await make();
+      } on NotebookException catch (e) {
+        if (again == 0 || !identical(e, Notebook._keptEditsRefusal) || claim._refusal != null) rethrow;
+        await _readKeptFor(claim);
+      }
     }
   }
 
@@ -384,6 +413,10 @@ extension NotebookFolders on Notebook {
   static NotebookException _folderChanged(String path) =>
       NotebookException("The new binder's folder changed before it was filled; it is left in $path. If there is a binder in it, use Open binder…");
 
+  // A binder file whose publish can't be confirmed is never told as not made.
+  static const String _binderUnconfirmed =
+      'The binder file may have been created, but another one is in that folder now. Check the folder before trying again.';
+
   // Publishes [binder] as the first file in the folder [claim]'s caller made,
   // which must still be that folder and empty: checked in the turn, and again
   // right before the OS call. A file that is there first is never adopted.
@@ -404,6 +437,8 @@ extension NotebookFolders on Notebook {
           createFolder: false,
           stillAllowed: (tmp) => !(refused = !may({tmp.path})),
         );
+      } on PublicationUnconfirmed {
+        throw const NotebookException(_binderUnconfirmed);
       } on FileSystemException {
         if (!refused) rethrow;
         throw claim.problem() ?? _folderChanged(claim.path);
@@ -438,6 +473,8 @@ extension NotebookFolders on Notebook {
           claim._filled();
         }
         return r;
+      } on PublicationUnconfirmed {
+        throw const NotebookException(_binderUnconfirmed);
       } on FileSystemException {
         if (!refused) rethrow;
         throw claim.problem() ?? NotebookFolders._folderChanged(claim.path);
@@ -798,11 +835,14 @@ extension NotebookFolders on Notebook {
 
   /// The title field of page [page] says with [typing] whether it holds text that
   /// is not the page's title yet.
-  /// [take] commits it as leaving the field does (see [_takeTitleTyping]).
-  void registerTitleTyping(String page, bool Function() typing, Future<void> Function() take) {
+  /// [take] commits it as leaving the field does (see [_takeTitleTyping]). [put] sets it
+  /// before the first wait and leaves the field open, and is false when the page didn't
+  /// take it (see [commitTyped]).
+  void registerTitleTyping(String page, bool Function() typing, Future<void> Function() take, {bool Function()? put}) {
     _titleTypingPage = page;
     _titleTyping = typing;
     _titleTake = take;
+    _titlePut = put;
   }
 
   void unregisterTitleTyping(bool Function() typing) {
@@ -810,6 +850,7 @@ extension NotebookFolders on Notebook {
     _titleTypingPage = null;
     _titleTyping = null;
     _titleTake = null;
+    _titlePut = null;
   }
 
   // Takes what the title field has typed and not sent, which it sends only when it is left.
@@ -928,7 +969,7 @@ extension NotebookFolders on Notebook {
       if (now == null || (_exiting && renamed)) continue;
       try { // held until it is written: a write can hang, and exit counts what is held
         if (!renamed && now != (held = _heldTitles.giving(key, held)).title) {
-          await rename(page, held.title, was: now);
+          await rename(page, held.title, from: now, held: true);
           if (open != null) _heldTitles.given[open] = held.title;
         }
         if (open != null && !_trouble.isTrouble) await _flushSaves();
@@ -1160,6 +1201,7 @@ extension NotebookFolders on Notebook {
       if (entries.any((e) => Notebook._key(e.folder) != Notebook._key(from) || _superseded.containsKey(e.key) || _unadoptable.contains(e.key))) {
         return null;
       }
+      if (entries.any((e) => _otherBinderOf(e) != null)) return null; // another binder's, which had the folder before
       if (rec.damagedAiWrites.any((d) => FolderReservations.within(d.folder, from) || FolderReservations.within(d.folder, to))) return null;
       if (copies.any((c) => Notebook._key(c.folder) != Notebook._key(to) || !entries.any((e) => _sameEdit(c, e)))) return null;
       // A stopped try's copies: that session had told the folder from a copy.
@@ -1174,20 +1216,23 @@ extension NotebookFolders on Notebook {
           return null;
         }
       }
-      for (final c in copies) {
+      for (final c in Notebook._byTime(copies)) {
         final e = entries.firstWhere((e) => _sameEdit(c, e));
         if (!await rec.transaction((tx) => tx.verify(e))) return null;
         // It may have landed there while the list could not be saved: it is not merged as a new edit then.
         if (c.landed case final m? when !m.done && e.landed == null) {
           if (await rec.transaction((tx) => tx.mark(e, m)) != LandedMarkOutcome.published) return null;
         }
-        // Only while [e], read again at the unlink, still stands for it.
-        if (!await _deleteTwin(rec, c, e.key)) return null;
+        if (Notebook._isKeptCopy(c)) {
+          await rec.transaction((tx) => _dropCopies(rec, tx, {c: e})); // [e] is the same: it stands for it
+        } else if (!await _deleteTwin(rec, c, e.key)) {
+          return null;
+        }
       }
       if (of(to).isNotEmpty || _disposed) return null;
       final List<_Rekey> keys;
       try {
-        keys = await _rekeyBegin([...pages], PageStore(Directory(from)), there, from, to);
+        keys = await _rekeyBegin([...pages], PageStore(Directory(from)), there, from, to, copies: true);
       } on NotebookException catch (e) {
         debugPrint('Carrying the edits kept for a renamed binder folder failed: ${e.message}');
         return null;
@@ -1214,6 +1259,8 @@ extension NotebookFolders on Notebook {
 
   // The old entries of [_carryKept] go once the list on disk names the folder the binder is in, or
   // the copy has landed. Before that a stop would leave the list at the old folder with nothing kept for it.
+  // One whose copy was replaced goes while the newer entry is there; one whose copy went away
+  // from outside is the last with its edits, and stays.
   Future<void> _settleCarried(RecoveryStore rec) async {
     for (final c in [..._carriedKept]) {
       final index = rec.indexEntries;
@@ -1221,17 +1268,45 @@ extension NotebookFolders on Notebook {
       final copy = fresh != null;
       // A copy that a listing only couldn't read is still there.
       if (!copy && File(c.file).existsSync() && !index.any((e) => e.file.path == c.file)) continue;
-      // Gone, and not through this app, whose delete of it takes the old one first ([goesFirst]):
-      // the old one may be all that keeps the edit, and stays.
-      final landed = fresh != null && rec.isLanded(fresh.gen, fresh.ai);
+      final stands = rec.standsNow(c.key.freshGen);
+      final standing = index.where((e) => e.key == stands).firstOrNull;
+      final gone = standing == null;
+      final landed = standing != null && rec.isLanded(standing.gen, standing.ai);
       if (copy && !landed && !_listSaved(c.to, c.id)) continue;
       if (_disposed || !_carriedKept.remove(c)) continue;
+      if (!copy && !gone && !landed) {
+        if (!await _deleteEntry(rec, c.key.old, (path: null, holds: () => rec.holdsNow(stands)))) {
+          if (!_disposed) _carriedKept.add(c); // looked at again
+          continue;
+        }
+        rec.goesFirst.remove(c.file);
+        continue;
+      }
       rec.goesFirst.remove(c.file);
       if (landed) {
         await _deleteEntry(rec, c.key.old);
-      } else if (copy) {
+      } else if (gone) {
+        debugPrint('A kept entry of page ${c.key.id} stays: its copy for the new folder is not there any more');
+      } else {
         await _settleRekeys([c.key], {c.key.id});
       }
+    }
+  }
+
+  // The kept copies of the folder [from] name [to], its new name, once the list on disk does. The
+  // old ones go when the new ones read back; one that can't be written stays for the old name, and
+  // goes when its page has the files. Never throws.
+  Future<void> _carryCopies(String from, String to) async {
+    final pages = {
+      for (final e in _recovery?.indexEntries ?? const <RecoveryEntry>[])
+        if (Notebook._key(e.folder) == Notebook._key(from) && Notebook._isKeptCopy(e)) e.pageId,
+    };
+    if (pages.isEmpty) return;
+    try {
+      final keys = await _rekeyBegin([...pages], PageStore(Directory(from)), PageStore(Directory(to)), from, to, copies: true);
+      await _settleRekeys(keys, pages);
+    } on NotebookException catch (e) {
+      debugPrint('Carrying the kept copies of a renamed binder folder failed: ${e.message}');
     }
   }
 
@@ -1685,7 +1760,7 @@ extension NotebookFolders on Notebook {
     if (!_mayTouch(path)) return _untestedMessage(path);
     // After a stop between the move and the save, only the id finds it again.
     if (_savedIds[key] != id) return "The binder list isn't saved yet. Try again.";
-    if (_editKeptFor(path)) return KeepsName.keptHere;
+    if (_editHolds(path)) return KeepsName.keptHere;
     // The command saves what the open page and the cover hold, and asks again.
     final unsaved = open ? _trouble.isTrouble && _openIn(path) == _trouble.pageId : binderHasUnsavedEdits(path, titles: false);
     if (unsaved || section.pending.isNotEmpty || (_coverPending[key]?.isNotEmpty ?? false)) return KeepsName.changesHere;
@@ -1858,7 +1933,7 @@ extension NotebookFolders on Notebook {
       }
     }
     final names = await folderNamesIn(parent);
-    if (names._kept?.reserves(from) ?? false) return _keepsName(id, from, title, KeepsName.keptHere, again: true);
+    if (_editHolds(from, names._kept)) return _keepsName(id, from, title, KeepsName.keptHere, again: true);
     final room = await _roomFor(from);
     for (var n = 1; n <= 999; n++) {
       final name = binderFolderNameForTitle(title, number: n, maxUnits: room);
@@ -1925,6 +2000,8 @@ extension NotebookFolders on Notebook {
       });
       if (!moved) {
         if (outcome == MoveOutcome.targetExists) return null;
+        // Nothing is at the old name: the folder check looks for the binder by its id.
+        if (outcome == MoveOutcome.unknown) return _keepsName(id, from, title, KeepsName.mayBeRenamed);
         if (outcome == MoveOutcome.cannotRename) return _keepsName(id, from, null, KeepsName.cantRename);
         return end ?? _keepsName(id, from, title, KeepsName.inUse);
       }
@@ -1937,6 +2014,7 @@ extension NotebookFolders on Notebook {
         await _binderSeam('rename-bookmarked', to);
         await _saveSettings();
         await _binderSeam('rename-saved', to);
+        if (_listSaved(to, id)) await _carryCopies(from, to);
       }
       return const (reason: null, again: false);
     } finally {

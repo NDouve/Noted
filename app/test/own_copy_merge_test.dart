@@ -23,7 +23,7 @@ import 'package:noted_core/src/storage/dataless.dart'
 import 'support/armed_module.dart';
 import 'support/busy_retry.dart';
 import 'support/notebook_folder.dart';
-import 'support/real_io.dart' show realIoUntil;
+import 'support/real_io.dart' show realIoScale, realIoUntil;
 import 'support/marked_file.dart';
 import 'support/raw_fields.dart';
 
@@ -83,7 +83,7 @@ class FailingStore extends PageStore {
 
 void main() {
   const id = 'p1';
-  const within = Duration(seconds: 5);
+  final within = const Duration(seconds: 5) * realIoScale;
   final sep = Platform.pathSeparator;
   late Directory dir;
   late Directory recDir;
@@ -732,6 +732,9 @@ void main() {
         isTrue,
         reason: 'nothing was retired',
       );
+      // The leave did not wait for its save. While that runs the page is busy, and a
+      // check only lists the original; the next one after it merges.
+      await realIoUntil(() => nb.unsavedDescription == null, "the leave's save to end");
       // The page is closed and shown from the copy, which gives way to its
       // original (design 2026-12-02-01): the copy's own check merges nothing and
       // looks at the original, which gives the page back to it; the copy is then

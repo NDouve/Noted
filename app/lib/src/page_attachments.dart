@@ -130,6 +130,8 @@ class PageAttachments extends ChangeNotifier
     bool Function()? readOnlyNow,
     this.mutate,
     this.requestDownload,
+    this.findElsewhere,
+    this.onStored,
     DateTime Function()? clock,
   }) : _storage = storage,
        _watch = watch,
@@ -181,6 +183,15 @@ class PageAttachments extends ChangeNotifier
       throw _Refused(_messageOf(e) ?? 'This page is read-only', pageFolder.path);
     }
   }
+
+  /// Looks for the file of this name, missing from [folder] or not whole there,
+  /// where another file of the page may have it, and copies it into [folder].
+  /// Whether it did.
+  final Future<bool> Function(String fileName)? findElsewhere;
+
+  /// Hears each file that was stored for a box, with its bytes: the page that
+  /// names it is not saved yet.
+  final void Function(String fileName, Uint8List bytes)? onStored;
 
   /// The folder that holds the page file.
   final Directory pageFolder;
@@ -545,7 +556,9 @@ class PageAttachments extends ChangeNotifier
         if (r.name == null) {
           await keepBeside(
             d,
-            'is damaged and could not be set aside (it is at "${r.leftAt}")',
+            r.leftAt == name
+                ? 'is damaged and could not be set aside (it is at "$name")'
+                : 'is damaged and may have been kept as "${r.leftAt}", but the file there now may be another one',
             tellIfNoCopy: true,
             once: true,
           );
@@ -624,6 +637,7 @@ class PageAttachments extends ChangeNotifier
       debugPrint('Keeping $name for recovery: $e');
       await into(r);
     }
+    onStored?.call(name, bytes);
     filesChanged();
   }
 
@@ -647,7 +661,13 @@ class PageAttachments extends ChangeNotifier
   }) async {
     _checks++;
     try {
-      return await _checkNow(fileName, size, keepBytes: keepBytes, pageFolderOnly: pageFolderOnly);
+      final v = await _checkNow(fileName, size, keepBytes: keepBytes, pageFolderOnly: pageFolderOnly);
+      final find = findElsewhere;
+      if (find == null || v.state == AttachmentState.ok || _disposed || _ro || !isAttachmentFileName(fileName)) return v;
+      if (notDownloaded(_in(folder, fileName).path) || !await find(fileName)) return v;
+      filesChanged();
+      final now = await _checkNow(fileName, size, keepBytes: keepBytes, pageFolderOnly: pageFolderOnly);
+      return VerifiedAttachment(now.state, bytes: now.bytes, keptAs: now.keptAs ?? v.keptAs, leftAt: now.leftAt ?? v.leftAt);
     } finally {
       _checks--;
     }
@@ -720,7 +740,7 @@ class PageAttachments extends ChangeNotifier
               break;
             }
             if (r.leftAt != fileName) {
-              _setAside[fileName] = aside ??= (name: r.leftAt, recovery: d.path != folder.path);
+              _setAside[fileName] = aside ??= (name: r.name, recovery: d.path != folder.path);
               filesChanged();
             }
             if (r.name == null && r.leftAt == fileName) {
@@ -981,7 +1001,8 @@ class PageAttachments extends ChangeNotifier
         await for (final e in d.list(followLinks: false)) {
           final n = e.path.split(_sep).last;
           if (e is! File || !n.startsWith('$fileName$damagedMarker')) continue;
-          if (n == same) return (name: n, recovery: recovery);
+          // Its name alone doesn't tell: another writer's file may have it.
+          if (n == same && !notDownloaded(e.path) && (await ContentIdentity.ofFile(e.path)).sha256 == hash) return (name: n, recovery: recovery);
           other ??= (name: null, recovery: recovery);
         }
       } on FileSystemException catch (e) {

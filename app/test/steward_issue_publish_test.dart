@@ -21,9 +21,12 @@ import 'package:noted_mcp/noted_mcp.dart';
 
 import 'support/alias_helpers.dart';
 import 'support/gate_store.dart';
+import 'support/held_reads.dart';
+import 'support/io_trace.dart' show openFilesStay;
 import 'support/real_io.dart';
 import 'support/notebook_folder.dart';
 import 'support/spy_ai_module.dart';
+import 'support/user_move.dart';
 
 // A steward's Writer code is issued by publishing the page file first, and
 // nothing is committed in memory before that (run 2026-12-07-03, task 1;
@@ -37,7 +40,7 @@ const Duration kDeadline = Duration(seconds: 7);
 const Duration bound = Duration(seconds: 5);
 
 /// Fails its next [failures] saves, as a store that is busy for a moment.
-class FlakyAliasStore extends AiAliasStore {
+class FlakyAliasStore extends InProcessAliasStore {
   FlakyAliasStore(super.dir);
 
   int failures = 0;
@@ -78,7 +81,7 @@ void main() {
   Future<void> boot({AiLinkTimings timings = const AiLinkTimings(), ModuleRegistry Function()? modules, AiAliasStore Function(Directory dir)? aliasStore, Duration backoffFirst = const Duration(seconds: 2), Duration busyReadWindow = const Duration(seconds: 10)}) async {
     root = await Directory.systemTemp.createTemp('noted_steward_issue');
     data = await Directory('${root.path}/data').create();
-    service = AiAccessService(dataFolder: data, aliasStore: aliasStore?.call(aliasFolderOf(data)) ?? AiAliasStore(aliasFolderOf(data)));
+    service = AiAccessService(dataFolder: data, aliasStore: aliasStore?.call(aliasFolderOf(data)) ?? InProcessAliasStore(aliasFolderOf(data)));
     final store = PageStore(await Directory('${data.path}/pages').create());
     nb = Notebook(
       store,
@@ -234,11 +237,21 @@ void main() {
 
   String canon(Object? v) => jsonEncode(v);
 
+  // What a held step waits for. A test that fails before it lets go must not leave
+  // the notebook waiting: the tear-down would then fail as well, after its whole limit.
+  Completer<void> heldAtMostToTheEnd() {
+    final c = Completer<void>();
+    addTearDown(() {
+      if (!c.isCompleted) c.complete();
+    });
+    return c;
+  }
+
   // Holds the issuing job when it has read the page file (before its last
   // check), or at the end of the publish.
   ({Completer<void> reached, Completer<void> release}) holdRead(String page, {Object? thenThrow}) {
     final reached = Completer<void>();
-    final release = Completer<void>();
+    final release = heldAtMostToTheEnd();
     nb.syncHook = (point, path) async {
       if (point != 'closed-update-read' || !path.contains(page) || reached.isCompleted) return;
       reached.complete();
@@ -252,7 +265,7 @@ void main() {
   // one is dropped.
   ({Completer<void> reached, Completer<void> release}) holdTail(String page) {
     final reached = Completer<void>();
-    final release = Completer<void>();
+    final release = heldAtMostToTheEnd();
     nb.syncHook = (point, path) async {
       if (point != 'closed-update-read' || !path.contains(page) || reached.isCompleted) return;
       nb.asideDeleteHookForTest = (_) async {
@@ -1114,7 +1127,7 @@ void main() {
         another(second, codesOf(await ask(code, one(p2, second))).single['code']! as String);
       }
       final first = codesOf(await ask(code, one(p2, box))).single;
-      expect(first['code'], isA<String>(), reason: '${first['refused']}');
+      expect(first['code'], isA<String>(), reason: '${first['refused']} ${first['message']}');
       await nb.flush();
       final file = File('$binderPath/$p2.canvas');
       final original = file.readAsStringSync();
@@ -1240,6 +1253,49 @@ void main() {
         expect(revokedIn(File('$binderPath/$p2.canvas').readAsStringSync(), s.box).contains(parseAiToken(service.aliases!.read().named(s.alias)!.code)!.id), isFalse);
       });
     }
+
+    test('VR-3: the settlement\'s read of the page is slow: the folder is free meanwhile, and a page that changed by then decides', () async {
+      await boot();
+      final s = await pendingReplacement();
+      final file = File('$binderPath/$p2.canvas');
+      final read = HeldReads.install().hold(file.path);
+      s.show(s.original); // lacks the code, so it would be revoked
+      await realIoUntil(() {
+        if (!read.asked) nb.aiBoxIssuing(s.box);
+        return read.asked;
+      }, 'a settlement to read the page');
+      await nb.folderLocks.run(Directory(binderPath), () async => file.writeAsStringSync(s.published)).timeout(const Duration(seconds: 5));
+      read.end();
+      await realIoUntil(() => !nb.aiBoxIssuing(s.box), 'the plan to be settled');
+      await nb.flush();
+      await savedAndWorking(s.box, s.alias, s.first);
+    });
+
+    test('VR-3: the settlement\'s read of the page never returns: what is typed on another page is saved, and the plan is settled by a read of its own once it does', () async {
+      await boot();
+      final s = await pendingReplacement();
+      final file = File('$binderPath/$p2.canvas');
+      final read = HeldReads.install().hold(file.path);
+      s.show(s.original); // lacks the code, so it would be revoked
+      await realIoUntil(() {
+        if (!read.asked) nb.aiBoxIssuing(s.box);
+        return read.asked;
+      }, 'a settlement to read the page');
+      final open = File('$binderPath/$p1.canvas');
+      nb.current!.updateMeta(nb.current!.page.meta.withTitle('Typed meanwhile'));
+      await realIoUntil(() => textNow(open).contains('Typed meanwhile'), 'the save');
+      await nb.createPage(binderPath: binderPath).timeout(const Duration(seconds: 10));
+      // The tries go on without another read of that file.
+      final passes = nb.issuePassesForTest;
+      await realIoUntil(() => nb.issuePassesForTest > passes + 1, 'two more tries');
+      expect(nb.issuePendingForTest(s.box), isTrue);
+      expect(file.readAsStringSync() == s.original, isTrue, reason: 'nothing is decided');
+      file.writeAsStringSync(s.published);
+      read.end();
+      await realIoUntil(() => !nb.issuePendingForTest(s.box), 'the plan to be settled', limit: const Duration(seconds: 40));
+      await nb.flush();
+      await savedAndWorking(s.box, s.alias, s.first);
+    });
 
     for (final (what, after) in <(String, String Function(String original, String box))>[
       ('lacks the code', (original, box) => original),
@@ -1482,7 +1538,7 @@ void main() {
       await nb.flush();
       var reads = 0;
       final reached = Completer<void>();
-      final release = Completer<void>();
+      final release = heldAtMostToTheEnd();
       nb.syncHook = (point, path) async {
         if (point != 'closed-update-read' || !path.contains(p1)) return;
         if (++reads == 1) {
@@ -1558,7 +1614,7 @@ void main() {
           hook?.call(); // yes (every call asks again)
           if (calls++ == 0) {
             sleep(const Duration(milliseconds: 2400)); // past the cutoff (2 s), without yielding
-            throw FileSystemException('refused', to, OSError('', Platform.isWindows ? 5 : 13));
+            throw FileSystemException('refused', to, OSError('', openFilesStay ? 5 : 13));
           }
           return false;
         };
@@ -1728,7 +1784,7 @@ void main() {
           hook?.call();
           if (from.endsWith('.tmp')) {
             refusals++;
-            throw FileSystemException('the OS refused the publish', to, OSError('', Platform.isWindows ? 5 : 13));
+            throw FileSystemException('the OS refused the publish', to, OSError('', openFilesStay ? 5 : 13));
           }
           File(from).renameSync(to);
           return true;
@@ -1824,7 +1880,7 @@ void main() {
         final earlier = service.aliases!.read().aliases.length;
         final bad = damage(s.published, s.box);
         s.show(bad ?? '');
-        if (bad == null) page2().deleteSync();
+        if (bad == null) await userDelete(page2());
         await changed(page2().path);
         await service.sweepAliases();
         expect(pending(s.box), isTrue, reason: 'the plan stays');
@@ -1863,7 +1919,7 @@ void main() {
       await boot();
       final s = await pendingReplacement(keepCopy: true);
       s.show(s.published);
-      page2().deleteSync();
+      await userDelete(page2());
       await changed(page2().path);
       final copy = keptCopies().single;
       expect(page2().existsSync(), isFalse);
@@ -2044,7 +2100,7 @@ void main() {
       await changed(page2().path);
       expect(service.aliases!.read().named(s.alias) == null, isTrue, reason: 'no alias for a deleted page');
       expect(pending(s.box), isTrue, reason: 'the plan waits');
-      page2().deleteSync();
+      await userDelete(page2());
       await changed(page2().path);
       await nb.undoDelete(deleted);
       await ended();
@@ -2425,6 +2481,29 @@ void main() {
       expect(nb.issuePassesForTest - passes, inInclusiveRange(2, 3));
     });
 
+    test('a page is moved and the first alias for it can not be restricted: refused, no code or alias is left, and the next request works', () async {
+      var asked = 0, failAt = 0;
+      await boot(aliasStore: (dir) => InProcessAliasStore(dir, restricts: () => ++asked != failAt));
+      await nb.move(p2, parentId: p1);
+      final code = await connected();
+      final box = await makeAi(code, page: p2);
+      final before = (await saved(p2, box)).data!.decode()! as Map;
+      failAt = asked + 2; // the check before the question is the first
+      final no = codesOf(await ask(code, one(p2, box))).single;
+      expect(no['refused'], 'save_failed');
+      expect(no['message'], contains('the new code was revoked'));
+      expect(service.aliases!.read().aliases, isEmpty);
+      expect(aliasFolderOf(data).listSync().map((f) => f.path), everyElement(isNot(endsWith('.tmp'))));
+      expect(pending(box), isFalse);
+      final access = (await settingsOf(p2, box)).access!;
+      expect(access.revoked, hasLength(1));
+      expect(access.codes.where((c) => !access.revoked.contains(c.id)), isEmpty, reason: 'no code that works is left');
+      expect(((await saved(p2, box)).data!.decode()! as Map)['document'], before['document'], reason: 'the text is as it was');
+      expect(readPage(page2().readAsStringSync()).meta.parentId, p1, reason: 'the move stays');
+      final yes = codesOf(await ask(code, one(p2, box))).single;
+      expect(await write(yes['code']! as String, box, AiLinkMode.append), isA<AiLinkWritten>());
+    });
+
     // Discovery 2, R-4: "held" and "absent" need every stored entry and
     // tombstone to be readable; the code's own tombstone decides alone.
     for (final MapEntry(key: what, value: damage) in <String, void Function(Map<String, dynamic> access)>{
@@ -2624,7 +2703,7 @@ void main() {
     // original could go back.
     for (final (what, codes) in [
       ('network errors', [64]),
-      ('one unknown error among definite ones', [Platform.isWindows ? 5 : 13, 64, Platform.isWindows ? 5 : 13]),
+      ('one unknown error among definite ones', [openFilesStay ? 5 : 13, 64, openFilesStay ? 5 : 13]),
     ]) {
       test('verification 3 R-8: installed, taken away by sync, and the original back, with $what: the code is revoked, and stays so when the published version comes back', () async {
         await boot();
@@ -2711,7 +2790,7 @@ void main() {
       final s = await publishedOverExisting((from, to, original, box) {
         tries++;
         nb.current!.setEditing(box, true); // the next last check says no
-        throw FileSystemException('held', to, OSError('', Platform.isWindows ? 32 : 13));
+        throw FileSystemException('held', to, OSError('', openFilesStay ? 32 : 13));
       }, page: p1);
       nb.current!.setEditing(s.box, false);
       await ended();
@@ -2827,7 +2906,7 @@ void main() {
       final box = await makeAi(code, page: p2);
       await nb.flush();
       final reached = Completer<void>();
-      final release = Completer<void>();
+      final release = heldAtMostToTheEnd();
       // Holds the eligibility read (the one made inside aiCheckWriterCodes); the steward check before the job reads freely.
       late Future<void> Function() arm;
       arm = () async {

@@ -61,6 +61,10 @@ final class CoverChange {
   /// declined at the open page: it is not written, nor any change after it.
   int discarding = 0;
 
+  /// It was published and couldn't be confirmed: it is not pending any more, and
+  /// is never written again.
+  bool unsure = false;
+
   /// The binder it is for: the recorded id, else the one the cover showed.
   String? get forId => delta.binderId ?? shownId;
 

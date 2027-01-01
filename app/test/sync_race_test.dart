@@ -21,9 +21,14 @@ import 'package:noted_canvas/noted_canvas.dart';
 import 'package:noted_core/noted_core.dart';
 import 'package:noted_core/src/storage/dataless.dart' show debugDatalessPaths, debugMarkDataless, debugUnmarkDataless;
 import 'package:noted_mcp/noted_mcp.dart' show NotedToolbox, ToolOutput, aiRunningLockFileName;
+import 'support/ended_app.dart';
 import 'support/page_save.dart';
 import 'support/notebook_folder.dart';
 import 'support/page_reads.dart';
+import 'support/real_io.dart';
+import 'support/same_path.dart';
+import 'support/test_clock.dart';
+import 'support/user_move.dart';
 
 Map<String, Object?> doc(String text) => {
   'document': {
@@ -433,7 +438,7 @@ void main() {
 
     test('a read error is not treated as a missing file', () async {
       final (id, mine) = await editedPage();
-      File(pathOf(id)).deleteSync();
+      await userDelete(File(pathOf(id)));
       Directory(pathOf(id)).createSync(); // present, but can't be read as a file
       final writes = counting.saves;
       await nb.flush();
@@ -446,11 +451,11 @@ void main() {
     test('a read error that passes is rechecked on the folder timer', () async {
       final (id, mine) = await editedPage();
       final original = File(pathOf(id)).readAsStringSync();
-      File(pathOf(id)).deleteSync();
+      await userDelete(File(pathOf(id)));
       Directory(pathOf(id)).createSync();
       await nb.flush();
       expect(nb.readOnlyReason, isNotNull);
-      Directory(pathOf(id)).deleteSync();
+      await userDelete(Directory(pathOf(id)));
       File(pathOf(id)).writeAsStringSync(original); // no watcher event
       await nb.checkFolders();
       expect(nb.readOnlyReason, isNull);
@@ -472,7 +477,7 @@ void main() {
             final text =
                 bytes ??
                 writePage(onDisk(id)).replaceFirst(RegExp(r'"format"\s*:\s*1'), '"format":99');
-            File(pathOf(id)).deleteSync();
+            await userDelete(File(pathOf(id)));
             await nb.checkFile(pathOf(id)); // the delete event
             File(pathOf(id)).writeAsStringSync(text);
             if (withCreateEvent) await nb.checkFile(pathOf(id));
@@ -488,7 +493,7 @@ void main() {
 
     test('a file that is really absent is written', () async {
       final (id, mine) = await editedPage();
-      File(pathOf(id)).deleteSync();
+      await userDelete(File(pathOf(id)));
       await nb.checkFile(pathOf(id));
       await nb.flush();
       expect(nb.readOnlyReason, isNull);
@@ -505,11 +510,11 @@ void main() {
       nb.current!.createBoxAt(const Bounds(10, 10, 0, 0));
       final file = File('${extra.path}$sep$x.canvas');
       final newer = file.readAsStringSync().replaceFirst(RegExp(r'"format"\s*:\s*1'), '"format":99');
-      await extra.rename(away.path);
+      await userMove(extra, away.path);
       await nb.checkFolders();
       expect((await nb.pendingRecovery()).entries, hasLength(1));
       File('${away.path}$sep$x.canvas').writeAsStringSync(newer);
-      await away.rename(extra.path);
+      await userMove(away, extra.path);
       await nb.checkFolders();
       await nb.flush();
       expect(file.readAsStringSync(), newer);
@@ -565,7 +570,7 @@ void main() {
       File(pathOf(id)).writeAsStringSync('{ not json');
       await nb.flush();
       expect(nb.readOnlyReason, isNotNull);
-      File(pathOf(id)).deleteSync();
+      await userDelete(File(pathOf(id)));
       await nb.checkFile(pathOf(id));
       expect(nb.readOnlyReason, isNull);
       await nb.flush();
@@ -608,9 +613,23 @@ void main() {
       expect(after.node(theirs.id), isNotNull, reason: 'the newer file box stays');
     });
 
+    // Leaves the page while its save is under way: the leave's limit passes only once
+    // the save has got there, however slow the disk is.
+    final clock = TestClock();
+    Future<void> leaveDuring(TestClock clock, bool Function() saving) async {
+      var left = false;
+      final leave = nb.createPage().whenComplete(() => left = true);
+      await realIoUntil(saving, 'the save to be under way');
+      expect(left, isFalse, reason: 'the leave waits for the save until its limit');
+      // Once: recovery's own limit is on this clock too, and must not pass while it writes.
+      await clock.forward(const Duration(milliseconds: 200), () => realIoPause(10));
+      await realIoUntil(() => left, 'the leave to return at its limit');
+      await leave;
+    }
+
     // The leave's own keep: the save is given leaveSaveLimit, a sync merge moves
     // the known text meanwhile, and the save times out.
-    test('a leave whose save times out keeps the base captured with the page', () async {
+    test('a leave whose save times out keeps the base captured with the page', () => clock.run(() async {
       await start(leaveLimit: const Duration(milliseconds: 200));
       final id = nb.currentId!;
       final path = pathOf(id);
@@ -626,13 +645,13 @@ void main() {
         await gate.future;
         throw const FileSystemException('busy');
       };
-      await nb.createPage();
+      await leaveDuring(clock, () => reached);
       gate.complete();
-      expect(reached, isTrue, reason: 'the save was under way when the leave timed out');
       final entry = (await nb.pendingRecovery()).entries.where((e) => e.pageId == id).single;
       expect(entry.page.node(mine.id), isNotNull);
       expect(entry.baseText, atSnapshot);
       nb.dispose();
+      await endedWork(nb);
       File(path).writeAsStringSync(newer);
       nb = makeNotebook();
       await nb.load();
@@ -640,12 +659,12 @@ void main() {
       final after = onDisk(id);
       expect(after.node(mine.id), isNotNull, reason: 'the kept edit lands');
       expect(after.node(theirs.id), isNotNull, reason: 'the newer file box stays');
-    });
+    }));
 
     // The page's file is removed by sync (the known text is dropped) and comes
     // back with a box while the leave's save is stuck: the entry's base is the page as last read
     // (replayed as a conflict-copy merge, which deletes nothing).
-    test('a leave that timed out after the file went and came back keeps the returning file\'s box', () async {
+    test('a leave that timed out after the file went and came back keeps the returning file\'s box', () => clock.run(() async {
       await start(leaveLimit: const Duration(milliseconds: 200));
       final id = nb.currentId!;
       final path = pathOf(id);
@@ -653,7 +672,7 @@ void main() {
       final mine = nb.current!.createBoxAt(const Bounds(10, 10, 0, 0));
       final theirs = noteBox('theirs');
       final newer = writePage(onDisk(id).insertNode(theirs));
-      File(path).deleteSync();
+      await userDelete(File(path));
       await nb.checkFile(path);
       final gate = Completer<void>();
       var reached = false;
@@ -664,9 +683,8 @@ void main() {
         await gate.future;
         throw const FileSystemException('busy');
       };
-      await nb.createPage();
+      await leaveDuring(clock, () => reached);
       gate.complete();
-      expect(reached, isTrue, reason: 'the save was under way when the leave timed out');
       final entry = (await nb.pendingRecovery()).entries.where((e) => e.pageId == id).single;
       expect(entry.page.node(mine.id), isNotNull);
       expect(entry.baseText, atSnapshot, reason: 'the page as last read, not the returning file');
@@ -677,7 +695,7 @@ void main() {
       final after = onDisk(id);
       expect(after.node(mine.id), isNotNull, reason: 'the kept edit lands');
       expect(after.node(theirs.id), isNotNull, reason: 'the returning file box stays');
-    });
+    }));
   });
 
   group('a save never puts the open page over a known file it has not merged', () {
@@ -765,7 +783,7 @@ void main() {
       File(path).writeAsStringSync(newer);
       nb.setKnownTextForTest(path, newer);
       gate.complete();
-      final end = DateTime.now().add(const Duration(seconds: 10));
+      final end = DateTime.now().add(const Duration(seconds: 10) * realIoScale);
       while ((await nb.pendingRecovery()).entries.isNotEmpty && DateTime.now().isBefore(end)) {
         await Future<void>.delayed(const Duration(milliseconds: 50));
       }
@@ -784,7 +802,7 @@ void main() {
       await nb.open(id);
       final path = pathOf(id);
       final original = onDisk(id);
-      File(path).deleteSync();
+      await userDelete(File(path));
       await nb.checkFile(path); // the known text is dropped
       nb.current!.createBoxAt(const Bounds(10, 10, 0, 0));
       final gate = Completer<void>();
@@ -1029,13 +1047,13 @@ void main() {
         // The folder goes away, so no copy can be written.
         final held = (error! as PagesNotRestoredException).deleted;
         final gone = Directory('${dir.path}-gone');
-        dir.renameSync(gone.path);
+        await userMove(dir, gone.path);
 
         expect(await nb.prepareToExit(), isFalse);
 
         expect(asked, contains(UserQuestion.leaveAndLose));
         expect(nb.isPendingDelete(held), isTrue, reason: 'staying keeps the pages');
-        gone.renameSync(dir.path);
+        await userMove(gone, dir.path);
       });
 
       test('Undo of a held delete that cannot write offers Undo again', () async {
@@ -1050,7 +1068,7 @@ void main() {
         final held = (error! as PagesNotRestoredException).deleted;
         // Undo finds the folder unusable.
         final gone = Directory('${dir.path}-gone');
-        dir.renameSync(gone.path);
+        await userMove(dir, gone.path);
         counting.failNew.clear();
         Object? again;
         try {
@@ -1058,7 +1076,7 @@ void main() {
         } on Object catch (e) {
           again = e;
         }
-        gone.renameSync(dir.path);
+        await userMove(gone, dir.path);
         expect(again, isA<PagesNotRestoredException>(), reason: 'the pages are held again, with Undo offered');
         expect(nb.isPendingDelete(held), isTrue);
       });
@@ -1306,7 +1324,7 @@ void main() {
       expect(nb.currentId, isNull, reason: 'the fallback really failed');
       expect((error! as NotebookException).message, contains('No page could be opened'));
 
-      gone.renameSync(dir.path);
+      await userMove(gone, dir.path);
       counting.failDelete.clear();
       await nb.undoDelete(held);
       expect(idsOf(pathOf(parent)), contains(mine.id));
@@ -1692,7 +1710,7 @@ void main() {
       };
       await nb.checkFile(path);
       expect(File(path).existsSync(), isTrue);
-      expect(nb.unreadable.map((u) => u.path), [path]);
+      expect(nb.unreadable.map((u) => u.path), [isPath(path)]);
       // Once it settles, the next pass merges and removes it.
       nb.syncHook = null;
       await nb.checkFile(path);
@@ -1943,7 +1961,7 @@ void main() {
       await start();
       await withCopy();
       await nb.checkFile(copy);
-      File(pathOf(id)).deleteSync();
+      await userDelete(File(pathOf(id)));
       await nb.checkFile(pathOf(id));
       await nb.checkFolders();
       var fired = false;
@@ -1991,7 +2009,7 @@ void main() {
       lock.broken = true;
       await nb.checkFile(copy);
       expect(File(copy).existsSync(), isTrue);
-      expect(nb.unreadable.map((u) => u.path), [copy]);
+      expect(nb.unreadable.map((u) => u.path), [isPath(copy)]);
       expect(ids(), {box.id, extra.id}, reason: 'the merge itself landed; nothing was lost');
       lock.broken = false;
       revertAt('copy-merged');
@@ -2090,7 +2108,7 @@ void main() {
         await withCopy();
         await nb.checkFile(copy);
         final chosen = '${dir.path}${sep}renamed.canvas';
-        File(pathOf(id)).renameSync(chosen);
+        await userMove(File(pathOf(id)), chosen);
         await nb.checkFile(pathOf(id)); // seen missing
         await nb.checkFile(chosen);
         await nb.adoptUnlistedPageFile(chosen, id);
@@ -2406,12 +2424,12 @@ void main() {
         await nb.checkFile(copy);
         // Make the page's file a chosen one: it arrives unlisted and is adopted.
         final aside = File('${root.path}$sep$id.canvas');
-        File(pathOf(id)).renameSync(aside.path);
+        await userMove(File(pathOf(id)), aside.path);
         await nb.checkFile(pathOf(id));
-        aside.renameSync(pathOf(id));
+        await userMove(aside, pathOf(id));
         await nb.adoptUnlistedPageFile(pathOf(id), id);
         expect(await entries(), hasLength(1));
-        File(pathOf(id)).deleteSync();
+        await userDelete(File(pathOf(id)));
         await nb.checkFile(pathOf(id)); // seen missing once
         if (back) revert();
         await nb.checkFolders(); // the confirming check
@@ -2567,7 +2585,7 @@ void main() {
       final files = [for (final f in rec.listSync().whereType<File>()) if (f.path.endsWith('.entry')) f];
       final dup = files.firstWhere((f) => f.path.contains('_dup'));
       for (final f in files) {
-        if (f.path != dup.path) f.deleteSync(); // slot 1's entry is retired
+        if (!samePath(f.path, dup.path)) await userDelete(f); // slot 1's entry is retired
       }
       // The user deleted the copy's box; the mark write that records it crashed
       // after its tmp was flushed.
@@ -2694,6 +2712,38 @@ void main() {
       });
     }
 
+    // Area-data-integrity 2026-12-16, R-5.
+    for (final again in [false, true]) {
+      test('(f) the merge\'s conflict resolved by Place both, no revert${again ? ', after a restart' : ''}: it stays settled and the entry retires', () async {
+        await start();
+        final codec = modules.codecs.codecFor('noted.note')!;
+        late BoxRecord theirs;
+        await withCopy(
+          shape: (c) {
+            theirs = commitBox(c.node(box.id)! as BoxRecord, codec, codec.decode(doc('edited in the copy'), 1));
+            return c.replaceNode(theirs);
+          },
+        );
+        final mineEdit = commitBox(box, codec, codec.decode(doc('edited here'), 1));
+        File(pathOf(id)).writeAsStringSync(writePage(readPage(before).replaceNode(mineEdit)));
+        await nb.checkFile(pathOf(id));
+        await nb.checkFile(copy);
+        final away = nb.currentId!;
+        await nb.open(id);
+        nb.current!.resolveKeepBoth(box.id);
+        await nb.flush();
+        await nb.open(away);
+        final placed = File(pathOf(id)).readAsStringSync();
+        expect(diskBox(box.id).conflicts, isEmpty);
+        expect(onDisk(id).nodes.whereType<BoxRecord>().map((b) => b.snapshotText), containsAll([mineEdit.snapshotText, theirs.snapshotText]));
+        if (again) await restart();
+        await recheck();
+        expect(diskBox(box.id).conflicts, isEmpty, reason: 'the settled conflict is not recorded again');
+        expect(File(pathOf(id)).readAsStringSync(), placed);
+        expect(await entries(), isEmpty);
+      });
+    }
+
     // The copy's version B of the box records C, and C may record D itself. The
     // original was edited too, so the merge records them all. What the user
     // settled isn't asked about again, and what is still open is never lost
@@ -2808,6 +2858,46 @@ void main() {
       });
     }
 
+    // Area-data-integrity 2026-12-16, R-2.
+    for (final again in [false, true]) {
+      test('a sealed box: an older build\'s edit put back before the re-check${again ? ' and a restart' : ''}: the certified version is kept', () async {
+        await start();
+        final codec = modules.codecs.codecFor('noted.note')!;
+        late BoxRecord certified;
+        await withCopy(
+          shape: (c) {
+            final b = c.node(box.id)! as BoxRecord;
+            final sealed = b.noted.set('seal', RawJson.trusted('{"box":"${b.id}","rev":"${b.rev}","at":1000,"by":"steward","reason":"Stage 1"}'));
+            final fields = b.fields.set('noted', sealed.toRaw());
+            certified = BoxRecord.tryRead(fields, fields.toRaw())!;
+            expect(certified.isCertifiedSeal, isTrue);
+            // The box is the copy's only difference: nothing else sends the merge round again.
+            return c.replaceNode(certified).removeNode(extra.id);
+          },
+        );
+        // The older build's edit: made from the certified version, the seal kept.
+        final edit = commitBox(box, codec, codec.decode(doc('edited by an older build'), 1));
+        final edited = edit.withSealOf(certified);
+        expect((edited.baseRev, edited.isSealed, edited.isCertifiedSeal), (certified.rev, true, false));
+        final preMerge = writePage(readPage(before).replaceNode(edited));
+        File(pathOf(id)).writeAsStringSync(preMerge);
+        await nb.checkFile(pathOf(id));
+        await nb.checkFile(copy);
+        expect(diskBox(box.id).rev, certified.rev, reason: 'the merge keeps the certified version');
+        expect(File(copy).existsSync(), isFalse);
+        File(pathOf(id)).writeAsStringSync(preMerge); // sync puts back the pre-merge original
+        if (again) await restart();
+        await recheck();
+        final onPage = [
+          for (final b in onDisk(id).nodes.whereType<BoxRecord>()) ...[b.snapshotText, for (final k in b.conflicts) k.node?.text ?? ''],
+        ];
+        final inRecovery = [for (final e in await entries()) for (final b in e.page.nodes.whereType<BoxRecord>()) b.snapshotText];
+        final text = '"text":"${certified.snapshotText}"';
+        expect(onPage.contains(certified.snapshotText) || onPage.any((t) => t.contains(text)) || inRecovery.contains(certified.snapshotText), isTrue, reason: 'the certified text is on disk');
+        expect(diskBox(box.id).rev, certified.rev);
+      });
+    }
+
     // An AI box with a Writer code, [revoked] or not, this machine approved.
     const code = '3100000000000001', secret = 'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQ';
     BoxRecord aiVersion(String text, String rev, {bool revoked = false}) {
@@ -2903,8 +2993,17 @@ void main() {
         revert();
         await recheck();
         await recheck();
-        expect(await entries(), isEmpty);
+        // With the box off, what B's data refers to isn't known: a copy stays for its files
+        // alone, and goes at a start with the box on.
+        expect((await entries()).where(nb.isKeptEdit), isEmpty);
+        expect(await entries(), hasLength(on ? 0 : 1));
         expect(recorded(), ['r-c'], reason: 'the version that revokes the code is on its own box');
+        if (!on) {
+          modules.setEnabled(aiBoxTypeId, true);
+          await restart();
+          await recheck();
+          expect(await entries(), isEmpty);
+        }
         await closedServerRefuses();
       });
     }
@@ -3443,10 +3542,10 @@ void main() {
       await nb.checkFile(copy);
       await nb.delete(id);
       final gone = '${root.path}${sep}gone';
-      dir.renameSync(gone);
+      await userMove(dir, gone);
       await nb.discardPendingDelete();
       expect(await entries(), hasLength(1), reason: 'the entry waits for the folder');
-      Directory(gone).renameSync(dir.path);
+      await userMove(Directory(gone), dir.path);
       await restart();
       await recheck();
       expect(File(pathOf(id)).existsSync(), isFalse);
@@ -3765,7 +3864,6 @@ void main() {
         return () => debugUnmarkDataless(path);
       }
 
-      String slashes(String s) => s.replaceAll(r'\', '/');
 
       setUp(() {
         addTearDown(() {
@@ -3792,14 +3890,14 @@ void main() {
           nb.syncHook = (p, path) async {
             await hook?.call(p, path);
             if (p != 'copy-recheck' || back != null) return;
-            back = evict(path, stub: stub);
+            await whenFree(() => back = evict(path, stub: stub), from: path, to: path, what: 'the eviction');
             storedReadObserver = pageReadsInto(reads);
           };
           await recheck();
           expect(back, isNotNull);
           expect(await entries(), hasLength(1), reason: 'the entry holds the only kept boxes');
           expect(reads, isEmpty, reason: 'nothing was read');
-          expect(asked.map(slashes), contains(slashes(pathOf(id))));
+          expect(asked, contains(isPath(pathOf(id))));
           back!();
           await recheck();
           await recheck();
@@ -3838,7 +3936,7 @@ void main() {
         // The eviction looks like a delete first: the app sees the file gone and
         // forgets the page; the stub shows up after.
         final text = File(pathOf(id)).readAsStringSync();
-        File(pathOf(id)).deleteSync();
+        await userDelete(File(pathOf(id)));
         await nb.checkFile(pathOf(id));
         expect(nb.pageTitleOf(id), isNull, reason: 'the page is listed nowhere');
         File('${dir.path}$sep.$id.canvas.icloud').writeAsStringSync('');
@@ -3861,7 +3959,8 @@ void main() {
         await nb.checkFile(copy);
         expect(await entries(), hasLength(1));
         nb.dispose();
-        final back = evict(pathOf(id), stub: true);
+        late void Function() back;
+        await whenFree(() => back = evict(pathOf(id), stub: true), from: pathOf(id), to: pathOf(id), what: 'the eviction');
         counting = CountingStore(dir);
         nb = makeNotebook();
         await nb.load();
@@ -3890,10 +3989,10 @@ void main() {
         await withCopy();
         await nb.checkFile(copy);
         final away = '${root.path}${sep}away';
-        dir.renameSync(away);
+        await userMove(dir, away);
         await recheck();
         expect(await entries(), hasLength(1), reason: 'a folder that is not there says nothing about the page');
-        Directory(away).renameSync(dir.path);
+        await userMove(Directory(away), dir.path);
         await recheck();
         await recheck();
         expect(await entries(), isEmpty);
@@ -3913,13 +4012,13 @@ void main() {
           nb.syncHook = (p, path) async {
             await hook?.call(p, path);
             if (p != 'copy-merged' || back != null) return;
-            back = evict(path, stub: stub);
+            await whenFree(() => back = evict(path, stub: stub), from: path, to: path, what: 'the eviction');
           };
           await nb.checkFile(copy);
           expect(back, isNotNull);
           final copyFile = File(stub ? '${dir.path}$sep.${copy.split(sep).last}.icloud' : copy);
           expect(copyFile.existsSync(), isTrue, reason: 'the copy is kept');
-          expect(asked.map(slashes), contains(slashes(copy)));
+          expect(asked, contains(isPath(copy)));
           expect(await entries(), isEmpty, reason: 'nothing was kept or retired for a copy that was not read');
           back!();
           await nb.checkFile(copy);
@@ -4584,7 +4683,7 @@ void main() {
       final error = await startDelete();
       expect(error, isNotNull);
       expect(File(pathOf(parent)).readAsStringSync(), text);
-      expect(entryFiles().map((f) => f.path), [a.file.path]);
+      expect(entryFiles().map((f) => f.path), [isPath(a.file.path)]);
       expect(a.file.readAsBytesSync(), aBytes);
     });
 
@@ -4674,9 +4773,11 @@ void main() {
     });
 
     Future<void> until(bool Function() done) async {
-      for (var i = 0; i < 100 && !done(); i++) {
+      final going = inRealTime();
+      while (!done() && going()) {
         await Future<void>.delayed(const Duration(milliseconds: 50));
       }
+      if (!done()) fail('Gave up waiting for the condition.');
     }
 
     test('2: a page recovery holds is written back by the backoff, without a relaunch', () async {
