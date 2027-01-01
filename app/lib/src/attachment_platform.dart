@@ -22,7 +22,19 @@ const List<String> pickableImageExtensions = ['png', 'jpg', 'jpeg', 'gif', 'webp
 Future<List<IncomingFile>> pickAttachments({required bool imagesOnly}) async {
   final files = await openFiles(
     acceptedTypeGroups: [
-      if (imagesOnly) const XTypeGroup(label: 'Images', extensions: pickableImageExtensions),
+      if (imagesOnly)
+        const XTypeGroup(
+          label: 'Images',
+          extensions: pickableImageExtensions,
+          // iOS takes no filter without them.
+          uniformTypeIdentifiers: [
+            'public.png',
+            'public.jpeg',
+            'com.compuserve.gif',
+            'org.webmproject.webp',
+            'com.microsoft.bmp',
+          ],
+        ),
     ],
   );
   return [for (final f in files) IncomingFile(f.name, await f.readAsBytes())];
