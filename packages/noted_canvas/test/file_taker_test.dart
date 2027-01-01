@@ -9,7 +9,7 @@ import 'package:noted_core/noted_core.dart';
 import 'context_menu_world.dart' show TModule, tbox, tpage;
 
 // Who takes files dropped on the canvas: the box in Focus view, while it can be
-// changed (Box API 0.32).
+// changed (Box API 0.34).
 void main() {
   const type = 'test.text', other = 'test.other';
   late ModuleRegistry modules;
