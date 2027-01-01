@@ -18257,6 +18257,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     if (session.landed >= seq && !(deleted && _base?.node(g.boxId) == null)) return BoxSettingsSave.saved;
     if (deleted) {
       c.changeRemovedBoxSettings(g.boxId, (now) => g.takenBack(now, _settingsInFile(g.boxId)));
+      if (c.hasDisallowedVersions(g.boxId) && !g.takeBackUnread()) return BoxSettingsSave.unknown;
       g.made = null;
       without ??= session.seq;
       await flush();

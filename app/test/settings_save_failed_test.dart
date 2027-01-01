@@ -1155,6 +1155,37 @@ void main() {
       expect(w.accessIn(w.shown(w.box)).closedWritesSwitch, isTrue);
     });
 
+    for (final deletedFirst in [true, false]) {
+      for (final withdrawn in [false, true]) {
+        test('the box deleted ${deletedFirst ? 'before' : 'after'} AI boxes are disallowed, while a grant is not saved${withdrawn ? ', after a Revoke' : ''}: Undo brings back what was there before the grant', () async {
+          final c = w.nb.current!;
+          final first = content(c.page.node(w.box));
+          final before = w.store.begun;
+          final connect = w.told(() => w.service.connect(w.box, role: AiCodeRole.writer, label: 'second'));
+          await saving(before + 1);
+          if (withdrawn) unawaited(w.told(() => w.service.revoke(w.writerId)));
+          if (deletedFirst) c.delete(w.box);
+          await disallow();
+          if (!deletedFirst) c.delete(w.box);
+          expect(c.page.node(w.box), isNull);
+          end(fail: true);
+          expect(await connect, _notSaved);
+          c.undo();
+          if (!withdrawn) expect(content(c.page.node(w.box)), first);
+          c.redo();
+          c.undo();
+          w.store.failing = false;
+          await w.nb.retrySave();
+          await w.restart();
+          await disallow(off: false);
+          final access = w.accessIn(w.shown(w.box));
+          expect(access.codes.map((c) => c.label), ['first chat']);
+          expect(access.revoked, withdrawn ? {w.writerId} : isEmpty);
+          expect(await w.write(), !withdrawn);
+        });
+      }
+    }
+
     for (final inFile in [true, false]) {
       test('the box deleted ${inFile ? 'while' : 'before'} the save of a grant ${inFile ? 'lands' : 'begins'}: a code only if the file held it', () async {
         final before = w.store.begun;

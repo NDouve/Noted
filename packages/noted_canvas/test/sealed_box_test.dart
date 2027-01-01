@@ -182,6 +182,16 @@ void main() {
       });
     }
 
+    test('settings taken back from a deleted box of a type the page disallows: it is not decoded, and comes back as it was', () {
+      final c = controller([_plain()]);
+      final before = c.page.node(_id)!.toRaw().text;
+      c.delete(_id);
+      c.disallowedTypes = {'test.note'};
+      c.changeRemovedBoxSettings(_id, (_) => fail('the settings were read'));
+      c.undo();
+      expect(c.page.node(_id)!.toRaw().text, before);
+    });
+
     test('merged content is refused, also at acceptance after a synced change sealed the box', () {
       final other = _read('"type":"test.note","v":1,"rev":"o1","data":"other"').toRaw();
       final open = _read('"type":"test.note","v":1,"rev":"s1","data":"sealed text"')

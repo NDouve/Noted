@@ -54,10 +54,11 @@ extension HostEditorDrafts on CanvasController {
 extension HostBoxTakeBack on CanvasController {
   /// The settings of box [id], which was deleted here, become [change] of what
   /// they are when an undo brings it back. Not an undo step, and the page stays
-  /// as it is.
+  /// as it is. A box of a type the page disallows isn't decoded, and stays as it
+  /// is ([changeBoxRecord]).
   void changeRemovedBoxSettings(String id, Object? Function(Object? settings) change) {
     _history.changeRemoved(id, (box) {
-      if (box.isSealed) return null;
+      if (box.isSealed || _disallowed.contains(box.typeId)) return null;
       final live = modules.codecs.resolve(box);
       if (live is! LiveBox) return null;
       final data = live.codec.withBoxSettings(live.data, change(live.codec.boxSettings(live.data)));
@@ -82,6 +83,16 @@ extension HostBoxTakeBack on CanvasController {
     _noteReplaced(_page, page);
     _set(page);
     return true;
+  }
+
+  /// Whether an undo brings back box [id] of a type the page disallows.
+  bool hasDisallowedVersions(String id) {
+    var any = false;
+    _history.changeRemoved(id, (box) {
+      any |= _disallowed.contains(box.typeId);
+      return null;
+    });
+    return any;
   }
 }
 
