@@ -46,6 +46,8 @@ abstract final class ModelText {
   static const String incomplete = 'Some surfaces aren\'t drawn';
   static const String tryAgain = 'Try again';
   static const String openLabel = 'Open';
+  static const String focusView = 'Focus view';
+  static const String fit = 'Fit the model';
   static const String changed = 'The model changed. Try again.';
   static const String dropped = 'A change to a model was dropped: the box can\'t be changed now.';
   static const String replaced = 'A change to a model was dropped: its file was replaced.';

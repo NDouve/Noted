@@ -301,4 +301,14 @@ void main() {
       expect(side(), plain);
     });
   }
+
+  testWidgets('a button is called what its command is', (t) async {
+    final w = await _selected(t);
+    final commands = w.canvas.currentState!.commands;
+    expect(find.byTooltip(commands[CanvasCommands.focusView]!.label), findsOneWidget);
+    await w.enter();
+    final drawing = find.byType(ModelDrawing);
+    final fit = find.descendant(of: drawing, matching: find.byTooltip(commands[ModelCommandIds.fit]!.label));
+    expect(fit, findsOneWidget);
+  });
 }

@@ -111,7 +111,7 @@ List<Command> modelCommands(ModelModule module, CommandHost host) {
     ),
     command(
       ModelCommandIds.fit,
-      'Fit the model',
+      ModelText.fit,
       Icons.fit_screen_rounded,
       (control) => control.viewport.fit(),
       when: (control) => control.hasModel,

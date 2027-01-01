@@ -409,10 +409,10 @@ class ModelDrawing extends StatelessWidget {
             ),
             if (!control.isInFocusView && isLive && control.canEdit && control.hasModel) _keep(context, boxWidth),
             if (onOpen != null)
-              ModelIconButton(label: ModelText.openLabel, icon: Icons.open_in_full_rounded, onPressed: onOpen),
+              ModelIconButton(label: ModelText.focusView, icon: Icons.open_in_full_rounded, onPressed: onOpen),
             if (control.isInFocusView) ...[
               ModelIconButton(
-                label: 'Fit all',
+                label: ModelText.fit,
                 icon: Icons.fit_screen_rounded,
                 onPressed: control.hasModel ? control.viewport.fit : null,
               ),

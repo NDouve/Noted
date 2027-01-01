@@ -178,11 +178,11 @@ void main() {
     expect(w.c.focusViewId, w.id);
   });
 
-  testWidgets('the Open button opens Focus view', (t) async {
+  testWidgets('the Focus view button opens it', (t) async {
     final folder = ModelFolder();
     final w = ModelWorld(t, folder: folder, data: modelData(folder, rackStl()));
     await w.pump();
-    await w.tap(find.byTooltip('Open'));
+    await w.tap(find.byTooltip('Focus view'));
     expect(w.c.focusViewId, w.id);
   });
 
