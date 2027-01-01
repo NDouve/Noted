@@ -1337,12 +1337,10 @@ class CanvasController extends ChangeNotifier {
   /// Records a change that has already been applied, for example several
   /// erasures made during one eraser drag, kept as one undo step.
   ///
-  /// Inside a tool session the change's "before" was captured earlier, so it
-  /// is recorded stale if an outside change altered what it expects since the
-  /// session began. A session that ends because the page turned read-only can
-  /// record what it had already changed.
+  /// Inside a tool session the change's "before" was captured earlier, so it is
+  /// recorded stale if an outside change altered what it expects since then.
   void recordChange(PageChange change) {
-    if (!_readOnly || _toolMark != null) _history.record(change, since: _toolMark);
+    if (!_readOnly) _history.record(change, since: _toolMark);
   }
 
   /// A tool is about to start (host only: the canvas calls it before
@@ -1417,10 +1415,12 @@ class CanvasController extends ChangeNotifier {
     _set(_page.removeNode(id));
   }
 
-  /// Deletes the boxes [undoTo] names, each as [delete] with that `undoTo`, and
-  /// records it with [also], changes of the same tool session that are already
-  /// applied, as one undo step whose parts are independent (0204). A box that
-  /// [canDelete] refuses is left alone. Only a tool session calls it.
+  /// Deletes the boxes [undoTo] names, which Undo puts back as they are there, and
+  /// records it with [also], the applied changes of the same tool session, as one
+  /// undo step of independent parts (0204). A box that [canDelete] refuses stays.
+  /// Only a tool session calls it, also one that the page turning read-only ends.
+  /// The step is of the page as it is now: [undoTo] names no box changed from
+  /// outside since, and [also] only puts back what the session took.
   void deleteBoxes(Map<String, BoxRecord> undoTo, {List<PageChange> also = const []}) {
     assert(undoTo.isEmpty || _toolMark != null, 'deleteBoxes is for a tool session');
     // The topmost first, so each box's place is the one it had among them all,
@@ -1433,8 +1433,8 @@ class CanvasController extends ChangeNotifier {
       ...also,
       for (final id in gone) PageChange.removed(undoTo[id]!, _page.indexOf(id)),
     ];
-    if (changes.isEmpty) return;
-    recordChange(PageChange.group(changes, independent: true));
+    if (changes.isEmpty || _readOnly && _toolMark == null) return;
+    _history.record(PageChange.group(changes, independent: true));
     if (gone.isEmpty) return;
     var page = _page;
     for (final id in gone) {

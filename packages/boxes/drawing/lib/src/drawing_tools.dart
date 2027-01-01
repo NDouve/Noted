@@ -286,11 +286,22 @@ class _EraserSession extends ToolSession {
   final ToolContext context;
   Offset _at;
 
-  /// Strokes erased in this drag, by box, for one undo step at the end.
-  final Map<String, List<Stroke>> _erased = {};
+  /// Strokes erased in this drag, by box and id, for one undo step at the end.
+  final Map<String, Map<String, Stroke>> _erased = {};
 
-  /// Each touched box as it was before this drag.
+  /// Each touched box as it was before this drag, and as the drag last left it.
   final Map<String, BoxRecord> _before = {};
+  final Map<String, CanvasNode?> _left = {};
+
+  /// The touched boxes that something else changed since: another device moved
+  /// one, drew in it, and so on. Such a box is never deleted, for Undo couldn't
+  /// put it back as it was before the drag.
+  final Set<String> _changed = {};
+
+  void _noteChanged(BoxRecord box) {
+    final left = _left[box.id];
+    if (left != null && left.toRaw() != box.toRaw() && !onlyReflowMoved(left, box)) _changed.add(box.id);
+  }
 
   /// Each touched box's [DrawingData.storedErased] before this drag.
   final Map<String, ({Object? json})?> _storedErased = {};
@@ -319,6 +330,7 @@ class _EraserSession extends ToolSession {
       ];
       if (hits.isEmpty) continue;
       final ids = {for (final s in hits) s.id};
+      _noteChanged(box);
       _before.putIfAbsent(box.id, () => box);
       _storedErased.putIfAbsent(box.id, () => data.storedErased);
       c.editBox(
@@ -331,7 +343,8 @@ class _EraserSession extends ToolSession {
           erased: {...data.erased, ...ids},
         ),
       );
-      (_erased[box.id] ??= []).addAll(hits);
+      _left[box.id] = c.page.node(box.id);
+      (_erased[box.id] ??= {}).addAll({for (final s in hits) s.id: s});
     }
   }
 
@@ -343,10 +356,11 @@ class _EraserSession extends ToolSession {
     final emptied = <String, BoxRecord>{};
     for (final MapEntry(key: id, value: strokes) in _erased.entries) {
       final box = c.page.node(id);
-      final part = PageChange.content(id, StrokeEdit(add: strokes, storedErased: _storedErased[id]));
+      PageChange part(Iterable<Stroke> back, ({Object? json})? stored) =>
+          PageChange.content(id, StrokeEdit(add: [...back], storedErased: stored));
       // Deleted elsewhere during the drag: Undo says so.
       if (box is! BoxRecord) {
-        kept.add(part);
+        kept.add(part(strokes.values, _storedErased[id]));
         continue;
       }
       // Disallowed during the drag: the box is kept and not decoded; the step
@@ -354,13 +368,18 @@ class _EraserSession extends ToolSession {
       // is allowed again.
       final off = c.disallowedTypes.contains(box.typeId);
       final r = off ? null : c.modules.codecs.resolve(box);
+      _noteChanged(box);
       // A box with a recorded other version is never removed (0020, 0120), nor
       // is one sealed during the drag.
-      if (r is LiveBox && !box.isSealed && !box.hasRecordedConflicts && r.codec.isEmpty(r.data) && c.canDelete(id)) {
+      if (r is LiveBox && !_changed.contains(id) && !box.isSealed && !box.hasRecordedConflicts && r.codec.isEmpty(r.data) && c.canDelete(id)) {
         emptied[id] = _before[id]!;
-      } else {
-        kept.add(part);
+        continue;
       }
+      // What another device put there since the erase stays as it has it.
+      final now = r is LiveBox && _changed.contains(id) ? r.data! as DrawingData : null;
+      final there = {...?now?.strokes.map((s) => s.id)};
+      final back = strokes.values.where((s) => !there.contains(s.id));
+      if (back.isNotEmpty) kept.add(part(back, now?.storedErased == null ? _storedErased[id] : null));
     }
     if (kept.isNotEmpty || emptied.isNotEmpty) c.deleteBoxes(emptied, also: kept);
   }

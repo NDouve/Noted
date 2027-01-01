@@ -134,10 +134,11 @@ sealed class PageChange {
   /// asks for more than [expects] ([PageChange.replaced]).
   bool _holdsOn(NotedPage page) => true;
 
-  /// Whether its box was sealed since, so its content can't change. A step of
-  /// its own is dropped; a part of an independent group is refused, so the user
-  /// hears that the rest came back without it.
-  bool _isSealedOn(NotedPage page) => false;
+  /// Whether its box is gone, was sealed since or came in a version this device
+  /// can't read, so its content can't change. A step of its own is dropped; a
+  /// part of an independent group is refused, so the user hears that the rest
+  /// came back without it.
+  bool _cantApplyOn(NotedPage page, CodecRegistry codecs) => false;
 }
 
 final class _Order extends PageChange {
@@ -434,10 +435,13 @@ final class _ContentChanged extends PageChange {
   }
 
   @override
-  bool _isSealedOn(NotedPage page) => switch (page.node(id)) {
-    BoxRecord(:final isSealed) => isSealed,
-    _ => false,
-  };
+  bool _cantApplyOn(NotedPage page, CodecRegistry codecs) {
+    final n = page.node(id);
+    if (n is! BoxRecord || n.isSealed) return true;
+    // A module that is off is no change of the box.
+    final codec = codecs.codecFor(n.typeId);
+    return codec != null && n.dataVersion > codec.dataVersion;
+  }
 
   @override
   (NotedPage, PageChange)? revert(NotedPage page, CodecRegistry codecs) {
@@ -910,7 +914,7 @@ final class PageHistory {
       final top = from.last;
       if (top.blockedBy(page, blockedTypes)) return HistoryStep.none;
       for (final m in top.members) {
-        if (!m.change._holdsOn(page) || top.independent && m.change._isSealedOn(page)) m.stale = true;
+        if (!m.change._holdsOn(page) || top.independent && m.change._cantApplyOn(page, codecs)) m.stale = true;
       }
       if (top.anyStale) {
         // A dependent entry goes whole; an independent group keeps the rest.
