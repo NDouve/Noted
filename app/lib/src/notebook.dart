@@ -23133,7 +23133,8 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   // nothing is marked landed or forgotten: with no lock (a page reopened before
   // the lock returns opens as a preview and replays, settling from
   // [_landedText], instead of opening editable), on a throw, or when refused.
-  Future<bool> _deleteEntry(RecoveryStore rec, RecoveryEntry e, [_PageCheck? stillHeld]) async {
+  // [exact]: that other entry holds the same page and base, so nothing else is asked ([_entryMayGo]).
+  Future<bool> _deleteEntry(RecoveryStore rec, RecoveryEntry e, [_PageCheck? stillHeld, bool exact = false]) async {
     final guarded = stillHeld != null;
     if (!guarded) {
       _landedText.remove(e.key);
@@ -23150,7 +23151,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     try {
       await rec.transaction((tx) async {
         if (stillHeld != null) rec.guardRetire(e.key, await _ifAnswers(tx.looks, stillHeld));
-        return tx.delete(e, guarded: guarded);
+        return tx.delete(e, guarded: guarded, byUser: exact);
       });
     } on Object catch (ex) {
       debugPrint('Deleting a replayed recovery entry failed: $ex');
@@ -23185,8 +23186,10 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   // landed (deleted later, never merged), as in [_deleteEntry].
   Future<bool> _deleteTwin(RecoveryStore rec, RecoveryEntry e, String survivor) async {
     bool held() => _standsFor(rec, e, survivor);
+    // An exact copy for another folder: the store asks only the entries of this one's folder.
+    final exact = rec.indexEntries.any((x) => x.key == survivor && x.pageText == e.pageText && x.baseText == e.baseText);
     void again() => _tryKeptAgain(rec, (x) => x.key == e.key || x.pageId == e.pageId && _isKeptCopy(x));
-    if (await _deleteEntry(rec, e, (path: null, holds: held))) {
+    if (await _deleteEntry(rec, e, (path: null, holds: held), exact)) {
       again();
       return true;
     }
