@@ -137,6 +137,12 @@ columns); on any other box the width and height change, the position is kept
 and the boxes that would be covered move down or right. The flow box answers
 for a Roadmap and a Flowchart; a module that has no opinion keeps the default.
 
+A type whose data names other boxes of its page answers `withBoxIds(data, ids)`
+(Box API 0.35): the data with each id in `ids` replaced by its new one and
+nothing else changed, or null (the default) when it names none of them. The
+host calls it when the boxes of a page get new ids, as in a page made from a
+template. A chart and its filters name their Sheet box.
+
 ## Testing a module
 
 Copy the template's tests and adapt them. They check:

@@ -44,7 +44,8 @@
 ///
 /// Using a template never reuses its ids: [NotedTemplate.instantiatePage] and
 /// [NotedTemplate.instantiateBinder] give pages, boxes and the binder new
-/// ids, and new content revisions to boxes.
+/// ids, and new content revisions to boxes. Data that names a box of its page
+/// follows with [withBoxIds].
 ///
 /// Where templates live is up to the app: app-wide templates in a
 /// `templates` folder next to the app settings, a binder's own templates in
@@ -130,10 +131,13 @@ final class TemplateBinderSettings {
 /// A new binder made from a template: its metadata and page tree, with new
 /// ids throughout.
 final class BinderFromTemplate {
-  const BinderFromTemplate(this.binder, this.pages);
+  const BinderFromTemplate(this.binder, this.pages, {this.boxIds = const {}});
 
   final Binder binder;
   final List<NotedPage> pages;
+
+  /// By new page id, the new ids of its boxes by their old ones ([withBoxIds]).
+  final Map<String, Map<String, String>> boxIds;
 }
 
 /// A template (see the library documentation for the file format).
@@ -372,15 +376,18 @@ final class NotedTemplate {
   /// revisions, the boxes and their contents as in the template, and the
   /// template page's title unless [title] is given. It is placed under
   /// [parentId] (null: top level) at [order].
-  NotedPage instantiatePage({String? parentId, required int order, String? title}) {
-    var fresh = _freshPage(page, id: newId(), parentId: parentId, order: order);
+  ///
+  /// [boxIds] takes the new ids by the old ones, for [withBoxIds]: which box
+  /// types may be decoded is known only where the page goes (0166).
+  NotedPage instantiatePage({String? parentId, required int order, String? title, Map<String, String>? boxIds}) {
+    var fresh = _freshPage(page, id: newId(), parentId: parentId, order: order, ids: boxIds ?? {});
     if (title != null) fresh = fresh.withMeta(fresh.meta.withTitle(title));
     return fresh;
   }
 
   /// A new binder from a binder template: the template's settings with a new
   /// binder id, and its page tree with new page and box ids (parent links
-  /// follow the new ids).
+  /// follow the new ids). The boxes' data follows with [withBoxIds].
   BinderFromTemplate instantiateBinder() {
     final s = binderSettings;
     final binder = Binder.create(
@@ -390,6 +397,7 @@ final class NotedTemplate {
       color: s.color,
     );
     final ids = {for (final p in pages) p.id: newId()};
+    final boxIds = {for (final id in ids.values) id: <String, String>{}};
     final out = [
       for (final p in pages)
         _freshPage(
@@ -397,9 +405,10 @@ final class NotedTemplate {
           id: ids[p.id]!,
           parentId: ids[p.meta.parentId],
           order: p.meta.order,
+          ids: boxIds[ids[p.id]]!,
         ),
     ];
-    return BinderFromTemplate(binder, out);
+    return BinderFromTemplate(binder, out, boxIds: boxIds);
   }
 }
 
@@ -410,8 +419,8 @@ NotedPage _freshPage(
   required String id,
   required String? parentId,
   required int order,
+  required Map<String, String> ids,
 }) {
-  final ids = <String, String>{};
   final nodes = <CanvasNode>[];
   for (final n in src.nodes) {
     final fresh = _freshNode(n, ids);
@@ -449,6 +458,49 @@ CanvasNode _freshNode(CanvasNode n, Map<String, String> ids) {
       }
       return n;
   }
+}
+
+/// [page], whose boxes have new ids ([ids]: by the old ones), with the data that
+/// names a box of it naming the new one ([BoxCodec.withBoxIds]). The saved text
+/// and the stamps stay: nobody edited the box.
+///
+/// A sealed box, one of a type in [skipTypes] (disallowed on the page, 0166) and
+/// one that [codecs] doesn't decode stay byte for byte (invariant 2).
+NotedPage withBoxIds(
+  NotedPage page,
+  Map<String, String> ids,
+  CodecRegistry codecs, {
+  Set<String> skipTypes = const {},
+}) {
+  if (ids.isEmpty) return page;
+  var out = page;
+  for (final b in page.nodes) {
+    if (b is! BoxRecord || b.isSealed || skipTypes.contains(b.typeId)) continue;
+    final live = codecs.resolve(b);
+    if (live is! LiveBox) continue;
+    final RawJson data;
+    try {
+      final next = live.codec.withBoxIds(live.data, ids);
+      if (next == null) continue;
+      data = RawJson.encode(live.codec.encode(next));
+    } on Object {
+      continue; // as for a codec that names no box
+    }
+    final rev = newId();
+    final changed = b.withContent(
+      data: data,
+      dataVersion: live.codec.dataVersion,
+      snapshotText: b.snapshotText,
+      newRev: rev,
+      device: b.device,
+      at: b.editedAt,
+    );
+    // The revision it replaces is of no saved version.
+    out = out.replaceNode(
+      changed.withLayoutRestored(b.rawLayout, rev: b.rev == null ? null : rev, baseRev: b.baseRev),
+    );
+  }
+  return out;
 }
 
 // Edges point at node ids; follow the new ids.
@@ -646,7 +698,7 @@ final class TemplateStore {
 ///
 /// A box holding a `seal` is first made an unsealed copy under a new id
 /// ([BoxRecord.unsealedCopy], header only, label kept), decoded or not; the
-/// page's edges follow the new id.
+/// page's edges and the data of its boxes ([withBoxIds]) follow the new id.
 NotedPage withoutCopiedSettings(
   NotedPage page,
   CodecRegistry codecs, {
@@ -689,5 +741,6 @@ NotedPage withoutCopiedSettings(
     nodes.add(b);
   }
   if (!changed) return page;
-  return NotedPage.fromParts(_remapEdges(page.top, ids), page.meta, nodes);
+  final copy = NotedPage.fromParts(_remapEdges(page.top, ids), page.meta, nodes);
+  return withBoxIds(copy, ids, codecs, skipTypes: skipTypes);
 }

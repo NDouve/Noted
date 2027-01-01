@@ -120,6 +120,14 @@ const Map<String, (int, String)> _callers = {
     1,
     'withoutCopiedSettings: a box holding a seal is an unsealedCopy first',
   ),
+  'packages/noted_core/lib/src/template/template.dart|withContent': (
+    1,
+    'withBoxIds: skips a sealed box',
+  ),
+  'packages/noted_core/lib/src/template/template.dart|withLayoutRestored': (
+    1,
+    'withBoxIds: the layout as it is, on the record withContent just made; skips a sealed box',
+  ),
   // --- noted_canvas --------------------------------------------------------
   'packages/noted_canvas/lib/src/canvas_controller.dart|commitBox': (
     4,

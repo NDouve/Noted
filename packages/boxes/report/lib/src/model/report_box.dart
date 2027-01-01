@@ -5,6 +5,7 @@
 import 'package:noted_core/noted_core.dart';
 
 import 'json_value.dart';
+import 'report_source.dart';
 
 /// The most UTF-8 bytes of a Visual's or a Slicer's encoded data, without the
 /// embedded file.
@@ -111,6 +112,17 @@ MergeResult<D> mergeReports<D extends ReportData>(D base, D mine, D theirs) {
   if (mine == theirs || theirs == base) return Merged(mine);
   if (mine == base) return Merged(theirs);
   return Conflicted();
+}
+
+/// The json of a box that reads [source] with the new id of its Sheet box in
+/// [ids]; null when it reads no Sheet of these. Also of data a newer version
+/// made, as long as its source reads here.
+Map<String, Object?>? jsonWithBoxIds(ReportData data, ReportSource? source, Map<String, String> ids) {
+  final box = source is SheetRef ? ids[source.box] : null;
+  if (box == null) return null;
+  return changedJson(data.json, {
+    'source': changedJson(source!.json, {'box': box}),
+  });
 }
 
 /// What a snapshot takes from a source: its name, and the first rows of the

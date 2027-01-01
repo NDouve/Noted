@@ -93,6 +93,12 @@ final class VisualCodec extends BoxCodec<VisualData> {
   Set<BoxPermission> get permissions => {const BoxPermission('attachments')};
 
   @override
+  VisualData? withBoxIds(VisualData data, Map<String, String> ids) => switch (jsonWithBoxIds(data, data.source, ids)) {
+    null => null,
+    final json => VisualData.ofJson(json),
+  };
+
+  @override
   MergeResult<VisualData> merge(VisualData base, VisualData mine, VisualData theirs) =>
       mergeReports(base, mine, theirs);
 

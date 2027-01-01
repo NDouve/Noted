@@ -11459,12 +11459,10 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       throw const NotebookException('That is not a page template.');
     }
     final loc = await _placeFor(parentId, binderPath, folderPath);
-    final made = template.instantiatePage(
-      parentId: parentId,
-      order: _treeOf(loc).nextOrder(parentId),
-    );
+    final ids = <String, String>{};
+    final made = template.instantiatePage(parentId: parentId, order: _treeOf(loc).nextOrder(parentId), boxIds: ids);
     final page = _settleTemplatePage(
-      made,
+      made, ids,
       [made.meta, if (parentId != null) ..._metaChain(parentId)],
       saved: _binders[loc]?.saved,
       shown: _binders[loc]?.binder,
@@ -11490,21 +11488,22 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     return page.id;
   }
 
-  /// [page], just made from a template, before its first write: each box's
-  /// frame fitted to its content ([fitTemplateBoxes]), then a managed page
-  /// reflowed, so the stored layout record and the heights agree.
+  /// [page], just made from a template, before its first write: the new
+  /// [ids] in its boxes ([withBoxIds]), their frames fitted ([fitTemplateBoxes]),
+  /// then a managed page reflowed, so its layout record and the heights agree.
   ///
   /// A box type the page [chain], the saved binder [saved] or this device's
-  /// view ([shown], the binder with queued settings) disallows is neither
-  /// fitted nor moved (0166).
-  NotedPage _settleTemplatePage(NotedPage page, List<PageMeta> chain, {Binder? saved, Binder? shown}) {
+  /// view ([shown], the binder with queued settings) disallows is not decoded,
+  /// fitted or moved (0166).
+  NotedPage _settleTemplatePage(NotedPage page, Map<String, String> ids, List<PageMeta> chain, {Binder? saved, Binder? shown}) {
     final file = fileDisallowedBoxTypes(chain, binder: saved);
     final off = {
       ...file,
       for (final t in switchableBoxTypes)
         if (!effectiveBoxTypeAllowed(t, chain, binder: shown).allowed) t,
     };
-    return reflowManaged(fitTemplateBoxes(page, modules, disallowed: off), fileDisallowed: file);
+    final named = withBoxIds(page, ids, modules.codecs, skipTypes: off);
+    return reflowManaged(fitTemplateBoxes(named, modules, disallowed: off), fileDisallowed: file);
   }
 
   /// Creates a binder in the folder [path] from the binder template
@@ -11574,7 +11573,8 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     }
 
     final made = BinderFromTemplate(raw.binder, [
-      for (final p in raw.pages) _settleTemplatePage(p, chainOf(p.meta), saved: raw.binder, shown: raw.binder),
+      for (final p in raw.pages)
+        _settleTemplatePage(p, raw.boxIds[p.id]!, chainOf(p.meta), saved: raw.binder, shown: raw.binder),
     ]);
     final pages = storeFactory(dir);
     final written = <NotedPage>[];

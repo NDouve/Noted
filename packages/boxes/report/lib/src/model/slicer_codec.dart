@@ -60,6 +60,12 @@ final class SlicerCodec extends BoxCodec<SlicerData> {
   String snapshotText(SlicerData data) => slicerSnapshot(data);
 
   @override
+  SlicerData? withBoxIds(SlicerData data, Map<String, String> ids) => switch (jsonWithBoxIds(data, data.source, ids)) {
+    null => null,
+    final json => SlicerData.ofJson(json),
+  };
+
+  @override
   MergeResult<SlicerData> merge(SlicerData base, SlicerData mine, SlicerData theirs) =>
       mergeReports(base, mine, theirs);
 
