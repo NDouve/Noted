@@ -14,6 +14,7 @@ import 'closed_writer.dart';
 import 'library.dart';
 import 'rollover_plan.dart';
 import 'running_probe.dart';
+import 'steward_watch.dart';
 import 'tools.dart';
 
 /// What the AI is told for a code that the user has not approved yet.
@@ -1387,7 +1388,7 @@ final class ClosedAccess {
     // A children field of an unknown shape is kept as it is: refused, not rewritten.
     if (aiWriteRefusal(json, aiWrite) != null) return AiLinkCode.notWritable;
     final next = applyAiWrite(json, aiWrite);
-    final device = _computerName();
+    final device = computerName();
     final String? spliced;
     try {
       spliced = spliceBoxContent(
@@ -1994,7 +1995,7 @@ final class ClosedAccess {
     }
 
     final notReachable = AiLinkError(AiLinkCode.noBox, stewardNotReachableText);
-    final device = _computerName();
+    final device = computerName();
     final at = device == null ? null : _clock().millisecondsSinceEpoch;
 
     // The inbox record with [change] applied, as a plan.
@@ -2977,7 +2978,7 @@ final class ClosedAccess {
     required void Function() onCopy,
   }) async {
     final r = plan.rollover!;
-    final device = _computerName();
+    final device = computerName();
     final code = checked.code.id;
     final writer = ClosedWriter(dataDir: dataDir, folders: library.folders)..isGranted = granted;
     final archivePath = r.archive.path!;
@@ -3050,9 +3051,12 @@ final class ClosedAccess {
       copyId = built.box.id;
       rolloverId = r.rolloverId;
       blocks = built.blocks;
+      final watch = StewardWatch(dataDir, r, checked.binder);
       final lastCopy = await _rolloverLastCheck(token, op, args, plan, null, checked, r, arch0.bytes, box0.typeId);
       if (lastCopy != null) return lastCopy;
-      final copied = await writer.replacePage(archivePath, expected: arch0.bytes, text: utf8.encode(out), alive: alive, mayCommit: () => mayCommit(File(archivePath).parent.path), abandonCommit: abandonCommit);
+      if (rolloverSeam != null) await rolloverSeam!('archive-writer', writer);
+      final copied = await writer.replacePage(archivePath, expected: arch0.bytes, text: utf8.encode(out), alive: alive, mayCommit: () => watch.stands(r.library) && mayCommit(File(archivePath).parent.path), abandonCommit: abandonCommit);
+      if (watch.changed) return attempt == 0 ? null : _error(AiLinkCode.busy);
       switch (copied) {
         case PageReplace.done:
           // A file has changed: from here the time limit no longer applies
@@ -3122,9 +3126,10 @@ final class ClosedAccess {
         return AiLinkError(AiLinkCode.notWritable, e.message);
       }
       if (out == null) return _error(AiLinkCode.saveFailed);
+      final watch = StewardWatch(dataDir, r, checked.binder);
       final last = await _rolloverLastCheck(token, op, args, plan, live.bytes, checked, r, null, box.typeId);
       if (last != null) return last;
-      // The archive file, and what is above both pages, read once more right before the live file moves, and
+      // The archive file, what is above both pages and the steward's files, read once more right before the live file moves, and
       // the archive's again right before the old bytes are retired.
       final w = ClosedWriter(dataDir: dataDir, folders: library.folders)..isGranted = granted;
       if (rolloverSeam != null) await rolloverSeam!('live-writer', w);
@@ -3135,7 +3140,7 @@ final class ClosedAccess {
         expected: live.bytes,
         text: utf8.encode(out),
         alive: alive,
-        mayCommit: () => clearing = (held = archiveHoldsNow()) && r.allowedOnDisk(live.page.meta, box.typeId) && mayCommit(File(livePath).parent.path),
+        mayCommit: () => clearing = (held = archiveHoldsNow()) && r.allowedOnDisk(live.page.meta, box.typeId) && watch.stands(r.library) && mayCommit(File(livePath).parent.path),
         abandonCommit: () {
           clearing = false;
           if (!archiveWritten) abandonCommit();
@@ -3149,6 +3154,7 @@ final class ClosedAccess {
           continue;
         case PageReplace.busy || PageReplace.unconfirmed || PageReplace.refused:
           if (!held) return unverified;
+          if (watch.changed) continue; // nothing moved: every check again, on the files as they are
           if (clearing) return AiLinkError(AiLinkCode.busy, aiPublicationUnsureText);
           return _error(res == PageReplace.refused ? AiLinkCode.saveFailed : AiLinkCode.busy);
       }
@@ -3181,18 +3187,6 @@ final class ClosedAccess {
     final arch = await _readPageFile(r.archive.path!);
     if (arch == null) return _error(AiLinkCode.noBox);
     return _rolloverArchiveCheck(checked, r, arch.bytes, typeId);
-  }
-
-  // The computer's name, as the app stamps it on an edit.
-  static String? _computerName() {
-    String? name;
-    try {
-      name = Platform.localHostname;
-    } on Object {
-      name = null;
-    }
-    if (name == null || name.isEmpty) name = Platform.environment['COMPUTERNAME'];
-    return name == null || name.isEmpty ? null : name;
   }
 }
 

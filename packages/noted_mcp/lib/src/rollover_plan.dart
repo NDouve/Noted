@@ -2,6 +2,8 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
+import 'dart:io';
+
 import 'package:noted_core/noted_core_read.dart';
 
 import 'closed_writer.dart';
@@ -47,4 +49,16 @@ final class RolloverPlan {
       binderFile: NotedLibrary.binderFilePath(binder),
     );
   }
+}
+
+/// The computer's name, as the app stamps it on an edit.
+String? computerName() {
+  String? name;
+  try {
+    name = Platform.localHostname;
+  } on Object {
+    name = null;
+  }
+  if (name == null || name.isEmpty) name = Platform.environment['COMPUTERNAME'];
+  return name == null || name.isEmpty ? null : name;
 }

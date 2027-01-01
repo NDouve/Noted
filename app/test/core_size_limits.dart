@@ -20,7 +20,7 @@ const Map<String, int> fileLineLimits = {
   'packages/noted_canvas/lib/src/canvas_controller.dart': 1596,
   'packages/noted_canvas/lib/src/page_canvas.dart': 3861,
   'packages/noted_core/lib/src/ai/box_settings.dart': 1623,
-  'packages/noted_mcp/lib/src/closed_access.dart': 3348,
+  'packages/noted_mcp/lib/src/closed_access.dart': 3342,
   'packages/noted_sync/lib/src/pull_engine.dart': 2784,
 };
 
