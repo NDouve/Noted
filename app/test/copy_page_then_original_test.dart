@@ -581,7 +581,7 @@ void main() {
         isNotEmpty,
         reason: 'C is typed with the page id',
       );
-      final gone = Directory('${root.path}${sep}gone');
+      final gone = Directory(awayFrom(bdir.path));
       bdir.renameSync(gone.path);
       await s.nb.checkFolders();
       gone.renameSync(bdir.path);
@@ -918,7 +918,7 @@ void main() {
       s.nb.syncHook = null;
       hold.complete();
       await s.nb.flush();
-      final gone = Directory('${root.path}${sep}gone');
+      final gone = Directory(awayFrom(bdir.path));
       bdir.renameSync(gone.path);
       await s.nb.checkFolders();
       gone.renameSync(bdir.path);

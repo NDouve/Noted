@@ -51,6 +51,11 @@ class NotebookLinkHost implements NotedLinkHost {
 
   @override
   Future<NotedLinkResult> open(NotedLink link) async {
+    final from = notebook.currentId;
+    if (notebook.folderMoveEnd case final end?) {
+      await end;
+      if (notebook.currentId != null && notebook.currentId != from) return NotedLinkResult.opened; // another page was opened meanwhile
+    }
     switch (link.kind) {
       case NotedLinkKind.page:
         if (_entry(link.id) == null) {

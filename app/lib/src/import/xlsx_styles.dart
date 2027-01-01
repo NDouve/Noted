@@ -20,11 +20,14 @@ bool xmlFlag(String? value, {bool absent = false}) =>
 
 /// A cell format of a workbook.
 final class XlsxStyle {
-  const XlsxStyle({this.style, this.number = const ExcelNumberFormat(null), this.hasMore = false});
+  const XlsxStyle({this.style, this.number = const ExcelNumberFormat(null), this.code, this.hasMore = false});
 
   /// What a Sheet box has of it; null for a plain cell.
   final SheetStyle? style;
   final ExcelNumberFormat number;
+
+  /// The code of [number]; null if the file has none for it.
+  final String? code;
 
   /// Whether it has colours, borders, a font or the like, which the box
   /// doesn't.
@@ -67,6 +70,7 @@ final class XlsxStyles implements XmlHandler {
     return XlsxStyle(
       style: style,
       number: number,
+      code: excelFormatCode(format.number, _codes[format.number]),
       hasMore:
           format.more ||
           (font != null && font.rest != _fonts.first.rest) ||

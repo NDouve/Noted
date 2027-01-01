@@ -5,12 +5,14 @@
 import 'dart:io';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart' show LogicalKeyboardKey;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:noted/main.dart';
 import 'package:noted/src/app_theme.dart';
 import 'package:noted/src/notebook.dart';
 import 'package:noted/src/save_trouble.dart';
 import 'package:noted/src/save_trouble_bar.dart';
+import 'package:noted_core/noted_core.dart' show Bounds;
 
 import 'support/trouble_world.dart';
 
@@ -139,6 +141,86 @@ void main() {
       expect(await answer, isFalse);
     },
   );
+
+  group('Discard changes', () {
+    late Notebook nb;
+    late String id;
+    final question = find.byKey(const ValueKey('trouble-question-discardChanges'));
+    final bar = find.byKey(const ValueKey('save-trouble-bar'));
+
+    // The open page has one box that could not be saved, and its Discard
+    // changes was pressed.
+    Future<void> press(WidgetTester t) async {
+      await t.runAsync(() async {
+        nb = w.make(pick: () async => null);
+        id = await w.editedPage(nb);
+        w.storeFor(w.pages).failWith = accessDenied();
+        await nb.flush();
+      });
+      final key = GlobalKey<NavigatorState>();
+      nb.questioner = (q, title) => showTroubleQuestion(key, q, title);
+      await t.pumpWidget(
+        MaterialApp(
+          navigatorKey: key,
+          home: Scaffold(
+            body: ListenableBuilder(listenable: nb, builder: (_, _) => SaveTroubleBar(notebook: nb)),
+          ),
+        ),
+      );
+      await t.tap(find.byKey(const ValueKey('save-trouble-discard')));
+      await t.pumpAndSettle();
+    }
+
+    testWidgets('asks before it throws the text away; Enter and Escape are Cancel', (t) async {
+      await press(t);
+      for (final no in [LogicalKeyboardKey.enter, LogicalKeyboardKey.escape]) {
+        expect(question, findsOneWidget);
+        expect(find.textContaining('will be lost'), findsOneWidget);
+        await t.sendKeyEvent(no);
+        await t.pumpAndSettle();
+        expect(question, findsNothing);
+        expect(bar, findsOneWidget);
+        expect(boxCount(nb.current!.page), 1);
+        expect(w.recFiles(), hasLength(1));
+        await t.tap(find.byKey(const ValueKey('save-trouble-discard')));
+        await t.pumpAndSettle();
+      }
+    });
+
+    testWidgets('discards once the user says so', (t) async {
+      await press(t);
+      final before = nb.current;
+      await t.tap(find.byKey(const ValueKey('trouble-question-yes')));
+      // Frames for the dialog, real time for the files, until the page opened again.
+      for (var i = 0; i < 400 && (nb.current == null || identical(nb.current, before)); i++) {
+        await t.pump(const Duration(milliseconds: 10));
+        // no-fixed-wait: one turn of a loop that ends on its condition.
+        await t.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 5)));
+      }
+      await t.pumpAndSettle();
+      expect(bar, findsNothing);
+      expect(boxCount(nb.current!.page), 0);
+      expect(w.recFiles(), isEmpty);
+    });
+
+    testWidgets('discards nothing when another page opened while it asked', (t) async {
+      await press(t);
+      await t.runAsync(() async {
+        await nb.createPage();
+        nb.current!.createBoxAt(const Bounds(40, 40, 0, 0));
+        await nb.flush();
+      });
+      final other = nb.current;
+      expect(nb.trouble.isTrouble, isTrue);
+      await t.tap(find.byKey(const ValueKey('trouble-question-yes')));
+      await t.pumpAndSettle();
+      expect(identical(nb.current, other), isTrue);
+      expect(boxCount(nb.current!.page), 1);
+      expect(nb.current!.readOnly, isFalse);
+      expect(w.recFiles(), hasLength(2));
+      expect(nb.currentId, isNot(id));
+    });
+  });
 
   testWidgets('the kept-changes notice lasts about 30 seconds and has Show', (
     tester,

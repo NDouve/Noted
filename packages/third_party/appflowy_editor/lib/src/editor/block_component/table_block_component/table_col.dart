@@ -65,7 +65,7 @@ class _TableColState extends State<TableCol> {
               node: widget.tableNode.node,
               editorState: widget.editorState,
               position: widget.colIdx,
-              transform: Matrix4.translationValues(0.0, -12, 0.0),
+              transform: () => Matrix4.translationValues(0.0, -12, 0.0),
               alignment: Alignment.topCenter,
               menuBuilder: widget.menuBuilder,
               dir: TableDirection.col,
@@ -98,7 +98,9 @@ class _TableColState extends State<TableCol> {
       final node = widget.tableNode.getCell(widget.colIdx, i);
       updateRowHeightCallback(i);
       addListener(node, i);
-      addListener(node.children.first, i);
+      for (final block in node.children) {
+        addListener(block, i);
+      }
 
       cells.addAll([
         widget.editorState.renderer.build(
@@ -124,26 +126,24 @@ class _TableColState extends State<TableCol> {
     node.addListener(listeners[node.id]!);
   }
 
-  void updateRowHeightCallback(int row) =>
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        // Noted patch: the editor may have gone (a lock) in the frame this
-        // was asked in; its document is empty then.
-        if (!mounted || widget.editorState.isDisposed) {
-          return;
-        }
-        if (row >= widget.tableNode.rowsLen) {
-          return;
-        }
+  bool _measuring = false;
 
-        final transaction = widget.editorState.transaction;
-        widget.tableNode.updateRowHeight(
-          row,
-          editorState: widget.editorState,
-          transaction: transaction,
-        );
-        if (transaction.operations.isNotEmpty) {
-          transaction.afterSelection = transaction.beforeSelection;
-          widget.editorState.apply(transaction);
-        }
-      });
+  // Noted patch: the rows are measured together once a frame. The first column
+  // of the table still there does it for the others.
+  void updateRowHeightCallback(int row) {
+    widget.tableNode.measureRowAfterFrame(row);
+    if (_measuring) {
+      return;
+    }
+    _measuring = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _measuring = false;
+      // Noted patch: the editor may have gone (a lock) in the frame this
+      // was asked in; its document is empty then.
+      if (!mounted || widget.editorState.isDisposed) {
+        return;
+      }
+      widget.tableNode.measureRows(widget.editorState);
+    });
+  }
 }

@@ -4,12 +4,14 @@
 
 import 'dart:async' show scheduleMicrotask;
 import 'dart:collection' show UnmodifiableListView;
+import 'dart:ui' show Rect;
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/scheduler.dart' show SchedulerBinding, SchedulerPhase;
 import 'package:noted_core/noted_core.dart';
 
 import 'editor_focus_hold.dart';
+import 'editor_history.dart';
 import 'module_registry.dart';
 import 'page_ai_merge.dart' show MergeSource;
 
@@ -98,6 +100,10 @@ class CanvasController extends ChangeNotifier {
   /// its selection: save the selection when this becomes true, and restore it
   /// when the editor regains focus while it is still true.
   ValueListenable<bool> get editorFocusHeld => editorFocusHold.held;
+
+  /// The undo history of the editor the user is in, which Undo and Redo use
+  /// before the page's (Box API 0.33, additive).
+  final EditorHistorySlot editorHistory = EditorHistorySlot();
 
   Set<String> _disallowed = const {};
 
@@ -422,6 +428,8 @@ class CanvasController extends ChangeNotifier {
       _notify();
       return;
     }
+    // An editor that still holds a draft, or whose session is still open, keeps
+    // the box: it goes when that ends, after the editor recorded its steps.
     if (_editorCommits.containsValue(id)) {
       _leftWithDraft.add(id);
       _notify();
@@ -436,9 +444,9 @@ class CanvasController extends ChangeNotifier {
   final Set<String> _leftWithDraft = {};
 
   void _discard(String id) {
-    _history.forgetAdded(id);
+    final next = _history.discardEmpty(id, _page, modules.codecs, isEmpty: _isEmptyBox);
     if (_selectedId == id) _selectedId = null;
-    _set(_page.removeNode(id));
+    _set(next);
   }
 
   // The last draft in [id], a box without the keyboard, ended a frame ago.
@@ -701,9 +709,14 @@ class CanvasController extends ChangeNotifier {
   /// on a read-only controller too (the code editor records a session that
   /// was open when the page turned read-only). A no-op for a box that is gone
   /// or not a record. Returns whether a step was recorded.
-  bool recordContentStep(String id, BoxEdit undo) {
+  ///
+  /// With [undone] the step is recorded as one already undone (Box API 0.33,
+  /// additive): [undo] then puts back what an editor's own undo took away
+  /// before its session ended, and Redo applies it.
+  bool recordContentStep(String id, BoxEdit undo, {bool undone = false}) {
     if (_disposed || _page.node(id) is! BoxRecord) return false;
-    _history.record(PageChange.content(id, undo));
+    final change = PageChange.content(id, undo);
+    undone ? _history.recordUndone(change) : _history.record(change);
     _notify();
     return true;
   }
@@ -713,6 +726,13 @@ class CanvasController extends ChangeNotifier {
   /// keyboard page switch, a close, an exit), so a draft typed and not yet
   /// submitted isn't lost with the view.
   void commitOpenEditors() => _closeEditors(_editorCommits.keys);
+
+  /// The same for the editors of box [id] only (host only): called before a
+  /// step that replaces or removes the box, so what was typed is the step
+  /// below it. It is the user's own step, so what is registered for no box (an
+  /// empty id) is asked too: by that an editor knows that its box isn't being
+  /// taken away by another device.
+  void endEditing(String id) => _commitEditorsOf({id, ''});
 
   void _runCommits(List<VoidCallback> commits) {
     if (_disposed || _readOnly) return;
@@ -727,6 +747,20 @@ class CanvasController extends ChangeNotifier {
     }
   }
 
+  /// Host only. Where [insertBox] puts a box: the canvas showing this page moves
+  /// one that a command centred in the view to a free place.
+  Bounds Function(BoxRecord box)? placeInserted;
+
+  /// Host only. What [showArea] asks of the canvas showing this page.
+  bool Function(Rect area)? areaShower;
+
+  /// Asks the canvas to pan just enough to show [area], in screen coordinates:
+  /// what the user is at in a box, such as the caret they type with. For their
+  /// own edits and keys only, never for a change from outside. True if the view
+  /// moved. It stays where it is while [area] is in view, while the user pans,
+  /// draws or drags, and in Focus view.
+  bool showArea(Rect area) => areaShower?.call(area) ?? false;
+
   /// Adds a box a tool built, with its content, on top. Recorded for undo.
   /// With [autofocus] the box is selected and its editor takes the keyboard
   /// focus, as a new note does, which ends Focus view. Without it Focus view
@@ -734,6 +768,7 @@ class CanvasController extends ChangeNotifier {
   /// insert selects its box next.
   void insertBox(BoxRecord box, {bool autofocus = false}) {
     if (_readOnly || _disallowed.contains(box.typeId)) return;
+    if (placeInserted?.call(box) case final at?) box = box.withBounds(at);
     _history.record(PageChange.added(box.id));
     // A box a writer sized by estimate may measure shorter the first time.
     _mayShrink.add(box.id);
@@ -967,6 +1002,7 @@ class CanvasController extends ChangeNotifier {
       undoTo == null || _toolMark != null,
       'delete(undoTo:) is for a tool session',
     );
+    if (undoTo == null) endEditing(id);
     final box = _page.node(id)! as BoxRecord;
     _history.record(
       PageChange.removed(undoTo ?? box, _page.indexOf(id)),
@@ -1477,6 +1513,10 @@ class CanvasController extends ChangeNotifier {
     // A recorded other version is the user's to resolve, never removed with
     // the box, whatever the module calls empty (0020, 0120).
     if (box.hasRecordedConflicts) return false;
+    return _isEmptyBox(box);
+  }
+
+  bool _isEmptyBox(BoxRecord box) {
     final r = modules.codecs.resolve(box);
     return r is LiveBox && r.codec.isEmpty(r.data);
   }
@@ -1549,6 +1589,7 @@ class CanvasController extends ChangeNotifier {
     _toolMark = null;
     _history.dropMarks();
     editorFocusHold.dispose();
+    editorHistory.dispose();
 
     super.dispose();
   }

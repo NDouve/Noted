@@ -106,6 +106,145 @@ void main() {
       await w.key(LogicalKeyboardKey.keyV, ctrl: true);
       expect(w.cell('B2'), 'a');
     });
+
+    testWidgets('formulas too, while another program owns the clipboard', (t) async {
+      final w = await open(t, numbers);
+      w.clipboardIsOurs = false;
+      await cut(w, 'B1');
+      expect((w.cell('B1'), w.clipboard, w.state.notice), ('', '20\r\n', null));
+      await paste(w, 'B2');
+      expect(w.cell('B2'), '=A1*2');
+    });
+  });
+
+  // What a cut clears must be on the clipboard, or kept for the paste.
+  group('a cut whose cells were not kept', () {
+    void fail(String how) => how == 'HTML'
+        ? SheetClipboard.readHtml = (() async => '<b>elsewhere</b>')
+        : SheetClipboard.changeCount = (() async => how == 'null' ? null : throw PlatformException(code: '0'));
+
+    for (final how in ['null', 'error', 'HTML']) {
+      testWidgets('leaves a formula, and says so ($how)', (t) async {
+        final w = await open(t, numbers);
+        fail(how);
+        await cut(w, 'A1:B1');
+        expect((w.cell('A1'), w.cell('B1'), w.clipboard), ('10', '=A1*2', '10\t20\r\n'));
+        expect(w.state.notice, "The clipboard can't be used now. Nothing was cut.");
+        await paste(w, 'A3');
+        expect((w.cell('A3'), w.cell('B3')), ('10', '20'));
+      });
+    }
+
+    // Another program's copy, without HTML, just before or after the number of
+    // the clipboard is read for the first time.
+    for (final (what, text, before) in [
+      ('another text, before its number is read', 'elsewhere', true),
+      ('another text, once its number is read', 'elsewhere', false),
+      ("another program's same text, once its number is read", '10\t20\r\n', false),
+    ]) {
+      testWidgets('leaves a formula when the clipboard has $what', (t) async {
+        final w = await open(t, numbers);
+        final count = SheetClipboard.changeCount!;
+        void copyElsewhere() {
+          w
+            ..clipboard = text
+            ..clipboardChanges += 1;
+        }
+
+        SheetClipboard.changeCount = () async {
+          SheetClipboard.changeCount = count;
+          if (before) copyElsewhere();
+          final number = await count();
+          if (!before) copyElsewhere();
+          return number;
+        };
+        final json = w.json;
+        await cut(w, 'A1:B1');
+        expect((w.clipboard, w.clipboardChanges), (text, 2), reason: 'control: both copies');
+        expect(w.json, json);
+        expect(w.state.notice, "The clipboard can't be used now. Nothing was cut.");
+        await paste(w, 'A3');
+        expect((w.cell('A3'), w.cell('B3')), text == 'elsewhere' ? (text, '') : ('10', '20'));
+      });
+    }
+
+    testWidgets("leaves a formula when the clipboard's text can't be read back", (t) async {
+      final w = await open(t, numbers)
+        ..clipboardReadFails = true;
+      final json = w.json;
+      await cut(w, 'A1:B1');
+      expect((w.json, w.clipboard), (json, '10\t20\r\n'));
+    });
+
+    for (final (what, value) in <(String, Object)>[
+      ('a number with more digits than it shows', {'v': 1 / 3, 's': 0}),
+      ('a text that is typed as a number', '5'),
+    ]) {
+      testWidgets('leaves $what', (t) async {
+        final w = await open(t, box([[value]], styles: [{'n': {'k': 'number', 'p': 2}}]));
+        fail('null');
+        final before = w.json;
+        await cut(w, 'A1');
+        expect(w.json, before);
+      });
+    }
+
+    testWidgets('clears what the text has whole (guard)', (t) async {
+      final w = await open(t, box([['a', 10, true]]));
+      fail('null');
+      await cut(w, 'A1:C1');
+      expect((w.cell('A1'), w.cell('B1'), w.cell('C1'), w.state.notice), ('', '', '', null));
+      expect(w.clipboard, 'a\t10\tTRUE\r\n');
+    });
+  });
+
+  group('where the clipboard has no number,', () {
+    testWidgets('a copy and a cut keep their formulas', (t) async {
+      final w = await open(t, numbers);
+      SheetClipboard.changeCount = null;
+      await select(w, 'B1');
+      await w.key(LogicalKeyboardKey.keyC, ctrl: true);
+      await paste(w, 'B2');
+      expect(w.cell('B2'), '=A2*2');
+      await cut(w, 'B1');
+      expect((w.cell('B1'), w.state.notice), ('', null));
+      await paste(w, 'B3');
+      expect(w.cell('B3'), '=A1*2');
+    });
+
+    testWidgets("another program's HTML with the same text is pasted as text", (t) async {
+      final w = await open(t, numbers);
+      SheetClipboard.changeCount = null;
+      await select(w, 'B1');
+      await w.key(LogicalKeyboardKey.keyC, ctrl: true);
+      SheetClipboard.readHtml = () async => '<b>20</b>';
+      await paste(w, 'B2');
+      expect(w.cell('B2'), '20');
+    });
+  });
+
+  group('the same text copied by another program is pasted as text:', () {
+    for (final (what, count) in [('a later copy', 5), ('another program owns the clipboard', null)]) {
+      testWidgets(what, (t) async {
+        final w = await open(t, numbers);
+        await select(w, 'B1');
+        await w.key(LogicalKeyboardKey.keyC, ctrl: true);
+        expect(w.clipboard, '20\r\n');
+        SheetClipboard.changeCount = () async => count;
+        await paste(w, 'B2');
+        expect(w.cell('B2'), '20');
+      });
+    }
+
+    testWidgets('with HTML, copied before the number of the first copy was read', (t) async {
+      final w = await open(t, numbers);
+      await select(w, 'B1');
+      // Noted never writes HTML.
+      SheetClipboard.readHtml = () async => '<b>20</b>';
+      await w.key(LogicalKeyboardKey.keyC, ctrl: true);
+      await paste(w, 'B2');
+      expect(w.cell('B2'), '20');
+    });
   });
 
   group('a paste that waits for the clipboard', () {
@@ -419,10 +558,10 @@ void main() {
       expect((w.cell('A1'), w.clipboard, w.state.notice), ('', '10\r\n', null));
     }, variant: TargetPlatformVariant.only(TargetPlatform.macOS));
 
-    testWidgets('and elsewhere it reads nothing back', (t) async {
+    testWidgets('and elsewhere it reads the text back once, for the cells it keeps', (t) async {
       final w = await open(t, numbers);
       await cut(w, 'A1');
-      expect((w.cell('A1'), w.clipboardReads), ('', 0));
+      expect((w.cell('A1'), w.clipboardReads), ('', 1));
     }, variant: const TargetPlatformVariant({TargetPlatform.windows, TargetPlatform.linux}));
   });
 

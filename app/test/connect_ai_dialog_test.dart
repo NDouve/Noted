@@ -49,7 +49,14 @@ void main() {
     });
   }
 
+  // The dialog reads the list itself as it opens, and that read isn't `busy`. A
+  // service a test already used says `loaded` from before, so [settle] would
+  // return while that read is under way, and it could end after a later change's
+  // read and put the old rows back. In the app each dialog has a new service.
+  void unread() => w.ai.loaded = false;
+
   Future<void> show(WidgetTester t, {Size size = const Size(900, 1600), double text = 1}) async {
+    unread();
     t.view.physicalSize = size;
     t.view.devicePixelRatio = 1;
     addTearDown(t.view.reset);
@@ -73,6 +80,7 @@ void main() {
     t.view.physicalSize = const Size(900, 1600);
     t.view.devicePixelRatio = 1;
     addTearDown(t.view.reset);
+    unread();
     await t.pumpWidget(
       MaterialApp(
         theme: buildNotedTheme(Brightness.light),

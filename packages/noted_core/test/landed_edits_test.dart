@@ -102,7 +102,15 @@ void main() {
 
       final mine = pageOf([field(a1, '[{"deleted":true,"node":${edit(a, 'B').toRaw().text},"at":5}]'), b, c]);
       final now = pageOf([field(a1, '[{"deleted":true,"at":5}]'), b, c]);
-      expect(lost(base, mine, mine, now), isTrue);
+      // It is recorded beside the plain one, as written.
+      expect(lost(base, mine, mine, now), isFalse);
+      expect(
+        boxOf(fix(base, mine, mine, now), 'a').conflicts.map((k) => k.raw.text),
+        unorderedEquals([
+          boxOf(mine, 'a').conflicts.single.raw.text,
+          boxOf(now, 'a').conflicts.single.raw.text,
+        ]),
+      );
       expect(lost(base, mine, mine, mine), isFalse);
     });
 

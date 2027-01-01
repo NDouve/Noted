@@ -2,6 +2,12 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
+/// What an import left out of [fileName], as one sentence.
+String leftOutNotice(String fileName, List<String> parts) {
+  final all = parts.length == 1 ? parts.single : '${parts.take(parts.length - 1).join(', ')} and ${parts.last}';
+  return 'Noted left out $all from "$fileName".';
+}
+
 /// Note blocks a converter built, and what it left out ([notices]).
 final class BlocksResult {
   const BlocksResult(this.blocks, [this.notices = const []]);

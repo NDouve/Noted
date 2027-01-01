@@ -98,7 +98,7 @@ Future<void> _insertMathInline(
   Node node,
   int offset,
   BuildContext dialogContext,
-) async {
+) => givingCaretBack(editor, node, () async {
   if (!dialogContext.mounted) return;
   final formula = await showMathDialog(
     dialogContext,
@@ -127,7 +127,7 @@ Future<void> _insertMathInline(
         Position(path: node.path, offset: at + 1),
       ),
   );
-}
+});
 
 /// Replaces [node] (when empty) or follows it with an equation block and a
 /// fresh line, then asks for the formula. [dialogContext] has to outlive
@@ -145,19 +145,15 @@ Future<void> _insertMathBlock(
   final replace = inCell || replaceLine || (node.delta?.isEmpty ?? false);
   final at = replace ? path : path.next;
   final tx = editor.transaction;
+  // The line is deleted last: a transaction moves the paths of its later steps
+  // up for an earlier deletion, which put the equation above the line before.
+  tx.insertNodes(at, [mathBlockNode(), if (!inCell) paragraphNode()]);
   if (replace) tx.deleteNode(node);
-  tx.insertNode(at, mathBlockNode());
-  if (inCell) {
-    tx.afterSelection = Selection.collapsed(Position(path: at));
-  } else {
-    tx
-      ..insertNode(at.next, paragraphNode())
-      ..afterSelection = Selection.collapsed(Position(path: at.next));
-  }
+  tx.afterSelection = Selection.collapsed(Position(path: inCell ? at : at.next));
   await editor.apply(tx);
   final inserted = editor.getNodeAtPath(at);
   if (inserted != null && dialogContext.mounted) {
-    unawaited(editMathBlock(dialogContext, editor, inserted));
+    unawaited(editMathBlock(dialogContext, editor, inserted, isNew: true));
   }
 }
 
