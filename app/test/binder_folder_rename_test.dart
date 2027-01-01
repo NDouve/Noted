@@ -1121,6 +1121,7 @@ void main() {
     test('no answer for the move, and another folder at the name since: it says so, and the binder is found by its id', () async {
       final nb = await started();
       Directory(at('Mine')).createSync(recursive: true);
+      File('${at('Mine')}$sep$binderFileName').writeAsStringSync(Binder.create(id: 'aaaaaaaaaaaaaaaa', title: 'Nought', color: 'blue').write());
       await nb.addBinder(at('Mine'));
       final page = await nb.createPage(binderPath: at('Mine'));
       await nb.open(standalone(nb));

@@ -3851,19 +3851,14 @@ void main() {
             final page = s.pageFiles().first;
             final id = page.path.split(RegExp(r'[\\/]')).last.split('.').first;
             await s.nb.open(id);
-            final disk = readPage(s.readText(page)!); // without either edit
             final saved = s.marker(), unsaved = s.marker();
             s.nb.current!.insertBox(s.box(saved));
             await s.nb.flush();
             s.claim(saved, 'an app edit of $id');
-            // An entry this window did not write makes the keep refuse.
-            await RecoveryStore(Directory('${s.w.root.path}/app/recovery')).write(
-              folder: s.drivePath,
-              page: disk,
-              baseText: writePage(disk),
-              time: DateTime.now(),
-            );
-            await s.nb.refreshRecoveryIndexForTest();
+            // The recovery folder takes nothing, so the keep is refused.
+            s.nb.recoveryStoreForTest!.hook = (point) async {
+              if (point == 'write') throw const FileSystemException('injected keep fault');
+            };
             s.saveFault = true;
             s.nb.current!.insertBox(s.box(unsaved));
             s.claim(unsaved, 'an app edit of $id');
@@ -3875,7 +3870,7 @@ void main() {
             if (holder == 'is gone') s.exempt(() => page.writeAsBytesSync(bytes));
             s.saveFault = false;
             expect(s.log.last, 'exit refused, only on screen: $unsaved');
-            expect(s.troubleNote(), contains('last refused keep: the recovery folder holds changes'));
+            expect(s.troubleNote(), contains('injected keep fault'));
             expect(s.durable, contains(saved));
             expect(s.durable, isNot(contains(unsaved)));
             await s.launch();

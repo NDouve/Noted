@@ -1954,14 +1954,24 @@ void main() {
         return t.nb.recoveryStoreForTest!.indexEntries.singleWhere((e) => last(e.folder) == 'New');
       }
 
-      test('and the copy goes away from outside: its old entry stays, and a start lands it', () async {
+      test('and the copy goes away from outside: its old entry stays, and lands when the folder is opened after a start', () async {
         final copy = await waiting();
         copy.file.deleteSync();
         await t.nb.recoverNowForTest(); // lists recovery
         await t.nb.checkFolders();
         expect(keptFor(), ['Old'], reason: 'the only one with the edit');
-        await startAgain();
-        expect(titleNow(t.page), 'Kept');
+        await close(t.nb);
+        unregisterCoordinator(root.path);
+        final nb = make();
+        await nb.load();
+        await nb.checkFolders();
+        // Nothing saved says that it is the binder's own folder, so the user does.
+        stillAway(nb, t.id, 'no record');
+        expect(keptFor(), ['Old']);
+        nb.questioner = (_, _) async => true;
+        await nb.addBinderChecked(at('New'), create: false, expectId: t.id);
+        await nb.checkFolders();
+        expect(await titleNow(t.page), 'Kept');
         expect(entries(), isEmpty);
       });
 
@@ -2005,7 +2015,7 @@ void main() {
           copy.file.deleteSync(); // another program
         };
         await t.nb.recoverNowForTest();
-        expect((ran, titleNow(t.page)), (true, 'Kept'));
+        expect((ran, await titleNow(t.page)), (true, 'Kept'));
         await t.nb.checkFolders();
         expect(entries(), isEmpty, reason: 'or it would hold the old name for ever');
       });

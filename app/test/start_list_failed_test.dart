@@ -528,6 +528,7 @@ void main() {
           print(m, wrapWidth: wrapWidth);
         };
         addTearDown(() => debugPrint = print);
+        recoveryStopped = true;
         unawaited(nb.recoverNowForTest());
         await realIoUntil(() => begun == 1, 'the list to hang');
         var retried = false;

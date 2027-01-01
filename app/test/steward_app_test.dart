@@ -488,7 +488,7 @@ void main() {
         await nb.flush();
         final sent = loseNextPublish((to) => to.endsWith('.canvas'), Lost.replaced, saysTaken: saysTaken, newer: theirs);
         final r = await tool(code, 'create_page', {'title': 'New'});
-        expect((r as AiLinkError).message, aiPublicationUnsureText);
+        expect((r as AiLinkError).message, 'The page may have been created. List the binder before trying again.');
         expect(sent, hasLength(1));
         expect(readPage(File(sent.single).readAsStringSync()).meta.title, 'New theirs');
       });
@@ -524,8 +524,9 @@ void main() {
         if (lost == Lost.landed) {
           expect((await made).ok, isTrue);
         } else {
-          // The link server answers a throw with a plain "save failed".
-          await expectLater(made, throwsA(isA<FileSystemException>()));
+          // Nothing says that it didn't land, whatever the folder shows now.
+          final r = await made;
+          expect((r as AiLinkError).message, 'The page may have been created. List the binder before trying again.');
         }
         expect(sent, hasLength(1));
         expect(files(), hasLength(before + (lost == Lost.landed ? 1 : 0)));

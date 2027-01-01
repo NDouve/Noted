@@ -699,7 +699,9 @@ void main() {
       };
       await nb.keepUnfinishedSave(temp().path);
       expect(page().readAsStringSync(), 'not a page', reason: 'control');
-      expect(w.recFiles(), isEmpty, reason: 'control');
+      // No box type is registered here: a box that can't be read may hold a file, so the
+      // entry stays while the page can't be read.
+      expect(w.recFiles(), hasLength(1), reason: 'control');
       expect([for (final f in beside()) readPage(f.readAsStringSync()).meta.title], contains('Plan B'));
     });
 

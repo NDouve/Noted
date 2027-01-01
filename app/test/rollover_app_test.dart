@@ -430,7 +430,7 @@ void main() {
       await realIoUntil(() => held.asked, 'the read of the open page\'s file');
       await nb.folderLocks.run(Directory(binderPath), () async => fileOf(p1).writeAsStringSync(titled('Newer'))).timeout(const Duration(seconds: 5));
       held.end();
-      expect((await r as AiLinkError).message, aiPublicationUnsureText);
+      expect((await r as AiLinkError).message, '$aiPublicationUnsureText $aiRolloverCopyText');
       expect(nb.current!.page.id, p1);
       expect(nb.current!.page.meta.title, 'Newer');
     });
@@ -449,7 +449,7 @@ void main() {
       };
       final r = await tool('rollover_box', args(p1, id, p2)).timeout(const Duration(seconds: 20));
       expect(held.asked, isTrue, reason: 'set-up');
-      expect((r as AiLinkError).message, aiPublicationUnsureText);
+      expect((r as AiLinkError).message, '$aiPublicationUnsureText $aiRolloverCopyText');
       expect(nb.trouble.kind, TroubleKind.failing);
       Future<void> settled(String what) => realIoUntil(() => !nb.trouble.isTrouble && nb.inFlightForTest == 'a read for the save chain running', what);
       await settled('a later try');
