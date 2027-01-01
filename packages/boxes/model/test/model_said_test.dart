@@ -161,4 +161,42 @@ void main() {
     await w.select();
     expect(w.control.look!.ink.text.fontSize, 24);
   });
+
+  for (final file in <Object>[
+    'rack.stl',
+    {'later': 1},
+  ]) {
+    testWidgets('a file this version can\'t find isn\'t available, and none is offered in its place: $file', (t) async {
+      var asked = 0;
+      final data = ModelData.empty().change({'file': file});
+      final w = ModelWorld(
+        t,
+        data: data,
+        pick: () async {
+          asked++;
+          return null;
+        },
+      );
+      void saysSo() {
+        expect(find.text('The file isn\'t available'), findsOneWidget);
+        expect(find.textContaining('STL or 3MF'), findsNothing);
+        expect(find.text('Add file'), findsNothing);
+      }
+
+      await w.pump();
+      saysSo();
+      await w.select();
+      saysSo();
+      await w.enter();
+      expect(find.text('The file isn\'t available'), findsOneWidget);
+      expect(w.canvas.currentState!.commands[ModelCommandIds.addFile]!.enabled, isFalse);
+      await w.control.addFile();
+      expect(asked, 0);
+      await w.leave();
+      w.c.readOnly = true;
+      await w.settle();
+      saysSo();
+      expect(w.saved.json['file'], file);
+    });
+  }
 }

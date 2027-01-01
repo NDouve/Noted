@@ -121,6 +121,9 @@ final class ModelControl extends ChangeNotifier {
 
   bool get canEdit => !isReadOnly && edits != null;
 
+  /// Whether a file can be added: one this version can't read is a file too.
+  bool get hasNoFile => data.json['file'] == null;
+
   /// Whether what needs the triangles can be done.
   bool get hasModel => loader.isReady;
 
@@ -448,7 +451,7 @@ final class ModelControl extends ChangeNotifier {
   /// and changes nothing.
   Future<void> addFile() async {
     final pick = module.pickFile;
-    if (pick == null || isAdding || !canEdit || data.file != null) return;
+    if (pick == null || isAdding || !canEdit || !hasNoFile) return;
     notice = null;
     isAdding = true;
     _tell();

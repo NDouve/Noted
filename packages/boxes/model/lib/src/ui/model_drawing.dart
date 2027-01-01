@@ -245,12 +245,14 @@ class ModelDrawing extends StatelessWidget {
     final data = control.data, loader = control.loader;
     final metrics = NotedMetrics.of(context);
     final busy = control.isAdding || loader.state == ModelLoad.loading;
-    final addable = data.file == null && control.canEdit && control.module.pickFile != null;
+    final addable = control.hasNoFile && control.canEdit && control.module.pickFile != null;
     // Without a picture there is nothing to see until the box is selected.
     final unseen =
         data.file != null && data.pictureBytes == null && !isLive && control.canvas != null && loader.message == null;
     final empty = data.file != null
         ? null
+        : !control.hasNoFile
+        ? ModelText.unavailable
         : !control.canEdit
         ? ModelText.emptyReadOnly
         : isLive

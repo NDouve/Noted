@@ -167,7 +167,7 @@ List<Command> modelCommands(ModelModule module, CommandHost host) {
         'Add file',
         Icons.note_add_outlined,
         (control) => control.addFile(),
-        when: (control) => control.canEdit && control.data.file == null && !control.isAdding,
+        when: (control) => control.canEdit && control.hasNoFile && !control.isAdding,
       ),
     command(
       ModelCommandIds.units,
