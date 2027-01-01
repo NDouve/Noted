@@ -27,8 +27,8 @@ const double _readableScale = 2 / 3;
 /// `hostBuild` with a read-only [BoxBinding] (commit and requestBounds do
 /// nothing, no find, no insertFilesBeside; the files come from [attachments]),
 /// `offscreen` set so a module keeps it out of its live-editor registry, in
-/// the light theme on white paper. The view is built from [data], the record
-/// the page's controller holds, never from the live screen.
+/// the paper theme (light, its main grounds white). The view is built from [data],
+/// the record the page's controller holds, never from the live screen.
 ///
 /// It is drawn in an overlay entry placed out of view (not `Offstage`, which
 /// paints nothing), left for a frame or two and some time for fonts and
@@ -66,7 +66,7 @@ Future<BoxPicture?> renderBoxPng({
         child: IgnorePointer(
           child: ExcludeFocus(
             child: Theme(
-              data: buildNotedTheme(Brightness.light),
+              data: buildNotedPaperTheme(),
               child: RepaintBoundary(
                 key: key,
                 // White paper inside the boundary, so it is in the picture.

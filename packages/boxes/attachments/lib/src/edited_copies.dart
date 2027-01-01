@@ -206,10 +206,14 @@ Future<CopyEdit?> showEditedCopies(
                             ),
                           ),
                           if (canImport)
-                            TextButton(
-                              key: ValueKey('import-copy-${e.id}'),
-                              onPressed: () => Navigator.pop(context, e),
-                              child: const Text('Import as new version'),
+                            // Large text wraps here: half the width stays the name's.
+                            ConstrainedBox(
+                              constraints: const BoxConstraints(maxWidth: 240),
+                              child: TextButton(
+                                key: ValueKey('import-copy-${e.id}'),
+                                onPressed: () => Navigator.pop(context, e),
+                                child: const Text('Import as new version', textAlign: TextAlign.center),
+                              ),
                             ),
                         ],
                       ),

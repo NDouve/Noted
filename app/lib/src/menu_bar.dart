@@ -22,7 +22,8 @@ import 'notebook.dart';
 import 'notebook_search.dart';
 import 'shortcuts_dialog.dart';
 
-/// The height of the menu bar row (`menu-bar-height`, its bottom rule included).
+/// The height of the menu bar row (`menu-bar-height`, its bottom rule included)
+/// with text at 100%.
 const double menuBarHeight = DesignMetrics.menuBarHeight;
 
 // The room above and below the bar's buttons.
@@ -1122,7 +1123,8 @@ class AppMenuBarState extends State<AppMenuBar> {
         if (s.contains(WidgetState.hovered) ||
             s.contains(WidgetState.focused) ||
             s.contains(WidgetState.pressed)) {
-          return colors.surfaceHover;
+          // The bar stands on bg-app, where surface-hover would not show.
+          return bar ? scheme.surface : colors.surfaceHover;
         }
         return null;
       }),
@@ -1314,6 +1316,8 @@ class AppMenuBarState extends State<AppMenuBar> {
               style: _itemStyle(context, bar: true).copyWith(
                 backgroundColor: WidgetStatePropertyAll(open ? scheme.primaryContainer : scheme.surface),
                 side: WidgetStatePropertyAll(BorderSide(color: colors.outlineControl)),
+                // It has its own fill: surface would not show on it.
+                overlayColor: _itemStyle(context).overlayColor,
               ),
               child: const Text('Details'),
             ),
@@ -1336,7 +1340,7 @@ class AppMenuBarState extends State<AppMenuBar> {
       constraints: const BoxConstraints(minHeight: menuBarHeight),
       child: DecoratedBox(
         decoration: BoxDecoration(
-          color: theme.colorScheme.surface,
+          color: theme.colorScheme.surfaceContainerLow,
           border: Border(bottom: BorderSide(color: theme.colorScheme.outline)),
         ),
         child: TapRegion(

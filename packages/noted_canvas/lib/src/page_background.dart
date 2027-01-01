@@ -166,6 +166,9 @@ class PageBackgroundPainter extends CustomPainter {
       pitch: pitch,
       devicePixelRatio: devicePixelRatio,
     );
+    // A row or line just outside the viewport must not show beyond it.
+    canvas.save();
+    canvas.clipRect(Offset.zero & size);
     if (p.dots.isNotEmpty) {
       final points = Float32List(p.dots.length * 2);
       for (var i = 0; i < p.dots.length; i++) {
@@ -199,6 +202,7 @@ class PageBackgroundPainter extends CustomPainter {
           ..isAntiAlias = false,
       );
     }
+    canvas.restore();
   }
 
   @override

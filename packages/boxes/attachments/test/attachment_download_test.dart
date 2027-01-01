@@ -71,7 +71,7 @@ void main() {
 
   late CanvasController c;
 
-  Future<void> show(WidgetTester t, FakeStore store, {bool image = false}) async {
+  Future<void> show(WidgetTester t, FakeStore store, {bool image = false, double height = 64}) async {
     t.view.physicalSize = const Size(1200, 800);
     t.view.devicePixelRatio = 1;
     addTearDown(t.view.reset);
@@ -80,7 +80,7 @@ void main() {
       ..register(const FileModule(), isDefault: true);
     final node = image
         ? _box(const ImageCodec(), 'b', ImageData(ref: imageRef, width: 4, height: 4), const Bounds(40, 40, 240, 200))
-        : _box(const FileCodec(), 'b', FileData(ref: ref), const Bounds(40, 40, 300, 64));
+        : _box(const FileCodec(), 'b', FileData(ref: ref), Bounds(40, 40, 300, height));
     final page = NotedPage.create(PageMeta.create(id: 'p', title: '', order: 0)).insertNode(node);
     c = CanvasController(page, modules);
     await t.pumpWidget(
@@ -126,6 +126,22 @@ void main() {
       expect(find.byWidgetPredicate((w) => w is Tooltip && w.message == 'The cloud says no'), findsOneWidget);
       expect(find.text('Retry'), findsOneWidget);
     });
+
+    for (final state in AttachmentDownload.values) {
+      for (final height in [40.0, 56.0, 64.0, 80.0]) {
+        testWidgets('${state.name}, $height high: nothing overflows as text grows, and a Retry stays', (t) async {
+          addTearDown(t.platformDispatcher.clearTextScaleFactorTestValue);
+          for (final scale in [1.0, 1.3, 1.5, 2.0]) {
+            t.platformDispatcher.textScaleFactorTestValue = scale;
+            await show(t, _DownloadStore()..state[fileName] = state, height: height);
+            expect(t.takeException(), isNull, reason: 'text at $scale');
+            expect(find.byKey(const ValueKey('file-box-name')), findsOneWidget);
+            expect(find.text('Retry'), state == AttachmentDownload.onDevice ? findsNothing : findsOneWidget);
+            await t.pumpWidget(const SizedBox());
+          }
+        });
+      }
+    }
 
     testWidgets('when the file is on the device the size shows, with no Retry', (t) async {
       final s = _DownloadStore();

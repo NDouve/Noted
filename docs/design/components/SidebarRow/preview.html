@@ -1,36 +1,55 @@
-<!-- @dsCard group="Navigation" height=300 subtitle="Header, divider, active with conflict, normal, unavailable" -->
+<!-- @dsCard group="Navigation" height=300 subtitle="Pages actions, a binder, divider, selected with conflict" -->
 <!doctype html>
 <html lang="en">
 <head>
 <meta charset="utf-8">
 <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&amp;display=swap" rel="stylesheet">
 <style>
-body{margin:0;padding:16px;background:var(--bg-sidebar);font-family:var(--font-sans);color:var(--text);font-size:14px}
-nav{width:var(--sidebar-width);display:flex;flex-direction:column;gap:2px}
-.hd{display:flex;align-items:center;gap:var(--space-2);padding:4px var(--space-2);font-size:12px;line-height:16px;font-weight:600;letter-spacing:.06em;text-transform:uppercase;color:var(--text-muted)}
-.chip{width:8px;height:8px;border-radius:var(--radius-sm);background:var(--binder-green)}
-.row{display:flex;align-items:center;gap:var(--space-2);min-height:var(--row);padding:0 var(--space-2);border-radius:var(--radius-md);color:var(--text);text-decoration:none}
-.row:hover{background:var(--surface-hover)}
-.row:focus-visible{outline:2px solid var(--accent);outline-offset:-2px}
-.chev{width:12px;font-size:10px;color:var(--text-muted)}
-.l1{padding-left:28px}
-.on{background:var(--accent-soft);color:var(--accent);font-weight:600}
-.on:hover{background:var(--accent-soft)}
-.dot{margin-left:auto;width:8px;height:8px;border-radius:var(--radius-full);background:var(--conflict)}
-.off{color:var(--text-disabled);flex-direction:column;align-items:flex-start;justify-content:center;padding-top:4px;padding-bottom:4px}
-.off small{font-size:12px;line-height:16px;color:var(--text-muted)}
+body{margin:0;padding:8px 0;background:var(--bg-sidebar);font-family:var(--font-sans);color:var(--text);font-size:13px;line-height:18px}
+nav{width:var(--sidebar-width);--b:var(--binder-green);--a:color-mix(in srgb,var(--binder-green) 68%,var(--text))}
+.hd{display:flex;align-items:center;min-height:24px;padding:0 8px 0 16px;font-size:11px;line-height:16px;font-weight:700;letter-spacing:.7px;text-transform:uppercase;color:var(--text-muted)}
+.rule{height:1px;margin:8px 8px 7px;background:var(--border)}
+.row,.band{position:relative;display:flex;align-items:center;min-height:26px;color:var(--text);text-decoration:none}
+.row{padding:0 10px 0 44px}
+.row::before{content:"";position:absolute;left:14px;right:8px;top:0;bottom:0;border-radius:4px;z-index:-1}
+.row:hover::before{background:var(--surface-hover)}
+.row:focus-visible{outline:none}
+.row:focus-visible::before{box-shadow:inset 0 0 0 2px var(--accent)}
+.l1{padding-left:60px}
+.spine::after{content:"";position:absolute;left:8px;top:0;bottom:0;width:2px;background:color-mix(in srgb,var(--a) 72%,var(--bg-sidebar))}
+.band{min-height:30px;font-weight:700;padding-left:21px}
+.band::before{content:"";position:absolute;left:8px;right:8px;top:0;bottom:0;border-radius:4px;background:color-mix(in srgb,var(--b) 8%,var(--bg-sidebar));z-index:-1}
+.on{font-weight:600}
+.on::before,.on:hover::before{background:color-mix(in srgb,var(--b) 18%,var(--bg-sidebar))}
+.mark{position:absolute;left:14px;top:5px;bottom:5px;width:2px;background:var(--a)}
+.chev{position:absolute;margin-left:-20px;color:var(--text-muted)}
+.dot{margin-left:auto;margin-right:28px;width:8px;height:8px;border-radius:var(--radius-full);background:var(--conflict)}
+.more{margin-left:auto;margin-right:16px;color:var(--text-muted)}
+nav{position:relative;z-index:0}
+.acts{display:flex;margin-left:auto}
+.acts span{display:grid;place-items:center;width:24px;height:24px}
+.bk{margin:0 6px 0 0;color:var(--a)}
+@media (prefers-color-scheme:dark){
+:root:not([data-theme="light"]) nav{--a:color-mix(in srgb,var(--binder-green) 80%,var(--text))}
+:root:not([data-theme="light"]) .band::before{background:color-mix(in srgb,var(--b) 12%,var(--bg-sidebar))}
+:root:not([data-theme="light"]) .on::before{background:color-mix(in srgb,var(--b) 26%,var(--bg-sidebar))}
+}
+:root[data-theme="dark"] nav{--a:color-mix(in srgb,var(--binder-green) 80%,var(--text))}
+:root[data-theme="dark"] .band::before{background:color-mix(in srgb,var(--b) 12%,var(--bg-sidebar))}
+:root[data-theme="dark"] .on::before{background:color-mix(in srgb,var(--b) 26%,var(--bg-sidebar))}
 </style>
 </head>
 <body>
 <nav aria-label="Page tree">
-  <div class="hd"><span class="chip"></span>Projects</div>
-  <a class="row" href="#"><span class="chev">▾</span>Projects</a>
-  <a class="row l1 on" href="#" aria-current="page">Phase 1 — Site survey<span class="dot" role="img" aria-label="Has a conflict"></span></a>
-  <a class="row l1" href="#">Phase 2 — Design</a>
-  <a class="row l1" href="#">Meetings</a>
-  <div class="hd" style="margin-top:12px"><span class="chip" style="background:var(--text-muted)"></span>Pages</div>
+  <div class="hd">Pages<span class="acts"><span aria-label="New binder"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round" aria-hidden="true"><path d="M3 6h6l2 2h10v11H3z"/><path d="M12 11v5M9.5 13.5h5"/></svg></span><span aria-label="Open binder…"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round" aria-hidden="true"><path d="M3 19V6h6l2 2h8v3M3 19l3-8h16l-3 8z"/></svg></span><span aria-label="New page"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg></span><span aria-label="Pages options">⋯</span></span></div>
   <a class="row" href="#">Inbox</a>
-  <a class="row off" href="#">Survey photos<small>On another device · read-only</small></a>
+  <a class="row" href="#">Reading list</a>
+  <div class="rule"></div>
+  <div class="hd">Binders</div>
+  <div class="band spine"><span style="color:var(--text-muted);margin-right:8px">▾</span><svg class="bk" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round" aria-hidden="true"><path d="M6 3h13v18H6a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2zM10 3v8l2.5-2 2.5 2V3"/></svg>Projects<span class="more">⋯</span></div>
+  <a class="row spine" href="#"><span class="chev">▾</span>Phase 1</a>
+  <a class="row l1 on spine" href="#" aria-current="page"><span class="mark"></span>Site survey<span class="dot" role="img" aria-label="Has a conflict"></span></a>
+  <a class="row l1 spine" href="#">Meetings</a>
 </nav>
 </body>
 </html>
