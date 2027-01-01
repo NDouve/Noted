@@ -29,6 +29,7 @@ import 'package:noted_canvas/noted_canvas.dart';
 import 'package:noted_core/noted_core.dart';
 
 import 'support/png_builder.dart';
+import 'support/real_io.dart' show realIoScale;
 import 'support/settle_saves.dart';
 import 'support/shell_world.dart';
 import 'support/zip_builder.dart';
@@ -111,7 +112,10 @@ void main() {
   }
 
   Future<void> until(WidgetTester t, bool Function() done) async {
-    for (var i = 0; i < 400 && !done(); i++) {
+    // By the clock, not by rounds: a sheet drawn on a busy machine takes longer
+    // than 400 of them (CI 51868654172).
+    final end = DateTime.now().add(const Duration(seconds: 20) * realIoScale);
+    while (!done() && DateTime.now().isBefore(end)) {
       await t.pump(const Duration(milliseconds: 50));
       await t.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 10)));
     }

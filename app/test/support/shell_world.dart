@@ -19,6 +19,7 @@ import 'package:noted_box_note/noted_box_note.dart';
 import 'package:noted_core/noted_core.dart';
 
 import 'notebook_folder.dart';
+import 'real_io.dart' show realIoScale;
 import 'test_watchdog.dart';
 
 /// The app window over a real notebook in a temp folder, for the menu bar,
@@ -205,7 +206,7 @@ extension ShellWorldOpen on ShellWorld {
     // after 80 rounds (4 s), so a slow disk doesn't spend a limit of the app's on
     // it (Notebook.leaveSaveLimit, 5 s).
     final waited = Stopwatch()..start();
-    for (var i = 0; !done && waited.elapsed < const Duration(seconds: 30); i++) {
+    for (var i = 0; !done && waited.elapsed < const Duration(seconds: 30) * realIoScale; i++) {
       await t.pump(Duration(milliseconds: i < 80 ? 50 : 0));
       await t.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 20)));
     }

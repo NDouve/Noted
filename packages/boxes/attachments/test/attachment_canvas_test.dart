@@ -280,14 +280,17 @@ void main() {
   Future<AttachmentConversion?> toFolder(WidgetTester t, PageFolderFakeStore s) =>
       t.runAsync(() => convertPageAttachments(c, s, AttachmentStorage.folder, failedDestinations: s.failedDestinations));
 
-  // Lets real image decoding finish, then rebuilds.
-  Future<void> settleReal(WidgetTester t) async {
-    for (var i = 0; i < 5; i++) {
+  // Lets real file reads and image decoding run, then rebuilds, until [what]
+  // shows [count] times.
+  Future<void> settleUntil(WidgetTester t, Finder what, int count) async {
+    final clock = Stopwatch()..start();
+    while (what.evaluate().length != count && clock.elapsed < const Duration(seconds: 30)) {
       await t.runAsync(
-        () => Future<void>.delayed(const Duration(milliseconds: 50)),
+        () => Future<void>.delayed(const Duration(milliseconds: 20)),
       );
       await t.pump();
     }
+    expect(what, findsNWidgets(count));
   }
 
   testWidgets(
@@ -445,18 +448,16 @@ void main() {
         const Bounds(300, 40, 280, 64),
       );
       await pump(t, nodes: [image, file]);
-      await settleReal(t);
-      expect(find.byKey(const ValueKey('still-syncing')), findsNWidgets(2));
+      await settleUntil(t, find.byKey(const ValueKey('still-syncing')), 2);
       expect(find.byKey(const ValueKey('image-box-picture')), findsNothing);
 
-      // Real time: the box reads the file and decodes it.
+      // Real time: the box reads the file, caches its display copy and decodes it.
       await t.runAsync(() async {
         store.arrive('$hash.png', redPng);
         store.arrive('${contentHash(pdf)}.pdf', pdf);
-        await Future<void>.delayed(const Duration(milliseconds: 300));
       });
-      await settleReal(t);
-      expect(find.byKey(const ValueKey('still-syncing')), findsNothing);
+      await settleUntil(t, find.byKey(const ValueKey('image-box-picture')), 1);
+      await settleUntil(t, find.byKey(const ValueKey('still-syncing')), 0);
       expect(find.byKey(const ValueKey('image-box-picture')), findsOneWidget);
       expect(find.text(formatByteSize(pdf.length)), findsOneWidget);
       // The display copy was cached outside the page folder.

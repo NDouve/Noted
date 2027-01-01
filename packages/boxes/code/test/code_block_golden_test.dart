@@ -16,7 +16,7 @@ import 'package:noted_core/noted_core.dart';
 import 'code_test_support.dart';
 
 // The goldens are made on Linux with `flutter test --update-goldens`; the
-// package's flutter_test_config.dart lets 0.5 % of the pixels differ.
+// limits on what may differ are in noted_canvas's test/support/goldens.dart.
 
 const _sample = CodeData(
   language: 'dart',

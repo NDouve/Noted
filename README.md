@@ -10,7 +10,7 @@ An open-source, OneNote-style notebook for Windows, macOS, iPad and Android, bui
 Mobile builds keep notes on the device. iPad and Android can also pull a OneDrive or WebDAV folder, read-only; iPad can use an iCloud Drive folder.
 
 ## Builds
-CI (`.github/workflows/ci.yml`) runs analyze and tests and builds Windows and macOS on every push and pull request; pushes to `main` also build an unsigned iOS `.ipa` and an Android `.apk`. Download them from the run's Artifacts (kept 14 days). A nightly workflow also builds macOS and the `.ipa`.
+On every push and pull request, CI (`.github/workflows/ci.yml`) runs analyze and tests and builds Windows, and `mac-builds.yml` builds macOS; pushes to `main` also build an Android `.apk` (CI) and an unsigned iOS `.ipa` (`mac-builds.yml`). A manual CI run makes all four. Download them from the run's Artifacts (kept 14 days). A nightly workflow also builds macOS and the `.ipa`.
 
 On iPad, the Noted folder shows in the Files app under On My iPad > Noted, so notes can be copied off by hand.
 

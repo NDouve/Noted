@@ -26,7 +26,6 @@ import 'package:noted_canvas/noted_canvas.dart' show DesignColors, DesignMetrics
 import 'package:noted_core/noted_core.dart';
 
 import 'support/notebook_folder.dart';
-import 'support/real_io.dart';
 import 'support/settle_saves.dart';
 
 void main() {
@@ -115,10 +114,7 @@ void main() {
     final chain = <String>[];
 
     Future<void> settle(WidgetTester t) async {
-      for (var i = 0; i < 6; i++) {
-        await t.pump(const Duration(milliseconds: 100));
-        await t.runAsync(() => realIoPause(30));
-      }
+      await settleIdle(t, [nb]);
       await t.pumpAndSettle();
     }
 
@@ -161,10 +157,7 @@ void main() {
 
     Future<void> finish(WidgetTester t) async {
       await t.pumpWidget(const SizedBox());
-      for (var i = 0; i < 6; i++) {
-        await t.pump(const Duration(milliseconds: 100));
-        await t.runAsync(() => realIoPause(30));
-      }
+      await settleIdle(t, [nb]);
       await settleSaves(t, nb);
       await t.runAsync(() async {
         nb.dispose();
