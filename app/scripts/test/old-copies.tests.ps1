@@ -13,8 +13,8 @@
 
   On Windows the tests run the real held files, shortcuts and registry. On
   another system (no Win32, COM or registry) the script's functions for those
-  are replaced, so only the rules are tested; the server refresh and the run
-  of the script itself are Windows only.
+  are replaced, so only the rules are tested; a server that runs while it is
+  replaced and the run of the script itself are Windows only.
 
   Run: Invoke-Pester app\scripts\test\old-copies.tests.ps1
 #>
@@ -62,6 +62,69 @@ function Set-PortableCalls {
   function global:Get-OldClassValue($Roots, [string]$SubKey, [string]$Name) { $global:OldTestRegistry["$SubKey|$Name"] }
   function global:Set-OldClassValue($Roots, [string]$SubKey, [string]$Name, [string]$Value) { $global:OldTestRegistry["$SubKey|$Name"] = $Value }
   function global:Send-OldAssociationsChanged { }
+  function global:Initialize-NotedHeldFile { if (-not ('NotedHeldFile' -as [type])) { Add-Type -TypeDefinition $global:OldTestHeldFile } }
+  # A server here is a file that says what it would answer (New-Server).
+  function global:Get-McpServerVersion([string]$Exe) {
+    if ([IO.File]::ReadAllText($Exe) -cnotmatch "`nserver (\S+) (\S+) ") { return @{ Ok = $false; Error = 'no answer' } }
+    @{ Ok = $true; Name = $Matches[1]; Version = $Matches[2]; Error = $null }
+  }
+}
+
+# mcp-install.ps1's held files without Win32, for the installer's own steps: a
+# hold is a path, and a rename never replaces.
+$global:OldTestHeldFile = @'
+using System;
+using System.ComponentModel;
+using System.IO;
+using System.Security.Cryptography;
+public sealed class NotedHold : IDisposable {
+  public string Path, Folder, Name, Identity, LastHash;
+  public bool IsDisposed;
+  public NotedHold(string folder, string name) {
+    Folder = folder; Name = name; Path = name == null ? folder : System.IO.Path.Combine(folder, name);
+    Identity = Path;
+  }
+  public byte[] ReadAll() { return File.ReadAllBytes(Path); }
+  public string Hash() {
+    using (SHA256 sha = SHA256.Create()) LastHash = BitConverter.ToString(sha.ComputeHash(ReadAll())).Replace("-", "");
+    return LastHash;
+  }
+  public void Dispose() { IsDisposed = true; }
+}
+public static class NotedHeldFile {
+  public static NotedHold HoldFolder(string path) { return new NotedHold(path, null); }
+  public static NotedHold HoldToAct(NotedHold folder, string name, bool exe) { return HoldToRead(System.IO.Path.Combine(folder.Path, name)); }
+  public static NotedHold HoldToRead(string path) {
+    if (!File.Exists(path)) throw new Win32Exception(2);
+    return new NotedHold(System.IO.Path.GetDirectoryName(path), System.IO.Path.GetFileName(path));
+  }
+  public static NotedHold OpenLock(NotedHold folder) {
+    NotedHold h = new NotedHold(folder.Path, "noted_mcp.install.lock");
+    File.WriteAllBytes(h.Path, new byte[0]);
+    return h;
+  }
+  public static string CreateFromHold(NotedHold folder, string name, NotedHold source) {
+    string to = System.IO.Path.Combine(folder.Path, name);
+    File.Copy(source.Path, to);
+    return to;
+  }
+  public static void Rename(NotedHold h, string name, string pattern) {
+    string to = System.IO.Path.Combine(h.Folder, name);
+    if (File.Exists(to)) throw new Win32Exception(183);
+    File.Move(h.Path, to);
+    h.Name = name; h.Path = to;
+  }
+  public static void Delete(NotedHold h) { File.Delete(h.Path); h.Dispose(); }
+  public static void ReleaseDelete(NotedHold h) { }
+}
+'@
+
+# A server that answers with $Version: on Windows a fake server exe, elsewhere
+# a file nothing starts.
+function New-Server([string]$Path, [string]$Version, [string]$Payload = '', [string]$Mode = 'answer') {
+  if ($script:onWindows) { New-FakeMcpServer $Path $Version $Payload $Mode; return }
+  $says = switch ($Mode) { 'answer' { "server noted $Version " } 'wrongName' { "server other $Version " } default { 'nothing ' } }
+  New-File $Path ([byte[]]((Get-ImageBytes) + [Text.Encoding]::ASCII.GetBytes("`n$says$Payload")))
 }
 
 function Import-OldCopies {
@@ -817,19 +880,15 @@ Describe 'server versions' {
 
 Describe '-RefreshServer with an installed server' {
   BeforeEach {
-    if ($script:onWindows) {
-      Import-OldCopies; $script:w = New-World; $script:procs = @()
-      $script:dir = Join-Path $script:w.Local 'Noted\mcp'
-      $script:stable = Join-Path $script:dir 'noted_mcp.exe'
-      New-FakeMcpServer (Join-Path $script:w.A 'noted_mcp.exe') '0.2.0' 'new'
-      New-File (Join-Path $script:w.A 'noted_mcp.version') '0.2.0'
-    }
+    Import-OldCopies; $script:w = New-World; $script:procs = @()
+    $script:dir = Join-Path (Join-Path $script:w.Local 'Noted') 'mcp'
+    $script:stable = Join-Path $script:dir 'noted_mcp.exe'
+    New-Server (Join-Path $script:w.A 'noted_mcp.exe') '0.2.0' 'new'
+    New-File (Join-Path $script:w.A 'noted_mcp.version') '0.2.0'
   }
   AfterEach {
-    if ($script:onWindows) {
-      foreach ($p in @($script:procs)) { Stop-ScratchExe $p }
-      Remove-World $script:w; Remove-OldCopiesFunctions
-    }
+    foreach ($p in @($script:procs)) { Stop-ScratchExe $p }
+    Remove-World $script:w; Remove-OldCopiesFunctions
   }
 
   function Get-Result { (Invoke-OldRefresh $script:w.Roots).result }
@@ -848,8 +907,8 @@ Describe '-RefreshServer with an installed server' {
       @{ n = 'a newer version'; version = '0.3.0'; mode = 'answer'; result = 'current' },
       @{ n = 'a server that does not answer'; version = '0.1.0'; mode = 'silent'; result = 'left' },
       @{ n = 'another program in its place'; version = '0.1.0'; mode = 'wrongName'; result = 'left' })) {
-    It "leaves $($case.n)" -Skip:(-not $script:onWindows) {
-      New-FakeMcpServer $script:stable $case.version 'installed' $case.mode
+    It "leaves $($case.n)" {
+      New-Server $script:stable $case.version 'installed' $case.mode
       $before = (Get-FileHash -LiteralPath $script:stable).Hash
       Get-Result | Should Be $case.result
       (Get-FileHash -LiteralPath $script:stable).Hash | Should Be $before
@@ -857,16 +916,62 @@ Describe '-RefreshServer with an installed server' {
     }
   }
 
-  It 'says none for a folder with only a previous copy aside, which stays aside' -Skip:(-not $script:onWindows) {
-    $aside = Join-Path $script:dir ('noted_mcp.old-' + ('0' * 32) + '.exe')
-    New-FakeMcpServer $aside '0.1.0' 'old'
-    Get-Result | Should Be 'none'
-    Test-Path -LiteralPath $script:stable | Should Be $false
-    Test-Path -LiteralPath $aside | Should Be $true
+  # What a stopped install leaves: the copy under its aside name, and no other.
+  function New-Aside([string]$Version, [string]$Mode = 'answer') {
+    $script:aside = Join-Path $script:dir ('noted_mcp.old-' + ('0' * 32) + '.exe')
+    New-Server $script:aside $Version 'old' $Mode
   }
 
-  It 'says failed when A''s server is not the version beside it, and keeps the old one' -Skip:(-not $script:onWindows) {
-    New-FakeMcpServer $script:stable '0.1.0' 'old'
+  It 'puts a copy back that only its aside is left of, and replaces it when it is older' {
+    New-Aside '0.1.0'
+    Get-Result | Should Be 'updated'
+    Test-Same $script:stable (Join-Path $script:w.A 'noted_mcp.exe') | Should Be $true
+    (@(Get-ChildItem -LiteralPath $script:dir -Force | ForEach-Object { $_.Name }) -join ',') | Should Be 'noted_mcp.exe'
+  }
+
+  foreach ($version in '0.2.0', '0.3.0') {
+    It "puts a copy of version $version back from its aside, and leaves it" {
+      New-Aside $version
+      $before = (Get-FileHash -LiteralPath $script:aside).Hash
+      Get-Result | Should Be 'current'
+      (Get-FileHash -LiteralPath $script:stable).Hash | Should Be $before
+      Test-Path -LiteralPath $script:aside | Should Be $false
+    }
+  }
+
+  foreach ($mode in 'silent', 'wrongName') {
+    It "says none for an aside that is no server ($mode), which stays, and installs nothing" {
+      New-Aside '0.1.0' $mode
+      $before = Get-Snapshot $script:dir
+      Get-Result | Should Be 'none'
+      Get-Snapshot $script:dir | Should Be $before
+    }
+  }
+
+  It 'puts the copy back also when A has no version beside its server, and says failed' {
+    [IO.File]::Delete((Join-Path $script:w.A 'noted_mcp.version'))
+    New-Aside '0.1.0'
+    $before = (Get-FileHash -LiteralPath $script:aside).Hash
+    Get-Result | Should Be 'failed'
+    (Get-FileHash -LiteralPath $script:stable).Hash | Should Be $before
+  }
+
+  It 'says none, and changes nothing, for a folder with other files only' {
+    New-File (Join-Path $script:dir 'noted_mcp.old-mine.exe') 'mine'
+    $before = Get-Snapshot $script:dir
+    Get-Result | Should Be 'none'
+    Get-Snapshot $script:dir | Should Be $before
+  }
+
+  It 'makes no folder when asked to upgrade a server that was never installed' {
+    $status = @{}
+    Install-McpServer (Join-Path $script:w.A 'noted_mcp.exe') $script:w.Local -ExpectVersion '0.2.0' -Status $status -UpgradeOnly 6>$null | Should BeNullOrEmpty
+    $status.Result | Should Be 'none'
+    Test-Path -LiteralPath (Join-Path $script:w.Local 'Noted') | Should Be $false
+  }
+
+  It 'says failed when A''s server is not the version beside it, and keeps the old one' {
+    New-Server $script:stable '0.1.0' 'old'
     [IO.File]::WriteAllText((Join-Path $script:w.A 'noted_mcp.version'), '0.4.0')
     $before = (Get-FileHash -LiteralPath $script:stable).Hash
     Get-Result | Should Be 'failed'

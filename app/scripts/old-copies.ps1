@@ -902,13 +902,18 @@ function Invoke-OldMove($Roots, [string]$Token) {
 # Design section 5: an installed server that answers with a lower version than
 # A's is replaced by A's, under 0293's rules. None is ever installed.
 function Invoke-OldRefresh($Roots) {
-  $copy = Join-OldPath $Roots.Local 'Noted\mcp\noted_mcp.exe'
-  if (-not [IO.File]::Exists($copy)) { return [ordered]@{ result = 'none' } }
+  $dir = Join-OldPath $Roots.Local 'Noted\mcp'
   $status = @{}
   $path = $null
   try {
+    # A stopped install can leave the copy under its aside name only.
+    if (-not [IO.Directory]::Exists($dir) -or -not (@([IO.Directory]::GetFiles($dir) | ForEach-Object { [IO.Path]::GetFileName($_) }) -match '^noted_mcp(\.old-[0-9a-f]{32})?\.exe$')) {
+      return [ordered]@{ result = 'none' }
+    }
     $source = Join-Path $Roots.A 'noted_mcp.exe'
-    $version = Get-McpExpectedVersion -Exe $source -Pubspec ''
+    # Without a version nothing is replaced, but a missing copy still comes back.
+    $version = ''
+    try { $version = Get-McpExpectedVersion -Exe $source -Pubspec '' } catch { }
     $path = Install-McpServer $source $Roots.Local -ExpectVersion $version -Status $status -UpgradeOnly 6>$null
   } catch { }
   $result = if ($status.Result) { $status.Result } elseif ($path) { 'updated' } else { 'failed' }

@@ -773,7 +773,8 @@ function Compare-McpVersion([string]$A, [string]$B) {
 # $SourceError is why the caller found none: the install then only repairs a
 # missing copy from an aside and returns nothing.
 # With -UpgradeOnly (old-copies.ps1) only an installed copy that answers as the
-# server with a version below $ExpectVersion is replaced; none is made. When
+# server with a version below $ExpectVersion is replaced; none is made, but a
+# missing copy is first restored from an aside, as in every install. When
 # nothing is replaced for that reason, $Status.Result says why: 'none',
 # 'current' (that version or a higher one) or 'left' (it doesn't answer,
 # something else is in its place, or another install runs).
@@ -974,6 +975,7 @@ function Install-McpServer([string]$Source, [string]$Root = $env:LOCALAPPDATA, [
   }
 
   try {
+    if ($UpgradeOnly -and -not [IO.Directory]::Exists($dir)) { if ($Status) { $Status.Result = 'none' }; return $null }
     [void][IO.Directory]::CreateDirectory($dir)
     try { $folder = [NotedHeldFile]::HoldFolder($dir) } catch {
       Write-Host "The MCP server was NOT installed: the folder $dir could not be held ($(Get-HoldErrorText $_.Exception)); nothing was changed."
@@ -1002,23 +1004,6 @@ function Install-McpServer([string]$Source, [string]$Root = $env:LOCALAPPDATA, [
     }
     Step '0'
 
-    # -UpgradeOnly: whether there is a copy, and its version, are settled here,
-    # under the lock, and the copy stays held. A missing copy is not made, not
-    # even from an aside.
-    if ($UpgradeOnly) {
-      if (-not [IO.File]::Exists($stable)) { if ($Status) { $Status.Result = 'none' }; return $null }
-      if (-not $eOk) { return $null }
-      if ($Status) { $Status.Result = 'left' }
-      $r = Request-McpHold $folder 'noted_mcp.exe' $true
-      if (-not $r.Hold) { return $null }
-      $ctx.G = $r.Hold
-      $ctx.HOld = $ctx.G.Hash()
-      $u = Probe $stable
-      if (-not ($u.Ok -and $u.Name -ceq 'noted' -and $u.Version -cmatch $reVersion)) { return $null }
-      if ((Compare-McpVersion $u.Version $ExpectVersion) -ge 0) { if ($Status) { $Status.Result = 'current' }; return $null }
-      if ($Status) { $Status.Result = $null }
-    }
-
     # I2. A missing copy with a previous copy aside (a kill or a failed step
     # left it) is put back first, before any source or version is needed.
     if (-not [IO.File]::Exists($stable)) {
@@ -1040,6 +1025,25 @@ function Install-McpServer([string]$Source, [string]$Root = $env:LOCALAPPDATA, [
         Write-Host "Restored the previous MCP copy: $stable"
         break
       }
+    }
+
+    # -UpgradeOnly: whether there is a copy (a restored one counts), and its
+    # version, are settled here, under the lock, and the copy stays held. A
+    # missing copy is not made.
+    if ($UpgradeOnly) {
+      if (-not [IO.File]::Exists($stable)) { if ($Status) { $Status.Result = 'none' }; return $null }
+      if (-not $eOk) { return $null }
+      if ($Status) { $Status.Result = 'left' }
+      if (-not $ctx.G) {
+        $r = Request-McpHold $folder 'noted_mcp.exe' $true
+        if (-not $r.Hold) { return $null }
+        $ctx.G = $r.Hold
+        $ctx.HOld = $ctx.G.Hash()
+      }
+      $u = Probe $stable
+      if (-not ($u.Ok -and $u.Name -ceq 'noted' -and $u.Version -cmatch $reVersion)) { return $null }
+      if ((Compare-McpVersion $u.Version $ExpectVersion) -ge 0) { if ($Status) { $Status.Result = 'current' }; return $null }
+      if ($Status) { $Status.Result = $null }
     }
     if ($SourceError) {
       Write-Host "The MCP server was NOT installed ($SourceError)."
