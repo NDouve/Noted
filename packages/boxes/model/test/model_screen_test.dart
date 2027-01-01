@@ -11,6 +11,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:noted_box_model/model_model.dart';
 import 'package:noted_box_model/noted_box_model.dart';
+import 'package:noted_box_model/src/ui/model_controls.dart';
 
 import 'model_ui_support.dart';
 
@@ -199,5 +200,81 @@ void main() {
     await w.pump();
     expect(w.canvas.currentState!.commands[ModelCommandIds.insert]!.label, '3D model');
     expect(find.bySemanticsLabel(RegExp(r'^3D model($|\n|,)')), findsWidgets);
+  });
+
+  group('a box of', () {
+    const long = 'server-rack-shelf-bracket-v3.stl';
+
+    Future<ModelWorld> sized(WidgetTester t, Size size, {bool isEmpty = false, double textScale = 1}) async {
+      final folder = ModelFolder();
+      final w = ModelWorld(
+        t,
+        folder: folder,
+        size: size,
+        data: isEmpty ? null : modelData(folder, rackStl(), name: long),
+        pick: () async => null,
+      );
+      await w.pump(textScale: textScale);
+      return w;
+    }
+
+    for (final (size, hasName) in [(const Size(320, 240), true), (const Size(160, 120), false)]) {
+      testWidgets('${size.width} says its size, ${hasName ? 'after its name' : 'without the dot of a name left out'}', (
+        t,
+      ) async {
+        final w = await sized(t, size);
+        expect(w.status, hasName ? '$long · 450 x 600 x 180 mm' : '450 x 600 x 180 mm');
+      });
+    }
+
+    testWidgets('240, turned: the size stays without the dot', (t) async {
+      final w = await sized(t, const Size(240, 180));
+      await w.select();
+      await w.drag(const Offset(40, 20));
+      expect(w.status, '450 x 600 x 180 mm');
+    });
+
+    testWidgets('a short name keeps its dot', (t) async {
+      final folder = ModelFolder();
+      final data = modelData(folder, rackStl()).change({'title': 'A'});
+      final w = ModelWorld(t, folder: folder, size: const Size(220, 160), data: data);
+      await w.pump();
+      expect(w.status, 'A · 450 x 600 x 180 mm');
+    });
+
+    for (final (size, textScale, isShown) in [
+      (const Size(320, 240), 1.0, true),
+      (const Size(240, 180), 1.0, true),
+      (const Size(160, 120), 1.0, false),
+      (const Size(240, 240), 2.0, false),
+    ]) {
+      testWidgets('${size.width}, turned, text $textScale: Keep this view is ${isShown ? 'readable' : 'left out'}', (
+        t,
+      ) async {
+        final w = await sized(t, size, textScale: textScale);
+        await w.select();
+        await w.drag(const Offset(40, 20));
+        expect(w.control.viewport.place, isNotNull);
+        expect(_keep, isShown ? findsOneWidget : findsNothing);
+        if (isShown) {
+          final text = t.renderObject<RenderBox>(_keep);
+          expect(t.getRect(_keep).height / text.size.height, greaterThan(0.9), reason: 'not scaled down');
+        }
+      });
+    }
+
+    testWidgets('160 x 120 without a file shows its whole card', (t) async {
+      final w = await sized(t, const Size(160, 120), isEmpty: true);
+      void isWhole() {
+        final card = t.getRect(find.byType(ModelCard)), room = t.getRect(w.surface);
+        expect(card.top, greaterThanOrEqualTo(room.top));
+        expect(card.bottom, lessThanOrEqualTo(room.bottom));
+      }
+
+      isWhole();
+      await w.select();
+      expect(find.text('Add file'), findsOneWidget);
+      isWhole();
+    });
   });
 }

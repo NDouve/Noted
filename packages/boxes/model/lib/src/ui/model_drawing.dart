@@ -69,8 +69,8 @@ class ModelDrawing extends StatelessWidget {
     ].reduce((a, b) => a > b ? a : b);
     return LayoutBuilder(
       builder: (context, constraints) {
-        // A box too small for both shows the model.
-        final hasStatus = constraints.maxHeight >= 3 * line && constraints.maxWidth >= 120;
+        // A box too small for both shows the model, or the words for none.
+        final hasStatus = constraints.maxHeight >= (control.hasNoFile ? 4 : 3) * line && constraints.maxWidth >= 120;
         return Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
@@ -327,8 +327,15 @@ class ModelDrawing extends StatelessWidget {
       final data = control.data;
       final isKept = viewport.isKept(data, isTooDense: control.isTooDense(data));
       if (viewport.place == null && data.view == null || isKept) return const SizedBox.shrink();
+      // Left out where it would be too small to read: the panel has it too.
+      final words = _widthOf(
+        context,
+        ModelText.keepView,
+        NotedTypography.of(context).small.copyWith(fontWeight: FontWeight.w600),
+      );
+      if (words + 2 * NotedMetrics.of(context).space2 > width / 2) return const SizedBox.shrink();
       return ConstrainedBox(
-        constraints: BoxConstraints(maxWidth: width * 0.4),
+        constraints: BoxConstraints(maxWidth: width / 2),
         child: FittedBox(
           fit: BoxFit.scaleDown,
           child: ModelTextButton(label: ModelText.keepView, isOutlined: true, onPressed: control.keepView),
@@ -336,6 +343,18 @@ class ModelDrawing extends StatelessWidget {
       );
     },
   );
+
+  static double _widthOf(BuildContext context, String words, TextStyle style) {
+    final painter = TextPainter(
+      text: TextSpan(text: words, style: style),
+      textDirection: Directionality.of(context),
+      textScaler: MediaQuery.textScalerOf(context),
+      maxLines: 1,
+    )..layout();
+    final width = painter.width;
+    painter.dispose();
+    return width;
+  }
 
   Widget _status(BuildContext context, double boxWidth) {
     final data = control.data, metrics = NotedMetrics.of(context), colors = Theme.of(context).colorScheme;
@@ -358,22 +377,33 @@ class ModelDrawing extends StatelessWidget {
                 // The size keeps its room: the name is what is cut.
                 child: LayoutBuilder(
                   key: modelStatusKey,
-                  builder: (context, constraints) => Row(
-                    children: [
-                      Flexible(child: Text(named ?? '', style: style, maxLines: 1, overflow: TextOverflow.ellipsis)),
-                      if (size != null)
-                        ConstrainedBox(
-                          constraints: BoxConstraints(maxWidth: constraints.maxWidth),
-                          child: Text(
-                            named == null ? size : ' · $size',
-                            style: style,
-                            maxLines: 1,
-                            softWrap: false,
-                            overflow: TextOverflow.ellipsis,
+                  builder: (context, constraints) {
+                    // A name without room for a few letters is left out, with its dot.
+                    final room = size == null
+                        ? double.infinity
+                        : constraints.maxWidth - _widthOf(context, ' · $size', style);
+                    final least = MediaQuery.textScalerOf(context).scale(style.fontSize!) * 2;
+                    final shown = named == null || room < least && room < _widthOf(context, named, style) ? null : named;
+                    return Row(
+                      children: [
+                        if (shown != null || size == null)
+                          Flexible(
+                            child: Text(shown ?? '', style: style, maxLines: 1, overflow: TextOverflow.ellipsis),
                           ),
-                        ),
-                    ],
-                  ),
+                        if (size != null)
+                          ConstrainedBox(
+                            constraints: BoxConstraints(maxWidth: constraints.maxWidth),
+                            child: Text(
+                              shown == null ? size : ' · $size',
+                              style: style,
+                              maxLines: 1,
+                              softWrap: false,
+                              overflow: TextOverflow.ellipsis,
+                            ),
+                          ),
+                      ],
+                    );
+                  },
                 ),
               ),
             ),
