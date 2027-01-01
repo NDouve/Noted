@@ -394,7 +394,10 @@ final List<(String query, String text)> refusedSearches = [
 ];
 
 /// Ranges refused for their form, whatever the box.
-const List<String> refusedRanges = ['A0', 'B2:', 'Budget', 'Budget!A1,B2', 'Budget!', '1:2', 'XFE1', 'A1048577'];
+const List<String> refusedRanges = [
+  'A0', 'B2:', 'Budget', 'Budget!A1,B2', 'Budget!', '1:2', 'XFE1', 'A1048577', //
+  '!A1', "''!A1", 'First:!A1', ':Last!A1', 'First:Middle:Last!A1',
+];
 
 /// The answer to each of them.
 const String refusedRangeText = "Give the range as 'Sheet name'!A1:F40 or 'Sheet name'!B2.";

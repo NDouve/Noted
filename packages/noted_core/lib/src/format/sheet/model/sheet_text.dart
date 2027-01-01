@@ -333,20 +333,29 @@ final RegExp _cellRange = RegExp(r'^\$?([A-Za-z]{1,3})\$?(\d{1,7})(?::\$?([A-Za-
 /// The cells asked for, on the sheets from [CellRange.sheet] to `lastSheet`.
 typedef _Asked = ({CellRange range, int lastSheet});
 
+/// The sheet names [range], without space around it, gives before its cells:
+/// none, one or two. Null when they have another form.
+List<String>? _sheetPart(String range) {
+  // A cell never holds a `!`; a sheet's name can.
+  final bang = range.lastIndexOf('!');
+  if (bang < 0) return const [];
+  final written = range.substring(0, bang).trim();
+  final quoted = written.length > 1 && written.startsWith("'") && written.endsWith("'");
+  final name = quoted ? written.substring(1, written.length - 1).replaceAll("''", "'") : written;
+  // A name is never empty and never holds a colon.
+  final names = name.split(':');
+  return names.length > 2 || names.any((n) => n.isEmpty) ? null : names;
+}
+
 /// Null when [text] isn't a range or names no sheet.
 _Asked? _readRange(String text, SheetData data, List<String> names) {
   final trimmed = text.trim();
-  // A cell never holds a `!`; a sheet's name can.
-  final bang = trimmed.lastIndexOf('!');
+  final sheets = _sheetPart(trimmed);
+  if (sheets == null) return null;
   var first = 0, last = 0;
-  if (bang >= 0) {
-    final written = trimmed.substring(0, bang).trim();
-    final quoted = written.length > 1 && written.startsWith("'") && written.endsWith("'");
-    final name = quoted ? written.substring(1, written.length - 1).replaceAll("''", "'") : written;
-    // A name never holds a colon.
-    final colon = name.indexOf(':');
-    final from = _sheetNamed(colon < 0 ? name : name.substring(0, colon), data, names);
-    final to = colon < 0 ? from : _sheetNamed(name.substring(colon + 1), data, names);
+  if (sheets.isNotEmpty) {
+    final from = _sheetNamed(sheets.first, data, names);
+    final to = sheets.length < 2 ? from : _sheetNamed(sheets.last, data, names);
     if (from < 0 || to < 0) return null;
     first = math.min(from, to);
     last = math.max(from, to);
@@ -368,7 +377,10 @@ CellRange? _readCells(String text, int sheet) {
 
 /// Whether [range] has the form [sheetAiText] takes. Whether a box has its sheet
 /// only the box's data can tell.
-bool isSheetRange(String range) => _readCells(range.trim(), 0) != null;
+bool isSheetRange(String range) {
+  final trimmed = range.trim();
+  return _sheetPart(trimmed) != null && _readCells(trimmed, 0) != null;
+}
 
 const String _rangeForm = "Give the range as 'Sheet name'!A1:F40 or 'Sheet name'!B2";
 

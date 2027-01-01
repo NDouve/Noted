@@ -113,6 +113,13 @@ class UnreadPages {
   /// [id] is closed: what its screen showed may not be what its file says.
   void left(String id) => _waits.putIfAbsent(id, () => true);
 
+  /// [id] is forgotten: the text of its file goes, and its wait too unless
+  /// [hold], for a page whose header the screen still has.
+  void forget(String id, {required bool hold}) {
+    _headers.remove(id);
+    if (!hold) _waits.remove(id);
+  }
+
   /// The header in use of the closed page [id] was just taken from its file.
   void release(String id) {
     _waits.remove(id);

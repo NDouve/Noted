@@ -317,19 +317,13 @@ final Map<State, Map<Act, Cell>> table = {
   // 0239, 0345: the rest of the page is read and changed.
   State.encryptedOrganize: {..._everything, Act.moveBox: notWritable},
   State.encryptedVersionOrganize: {..._everything, Act.moveBox: notWritable},
-  State.expiredOrganize: {
-    ..._table[State.expired]!,
-    for (final a in const [Act.list, Act.readPage, Act.readBox, Act.search, Act.describe]) a: const Refused(AiLinkCode.expired, finding: _organizeExpired),
-  },
+  State.expiredOrganize: _table[State.expired]!,
 };
 
 const _typeOff =
     'Parked for the maintainer. 0111: a page that does not allow AI boxes stops writes (not_writable), not reads. '
     'While Noted runs, every use of a code '
     "in the box's settings answers bad_code, reads too; with Noted closed the server reads the box with it.";
-const _organizeExpired =
-    '0108: an expired code is answered expired. While Noted runs, a read or describe_code with an expired Organize code answers bad_code; '
-    'its changes, and with Noted closed its reads, answer expired.';
 const _noRevoke =
     "Parked for the maintainer. Noted can't revoke a code of an AI box on a page that does not allow AI boxes, though its page is open.";
 

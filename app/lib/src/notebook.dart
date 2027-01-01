@@ -23839,12 +23839,11 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     _heldPlacement.remove(id);
     _loc.remove(id);
     _conflicts.remove(id);
-    for (final e in _pathId.entries.toList()) {
-      if (e.value == id) {
-        _pathId.remove(e.key);
-        _known.remove(e.key);
-      }
+    for (final key in [for (final e in _pathId.entries) if (e.value == id) e.key]) {
+      _pathId.remove(key);
+      _known.remove(key);
     }
+    _unread.forget(id, hold: id == currentId);
   }
 
   /// Returns true if [path] is the open page's file and it can't be read as a
