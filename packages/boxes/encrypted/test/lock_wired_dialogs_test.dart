@@ -31,7 +31,7 @@ final RegExp _starts = RegExp(
 /// with how many there are and the reason. The count is pinned: a new call of
 /// the same kind in the same place fails until it is wired or listed here.
 const Map<String, ({int count, String reason})> exempt = {
-  'encrypted_module.dart:showPassphraseDialog:showDialog': (
+  'encrypted_passphrase.dart:showPassphraseDialog:showDialog': (
     count: 1,
     reason: 'the passphrase prompt: it shows no decrypted content and holds no plaintext',
   ),

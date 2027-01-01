@@ -1,0 +1,2063 @@
+[
+  {
+    "id": "operator-01",
+    "cells": {
+      "A1": {
+        "type": "number",
+        "value": 2
+      },
+      "A2": {
+        "type": "number",
+        "value": 4
+      },
+      "A3": {
+        "type": "number",
+        "value": 0
+      },
+      "A4": {
+        "type": "text",
+        "value": "3"
+      },
+      "A5": {
+        "type": "boolean",
+        "value": true
+      },
+      "A6": {
+        "type": "blank",
+        "value": null
+      },
+      "A7": {
+        "type": "error",
+        "value": "#N/A"
+      },
+      "B1": {
+        "type": "text",
+        "value": "low"
+      },
+      "B2": {
+        "type": "text",
+        "value": "high"
+      },
+      "B3": {
+        "type": "text",
+        "value": "low"
+      },
+      "B4": {
+        "type": "text",
+        "value": "low"
+      },
+      "B5": {
+        "type": "text",
+        "value": ""
+      },
+      "C1": {
+        "type": "date",
+        "value": "2024-01-31"
+      },
+      "C2": {
+        "type": "date",
+        "value": "2024-02-29"
+      },
+      "C3": {
+        "type": "date",
+        "value": "2024-03-01"
+      }
+    },
+    "formula": "=2+3*4",
+    "expected": {
+      "type": "number",
+      "value": 14
+    },
+    "note": "Precedence, reference, conversion or dependency oracle."
+  },
+  {
+    "id": "operator-02",
+    "cells": {
+      "A1": {
+        "type": "number",
+        "value": 2
+      },
+      "A2": {
+        "type": "number",
+        "value": 4
+      },
+      "A3": {
+        "type": "number",
+        "value": 0
+      },
+      "A4": {
+        "type": "text",
+        "value": "3"
+      },
+      "A5": {
+        "type": "boolean",
+        "value": true
+      },
+      "A6": {
+        "type": "blank",
+        "value": null
+      },
+      "A7": {
+        "type": "error",
+        "value": "#N/A"
+      },
+      "B1": {
+        "type": "text",
+        "value": "low"
+      },
+      "B2": {
+        "type": "text",
+        "value": "high"
+      },
+      "B3": {
+        "type": "text",
+        "value": "low"
+      },
+      "B4": {
+        "type": "text",
+        "value": "low"
+      },
+      "B5": {
+        "type": "text",
+        "value": ""
+      },
+      "C1": {
+        "type": "date",
+        "value": "2024-01-31"
+      },
+      "C2": {
+        "type": "date",
+        "value": "2024-02-29"
+      },
+      "C3": {
+        "type": "date",
+        "value": "2024-03-01"
+      }
+    },
+    "formula": "=(2+3)*4",
+    "expected": {
+      "type": "number",
+      "value": 20
+    },
+    "note": "Precedence, reference, conversion or dependency oracle."
+  },
+  {
+    "id": "operator-03",
+    "cells": {
+      "A1": {
+        "type": "number",
+        "value": 2
+      },
+      "A2": {
+        "type": "number",
+        "value": 4
+      },
+      "A3": {
+        "type": "number",
+        "value": 0
+      },
+      "A4": {
+        "type": "text",
+        "value": "3"
+      },
+      "A5": {
+        "type": "boolean",
+        "value": true
+      },
+      "A6": {
+        "type": "blank",
+        "value": null
+      },
+      "A7": {
+        "type": "error",
+        "value": "#N/A"
+      },
+      "B1": {
+        "type": "text",
+        "value": "low"
+      },
+      "B2": {
+        "type": "text",
+        "value": "high"
+      },
+      "B3": {
+        "type": "text",
+        "value": "low"
+      },
+      "B4": {
+        "type": "text",
+        "value": "low"
+      },
+      "B5": {
+        "type": "text",
+        "value": ""
+      },
+      "C1": {
+        "type": "date",
+        "value": "2024-01-31"
+      },
+      "C2": {
+        "type": "date",
+        "value": "2024-02-29"
+      },
+      "C3": {
+        "type": "date",
+        "value": "2024-03-01"
+      }
+    },
+    "formula": "=-2^2",
+    "expected": {
+      "type": "number",
+      "value": 4
+    },
+    "note": "Precedence, reference, conversion or dependency oracle."
+  },
+  {
+    "id": "operator-04",
+    "cells": {
+      "A1": {
+        "type": "number",
+        "value": 2
+      },
+      "A2": {
+        "type": "number",
+        "value": 4
+      },
+      "A3": {
+        "type": "number",
+        "value": 0
+      },
+      "A4": {
+        "type": "text",
+        "value": "3"
+      },
+      "A5": {
+        "type": "boolean",
+        "value": true
+      },
+      "A6": {
+        "type": "blank",
+        "value": null
+      },
+      "A7": {
+        "type": "error",
+        "value": "#N/A"
+      },
+      "B1": {
+        "type": "text",
+        "value": "low"
+      },
+      "B2": {
+        "type": "text",
+        "value": "high"
+      },
+      "B3": {
+        "type": "text",
+        "value": "low"
+      },
+      "B4": {
+        "type": "text",
+        "value": "low"
+      },
+      "B5": {
+        "type": "text",
+        "value": ""
+      },
+      "C1": {
+        "type": "date",
+        "value": "2024-01-31"
+      },
+      "C2": {
+        "type": "date",
+        "value": "2024-02-29"
+      },
+      "C3": {
+        "type": "date",
+        "value": "2024-03-01"
+      }
+    },
+    "formula": "=2^3^2",
+    "expected": {
+      "type": "number",
+      "value": 64
+    },
+    "note": "Precedence, reference, conversion or dependency oracle."
+  },
+  {
+    "id": "operator-05",
+    "cells": {
+      "A1": {
+        "type": "number",
+        "value": 2
+      },
+      "A2": {
+        "type": "number",
+        "value": 4
+      },
+      "A3": {
+        "type": "number",
+        "value": 0
+      },
+      "A4": {
+        "type": "text",
+        "value": "3"
+      },
+      "A5": {
+        "type": "boolean",
+        "value": true
+      },
+      "A6": {
+        "type": "blank",
+        "value": null
+      },
+      "A7": {
+        "type": "error",
+        "value": "#N/A"
+      },
+      "B1": {
+        "type": "text",
+        "value": "low"
+      },
+      "B2": {
+        "type": "text",
+        "value": "high"
+      },
+      "B3": {
+        "type": "text",
+        "value": "low"
+      },
+      "B4": {
+        "type": "text",
+        "value": "low"
+      },
+      "B5": {
+        "type": "text",
+        "value": ""
+      },
+      "C1": {
+        "type": "date",
+        "value": "2024-01-31"
+      },
+      "C2": {
+        "type": "date",
+        "value": "2024-02-29"
+      },
+      "C3": {
+        "type": "date",
+        "value": "2024-03-01"
+      }
+    },
+    "formula": "=50%*8",
+    "expected": {
+      "type": "number",
+      "value": 4
+    },
+    "note": "Precedence, reference, conversion or dependency oracle."
+  },
+  {
+    "id": "operator-06",
+    "cells": {
+      "A1": {
+        "type": "number",
+        "value": 2
+      },
+      "A2": {
+        "type": "number",
+        "value": 4
+      },
+      "A3": {
+        "type": "number",
+        "value": 0
+      },
+      "A4": {
+        "type": "text",
+        "value": "3"
+      },
+      "A5": {
+        "type": "boolean",
+        "value": true
+      },
+      "A6": {
+        "type": "blank",
+        "value": null
+      },
+      "A7": {
+        "type": "error",
+        "value": "#N/A"
+      },
+      "B1": {
+        "type": "text",
+        "value": "low"
+      },
+      "B2": {
+        "type": "text",
+        "value": "high"
+      },
+      "B3": {
+        "type": "text",
+        "value": "low"
+      },
+      "B4": {
+        "type": "text",
+        "value": "low"
+      },
+      "B5": {
+        "type": "text",
+        "value": ""
+      },
+      "C1": {
+        "type": "date",
+        "value": "2024-01-31"
+      },
+      "C2": {
+        "type": "date",
+        "value": "2024-02-29"
+      },
+      "C3": {
+        "type": "date",
+        "value": "2024-03-01"
+      }
+    },
+    "formula": "=1+2&\"x\"",
+    "expected": {
+      "type": "text",
+      "value": "3x"
+    },
+    "note": "Precedence, reference, conversion or dependency oracle."
+  },
+  {
+    "id": "operator-07",
+    "cells": {
+      "A1": {
+        "type": "number",
+        "value": 2
+      },
+      "A2": {
+        "type": "number",
+        "value": 4
+      },
+      "A3": {
+        "type": "number",
+        "value": 0
+      },
+      "A4": {
+        "type": "text",
+        "value": "3"
+      },
+      "A5": {
+        "type": "boolean",
+        "value": true
+      },
+      "A6": {
+        "type": "blank",
+        "value": null
+      },
+      "A7": {
+        "type": "error",
+        "value": "#N/A"
+      },
+      "B1": {
+        "type": "text",
+        "value": "low"
+      },
+      "B2": {
+        "type": "text",
+        "value": "high"
+      },
+      "B3": {
+        "type": "text",
+        "value": "low"
+      },
+      "B4": {
+        "type": "text",
+        "value": "low"
+      },
+      "B5": {
+        "type": "text",
+        "value": ""
+      },
+      "C1": {
+        "type": "date",
+        "value": "2024-01-31"
+      },
+      "C2": {
+        "type": "date",
+        "value": "2024-02-29"
+      },
+      "C3": {
+        "type": "date",
+        "value": "2024-03-01"
+      }
+    },
+    "formula": "=\"2\"+3",
+    "expected": {
+      "type": "number",
+      "value": 5
+    },
+    "note": "Precedence, reference, conversion or dependency oracle."
+  },
+  {
+    "id": "operator-08",
+    "cells": {
+      "A1": {
+        "type": "number",
+        "value": 2
+      },
+      "A2": {
+        "type": "number",
+        "value": 4
+      },
+      "A3": {
+        "type": "number",
+        "value": 0
+      },
+      "A4": {
+        "type": "text",
+        "value": "3"
+      },
+      "A5": {
+        "type": "boolean",
+        "value": true
+      },
+      "A6": {
+        "type": "blank",
+        "value": null
+      },
+      "A7": {
+        "type": "error",
+        "value": "#N/A"
+      },
+      "B1": {
+        "type": "text",
+        "value": "low"
+      },
+      "B2": {
+        "type": "text",
+        "value": "high"
+      },
+      "B3": {
+        "type": "text",
+        "value": "low"
+      },
+      "B4": {
+        "type": "text",
+        "value": "low"
+      },
+      "B5": {
+        "type": "text",
+        "value": ""
+      },
+      "C1": {
+        "type": "date",
+        "value": "2024-01-31"
+      },
+      "C2": {
+        "type": "date",
+        "value": "2024-02-29"
+      },
+      "C3": {
+        "type": "date",
+        "value": "2024-03-01"
+      }
+    },
+    "formula": "=TRUE+2",
+    "expected": {
+      "type": "number",
+      "value": 3
+    },
+    "note": "Precedence, reference, conversion or dependency oracle."
+  },
+  {
+    "id": "operator-09",
+    "cells": {
+      "A1": {
+        "type": "number",
+        "value": 2
+      },
+      "A2": {
+        "type": "number",
+        "value": 4
+      },
+      "A3": {
+        "type": "number",
+        "value": 0
+      },
+      "A4": {
+        "type": "text",
+        "value": "3"
+      },
+      "A5": {
+        "type": "boolean",
+        "value": true
+      },
+      "A6": {
+        "type": "blank",
+        "value": null
+      },
+      "A7": {
+        "type": "error",
+        "value": "#N/A"
+      },
+      "B1": {
+        "type": "text",
+        "value": "low"
+      },
+      "B2": {
+        "type": "text",
+        "value": "high"
+      },
+      "B3": {
+        "type": "text",
+        "value": "low"
+      },
+      "B4": {
+        "type": "text",
+        "value": "low"
+      },
+      "B5": {
+        "type": "text",
+        "value": ""
+      },
+      "C1": {
+        "type": "date",
+        "value": "2024-01-31"
+      },
+      "C2": {
+        "type": "date",
+        "value": "2024-02-29"
+      },
+      "C3": {
+        "type": "date",
+        "value": "2024-03-01"
+      }
+    },
+    "formula": "=A6+2",
+    "expected": {
+      "type": "number",
+      "value": 2
+    },
+    "note": "Precedence, reference, conversion or dependency oracle."
+  },
+  {
+    "id": "operator-10",
+    "cells": {
+      "A1": {
+        "type": "number",
+        "value": 2
+      },
+      "A2": {
+        "type": "number",
+        "value": 4
+      },
+      "A3": {
+        "type": "number",
+        "value": 0
+      },
+      "A4": {
+        "type": "text",
+        "value": "3"
+      },
+      "A5": {
+        "type": "boolean",
+        "value": true
+      },
+      "A6": {
+        "type": "blank",
+        "value": null
+      },
+      "A7": {
+        "type": "error",
+        "value": "#N/A"
+      },
+      "B1": {
+        "type": "text",
+        "value": "low"
+      },
+      "B2": {
+        "type": "text",
+        "value": "high"
+      },
+      "B3": {
+        "type": "text",
+        "value": "low"
+      },
+      "B4": {
+        "type": "text",
+        "value": "low"
+      },
+      "B5": {
+        "type": "text",
+        "value": ""
+      },
+      "C1": {
+        "type": "date",
+        "value": "2024-01-31"
+      },
+      "C2": {
+        "type": "date",
+        "value": "2024-02-29"
+      },
+      "C3": {
+        "type": "date",
+        "value": "2024-03-01"
+      }
+    },
+    "formula": "=\"x\"+2",
+    "expected": {
+      "type": "error",
+      "value": "#VALUE!"
+    },
+    "note": "Precedence, reference, conversion or dependency oracle."
+  },
+  {
+    "id": "operator-11",
+    "cells": {
+      "A1": {
+        "type": "number",
+        "value": 2
+      },
+      "A2": {
+        "type": "number",
+        "value": 4
+      },
+      "A3": {
+        "type": "number",
+        "value": 0
+      },
+      "A4": {
+        "type": "text",
+        "value": "3"
+      },
+      "A5": {
+        "type": "boolean",
+        "value": true
+      },
+      "A6": {
+        "type": "blank",
+        "value": null
+      },
+      "A7": {
+        "type": "error",
+        "value": "#N/A"
+      },
+      "B1": {
+        "type": "text",
+        "value": "low"
+      },
+      "B2": {
+        "type": "text",
+        "value": "high"
+      },
+      "B3": {
+        "type": "text",
+        "value": "low"
+      },
+      "B4": {
+        "type": "text",
+        "value": "low"
+      },
+      "B5": {
+        "type": "text",
+        "value": ""
+      },
+      "C1": {
+        "type": "date",
+        "value": "2024-01-31"
+      },
+      "C2": {
+        "type": "date",
+        "value": "2024-02-29"
+      },
+      "C3": {
+        "type": "date",
+        "value": "2024-03-01"
+      }
+    },
+    "formula": "=1/0",
+    "expected": {
+      "type": "error",
+      "value": "#DIV/0!"
+    },
+    "note": "Precedence, reference, conversion or dependency oracle."
+  },
+  {
+    "id": "operator-12",
+    "cells": {
+      "A1": {
+        "type": "number",
+        "value": 2
+      },
+      "A2": {
+        "type": "number",
+        "value": 4
+      },
+      "A3": {
+        "type": "number",
+        "value": 0
+      },
+      "A4": {
+        "type": "text",
+        "value": "3"
+      },
+      "A5": {
+        "type": "boolean",
+        "value": true
+      },
+      "A6": {
+        "type": "blank",
+        "value": null
+      },
+      "A7": {
+        "type": "error",
+        "value": "#N/A"
+      },
+      "B1": {
+        "type": "text",
+        "value": "low"
+      },
+      "B2": {
+        "type": "text",
+        "value": "high"
+      },
+      "B3": {
+        "type": "text",
+        "value": "low"
+      },
+      "B4": {
+        "type": "text",
+        "value": "low"
+      },
+      "B5": {
+        "type": "text",
+        "value": ""
+      },
+      "C1": {
+        "type": "date",
+        "value": "2024-01-31"
+      },
+      "C2": {
+        "type": "date",
+        "value": "2024-02-29"
+      },
+      "C3": {
+        "type": "date",
+        "value": "2024-03-01"
+      }
+    },
+    "formula": "=0^0",
+    "expected": {
+      "type": "error",
+      "value": "#NUM!"
+    },
+    "note": "Precedence, reference, conversion or dependency oracle."
+  },
+  {
+    "id": "operator-13",
+    "cells": {
+      "A1": {
+        "type": "number",
+        "value": 2
+      },
+      "A2": {
+        "type": "number",
+        "value": 4
+      },
+      "A3": {
+        "type": "number",
+        "value": 0
+      },
+      "A4": {
+        "type": "text",
+        "value": "3"
+      },
+      "A5": {
+        "type": "boolean",
+        "value": true
+      },
+      "A6": {
+        "type": "blank",
+        "value": null
+      },
+      "A7": {
+        "type": "error",
+        "value": "#N/A"
+      },
+      "B1": {
+        "type": "text",
+        "value": "low"
+      },
+      "B2": {
+        "type": "text",
+        "value": "high"
+      },
+      "B3": {
+        "type": "text",
+        "value": "low"
+      },
+      "B4": {
+        "type": "text",
+        "value": "low"
+      },
+      "B5": {
+        "type": "text",
+        "value": ""
+      },
+      "C1": {
+        "type": "date",
+        "value": "2024-01-31"
+      },
+      "C2": {
+        "type": "date",
+        "value": "2024-02-29"
+      },
+      "C3": {
+        "type": "date",
+        "value": "2024-03-01"
+      }
+    },
+    "formula": "=2>1",
+    "expected": {
+      "type": "boolean",
+      "value": true
+    },
+    "note": "Precedence, reference, conversion or dependency oracle."
+  },
+  {
+    "id": "operator-14",
+    "cells": {
+      "A1": {
+        "type": "number",
+        "value": 2
+      },
+      "A2": {
+        "type": "number",
+        "value": 4
+      },
+      "A3": {
+        "type": "number",
+        "value": 0
+      },
+      "A4": {
+        "type": "text",
+        "value": "3"
+      },
+      "A5": {
+        "type": "boolean",
+        "value": true
+      },
+      "A6": {
+        "type": "blank",
+        "value": null
+      },
+      "A7": {
+        "type": "error",
+        "value": "#N/A"
+      },
+      "B1": {
+        "type": "text",
+        "value": "low"
+      },
+      "B2": {
+        "type": "text",
+        "value": "high"
+      },
+      "B3": {
+        "type": "text",
+        "value": "low"
+      },
+      "B4": {
+        "type": "text",
+        "value": "low"
+      },
+      "B5": {
+        "type": "text",
+        "value": ""
+      },
+      "C1": {
+        "type": "date",
+        "value": "2024-01-31"
+      },
+      "C2": {
+        "type": "date",
+        "value": "2024-02-29"
+      },
+      "C3": {
+        "type": "date",
+        "value": "2024-03-01"
+      }
+    },
+    "formula": "=\"a\"=\"A\"",
+    "expected": {
+      "type": "boolean",
+      "value": true
+    },
+    "note": "Precedence, reference, conversion or dependency oracle."
+  },
+  {
+    "id": "operator-15",
+    "cells": {
+      "A1": {
+        "type": "number",
+        "value": 2
+      },
+      "A2": {
+        "type": "number",
+        "value": 4
+      },
+      "A3": {
+        "type": "number",
+        "value": 0
+      },
+      "A4": {
+        "type": "text",
+        "value": "3"
+      },
+      "A5": {
+        "type": "boolean",
+        "value": true
+      },
+      "A6": {
+        "type": "blank",
+        "value": null
+      },
+      "A7": {
+        "type": "error",
+        "value": "#N/A"
+      },
+      "B1": {
+        "type": "text",
+        "value": "low"
+      },
+      "B2": {
+        "type": "text",
+        "value": "high"
+      },
+      "B3": {
+        "type": "text",
+        "value": "low"
+      },
+      "B4": {
+        "type": "text",
+        "value": "low"
+      },
+      "B5": {
+        "type": "text",
+        "value": ""
+      },
+      "C1": {
+        "type": "date",
+        "value": "2024-01-31"
+      },
+      "C2": {
+        "type": "date",
+        "value": "2024-02-29"
+      },
+      "C3": {
+        "type": "date",
+        "value": "2024-03-01"
+      }
+    },
+    "formula": "=\"2\"=2",
+    "expected": {
+      "type": "boolean",
+      "value": false
+    },
+    "note": "Precedence, reference, conversion or dependency oracle."
+  },
+  {
+    "id": "operator-16",
+    "cells": {
+      "A1": {
+        "type": "number",
+        "value": 2
+      },
+      "A2": {
+        "type": "number",
+        "value": 4
+      },
+      "A3": {
+        "type": "number",
+        "value": 0
+      },
+      "A4": {
+        "type": "text",
+        "value": "3"
+      },
+      "A5": {
+        "type": "boolean",
+        "value": true
+      },
+      "A6": {
+        "type": "blank",
+        "value": null
+      },
+      "A7": {
+        "type": "error",
+        "value": "#N/A"
+      },
+      "B1": {
+        "type": "text",
+        "value": "low"
+      },
+      "B2": {
+        "type": "text",
+        "value": "high"
+      },
+      "B3": {
+        "type": "text",
+        "value": "low"
+      },
+      "B4": {
+        "type": "text",
+        "value": "low"
+      },
+      "B5": {
+        "type": "text",
+        "value": ""
+      },
+      "C1": {
+        "type": "date",
+        "value": "2024-01-31"
+      },
+      "C2": {
+        "type": "date",
+        "value": "2024-02-29"
+      },
+      "C3": {
+        "type": "date",
+        "value": "2024-03-01"
+      }
+    },
+    "formula": "=A1+$A$2",
+    "expected": {
+      "type": "number",
+      "value": 6
+    },
+    "note": "Precedence, reference, conversion or dependency oracle."
+  },
+  {
+    "id": "operator-17",
+    "cells": {
+      "A1": {
+        "type": "number",
+        "value": 2
+      },
+      "A2": {
+        "type": "number",
+        "value": 4
+      }
+    },
+    "formula": "=SUM(A:A)",
+    "expected": {
+      "type": "number",
+      "value": 6
+    },
+    "note": "Precedence, reference, conversion or dependency oracle."
+  },
+  {
+    "id": "operator-18",
+    "cells": {
+      "Sheet2!A1": {
+        "type": "number",
+        "value": 7
+      }
+    },
+    "formula": "=Sheet2!A1+1",
+    "expected": {
+      "type": "number",
+      "value": 8
+    },
+    "note": "Precedence, reference, conversion or dependency oracle."
+  },
+  {
+    "id": "operator-19",
+    "cells": {
+      "Other Sheet!A1": {
+        "type": "number",
+        "value": 9
+      }
+    },
+    "formula": "='Other Sheet'!A1",
+    "expected": {
+      "type": "number",
+      "value": 9
+    },
+    "note": "Precedence, reference, conversion or dependency oracle."
+  },
+  {
+    "id": "operator-20",
+    "cells": {
+      "A1": {
+        "type": "number",
+        "value": 2
+      },
+      "A2": {
+        "type": "number",
+        "value": 4
+      },
+      "A3": {
+        "type": "number",
+        "value": 0
+      },
+      "A4": {
+        "type": "text",
+        "value": "3"
+      },
+      "A5": {
+        "type": "boolean",
+        "value": true
+      },
+      "A6": {
+        "type": "blank",
+        "value": null
+      },
+      "A7": {
+        "type": "error",
+        "value": "#N/A"
+      },
+      "B1": {
+        "type": "text",
+        "value": "low"
+      },
+      "B2": {
+        "type": "text",
+        "value": "high"
+      },
+      "B3": {
+        "type": "text",
+        "value": "low"
+      },
+      "B4": {
+        "type": "text",
+        "value": "low"
+      },
+      "B5": {
+        "type": "text",
+        "value": ""
+      },
+      "C1": {
+        "type": "date",
+        "value": "2024-01-31"
+      },
+      "C2": {
+        "type": "date",
+        "value": "2024-02-29"
+      },
+      "C3": {
+        "type": "date",
+        "value": "2024-03-01"
+      }
+    },
+    "formula": "=Missing!A1",
+    "expected": {
+      "type": "error",
+      "value": "#REF!"
+    },
+    "note": "Precedence, reference, conversion or dependency oracle."
+  },
+  {
+    "id": "operator-21",
+    "cells": {
+      "A1": {
+        "type": "formula",
+        "value": "=Z99"
+      }
+    },
+    "formula": "=A1",
+    "expected": {
+      "type": "error",
+      "value": "#CYCLE!"
+    },
+    "note": "Precedence, reference, conversion or dependency oracle."
+  },
+  {
+    "id": "operator-22",
+    "cells": {
+      "A1": {
+        "type": "formula",
+        "value": "=A2"
+      },
+      "A2": {
+        "type": "formula",
+        "value": "=A1"
+      }
+    },
+    "formula": "=A1",
+    "expected": {
+      "type": "error",
+      "value": "#CYCLE!"
+    },
+    "note": "Precedence, reference, conversion or dependency oracle."
+  },
+  {
+    "id": "operator-23",
+    "cells": {},
+    "formula": "=Z99",
+    "expected": {
+      "type": "error",
+      "value": "#CYCLE!"
+    },
+    "note": "Precedence, reference, conversion or dependency oracle."
+  },
+  {
+    "id": "operator-24",
+    "cells": {},
+    "formula": "=IFERROR(Z99,0)",
+    "expected": {
+      "type": "error",
+      "value": "#CYCLE!"
+    },
+    "note": "Precedence, reference, conversion or dependency oracle."
+  },
+  {
+    "id": "operator-25",
+    "cells": {},
+    "formula": "=IF(FALSE,Z99,2)",
+    "expected": {
+      "type": "error",
+      "value": "#CYCLE!"
+    },
+    "note": "Precedence, reference, conversion or dependency oracle."
+  },
+  {
+    "id": "operator-26",
+    "cells": {
+      "A1": {
+        "type": "formula",
+        "value": "=A2+1"
+      },
+      "A2": {
+        "type": "number",
+        "value": 3
+      }
+    },
+    "formula": "=A1+1",
+    "expected": {
+      "type": "number",
+      "value": 5
+    },
+    "note": "Precedence, reference, conversion or dependency oracle."
+  },
+  {
+    "id": "operator-27",
+    "cells": {},
+    "formula": "=A1",
+    "expected": {
+      "type": "number",
+      "value": 0
+    },
+    "note": "Precedence, reference, conversion or dependency oracle."
+  },
+  {
+    "id": "operator-28",
+    "cells": {
+      "A1": {
+        "type": "number",
+        "value": 1
+      },
+      "B1": {
+        "type": "number",
+        "value": 2
+      },
+      "A2": {
+        "type": "number",
+        "value": 3
+      }
+    },
+    "formula": "=SUM(B2:A1)",
+    "expected": {
+      "type": "number",
+      "value": 6
+    },
+    "note": "Precedence, reference, conversion or dependency oracle."
+  },
+  {
+    "id": "operator-29",
+    "cells": {
+      "A1": {
+        "type": "number",
+        "value": 2
+      },
+      "A2": {
+        "type": "number",
+        "value": 4
+      },
+      "A3": {
+        "type": "number",
+        "value": 0
+      },
+      "A4": {
+        "type": "text",
+        "value": "3"
+      },
+      "A5": {
+        "type": "boolean",
+        "value": true
+      },
+      "A6": {
+        "type": "blank",
+        "value": null
+      },
+      "A7": {
+        "type": "error",
+        "value": "#N/A"
+      },
+      "B1": {
+        "type": "text",
+        "value": "low"
+      },
+      "B2": {
+        "type": "text",
+        "value": "high"
+      },
+      "B3": {
+        "type": "text",
+        "value": "low"
+      },
+      "B4": {
+        "type": "text",
+        "value": "low"
+      },
+      "B5": {
+        "type": "text",
+        "value": ""
+      },
+      "C1": {
+        "type": "date",
+        "value": "2024-01-31"
+      },
+      "C2": {
+        "type": "date",
+        "value": "2024-02-29"
+      },
+      "C3": {
+        "type": "date",
+        "value": "2024-03-01"
+      }
+    },
+    "formula": "=UNSUPPORTED(1)",
+    "expected": {
+      "type": "error",
+      "value": "#NAME?"
+    },
+    "note": "Precedence, reference, conversion or dependency oracle."
+  },
+  {
+    "id": "operator-30",
+    "cells": {
+      "A1": {
+        "type": "number",
+        "value": 2
+      },
+      "A2": {
+        "type": "number",
+        "value": 4
+      },
+      "A3": {
+        "type": "number",
+        "value": 0
+      },
+      "A4": {
+        "type": "text",
+        "value": "3"
+      },
+      "A5": {
+        "type": "boolean",
+        "value": true
+      },
+      "A6": {
+        "type": "blank",
+        "value": null
+      },
+      "A7": {
+        "type": "error",
+        "value": "#N/A"
+      },
+      "B1": {
+        "type": "text",
+        "value": "low"
+      },
+      "B2": {
+        "type": "text",
+        "value": "high"
+      },
+      "B3": {
+        "type": "text",
+        "value": "low"
+      },
+      "B4": {
+        "type": "text",
+        "value": "low"
+      },
+      "B5": {
+        "type": "text",
+        "value": ""
+      },
+      "C1": {
+        "type": "date",
+        "value": "2024-01-31"
+      },
+      "C2": {
+        "type": "date",
+        "value": "2024-02-29"
+      },
+      "C3": {
+        "type": "date",
+        "value": "2024-03-01"
+      }
+    },
+    "formula": "=1+",
+    "expected": {
+      "type": "error",
+      "value": "#ERROR!"
+    },
+    "note": "Precedence, reference, conversion or dependency oracle."
+  },
+  {
+    "id": "operator-31",
+    "cells": {
+      "A1": {
+        "type": "number",
+        "value": 2
+      },
+      "A2": {
+        "type": "number",
+        "value": 4
+      },
+      "A3": {
+        "type": "number",
+        "value": 0
+      },
+      "A4": {
+        "type": "text",
+        "value": "3"
+      },
+      "A5": {
+        "type": "boolean",
+        "value": true
+      },
+      "A6": {
+        "type": "blank",
+        "value": null
+      },
+      "A7": {
+        "type": "error",
+        "value": "#N/A"
+      },
+      "B1": {
+        "type": "text",
+        "value": "low"
+      },
+      "B2": {
+        "type": "text",
+        "value": "high"
+      },
+      "B3": {
+        "type": "text",
+        "value": "low"
+      },
+      "B4": {
+        "type": "text",
+        "value": "low"
+      },
+      "B5": {
+        "type": "text",
+        "value": ""
+      },
+      "C1": {
+        "type": "date",
+        "value": "2024-01-31"
+      },
+      "C2": {
+        "type": "date",
+        "value": "2024-02-29"
+      },
+      "C3": {
+        "type": "date",
+        "value": "2024-03-01"
+      }
+    },
+    "formula": "=A0",
+    "expected": {
+      "type": "error",
+      "value": "#REF!"
+    },
+    "note": "Precedence, reference, conversion or dependency oracle."
+  },
+  {
+    "id": "operator-32",
+    "cells": {
+      "A1": {
+        "type": "number",
+        "value": 2
+      },
+      "A2": {
+        "type": "number",
+        "value": 4
+      },
+      "A3": {
+        "type": "number",
+        "value": 0
+      },
+      "A4": {
+        "type": "text",
+        "value": "3"
+      },
+      "A5": {
+        "type": "boolean",
+        "value": true
+      },
+      "A6": {
+        "type": "blank",
+        "value": null
+      },
+      "A7": {
+        "type": "error",
+        "value": "#N/A"
+      },
+      "B1": {
+        "type": "text",
+        "value": "low"
+      },
+      "B2": {
+        "type": "text",
+        "value": "high"
+      },
+      "B3": {
+        "type": "text",
+        "value": "low"
+      },
+      "B4": {
+        "type": "text",
+        "value": "low"
+      },
+      "B5": {
+        "type": "text",
+        "value": ""
+      },
+      "C1": {
+        "type": "date",
+        "value": "2024-01-31"
+      },
+      "C2": {
+        "type": "date",
+        "value": "2024-02-29"
+      },
+      "C3": {
+        "type": "date",
+        "value": "2024-03-01"
+      }
+    },
+    "formula": "=1e308*10",
+    "expected": {
+      "type": "error",
+      "value": "#NUM!"
+    },
+    "note": "Precedence, reference, conversion or dependency oracle."
+  },
+  {
+    "id": "operator-33",
+    "cells": {
+      "A1": {
+        "type": "number",
+        "value": 2
+      },
+      "A2": {
+        "type": "number",
+        "value": 4
+      },
+      "A3": {
+        "type": "number",
+        "value": 0
+      },
+      "A4": {
+        "type": "text",
+        "value": "3"
+      },
+      "A5": {
+        "type": "boolean",
+        "value": true
+      },
+      "A6": {
+        "type": "blank",
+        "value": null
+      },
+      "A7": {
+        "type": "error",
+        "value": "#N/A"
+      },
+      "B1": {
+        "type": "text",
+        "value": "low"
+      },
+      "B2": {
+        "type": "text",
+        "value": "high"
+      },
+      "B3": {
+        "type": "text",
+        "value": "low"
+      },
+      "B4": {
+        "type": "text",
+        "value": "low"
+      },
+      "B5": {
+        "type": "text",
+        "value": ""
+      },
+      "C1": {
+        "type": "date",
+        "value": "2024-01-31"
+      },
+      "C2": {
+        "type": "date",
+        "value": "2024-02-29"
+      },
+      "C3": {
+        "type": "date",
+        "value": "2024-03-01"
+      }
+    },
+    "formula": "=\"a\"&A6",
+    "expected": {
+      "type": "text",
+      "value": "a"
+    },
+    "note": "Precedence, reference, conversion or dependency oracle."
+  },
+  {
+    "id": "operator-34",
+    "cells": {
+      "A1": {
+        "type": "number",
+        "value": 2
+      },
+      "A2": {
+        "type": "number",
+        "value": 4
+      },
+      "A3": {
+        "type": "number",
+        "value": 0
+      },
+      "A4": {
+        "type": "text",
+        "value": "3"
+      },
+      "A5": {
+        "type": "boolean",
+        "value": true
+      },
+      "A6": {
+        "type": "blank",
+        "value": null
+      },
+      "A7": {
+        "type": "error",
+        "value": "#N/A"
+      },
+      "B1": {
+        "type": "text",
+        "value": "low"
+      },
+      "B2": {
+        "type": "text",
+        "value": "high"
+      },
+      "B3": {
+        "type": "text",
+        "value": "low"
+      },
+      "B4": {
+        "type": "text",
+        "value": "low"
+      },
+      "B5": {
+        "type": "text",
+        "value": ""
+      },
+      "C1": {
+        "type": "date",
+        "value": "2024-01-31"
+      },
+      "C2": {
+        "type": "date",
+        "value": "2024-02-29"
+      },
+      "C3": {
+        "type": "date",
+        "value": "2024-03-01"
+      }
+    },
+    "formula": "=A7+1",
+    "expected": {
+      "type": "error",
+      "value": "#N/A"
+    },
+    "note": "Precedence, reference, conversion or dependency oracle."
+  },
+  {
+    "id": "operator-35",
+    "cells": {
+      "A1": {
+        "type": "number",
+        "value": 0
+      },
+      "A2": {
+        "type": "text",
+        "value": ""
+      },
+      "A3": {
+        "type": "boolean",
+        "value": false
+      }
+    },
+    "formula": "=COUNTBLANK(A:A)",
+    "expected": {
+      "type": "number",
+      "value": 1048574
+    },
+    "note": "Whole-column blank count includes empty string, not zero/false."
+  },
+  {
+    "id": "operator-36",
+    "cells": {
+      "A1": {
+        "type": "number",
+        "value": 4
+      },
+      "A2": {
+        "type": "number",
+        "value": 3
+      }
+    },
+    "formula": "=A$1+$A2",
+    "expected": {
+      "type": "number",
+      "value": 7
+    },
+    "note": "Mixed absolute markers."
+  },
+  {
+    "id": "operator-37",
+    "cells": {
+      "Sheet2!A1": {
+        "type": "formula",
+        "value": "=Main!Z99"
+      }
+    },
+    "formula": "=Sheet2!A1",
+    "expected": {
+      "type": "error",
+      "value": "#CYCLE!"
+    },
+    "note": "Cycle across sheets."
+  },
+  {
+    "id": "operator-38",
+    "cells": {},
+    "formula": "=IFNA(1/0,0)",
+    "expected": {
+      "type": "error",
+      "value": "#DIV/0!"
+    },
+    "note": "IFNA does not suppress another error."
+  },
+  {
+    "id": "operator-39",
+    "cells": {
+      "A1": {
+        "type": "blank",
+        "value": null
+      },
+      "B1": {
+        "type": "blank",
+        "value": null
+      },
+      "B2": {
+        "type": "number",
+        "value": 0
+      },
+      "C1": {
+        "type": "text",
+        "value": "blank key"
+      },
+      "C2": {
+        "type": "text",
+        "value": "zero key"
+      }
+    },
+    "formula": "=XLOOKUP(A1,B1:B2,C1:C2)",
+    "expected": {
+      "type": "text",
+      "value": "blank key"
+    },
+    "note": "Blank lookup distinct from zero."
+  },
+  {
+    "id": "operator-40",
+    "cells": {
+      "A1": {
+        "type": "number",
+        "value": 1
+      },
+      "A2": {
+        "type": "number",
+        "value": 2
+      },
+      "A3": {
+        "type": "number",
+        "value": 3
+      },
+      "B2": {
+        "type": "text",
+        "value": "found"
+      }
+    },
+    "formula": "=XLOOKUP(2,A1:A3,B1:B3,\"missing\",0,2)",
+    "expected": {
+      "type": "error",
+      "value": "#VALUE!"
+    },
+    "note": "Binary mode explicitly deferred."
+  },
+  {
+    "id": "operator-41",
+    "cells": {
+      "A1": {
+        "type": "number",
+        "value": 1
+      },
+      "A2": {
+        "type": "number",
+        "value": 2
+      },
+      "B2": {
+        "type": "blank",
+        "value": null
+      }
+    },
+    "formula": "=VLOOKUP(2,A1:B2,2,FALSE)",
+    "expected": {
+      "type": "number",
+      "value": 0
+    },
+    "note": "Matched blank result returns zero."
+  },
+  {
+    "id": "operator-42",
+    "cells": {
+      "A1": {
+        "type": "blank",
+        "value": null
+      },
+      "B1": {
+        "type": "number",
+        "value": 0
+      }
+    },
+    "formula": "=MATCH(A1,B1:B2,0)",
+    "expected": {
+      "type": "number",
+      "value": 2
+    },
+    "note": "Blank key matches absent cell only."
+  },
+  {
+    "id": "operator-43",
+    "cells": {
+      "A1": {
+        "type": "number",
+        "value": 1
+      },
+      "A2": {
+        "type": "number",
+        "value": 0
+      },
+      "B1": {
+        "type": "number",
+        "value": 3
+      },
+      "B2": {
+        "type": "error",
+        "value": "#REF!"
+      }
+    },
+    "formula": "=SUMIF(A1:A2,\">0\",B1:B2)",
+    "expected": {
+      "type": "number",
+      "value": 3
+    },
+    "note": "Unmatched error is ignored."
+  },
+  {
+    "id": "operator-44",
+    "cells": {},
+    "formula": "=ROUND(1.005,2)",
+    "expected": {
+      "type": "number",
+      "value": 1.01
+    },
+    "note": "Decimal half away from zero."
+  },
+  {
+    "id": "operator-45",
+    "cells": {},
+    "formula": "=DATEDIF(DATE(1900,2,28),DATE(1900,3,1),\"D\")",
+    "expected": {
+      "type": "number",
+      "value": 1
+    },
+    "note": "Gregorian date diff excludes fictional leap day."
+  },
+  {
+    "id": "operator-46",
+    "cells": {},
+    "formula": "=DATE(2024,1,0)",
+    "expected": {
+      "type": "date",
+      "value": "2023-12-31"
+    },
+    "note": "Day zero normalizes to previous month."
+  },
+  {
+    "id": "operator-47",
+    "cells": {},
+    "formula": "=CONCAT(\"a\"\"b\",\"c\")",
+    "expected": {
+      "type": "text",
+      "value": "a\"bc"
+    },
+    "note": "Doubled quote in formula string."
+  },
+  {
+    "id": "operator-48",
+    "cells": {
+      "A1": {
+        "type": "error",
+        "value": "#REF!"
+      },
+      "A2": {
+        "type": "number",
+        "value": 1
+      }
+    },
+    "formula": "=COUNT(A1:A2)",
+    "expected": {
+      "type": "number",
+      "value": 1
+    },
+    "note": "COUNT ignores referenced error."
+  },
+  {
+    "id": "operator-49",
+    "cells": {},
+    "formula": "=COUNT(1/0)",
+    "expected": {
+      "type": "error",
+      "value": "#DIV/0!"
+    },
+    "note": "COUNT propagates direct expression error."
+  }
+]

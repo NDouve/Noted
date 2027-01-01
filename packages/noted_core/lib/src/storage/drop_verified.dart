@@ -327,6 +327,20 @@ Future<T> _retryIo<T>(Future<T> Function() op) async {
   }
 }
 
+/// Whether the OS said that this publish installed nothing. A short list, of
+/// codes only the local file system gives before it changes anything: on
+/// Windows access denied (5), write protected (19), sharing and lock violation
+/// (32, 33) and disk full (39, 112); elsewhere EPERM (1), EACCES (13), ENOSPC
+/// (28) and EROFS (30), the same numbers on Linux, Android and Apple. Network
+/// errors, any other code and an error without a code (the POSIX and Android
+/// publishers give none) say nothing. [windows] is a test seam for the codes'
+/// platform. Not exported by the package's libraries.
+bool definitelyRefused(FileSystemException e, {bool? windows}) {
+  final code = e.osError?.errorCode;
+  final codes = windows ?? Platform.isWindows ? const {5, 19, 32, 33, 39, 112} : const {1, 13, 28, 30};
+  return codes.contains(code);
+}
+
 /// True for a Windows sharing violation (32) or lock violation (33): another
 /// process has the file open, which it will usually let go of in a moment. On
 /// any other platform, and for any other error, false (errno 32 on POSIX is

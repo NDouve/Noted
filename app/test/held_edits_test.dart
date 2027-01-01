@@ -78,7 +78,11 @@ void main() {
     keptNotices = [];
     disposed = false;
     // A file where the recovery folder should be: nothing can be kept.
-    if (recoveryBlocked) File(rec.path).writeAsStringSync('not a folder');
+    if (recoveryBlocked) {
+      File(rec.path).writeAsStringSync('not a folder');
+      // A new binder isn't made while what recovery keeps can't be read: there is one.
+      await BinderStore(folder).create(Binder.create(title: 'Work', color: binderPalette.first));
+    }
     nb = make();
     keptSub = nb.keptNotices.listen(keptNotices.add);
     await nb.load();

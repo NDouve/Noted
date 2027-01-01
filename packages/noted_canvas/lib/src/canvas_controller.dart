@@ -2,15 +2,20 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
+import 'dart:async' show scheduleMicrotask;
 import 'dart:collection' show UnmodifiableListView;
+import 'dart:ui' show Rect;
 
 import 'package:flutter/foundation.dart';
-import 'package:flutter/scheduler.dart' show SchedulerBinding;
+import 'package:flutter/scheduler.dart' show SchedulerBinding, SchedulerPhase;
 import 'package:noted_core/noted_core.dart';
 
 import 'editor_focus_hold.dart';
+import 'editor_history.dart';
 import 'module_registry.dart';
 import 'page_ai_merge.dart' show MergeSource;
+
+part 'canvas_editor_drafts.dart';
 
 /// Default size of a box created by clicking the canvas.
 const double newBoxWidth = 360;
@@ -96,6 +101,10 @@ class CanvasController extends ChangeNotifier {
   /// when the editor regains focus while it is still true.
   ValueListenable<bool> get editorFocusHeld => editorFocusHold.held;
 
+  /// The undo history of the editor the user is in, which Undo and Redo use
+  /// before the page's (Box API 0.33, additive).
+  final EditorHistorySlot editorHistory = EditorHistorySlot();
+
   Set<String> _disallowed = const {};
 
   /// The box types the open page disallows (module availability per page,
@@ -106,12 +115,35 @@ class CanvasController extends ChangeNotifier {
   /// the listeners.
   Set<String> get disallowedTypes => _disallowed;
   set disallowedTypes(Set<String> value) {
-    if (_disposed || setEquals(_disallowed, value)) return;
-    _disallowed = Set.unmodifiable(value);
+    if (_disposed) return;
+    // Called again by a commit below: the newest set is the one applied.
+    if (_disallowedNext != null) {
+      _disallowedNext = value;
+      return;
+    }
+    if (setEquals(_disallowed, value)) return;
+    var next = value;
+    final stops = _draftBoxesOf(value.difference(_disallowed));
+    if (stops.isNotEmpty) {
+      // The box in Focus view, or one with an open editor, stops being
+      // editable: what was typed in it goes in the page now, because [commit]
+      // refuses once the set applies.
+      _disallowedNext = value;
+      try {
+        _commitEditorsOf(stops);
+      } finally {
+        next = _disallowedNext!;
+        _disallowedNext = null;
+      }
+      if (_disposed) return;
+    }
+    _disallowed = Set.unmodifiable(next);
     _blockedCache = null;
     _pruneMulti();
     _notify();
   }
+
+  Set<String>? _disallowedNext;
 
   Set<String> _fileDisallowed = const {};
 
@@ -137,10 +169,28 @@ class CanvasController extends ChangeNotifier {
   /// resolution, renaming) is ignored and [onChanged] is never called, so the
   /// page is never saved. Changes made by someone else ([applyExternal]) are
   /// still shown. Switching to read-only drops any gesture or editing state in
-  /// progress. Changing it notifies the listeners.
+  /// progress; a draft of an open editor ([addEditorCommit]) goes in the page
+  /// first, because [commit] refuses once it is read-only. Changing it notifies
+  /// the listeners.
   bool get readOnly => _readOnly;
   set readOnly(bool value) {
-    if (_readOnly == value || _disposed) return;
+    if (_disposed) return;
+    // Called again by a commit below: the newest value is the one applied.
+    if (_readOnlyNext != null) {
+      _readOnlyNext = value;
+      return;
+    }
+    if (_readOnly == value) return;
+    if (value && hasOpenEditorCommits) {
+      _readOnlyNext = value;
+      try {
+        commitOpenEditors();
+      } finally {
+        value = _readOnlyNext!;
+        _readOnlyNext = null;
+      }
+      if (_disposed || _readOnly == value) return;
+    }
     _readOnly = value;
     if (value) {
       _editingId = null;
@@ -153,6 +203,8 @@ class CanvasController extends ChangeNotifier {
     }
     _notify();
   }
+
+  bool? _readOnlyNext;
 
   void _closeGestureMark() {
     final m = _gestureMark;
@@ -182,7 +234,7 @@ class CanvasController extends ChangeNotifier {
   /// box is being edited (the editor is never closed to make room), and [id]
   /// is a box this device can run on this page. Host only.
   bool canToggleMulti(String id) {
-    if (_disposed || _readOnly || _editingId != null || isInteracting) return false;
+    if (_disposed || _readOnly || _editingId != null || isInteracting || _focusViewId != null) return false;
     final box = _page.node(id);
     return box is BoxRecord &&
         !_disallowed.contains(box.typeId) &&
@@ -250,6 +302,49 @@ class CanvasController extends ChangeNotifier {
     }
   }
 
+  String? _focusViewId;
+
+  /// The box shown over the whole canvas area for editing (Focus view, Box
+  /// API 0.27), or null. Transient: never saved, not in Undo. While it is set
+  /// the canvas shows this box only, and a module's canvas tools act on no
+  /// other box. Listeners are told when it changes.
+  String? get focusViewId => _focusViewId;
+
+  /// Whether [enterFocusView] would show box [id]: a box this device can run
+  /// on this page (its module is on, its type is allowed, and its codec reads
+  /// the stored data version). A sealed box and a read-only page qualify: they
+  /// show the read-only view.
+  bool canFocusView(String id) {
+    if (_disposed) return false;
+    final box = _page.node(id);
+    if (box is! BoxRecord || _disallowed.contains(box.typeId)) return false;
+    if (modules.moduleFor(box.typeId) == null) return false;
+    final codec = modules.codecs.codecFor(box.typeId);
+    return codec != null && box.dataVersion <= codec.dataVersion;
+  }
+
+  /// Shows box [id] in Focus view and selects it alone. The page, the box and
+  /// the undo history don't change and [onChanged] isn't called. Returns false,
+  /// changing nothing, when [canFocusView] is false or a drag, a resize or a
+  /// tool is under way.
+  bool enterFocusView(String id) {
+    if (isInteracting || !canFocusView(id)) return false;
+    if (_focusViewId == id) return true;
+    _focusViewId = id;
+    _selectedId = id;
+    _multi.clear();
+    _notify();
+    return true;
+  }
+
+  /// Ends Focus view. With [id], only if that is the box shown. The box's
+  /// editor, its caret and its draft stay as they are.
+  void leaveFocusView([String? id]) {
+    if (_focusViewId == null || (id != null && id != _focusViewId)) return;
+    _focusViewId = null;
+    _notify();
+  }
+
   /// The box whose editor has keyboard focus.
   String? get editingId => _editingId;
 
@@ -291,6 +386,7 @@ class CanvasController extends ChangeNotifier {
       );
     }
     _history.record(PageChange.added(box.id));
+    _focusViewId = null;
     _selectedId = box.id;
     _multi.clear();
     _autofocusId = box.id;
@@ -299,7 +395,13 @@ class CanvasController extends ChangeNotifier {
   }
 
   /// Selects box [id] alone (or nothing), which also ends a multi-selection.
+  /// In Focus view the box shown stays the selected one: selecting nothing does
+  /// nothing, and selecting another box ends Focus view.
   void select(String? id) {
+    if (_focusViewId != null) {
+      if (id == null) return;
+      if (id != _focusViewId) _focusViewId = null;
+    }
     if (_selectedId == id && _multi.isEmpty) return;
     _selectedId = id;
     _multi.clear();
@@ -307,10 +409,12 @@ class CanvasController extends ChangeNotifier {
   }
 
   /// Reports that a box's editor gained or lost keyboard focus. A box that
-  /// loses focus while empty is discarded.
+  /// loses focus while empty is discarded, but not while an editor in it holds
+  /// a draft ([addEditorCommit] with its id): then when the last one ends.
   void setEditing(String id, bool focused) {
     if (_disposed) return;
     if (focused) {
+      if (id != _focusViewId) _focusViewId = null;
       _editingId = id;
       _selectedId = id;
       _multi.clear();
@@ -324,13 +428,31 @@ class CanvasController extends ChangeNotifier {
       _notify();
       return;
     }
-    if (_isEmpty(id)) {
-      _history.forgetAdded(id);
-      if (_selectedId == id) _selectedId = null;
-      _set(_page.removeNode(id));
+    // An editor that still holds a draft, or whose session is still open, keeps
+    // the box: it goes when that ends, after the editor recorded its steps.
+    if (_editorCommits.containsValue(id)) {
+      _leftWithDraft.add(id);
+      _notify();
+    } else if (_isEmpty(id)) {
+      _discard(id);
     } else {
       _notify();
     }
+  }
+
+  // Boxes that lost the keyboard while an editor in them held a draft.
+  final Set<String> _leftWithDraft = {};
+
+  void _discard(String id) {
+    final next = _history.discardEmpty(id, _page, modules.codecs, isEmpty: _isEmptyBox);
+    if (_selectedId == id) _selectedId = null;
+    _set(next);
+  }
+
+  // The last draft in [id], a box without the keyboard, ended a frame ago.
+  void _draftsEndedIn(String id) {
+    if (_disposed || _editorCommits.containsValue(id) || !_leftWithDraft.remove(id)) return;
+    if (!_readOnly && _editingId != id && _isEmpty(id)) _discard(id);
   }
 
   /// Saves new content for box [id] through its codec. Returns the updated
@@ -345,7 +467,7 @@ class CanvasController extends ChangeNotifier {
     final next = commitBox(box, codec, data, device: deviceName, at: _stampTime);
     _mayShrink.add(id);
     _page = _page.replaceNode(next);
-    onChanged?.call(_page);
+    _tellChanged();
     return next;
   }
 
@@ -401,6 +523,7 @@ class CanvasController extends ChangeNotifier {
     _gestureStart = box.bounds;
     _gestureStartFixed = box.fixedHeight;
     _gestureFixesHeight = false;
+    if (id != _focusViewId) _focusViewId = null;
     _selectedId = id;
     _multi.clear();
     _notify();
@@ -511,7 +634,20 @@ class CanvasController extends ChangeNotifier {
     return true;
   }
 
-  final List<VoidCallback> _editorCommits = [];
+  // The registered commits in order, each with the id of its box if it gave one.
+  final Map<VoidCallback, String?> _editorCommits = {};
+
+  // What those that gave one are asked before their box is replaced.
+  final Map<VoidCallback, BeforeExternal> _beforeExternal = {};
+
+  // The box in Focus view and those with an open editor.
+  Set<String> get _draftBoxes => {?_focusViewId, ..._editorCommits.values.nonNulls};
+
+  // The ones of a type in [types].
+  Set<String> _draftBoxesOf(Set<String> types) => {
+    for (final id in _draftBoxes)
+      if (_page.node(id) case BoxRecord(:final typeId) when types.contains(typeId)) id,
+  };
 
   /// Registers [commit] for [commitOpenEditors] (additive Box API member): a
   /// module calls it while one of its inline editors holds a draft that isn't
@@ -521,11 +657,24 @@ class CanvasController extends ChangeNotifier {
   /// plaintext doesn't reach the page model (invariant 3), and its own commits
   /// are sealed as they are made.
   ///
+  /// [boxId] is the box the draft is in. With it the draft is also committed
+  /// before an outside change deletes that box or disallows its type
+  /// ([applyExternal], [disallowedTypes]); without it only while that box is
+  /// in Focus view.
+  ///
+  /// [beforeExternal] (Box API 0.31, additive; it needs [boxId]) is asked
+  /// before an outside change replaces that box with another version: a draft
+  /// that collides with it goes in the page first. Without it such a draft
+  /// stays open, and its editor checks what the page has before it commits. It
+  /// is asked too when the host closes the editor.
+  ///
   /// Listeners are told only when this is the first registration (so
   /// [hasOpenEditorCommits] turned true), never for a later one.
-  void addEditorCommit(VoidCallback commit) {
-    if (_editorCommits.contains(commit)) return;
-    _editorCommits.add(commit);
+  void addEditorCommit(VoidCallback commit, {String? boxId, BeforeExternal? beforeExternal}) {
+    assert(beforeExternal == null || boxId != null, 'beforeExternal is about a box');
+    if (_editorCommits.containsKey(commit)) return;
+    _editorCommits[commit] = boxId;
+    if (beforeExternal != null) _beforeExternal[commit] = beforeExternal;
     if (_editorCommits.length == 1) _notify();
   }
 
@@ -535,7 +684,15 @@ class CanvasController extends ChangeNotifier {
   /// last registration goes, one notification is scheduled after the frame
   /// (skipped if the controller is disposed by then).
   void removeEditorCommit(VoidCallback commit) {
-    if (!_editorCommits.remove(commit) || _editorCommits.isNotEmpty) return;
+    if (!_editorCommits.containsKey(commit)) return;
+    final id = _editorCommits.remove(commit);
+    _beforeExternal.remove(commit);
+    if (id != null && _leftWithDraft.contains(id)) {
+      // Not at once: the editor may still put the draft in the page.
+      SchedulerBinding.instance.addPostFrameCallback((_) => _draftsEndedIn(id));
+      SchedulerBinding.instance.scheduleFrame();
+    }
+    if (_editorCommits.isNotEmpty) return;
     SchedulerBinding.instance.addPostFrameCallback((_) => _notify());
     SchedulerBinding.instance.scheduleFrame();
   }
@@ -552,9 +709,14 @@ class CanvasController extends ChangeNotifier {
   /// on a read-only controller too (the code editor records a session that
   /// was open when the page turned read-only). A no-op for a box that is gone
   /// or not a record. Returns whether a step was recorded.
-  bool recordContentStep(String id, BoxEdit undo) {
+  ///
+  /// With [undone] the step is recorded as one already undone (Box API 0.33,
+  /// additive): [undo] then puts back what an editor's own undo took away
+  /// before its session ended, and Redo applies it.
+  bool recordContentStep(String id, BoxEdit undo, {bool undone = false}) {
     if (_disposed || _page.node(id) is! BoxRecord) return false;
-    _history.record(PageChange.content(id, undo));
+    final change = PageChange.content(id, undo);
+    undone ? _history.recordUndone(change) : _history.record(change);
     _notify();
     return true;
   }
@@ -563,9 +725,18 @@ class CanvasController extends ChangeNotifier {
   /// it before it captures the page for saving and closes the page (a
   /// keyboard page switch, a close, an exit), so a draft typed and not yet
   /// submitted isn't lost with the view.
-  void commitOpenEditors() {
+  void commitOpenEditors() => _closeEditors(_editorCommits.keys);
+
+  /// The same for the editors of box [id] only (host only): called before a
+  /// step that replaces or removes the box, so what was typed is the step
+  /// below it. It is the user's own step, so what is registered for no box (an
+  /// empty id) is asked too: by that an editor knows that its box isn't being
+  /// taken away by another device.
+  void endEditing(String id) => _commitEditorsOf({id, ''});
+
+  void _runCommits(List<VoidCallback> commits) {
     if (_disposed || _readOnly) return;
-    for (final c in List.of(_editorCommits)) {
+    for (final c in commits) {
       // One module's throwing commit loses only its own draft; it never stops
       // the others, nor the page switch or exit that asked.
       try {
@@ -576,15 +747,33 @@ class CanvasController extends ChangeNotifier {
     }
   }
 
+  /// Host only. Where [insertBox] puts a box: the canvas showing this page moves
+  /// one that a command centred in the view to a free place.
+  Bounds Function(BoxRecord box)? placeInserted;
+
+  /// Host only. What [showArea] asks of the canvas showing this page.
+  bool Function(Rect area)? areaShower;
+
+  /// Asks the canvas to pan just enough to show [area], in screen coordinates:
+  /// what the user is at in a box, such as the caret they type with. For their
+  /// own edits and keys only, never for a change from outside. True if the view
+  /// moved. It stays where it is while [area] is in view, while the user pans,
+  /// draws or drags, and in Focus view.
+  bool showArea(Rect area) => areaShower?.call(area) ?? false;
+
   /// Adds a box a tool built, with its content, on top. Recorded for undo.
   /// With [autofocus] the box is selected and its editor takes the keyboard
-  /// focus, as a new note does.
+  /// focus, as a new note does, which ends Focus view. Without it Focus view
+  /// stays: an outside writer (a steward) adds boxes this way too, and a user's
+  /// insert selects its box next.
   void insertBox(BoxRecord box, {bool autofocus = false}) {
     if (_readOnly || _disallowed.contains(box.typeId)) return;
+    if (placeInserted?.call(box) case final at?) box = box.withBounds(at);
     _history.record(PageChange.added(box.id));
     // A box a writer sized by estimate may measure shorter the first time.
     _mayShrink.add(box.id);
     if (autofocus) {
+      _focusViewId = null;
       _selectedId = box.id;
       _multi.clear();
       _autofocusId = box.id;
@@ -603,6 +792,7 @@ class CanvasController extends ChangeNotifier {
     }
     _history.record(PageChange.group([for (final b in boxes) PageChange.added(b.id)]));
     _mayShrink.addAll([for (final b in boxes) b.id]);
+    _focusViewId = null;
     _set(page);
   }
 
@@ -709,7 +899,7 @@ class CanvasController extends ChangeNotifier {
     final page = _page.replaceNode(record);
     final shown = _reflowed(page);
     _page = shown;
-    if (!identical(shown, page)) onChanged?.call(_page);
+    if (!identical(shown, page)) _tellChanged();
     _notify();
     return true;
   }
@@ -812,6 +1002,7 @@ class CanvasController extends ChangeNotifier {
       undoTo == null || _toolMark != null,
       'delete(undoTo:) is for a tool session',
     );
+    if (undoTo == null) endEditing(id);
     final box = _page.node(id)! as BoxRecord;
     _history.record(
       PageChange.removed(undoTo ?? box, _page.indexOf(id)),
@@ -822,12 +1013,11 @@ class CanvasController extends ChangeNotifier {
     _set(_page.removeNode(id));
   }
 
-  /// Undoes the last step. Open editors commit first ([commitOpenEditors]),
-  /// so a draft or editing session still open becomes the step that is
-  /// undone.
+  /// Undoes the last step. Open editors run their commit first, so a draft or
+  /// editing session still open becomes the step that is undone.
   void undo() {
     if (_readOnly) return;
-    commitOpenEditors();
+    _runCommits(List.of(_editorCommits.keys));
     _applyStep(
       _history.undo(_page, modules.codecs, blockedTypes: _blocked),
       redo: false,
@@ -852,6 +1042,10 @@ class CanvasController extends ChangeNotifier {
           _mayShrink.add(n.id);
         }
       }
+      // The step changed something Focus view doesn't show: leave it, so the
+      // change is seen.
+      final shown = _focusViewId;
+      if (shown != null && identical(_page.node(shown), next.node(shown))) _focusViewId = null;
       _set(next);
     } else if (step.isChangedElsewhere) {
       // The stacks changed (Undo or Redo may now be off): listeners, no save.
@@ -890,8 +1084,27 @@ class CanvasController extends ChangeNotifier {
   /// someone else (0020). Not recorded for undo; steps that expect what it
   /// changed become stale. [save] says whether the
   /// merged page differs from what is on disk and must be written.
+  ///
+  /// When [page] no longer has a box in which an editor holds a draft
+  /// ([addEditorCommit] with its id, or the box in Focus view), or its header
+  /// disallows the type of one, the draft is committed first and merged with
+  /// [page], so the box is kept with what was typed, and flagged when both
+  /// changed it (0020). Nothing decodes a box of that type after it (0166). So
+  /// is a draft whose editor says that it collides with [page]
+  /// ([BeforeExternal]). Any other stays open: its editor checks what the page
+  /// has before it commits.
   void applyExternal(NotedPage page, {bool save = true}) {
     if (_disposed) return;
+    final kept = _withDrafts(page);
+    if (kept != null) {
+      page = kept;
+      save = true;
+      // The notebook marks the page's tab from the page it passed in, right
+      // after this call: told again after it, it reads the mark from this one.
+      scheduleMicrotask(() {
+        if (!_disposed && !_readOnly) _tellChanged();
+      });
+    }
     _history.changedElsewhere(_page, page);
     _noteTakenIn(_page, page);
     final shown = _reflowed(page);
@@ -905,8 +1118,41 @@ class CanvasController extends ChangeNotifier {
       _editingId = null;
     }
     _pruneMulti();
-    if (save && !_readOnly) onChanged?.call(_page);
+    if (save && !_readOnly) _tellChanged();
     _notify();
+  }
+
+  // True while [_withDrafts] commits: the page it makes is told, not the
+  // one in between.
+  bool _holdChanged = false;
+
+  void _tellChanged() {
+    if (!_holdChanged) onChanged?.call(_page);
+  }
+
+  /// Takes [page], the current page with a box's own edit merged into a box
+  /// replaced since its module was built (host only: the box host calls it
+  /// where [commit] would write over the replacement). Like [commit] it changes
+  /// the page and calls [onChanged] at once, during a build and on a disposed
+  /// controller too; history is marked as [applyExternal] marks it. Listeners
+  /// are told now, or after the frame when it is called during a build.
+  void commitMerged(NotedPage page) {
+    if (_readOnly) return;
+    _history.changedElsewhere(_page, page);
+    // The boxes whose content this changed, or placed, may shrink at their next
+    // measurement; another box's permission still waits for its own.
+    for (final n in page.nodes) {
+      if (n is! BoxRecord) continue;
+      final was = _page.node(n.id);
+      if (was is! BoxRecord || was.rev != n.rev || was.data != n.data) _mayShrink.add(n.id);
+    }
+    _page = _reflowed(page);
+    _tellChanged();
+    if (SchedulerBinding.instance.schedulerPhase == SchedulerPhase.persistentCallbacks) {
+      SchedulerBinding.instance.addPostFrameCallback((_) => _notify());
+    } else {
+      _notify();
+    }
   }
 
   /// The boxes that have another version waiting to be resolved (0020).
@@ -1267,6 +1513,10 @@ class CanvasController extends ChangeNotifier {
     // A recorded other version is the user's to resolve, never removed with
     // the box, whatever the module calls empty (0020, 0120).
     if (box.hasRecordedConflicts) return false;
+    return _isEmptyBox(box);
+  }
+
+  bool _isEmptyBox(BoxRecord box) {
     final r = modules.codecs.resolve(box);
     return r is LiveBox && r.codec.isEmpty(r.data);
   }
@@ -1302,7 +1552,7 @@ class CanvasController extends ChangeNotifier {
     final next = _reflowed(_page);
     if (identical(next, _page)) return;
     _page = next;
-    onChanged?.call(_page);
+    _tellChanged();
     _notify();
   }
 
@@ -1317,12 +1567,15 @@ class CanvasController extends ChangeNotifier {
       _editingId = null;
     }
     _pruneMulti();
-    onChanged?.call(_page);
+    _tellChanged();
     _notify();
   }
 
   void _notify() {
-    if (!_disposed) notifyListeners();
+    if (_disposed) return;
+    // The box in Focus view went, or can't be run here any more.
+    if (_focusViewId != null && !canFocusView(_focusViewId!)) _focusViewId = null;
+    notifyListeners();
   }
 
   /// Whether [dispose] has been called (host only: a view that outlives its
@@ -1336,6 +1589,7 @@ class CanvasController extends ChangeNotifier {
     _toolMark = null;
     _history.dropMarks();
     editorFocusHold.dispose();
+    editorHistory.dispose();
 
     super.dispose();
   }

@@ -138,6 +138,18 @@ void main() {
       expect(r2.bytes, good);
       expect(r2.keptAs, isNull, reason: 'reported once per open');
     });
+
+    test('the aside name taken: the notice names the kept good copy as used and the file at its own name as damaged (discovery 2026-12-21-2, R-10)', () async {
+      plant(bad);
+      asset(damagedName(name, badHash)).writeAsStringSync('taken');
+      asset('$name.kept-1').writeAsBytesSync(good);
+      final ref = AttachmentRef(name: 'f.bin', size: good.length, hash: hash, file: name);
+      final r = await readAttachment(ref, store);
+      expect(r.state, AttachmentState.ok);
+      expect(r.bytes, good);
+      expect(notices.single, '"f.bin": the file "$name" does not match its hash, so the good copy "$name.kept-1" beside it was used. The damaged file was left where it is.');
+      expect(asset(name).readAsBytesSync(), bad);
+    });
   });
 
   group('reading and opening a folder file', () {
@@ -460,6 +472,26 @@ void main() {
       final r = await readAttachment(ref, s);
       expect(r.state, AttachmentState.ok);
       expect(notices.single, contains(damagedName(name, badHash)));
+    });
+
+    test('the page folder\'s damaged file moved aside, and a kept copy used in recovery: the notice names the moved one; the next read names recovery\'s (R-10)', () async {
+      plant(bad);
+      final bad2 = Uint8List.fromList(good)..[20] ^= 0xff;
+      recAsset(name)
+        ..createSync(recursive: true)
+        ..writeAsBytesSync(bad2);
+      recAsset(damagedName(name, contentHash(bad2))).writeAsStringSync('taken');
+      recAsset('$name.kept-1').writeAsBytesSync(good);
+      final s = withRecovery();
+      final ref = AttachmentRef(name: 'f.bin', size: good.length, hash: hash, file: name);
+      final r = await readAttachment(ref, s);
+      expect(r.bytes, good);
+      expect(asset(damagedName(name, badHash)).readAsBytesSync(), bad);
+      expect(notices.single, '"f.bin": the file in the page\'s folder does not match its hash, so the copy kept for recovery was used. The damaged copy was kept as "${damagedName(name, badHash)}" beside it.');
+      expect((await readAttachment(ref, s)).bytes, good);
+      expect((await readAttachment(ref, s)).bytes, good);
+      expect(notices, hasLength(2));
+      expect(notices.last, contains('the good copy "$name.kept-1" beside it was used'));
     });
 
     test('a paste kept in recovery still reads when an incomplete file later appears in the folder', () async {

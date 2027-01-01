@@ -189,6 +189,36 @@ void main() {
       expectSecure(field(t, 'link-address'), secure: true);
     });
 
+    for (final secure in [false, true]) {
+      testWidgets('the read-only link dialog shows the whole address, ${secure ? 'also of an encrypted box' : 'wrapped'}', (t) async {
+        t.view.physicalSize = const Size(390, 844);
+        t.view.devicePixelRatio = 1;
+        t.platformDispatcher.textScaleFactorTestValue = 2;
+        addTearDown(t.view.reset);
+        addTearDown(t.platformDispatcher.clearTextScaleFactorTestValue);
+        final context = await bare(t);
+        final address = 'https://example.com/${'a/very/long/way/' * 20}end';
+        unawaited(showLinkDialog(context, initial: address, canRemove: false, linkActions: true, readOnly: true, copyHandler: secure ? (_) => true : null));
+        await t.pumpAndSettle();
+        final editable = t.state<EditableTextState>(find.byType(EditableText));
+        final lines = editable.renderEditable.getBoxesForSelection(TextSelection(baseOffset: 0, extentOffset: address.length));
+        expect(lines.map((b) => b.top).toSet().length, greaterThan(3), reason: 'wrapped');
+        expect(editable.widget.controller.selection.textInside(address), address, reason: 'still all selected');
+        // Its start is on screen, and so are the buttons.
+        expect(t.getTopLeft(find.byType(EditableText)).dy, greaterThan(0));
+        expect(t.getBottomLeft(find.text('Close')).dy, lessThanOrEqualTo(844));
+        expect(t.takeException(), isNull);
+        expectSecure(field(t, 'link-address'), secure: secure);
+      });
+    }
+
+    testWidgets('the link dialog that can be edited keeps the address on one line', (t) async {
+      final context = await bare(t);
+      unawaited(showLinkDialog(context, initial: 'https://example.com', canRemove: true));
+      await t.pumpAndSettle();
+      expect(field(t, 'link-address').maxLines, 1);
+    });
+
     testWidgets('the link dialog of a plain note box is unchanged', (t) async {
       final context = await bare(t);
       unawaited(showLinkDialog(context, initial: '', canRemove: false));

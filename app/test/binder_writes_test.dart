@@ -19,12 +19,16 @@ import 'package:noted/main.dart';
 import 'package:noted/src/app_settings.dart';
 import 'package:noted/src/binder_cover.dart';
 import 'package:noted/src/home.dart';
+import 'package:noted/src/icloud_folders.dart';
 import 'package:noted/src/notebook.dart';
 import 'package:noted/src/save_trouble.dart';
 import 'package:noted_core/noted_core.dart';
 
 import 'support/binder_seams.dart';
+import 'support/busy_retry.dart';
+import 'support/fake_cloud_folder_channel.dart';
 import 'support/real_io.dart';
+import 'support/scripted_coordinator.dart';
 import 'support/settle_saves.dart';
 import 'support/notebook_folder.dart';
 
@@ -55,7 +59,7 @@ void main() {
     for (final e in folder.listSync()) e.path.split(RegExp(r'[\\/]')).last,
   ]..sort();
 
-  Notebook makeNotebook({bool watch = false, DateTime Function()? clock}) {
+  Notebook makeNotebook({bool watch = false, DateTime Function()? clock, IcloudFolders? icloud}) {
     final n = Notebook(
       PageStore(Directory('${root.path}/pages')),
       buildModules(),
@@ -67,6 +71,7 @@ void main() {
       binderRecheckDelay: const Duration(milliseconds: 100),
       asideRestoreAfter: const Duration(milliseconds: 400),
       coverRetryFirst: const Duration(milliseconds: 60),
+      icloud: icloud,
     );
     if (clock != null) n.now = clock;
     n.questioner = (q, title) async {
@@ -76,7 +81,7 @@ void main() {
     return n;
   }
 
-  Future<void> start({bool watch = false}) async {
+  Future<void> start({bool watch = false, IcloudFolders? icloud}) async {
     seams = Seams();
     notices = [];
     asked = [];
@@ -84,7 +89,7 @@ void main() {
     root = await Directory.systemTemp.createTemp('noted_binder_writes');
     await Directory('${root.path}/pages').create();
     folder = await Directory('${root.path}/Work').create();
-    nb = makeNotebook(watch: watch);
+    nb = makeNotebook(watch: watch, icloud: icloud);
     noticeSub = nb.attachmentNotices.listen(notices.add);
     await nb.load();
     standalonePage = nb.currentId!;
@@ -439,7 +444,7 @@ void main() {
       await begin();
       await nb.flush();
       final box = pendingEdit();
-      final moved = Directory('${root.path}/Elsewhere');
+      final moved = Directory(awayFrom(folder.path)); // not beside it, where it would be found again (0280)
       folder.renameSync(moved.path);
       await nb.checkFolders();
       expect(nb.binders.single.missing, isTrue);
@@ -506,7 +511,7 @@ void main() {
       final s = nb.binders.single;
       expect(s.available, isTrue);
       expect(s.binder!.id, other.id);
-      final saved = jsonDecode(File('${root.path}/binders.json').readAsStringSync()) as Map;
+      final saved = jsonDecode(savedText(File('${root.path}/binders.json'))) as Map;
       expect((saved['binderIds'] as Map).values, [other.id]);
       await stop();
     });
@@ -1435,5 +1440,239 @@ void main() {
     expect(rows, hasLength(1));
     expect(File(rows.single.path).existsSync(), isTrue);
     await stop();
+  });
+
+  // 2026-12-18-codex-discovery R-8: the registration of the binder's folder that
+  // a change was decided under rides its replace (0190). Each update is held in
+  // its store call while the folder's root is released.
+  group('25. the binder\'s folder released while a change is written', () {
+    late String real;
+    late String before;
+    List<String> temps() => names().where((n) => n.contains('.tmp')).toList();
+
+    Future<Completer<void>> startHeld({IcloudFolders? icloud}) async {
+      await start(icloud: icloud);
+      real = root.resolveSymbolicLinksSync();
+      registerScripted(root, ScriptedCoordinator());
+      before = fileText();
+      return seams.holdNext();
+    }
+
+    // The folder's registration goes and comes again: the check taken before has
+    // lapsed, and a new one is still a coordinated one.
+    void anew() {
+      unregisterCoordinator(real);
+      registerScripted(root, ScriptedCoordinator());
+    }
+
+    for (final (what, run) in <(String, Future<void> Function(Completer<void>))>[
+      ('a cover change of a binder removed meanwhile', (held) async {
+        final change = nb.updateBinder(section.path, title: 'Draft');
+        await until(() => seams.updates == 1, 'the update to start');
+        await nb.removeBinder(section.path);
+        anew();
+        held.complete();
+        await change;
+        await idle();
+      }),
+      ('a setting', (held) async {
+        final change = nb.setBinderAiAccess(section.path, AiAccess.open);
+        await until(() => seams.updates == 1, 'the update to start');
+        anew();
+        held.complete();
+        await change;
+      }),
+      ('a steward setting', (held) async {
+        final refused = expectLater(nb.setStewardDefaultLevel(section.path, StewardLevel.write), throwsA(isA<NotebookException>()));
+        await until(() => seams.updates == 1, 'the update to start');
+        anew();
+        held.complete();
+        await refused;
+      }),
+    ]) {
+      test('$what, the folder registered anew: the file is not replaced, and its temp goes', () async {
+        await run(await startHeld());
+        expect(fileText(), before);
+        expect(temps(), isEmpty);
+        await stop();
+      });
+    }
+
+    test('a cover change of a binder removed meanwhile, its loss confirmed: the file is not replaced', () async {
+      final held = await startHeld();
+      final change = nb.updateBinder(section.path, title: 'Draft');
+      await until(() => seams.updates == 1, 'the update to start');
+      await nb.removeBinder(section.path);
+      expect(asked.map((a) => a.$1), [UserQuestion.discardCoverChanges]);
+      unregisterCoordinator(real);
+      held.complete();
+      await change;
+      await idle();
+      expect(fileText(), before, reason: 'replaced with no coordination');
+      expect(temps(), hasLength(1), reason: 'deleted with no coordination');
+      await stop();
+    });
+
+    test('a cover change of a listed binder: the file is not replaced, the change stays pending and lands at the retry', () async {
+      final held = await startHeld();
+      final change = nb.updateBinder(section.path, title: 'Draft');
+      await until(() => seams.updates == 1, 'the update to start');
+      unregisterCoordinator(real);
+      final retry = seams.holdNext();
+      held.complete();
+      expect(await change, isFalse, reason: 'refused');
+      expect(fileText(), before, reason: 'replaced with no coordination');
+      expect(nb.coverNotSaved(section.path), isTrue);
+      expect(section.title, 'Draft');
+      retry.complete();
+      await until(() => textOrEmpty().contains('Draft') && nb.coverPendingFor(section.path).isEmpty, 'the retry');
+      await idle();
+      expect(names().where((n) => n.endsWith('.tmp')), isEmpty);
+      await stop();
+    });
+
+    test('a setting: the file is not replaced, the saved value shows again, with a notice', () async {
+      final held = await startHeld();
+      final change = nb.setBinderAiAccess(section.path, AiAccess.open);
+      await until(() => seams.updates == 1, 'the update to start');
+      unregisterCoordinator(real);
+      held.complete();
+      await change;
+      expect(fileText(), before, reason: 'replaced with no coordination');
+      expect(nb.binderAiAccess(section.path), isNull);
+      expect(notices.where((n) => n.contains("the change wasn't saved") && n.contains('busy')), hasLength(1));
+      expect(temps(), hasLength(1), reason: 'deleted with no coordination');
+      await stop();
+    });
+
+    test('a setting, the folder no longer one Noted may write in: its temp stays and is listed', () async {
+      final cloud = IcloudFolders(channel: FakeCloudFolderChannel(), file: File('${Directory.systemTemp.path}/unused-icloud.json'));
+      final held = await startHeld(icloud: cloud);
+      final change = nb.setBinderAiAccess(section.path, AiAccess.open);
+      await until(() => seams.updates == 1, 'the update to start');
+      cloud.onRootWritable!(real, false);
+      anew();
+      held.complete();
+      await change;
+      expect(fileText(), before);
+      expect(temps(), hasLength(1), reason: 'deleted in a folder Noted may not write in');
+      expect(nb.binderCopyRows(section).map((r) => r.name), temps());
+      cloud.onRootWritable!(real, true);
+      await stop();
+    });
+
+    test('a steward setting: the file is not replaced, and the change is refused', () async {
+      final held = await startHeld();
+      final change = nb.setStewardDefaultLevel(section.path, StewardLevel.write);
+      final refused = expectLater(change, throwsA(isA<NotebookException>().having((e) => e.message, 'message', contains('busy'))));
+      await until(() => seams.updates == 1, 'the update to start');
+      unregisterCoordinator(real);
+      held.complete();
+      await refused;
+      expect(fileText(), before, reason: 'replaced with no coordination');
+      expect(temps(), hasLength(1), reason: 'deleted with no coordination');
+      await stop();
+    });
+  });
+
+  // A cover change whose write stalls, with no cloud folder involved: a discard
+  // the user confirmed while it waits is a no at the publish.
+  group('26. a cover change discarded while its write is stalled', () {
+    late String before;
+    List<String> temps() => names().where((n) => n.contains('.tmp')).toList();
+
+    // The title "Draft", held inside its write.
+    Future<(Completer<void>, Future<bool>)> stalled() async {
+      before = fileText();
+      final held = seams.holdNext();
+      final change = nb.updateBinder(section.path, title: 'Draft');
+      await until(() => seams.updates == 1, 'the update to start');
+      return (held, change);
+    }
+
+    test('by removing the binder: nothing is published, and no temp stays', () async {
+      await start();
+      final (held, change) = await stalled();
+      await nb.removeBinder(section.path);
+      expect(asked.map((a) => a.$1), [UserQuestion.discardCoverChanges]);
+      held.complete();
+      await change;
+      await idle();
+      expect(fileText(), before, reason: 'published after its discard was confirmed');
+      expect(temps(), isEmpty);
+      await stop();
+    });
+
+    test('by removing the binder with its page open: the write ends while the page closes, and publishes nothing', () async {
+      await start();
+      await nb.open(pageId);
+      final (held, change) = await stalled();
+      final removed = nb.removeBinder(section.path);
+      await until(() => asked.isNotEmpty, 'the question');
+      await pumpEventQueue();
+      final newer = nb.updateBinder(section.path, title: 'Newer');
+      held.complete();
+      await removed;
+      await change;
+      await newer;
+      await idle();
+      expect(nb.binders, isEmpty);
+      expect(fileText(), before, reason: 'published after its discard was confirmed');
+      expect(temps(), isEmpty);
+      await stop();
+    });
+
+    test('by Discard, with a newer change of the same field: only the newer one lands', () async {
+      await start();
+      final (held, change) = await stalled();
+      final published = <String>[];
+      seams.beforePublish = () => published.add('');
+      final asked = List.of(nb.coverPendingFor(section.path));
+      final newer = nb.updateBinder(section.path, title: 'Newer');
+      final discard = nb.discardCoverChanges(section.path, only: asked);
+      held.complete();
+      await Future.wait([change, newer, discard]);
+      await idle();
+      expect(published, hasLength(1), reason: 'the discarded title was published first');
+      expect(Binder.parse(fileText()).title, 'Newer');
+      expect(nb.coverPendingFor(section.path), isEmpty);
+      expect(temps(), isEmpty);
+      await stop();
+    });
+
+    test('after it was published, while the set-aside goes, and a new change typed: the new one lands', () async {
+      await start();
+      final reached = Completer<void>();
+      final go = Completer<void>();
+      seams.beforeFinalCheck = (path) async {
+        seams.beforeFinalCheck = null;
+        reached.complete();
+        await go.future;
+      };
+      final change = nb.updateBinder(section.path, title: 'Draft');
+      await reached.future;
+      expect(fileText(), contains('Draft'), reason: 'published');
+      final discard = nb.discardCoverChanges(section.path);
+      final newer = nb.updateBinder(section.path, title: 'Newer');
+      go.complete();
+      await Future.wait([change, newer, discard]);
+      await idle();
+      expect(Binder.parse(fileText()).title, 'Newer', reason: 'lost without a word');
+      expect(section.title, 'Newer');
+      expect(nb.coverPendingFor(section.path), isEmpty);
+      await stop();
+    });
+
+    test('not discarded (guard): it lands, and a newer change of the same field after it', () async {
+      await start();
+      final (held, change) = await stalled();
+      final newer = nb.updateBinder(section.path, title: 'Newer');
+      held.complete();
+      await Future.wait([change, newer]);
+      await idle();
+      expect(Binder.parse(fileText()).title, 'Newer');
+      expect(nb.coverPendingFor(section.path), isEmpty);
+      await stop();
+    });
   });
 }

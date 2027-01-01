@@ -46,6 +46,7 @@ List<String> get importPickerExtensions => [
 enum ImportChoice {
   asText('As text', _note),
   asTable('As a table', _note),
+  asSheet('As a sheet', _sheet),
   asImage('As an image', _image),
   pagesAsImages('Pages as images', _image),
   slidesAsImages('Slides as images', _image),
@@ -64,6 +65,7 @@ const String _note = 'noted.note';
 const String _image = 'noted.image';
 const String _file = 'noted.file';
 const String _flow = 'noted.flow';
+const String _sheet = 'noted.sheet';
 
 /// What this device can render as images.
 final class ImportCapabilities {
@@ -101,13 +103,15 @@ final class ImportOption {
 /// The choices of [format], the first enabled one the default. A choice whose
 /// box type the page disallows is off with "Not allowed on this page". A CSV
 /// is offered "As a flow" only when [flowHeader] says its header, read before
-/// the dialog, has a name or title and a start or end column.
+/// the dialog, has a name or title and a start or end column. [sheetBox]
+/// adds "As a sheet" to a spreadsheet and a CSV.
 List<ImportOption> importOptions(
   ImportFormat format,
   ImportCapabilities caps, {
   Set<String> disallowed = const {},
   Set<String> switchedOff = const {},
   bool flowHeader = false,
+  bool sheetBox = false,
 }) {
   ImportOption opt(ImportChoice c, [String? unavailable]) {
     if (unavailable != null) return ImportOption(c, off: unavailable);
@@ -127,11 +131,13 @@ List<ImportOption> importOptions(
     ],
     ImportFormat.sheet => [
       opt(ImportChoice.asTable),
+      if (sheetBox) opt(ImportChoice.asSheet),
       opt(ImportChoice.asImage, caps.sheetImages ? null : cant('sheets')),
       opt(ImportChoice.asFile),
     ],
     ImportFormat.csv => [
       opt(ImportChoice.asTable),
+      if (sheetBox) opt(ImportChoice.asSheet),
       if (flowHeader) opt(ImportChoice.asFlow),
       opt(ImportChoice.asImage, caps.sheetImages ? null : cant('sheets')),
       opt(ImportChoice.asFile),
@@ -157,5 +163,12 @@ bool importAsks(
   Set<String> disallowed, [
   Set<String> switchedOff = const {},
   bool flowHeader = false,
-]) => importOptions(format, caps, disallowed: disallowed, switchedOff: switchedOff, flowHeader: flowHeader)
-    .any((o) => o.enabled && o.choice != ImportChoice.asFile);
+  bool sheetBox = false,
+]) => importOptions(
+  format,
+  caps,
+  disallowed: disallowed,
+  switchedOff: switchedOff,
+  flowHeader: flowHeader,
+  sheetBox: sheetBox,
+).any((o) => o.enabled && o.choice != ImportChoice.asFile);

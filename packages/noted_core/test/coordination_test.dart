@@ -202,6 +202,24 @@ void main() {
       expect(c.calls, hasLength(1));
     });
 
+    test('CoordinationCheck.also asks every guard on each holds, and any no is a no', () async {
+      final asked = <String>[];
+      var second = true;
+      final check = captureCoordinationCheck(['/x']).also(() {
+        asked.add('first');
+        return true;
+      }).also(() {
+        asked.add('second');
+        return second;
+      });
+      expect(check.holds(), isTrue);
+      expect(asked, ['first', 'second']);
+      second = false;
+      expect(check.holds(), isFalse);
+      second = true;
+      expect(check.holds(), isTrue, reason: 'asked again, not remembered');
+    });
+
     test('nothing registered: the body runs directly', () async {
       unregisterCoordinator(realA);
       var ran = false;

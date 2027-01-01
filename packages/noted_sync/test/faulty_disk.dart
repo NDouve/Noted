@@ -22,6 +22,9 @@ final class FaultyDisk extends IOOverrides {
   /// Whether the file at a path can't be opened for writing.
   bool Function(String path)? isReadOnly;
 
+  /// What is done when the file at a path is deleted, before it is; null for nothing.
+  void Function()? Function(String path)? onDelete;
+
   /// What was refused, in order: `make` or `delete`, and the last name of the path.
   final List<String> refused = [];
 
@@ -38,7 +41,9 @@ final class FaultyDisk extends IOOverrides {
 
   @override
   File createFile(String path) =>
-      (keeps?.call(path) ?? false) || (isReadOnly?.call(path) ?? false)
+      (keeps?.call(path) ?? false) ||
+          (isReadOnly?.call(path) ?? false) ||
+          onDelete?.call(path) != null
       ? _File(super.createFile(path), this)
       : super.createFile(path);
 }
@@ -62,8 +67,10 @@ final class _Folder implements Directory {
   String resolveSymbolicLinksSync() => _to.resolveSymbolicLinksSync();
 
   @override
-  void createSync({bool recursive = false}) =>
-      _disk._check(!_to.existsSync(), 'make', path);
+  void createSync({bool recursive = false}) {
+    _disk._check(_disk.isFull && !_to.existsSync(), 'make', path);
+    _to.createSync(recursive: recursive);
+  }
 
   @override
   Future<Directory> create({bool recursive = false}) async {
@@ -159,6 +166,7 @@ final class _File implements File {
   @override
   Future<FileSystemEntity> delete({bool recursive = false}) async {
     _disk._check(_disk.keeps?.call(path) ?? false, 'delete', path);
+    _disk.onDelete?.call(path)?.call();
     return _to.delete(recursive: recursive);
   }
 

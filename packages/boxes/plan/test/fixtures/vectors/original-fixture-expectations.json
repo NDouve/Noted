@@ -1,0 +1,231 @@
+{
+  "license": "CC0-1.0",
+  "status": "PROPOSED",
+  "format": "noted-review-vectors",
+  "version": 1,
+  "family": "legacy-fixture",
+  "cases": [
+    {
+      "id": "P-BASE-rectangle",
+      "input": {
+        "fixture": "rectangle.json"
+      },
+      "expected": {
+        "wallCount": 4,
+        "walls": [
+          {
+            "a": [
+              0.0,
+              0.0
+            ],
+            "b": [
+              4.0,
+              0.0
+            ],
+            "lengthM": 4.0,
+            "label": "4.00 m"
+          },
+          {
+            "a": [
+              4.0,
+              0.0
+            ],
+            "b": [
+              4.0,
+              3.0
+            ],
+            "lengthM": 3.0,
+            "label": "3.00 m"
+          },
+          {
+            "a": [
+              4.0,
+              3.0
+            ],
+            "b": [
+              0.0,
+              3.0
+            ],
+            "lengthM": 4.0,
+            "label": "4.00 m"
+          },
+          {
+            "a": [
+              0.0,
+              3.0
+            ],
+            "b": [
+              0.0,
+              0.0
+            ],
+            "lengthM": 3.0,
+            "label": "3.00 m"
+          }
+        ],
+        "openingCount": 2,
+        "rejectedOpeningIds": [],
+        "room": {
+          "areaM2": 12,
+          "perimeterM": 14,
+          "areaLabel": "12.00 m²",
+          "perimeterLabel": "14.00 m"
+        }
+      }
+    },
+    {
+      "id": "P-BASE-concave",
+      "input": {
+        "fixture": "concave.json"
+      },
+      "expected": {
+        "wallCount": 6,
+        "walls": [
+          {
+            "a": [
+              0.0,
+              0.0
+            ],
+            "b": [
+              5.0,
+              0.0
+            ],
+            "lengthM": 5.0,
+            "label": "5.00 m"
+          },
+          {
+            "a": [
+              5.0,
+              0.0
+            ],
+            "b": [
+              5.0,
+              2.0
+            ],
+            "lengthM": 2.0,
+            "label": "2.00 m"
+          },
+          {
+            "a": [
+              5.0,
+              2.0
+            ],
+            "b": [
+              3.0,
+              2.0
+            ],
+            "lengthM": 2.0,
+            "label": "2.00 m"
+          },
+          {
+            "a": [
+              3.0,
+              2.0
+            ],
+            "b": [
+              3.0,
+              4.0
+            ],
+            "lengthM": 2.0,
+            "label": "2.00 m"
+          },
+          {
+            "a": [
+              3.0,
+              4.0
+            ],
+            "b": [
+              0.0,
+              4.0
+            ],
+            "lengthM": 3.0,
+            "label": "3.00 m"
+          },
+          {
+            "a": [
+              0.0,
+              4.0
+            ],
+            "b": [
+              0.0,
+              0.0
+            ],
+            "lengthM": 4.0,
+            "label": "4.00 m"
+          }
+        ],
+        "openingCount": 0,
+        "rejectedOpeningIds": [],
+        "room": {
+          "areaM2": 16,
+          "perimeterM": 18,
+          "areaLabel": "16.00 m²",
+          "perimeterLabel": "18.00 m"
+        }
+      }
+    },
+    {
+      "id": "P-BASE-invalid-opening",
+      "input": {
+        "fixture": "invalid-opening.json"
+      },
+      "expected": {
+        "wallCount": 4,
+        "walls": [
+          {
+            "a": [
+              0.0,
+              0.0
+            ],
+            "b": [
+              2.0,
+              0.0
+            ],
+            "lengthM": 2.0,
+            "label": "2.00 m"
+          },
+          {
+            "a": [
+              2.0,
+              0.0
+            ],
+            "b": [
+              2.0,
+              2.0
+            ],
+            "lengthM": 2.0,
+            "label": "2.00 m"
+          },
+          {
+            "a": [
+              2.0,
+              2.0
+            ],
+            "b": [
+              0.0,
+              2.0
+            ],
+            "lengthM": 2.0,
+            "label": "2.00 m"
+          },
+          {
+            "a": [
+              0.0,
+              2.0
+            ],
+            "b": [
+              0.0,
+              0.0
+            ],
+            "lengthM": 2.0,
+            "label": "2.00 m"
+          }
+        ],
+        "openingCount": 0,
+        "rejectedOpeningIds": [
+          "d1"
+        ],
+        "room": null
+      }
+    }
+  ]
+}

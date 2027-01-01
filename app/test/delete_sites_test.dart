@@ -25,6 +25,12 @@ const String _primitive = 'the checked primitive itself';
 
 const List<Site> deleteSites = [
   (
+    'packages/boxes/plan/lib/src/ui/active_plan.dart',
+    '(commands) => commands.delete(marks.selected, places: marks.places),',
+    1,
+    'not a file: the selected items of a plan, as an edit of its data',
+  ),
+  (
     'app/lib/src/working_copies.dart',
     'if (await tmp.exists()) await tmp.delete();',
     1,
@@ -83,8 +89,8 @@ const List<Site> deleteSites = [
   (
     'app/lib/src/notebook.dart',
     'await tx.delete(e);',
-    2,
-    'a recovery-store transaction (app-private)',
+    1,
+    'a recovery-store transaction (app-private): a keep removes an entry that is done or landed',
   ),
   (
     'app/lib/src/notebook.dart',
@@ -101,8 +107,8 @@ const List<Site> deleteSites = [
   (
     'app/lib/src/notebook.dart',
     'await tx.delete(e, guarded: true);',
-    1,
-    'a recovery-store transaction (app-private): the user deletes a held AI write after confirming (0235); only that generation',
+    2,
+    'a recovery-store transaction (app-private): the user deletes a held AI write after confirming (0235); only that generation; a keep deletes an older entry only while the one it wrote is read again and holds',
   ),
   (
     'app/lib/src/recovery_store.dart',
@@ -110,7 +116,12 @@ const List<Site> deleteSites = [
     1,
     _private,
   ),
-  ('app/lib/src/recovery_store.dart', 'await f.delete();', 4, _private),
+  (
+    'app/lib/src/recovery_store.dart',
+    'tmp.deleteSync();',
+    1,
+    'an unfinished write of its own whose content an entry holds; both read again right before (app-private)',
+  ),
   (
     'app/lib/src/storage_check.dart',
     'await f.delete();',
@@ -154,6 +165,12 @@ const List<Site> deleteSites = [
     _unique,
   ),
   (
+    'packages/noted_core/lib/src/ai/local_grant_store.dart',
+    'if (f.existsSync()) f.deleteSync();',
+    1,
+    "the grants store's own leftover temp files (name.RANDOM.tmp), removed under its lock",
+  ),
+  (
     'packages/noted_core/lib/src/ai/ai_alias_store.dart',
     'if (f.existsSync()) f.deleteSync();',
     1,
@@ -176,13 +193,6 @@ const List<Site> deleteSites = [
     'drop.deleteSync();',
     1,
     'deleteFileIfMatches: the verified file renamed to a fresh name, checked again just before',
-  ),
-  (
-    'packages/noted_mcp/lib/src/closed_writer.dart',
-    'if (await tmp.exists()) await tmp.delete();',
-    // The replacement's temporary file and the steward's new page's (0241).
-    2,
-    _unique,
   ),
   (
     'app/lib/src/notebook.dart',
@@ -271,6 +281,18 @@ const List<Site> deleteSites = [
     'dir.deleteSync();',
     1,
     _emptyDir,
+  ),
+  (
+    'packages/noted_core/lib/src/storage/exclusive_move.dart',
+    'Directory(made.path).deleteSync();',
+    1,
+    'removeMadeFolderIfIntact: a folder this app made, still plain, empty and the same one (its identity), checked in the same synchronous call inside the removal grant; a non-recursive delete refuses a non-empty folder',
+  ),
+  (
+    'packages/noted_core/lib/src/storage/exclusive_move.dart',
+    'Directory(path).deleteSync();',
+    1,
+    'removeEmptyFolder: a plain, empty folder, checked in the same synchronous call inside the removal grant; a non-recursive delete refuses a non-empty folder',
   ),
   (
     'app/lib/src/webdav_sync.dart',
@@ -387,13 +409,13 @@ final List<Site> renameSites = [
   ),
   (
     'app/lib/src/page_title_field.dart',
-    'Future.microtask(() => nb.rename(id, typed).catchError((Object _) {}));',
+    'await nb.rename(id, typed);',
     1,
     _rename,
   ),
   (
     'app/lib/src/page_title_field.dart',
-    'await _nb.rename(widget.pageId, t);',
+    'await nb.rename(id, t);',
     1,
     _rename,
   ),
@@ -406,21 +428,33 @@ final List<Site> renameSites = [
   ('app/lib/src/recovery_store.dart', 'await tmp.rename(f.path);', 1, _ownTemp),
   (
     'app/lib/src/recovery_store.dart',
-    'await from.rename(to.path);',
+    'tmp.renameSync(path);',
     1,
-    "a desktop volume that can't rename without replacing, after an occupancy check",
+    'an unfinished write of its own over the entry of the same page it was for; both read again right before (app-private)',
   ),
   (
     'app/lib/src/recovery_store.dart',
-    'await f.rename(target.path);',
-    2,
-    'the recovery store (app-private)',
+    'await from.rename(to.path);',
+    1,
+    "a desktop volume that can't rename without replacing, after an occupancy check",
   ),
   (
     'packages/noted_core/lib/src/ai/locked_file.dart',
     'tmp.renameSync(file.path);',
     1,
     _ownTemp,
+  ),
+  (
+    'packages/noted_core/lib/src/ai/local_grant_store.dart',
+    'tmp.renameSync(file.path);',
+    1,
+    "its own restricted temp renamed over the grants file under the store's lock, once",
+  ),
+  (
+    'packages/noted_core/lib/src/ai/local_grant_store.dart',
+    "file.renameSync('\${file.path}.damaged-\${randomBytesBase64Url(8)}');",
+    1,
+    "Start over: the damaged grants file kept beside, under a new random name, under the store's lock",
   ),
   (
     'packages/noted_core/lib/src/ai/ai_alias_store.dart',
@@ -553,13 +587,13 @@ const List<Site> writeSites = [
     'app/lib/src/notebook_inbox.dart',
     'candidate.createSync(exclusive: true);',
     1,
-    "$_tempMark: Create Inbox.md's temp, a random name made exclusively (up to five draws), published by publishExclusive or removed by deleteFileIfMatches",
+    '$_tempMark: the temp of Create Inbox.md and of tidy, a random name made exclusively (up to five draws), published by publishExclusive or removed by deleteFileIfMatches',
   ),
   (
     'app/lib/src/notebook_inbox.dart',
     'await tmp.writeAsBytes(bytes, flush: true);',
     1,
-    "$_tempMark: Create Inbox.md's temp, the header only, published by publishExclusive or removed by deleteFileIfMatches",
+    '$_tempMark: the temp of Create Inbox.md (the header only) or of tidy (the new text), published by publishExclusive or replaceIfUnchanged, or removed by deleteFileIfMatches',
   ),
   (
     'app/lib/src/export/export_write.dart',
@@ -609,12 +643,6 @@ const List<Site> writeSites = [
   ('app/lib/src/notebook.dart', 'await tmp.writeAsString(text, flush: true);', 2, _freshTemp),
   (
     'app/lib/src/notebook.dart',
-    'Directory(path).createSync();',
-    1,
-    '$_coordinatedMark: New binder\'s folder on mobile, one write on the parent, made only while its recovery reservations hold',
-  ),
-  (
-    'app/lib/src/notebook.dart',
     "await tmp.writeAsString('\${_settings.toRaw().text}\\n', flush: true);",
     1,
     '$_tempMark: the settings temp, renamed under coordinated() (outside every root)',
@@ -630,6 +658,8 @@ const List<Site> writeSites = [
   ('app/lib/src/install_id.dart', 'final out = tmp.openSync(mode: FileMode.write);', 1, _appState),
   ('app/lib/src/recovery_lock.dart', 'file.parent.createSync(recursive: true);', 1, _appState),
   ('app/lib/src/recovery_lock.dart', 'raf = file.openSync(mode: FileMode.append);', 1, _appState),
+  ('app/lib/src/steward_history.dart', 'await directory.create(recursive: true);', 1, _appState),
+  ('app/lib/src/steward_history.dart', 'await tmp.writeAsBytes(bytes, flush: true);', 1, _appState),
   ('app/lib/src/recovery_store.dart', 'await tmp.writeAsString(text, flush: true);', 2, _appState),
   ('app/lib/src/recovery_store.dart', 'await directory.create(recursive: true);', 1, _appState),
   ('app/lib/src/recovery_store.dart', 'await tmp.writeAsString(jsonEncode(meta), flush: true);', 1, _appState),
@@ -653,6 +683,8 @@ const List<Site> writeSites = [
   ('packages/noted_core/lib/src/ai/locked_file.dart', 'if (!dir.existsSync()) dir.createSync(recursive: true);', 2, _appState),
   ('packages/noted_core/lib/src/ai/locked_file.dart', "final lock = File('\${file.path}.lock').openSync(mode: FileMode.append);", 1, _appState),
   ('packages/noted_core/lib/src/ai/locked_file.dart', 'tmp.writeAsStringSync(text, flush: true);', 1, _appTemp),
+  ('packages/noted_core/lib/src/ai/local_grant_store.dart', 'tmp.createSync(exclusive: true);', 1, _freshTemp),
+  ('packages/noted_core/lib/src/ai/local_grant_store.dart', 'tmp.writeAsBytesSync(bytes, flush: true);', 1, _freshTemp),
   ('packages/noted_core/lib/src/ai/ai_alias_store.dart', 'dir.createSync(recursive: true);', 1, _appState),
   ('packages/noted_core/lib/src/ai/ai_alias_store.dart', 'tmp.createSync(exclusive: true);', 2, _freshTemp),
   ('packages/noted_core/lib/src/ai/ai_alias_store.dart', 'tmp.writeAsBytesSync(', 1, _freshTemp),
@@ -712,13 +744,12 @@ const List<Site> writeSites = [
   ('packages/noted_mcp/lib/src/closed_writer.dart', 'final raf = await _log.open(mode: FileMode.append);', 1, '$_outsideMark: the server\'s own access log'),
   (
     'packages/noted_mcp/lib/src/closed_writer.dart',
-    'await made.create(exclusive: true);',
-    // The replacement's temporary file and the steward's new page's (0241).
-    2,
+    // The replacement's temporary file or the steward's new page's (0241).
+    'file.createSync(exclusive: true);',
+    1,
     '$_outsideMark: the server registers no coordinator (invariant 4), so its writes are direct',
   ),
-  ('packages/noted_mcp/lib/src/closed_writer.dart', 'await tmp.writeAsBytes(text, flush: true);', 1, _freshTemp),
-  ('packages/noted_mcp/lib/src/closed_writer.dart', 'await made.writeAsBytes(text, flush: true);', 1, _freshTemp),
+  ('packages/noted_mcp/lib/src/closed_writer.dart', 'final raf = file.openSync(mode: FileMode.writeOnlyAppend);', 1, _freshTemp),
   ('packages/noted_mcp/lib/src/running_probe.dart', 'raf = await File(path).open(mode: FileMode.read);', 1, '$_outsideMark: a read, in app data'),
   ('packages/noted_sync/lib/src/graph_client.dart', 'final sink = dest.openWrite();', 1, '$_outsideMark: the fresh download temp in the app-private state folder'),
   ('packages/noted_sync/lib/src/webdav/webdav_client.dart', 'final sink = dest.openWrite();', 1, '$_outsideMark: the fresh download temp in the app-private state folder'),
@@ -976,6 +1007,8 @@ void main() {
       'app/lib/src/working_copies.dart',
       'packages/noted_core/lib/src/template/template.dart',
       'app/lib/src/notebook.dart',
+      'app/lib/src/notebook_unfinished.dart',
+      'app/lib/src/notebook_folders.dart',
       'app/lib/src/export/export_write.dart',
       'app/lib/src/recovery_store.dart',
     ]) {

@@ -197,10 +197,10 @@ class SpyNotebook extends Notebook {
   }
 
   @override
-  Future<void> checkFolders({bool nested = false}) async {
+  Future<void> checkFolders({bool nested = false, bool tick = false}) async {
     log.add('checkFolders');
     if (failing.contains('checkFolders')) throw StateError('checkFolders');
-    if (passThrough) await super.checkFolders(nested: nested);
+    if (passThrough) await super.checkFolders(nested: nested, tick: tick);
   }
 
   @override

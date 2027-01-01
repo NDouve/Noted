@@ -1,0 +1,300 @@
+{
+  "license": "CC0-1.0",
+  "status": "PROPOSED",
+  "format": "noted-review-vectors",
+  "version": 1,
+  "family": "scale",
+  "cases": [
+    {
+      "id": "P-SCALE-00",
+      "input": {
+        "imagePoints": [
+          [
+            0,
+            0
+          ],
+          [
+            200,
+            0
+          ]
+        ],
+        "typed": {
+          "length": "4 m"
+        },
+        "activeSnaps": []
+      },
+      "expected": {
+        "status": "ok",
+        "metersPerImagePixel": 0.02,
+        "wall": {
+          "a": [
+            0.0,
+            0.0
+          ],
+          "b": [
+            4.0,
+            0.0
+          ],
+          "lengthM": 4.0,
+          "label": "4.00 m"
+        },
+        "room": null
+      }
+    },
+    {
+      "id": "P-SCALE-01",
+      "input": {
+        "imagePoints": [
+          [
+            10,
+            20
+          ],
+          [
+            10,
+            120
+          ]
+        ],
+        "typed": {
+          "length": "3 m"
+        },
+        "activeSnaps": []
+      },
+      "expected": {
+        "status": "ok",
+        "metersPerImagePixel": 0.03,
+        "wall": {
+          "a": [
+            0.0,
+            0.0
+          ],
+          "b": [
+            0.0,
+            -3.0
+          ],
+          "lengthM": 3.0,
+          "label": "3.00 m"
+        },
+        "room": null
+      }
+    },
+    {
+      "id": "P-SCALE-02",
+      "input": {
+        "imagePoints": [
+          [
+            0,
+            0
+          ],
+          [
+            30,
+            40
+          ]
+        ],
+        "typed": {
+          "length": "5 m"
+        },
+        "activeSnaps": []
+      },
+      "expected": {
+        "status": "ok",
+        "metersPerImagePixel": 0.1,
+        "wall": {
+          "a": [
+            0.0,
+            0.0
+          ],
+          "b": [
+            3.0,
+            -4.0
+          ],
+          "lengthM": 5.0,
+          "label": "5.00 m"
+        },
+        "room": null
+      }
+    },
+    {
+      "id": "P-SCALE-03",
+      "input": {
+        "imagePoints": [
+          [
+            -50,
+            10
+          ],
+          [
+            50,
+            10
+          ]
+        ],
+        "typed": {
+          "length": "2 m"
+        },
+        "activeSnaps": []
+      },
+      "expected": {
+        "status": "ok",
+        "metersPerImagePixel": 0.02,
+        "wall": {
+          "a": [
+            0.0,
+            0.0
+          ],
+          "b": [
+            2.0,
+            0.0
+          ],
+          "lengthM": 2.0,
+          "label": "2.00 m"
+        },
+        "room": null
+      }
+    },
+    {
+      "id": "P-SCALE-04",
+      "input": {
+        "imagePoints": [
+          [
+            0,
+            0
+          ],
+          [
+            1000,
+            0
+          ]
+        ],
+        "typed": {
+          "length": "10 m"
+        },
+        "activeSnaps": []
+      },
+      "expected": {
+        "status": "ok",
+        "metersPerImagePixel": 0.01,
+        "wall": {
+          "a": [
+            0.0,
+            0.0
+          ],
+          "b": [
+            10.0,
+            0.0
+          ],
+          "lengthM": 10.0,
+          "label": "10.00 m"
+        },
+        "room": null
+      }
+    },
+    {
+      "id": "P-SCALE-05",
+      "input": {
+        "imagePoints": [
+          [
+            10,
+            10
+          ],
+          [
+            13,
+            14
+          ]
+        ],
+        "typed": {
+          "length": "0.5 m"
+        },
+        "activeSnaps": []
+      },
+      "expected": {
+        "status": "ok",
+        "metersPerImagePixel": 0.1,
+        "wall": {
+          "a": [
+            0.0,
+            0.0
+          ],
+          "b": [
+            0.3,
+            -0.4
+          ],
+          "lengthM": 0.5,
+          "label": "0.50 m"
+        },
+        "room": null
+      }
+    },
+    {
+      "id": "P-SCALE-invalid-0",
+      "input": {
+        "imagePoints": [
+          [
+            0,
+            0
+          ],
+          [
+            0,
+            0
+          ]
+        ],
+        "typed": {
+          "length": "1 m"
+        },
+        "activeSnaps": []
+      },
+      "expected": {
+        "status": "reject",
+        "unchanged": true,
+        "wall": null,
+        "room": null
+      }
+    },
+    {
+      "id": "P-SCALE-invalid-1",
+      "input": {
+        "imagePoints": [
+          [
+            0,
+            0
+          ],
+          [
+            20,
+            0
+          ]
+        ],
+        "typed": {
+          "length": "0 m"
+        },
+        "activeSnaps": []
+      },
+      "expected": {
+        "status": "reject",
+        "unchanged": true,
+        "wall": null,
+        "room": null
+      }
+    },
+    {
+      "id": "P-SCALE-invalid-2",
+      "input": {
+        "imagePoints": [
+          [
+            0,
+            0
+          ],
+          [
+            20,
+            0
+          ]
+        ],
+        "typed": {
+          "length": "-1 m"
+        },
+        "activeSnaps": []
+      },
+      "expected": {
+        "status": "reject",
+        "unchanged": true,
+        "wall": null,
+        "room": null
+      }
+    }
+  ]
+}

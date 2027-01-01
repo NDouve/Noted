@@ -7,6 +7,7 @@ import 'dart:math' as math;
 import 'package:flutter/foundation.dart' show TargetPlatform, ValueListenable, defaultTargetPlatform;
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart' show ContainerLayer, Layer, RenderObject, RenderOffstage;
 import 'package:flutter/scheduler.dart';
 import 'package:flutter/services.dart' show HardwareKeyboard, KeyDownEvent, KeyEvent, LogicalKeyboardKey;
 import 'package:noted_core/noted_core.dart';
@@ -26,7 +27,65 @@ const double boxHandleSize = 10;
 /// Height of the drag grip above a box.
 const double boxGripHeight = 14;
 
+/// How the canvas shows a box while Focus view is on (`normal` while it is
+/// off).
+enum BoxPresentation {
+  normal,
+
+  /// Another box is in Focus view: offstage, with no focus and no pointer, its
+  /// state kept.
+  hidden,
+
+  /// This box is in Focus view: no grip, handles or border.
+  focused,
+}
+
 enum _Edge { left, right, bottom, bottomLeft, bottomRight }
+
+/// An [Offstage] that forgets what its child painted and its semantics when it
+/// hides it. Nothing updates either while it is offstage, so they would keep an
+/// encrypted box's editor and its text after the box locked.
+class _HiddenBox extends Offstage {
+  const _HiddenBox({required super.offstage, required super.child});
+
+  @override
+  RenderOffstage createRenderObject(BuildContext context) => _RenderHiddenBox(offstage: offstage);
+}
+
+class _RenderHiddenBox extends RenderOffstage {
+  _RenderHiddenBox({super.offstage});
+
+  // Its own layer, so that every layer below is found from it.
+  @override
+  bool get isRepaintBoundary => true;
+
+  @override
+  set offstage(bool value) {
+    final hides = value && !offstage;
+    super.offstage = value;
+    if (!hides) return;
+    child?.clearSemantics();
+    if (layer case final ContainerLayer painted) _empty(painted);
+    child?.visitChildren(_repaintLater);
+    child?.markNeedsPaint();
+  }
+
+  static void _empty(ContainerLayer layer) {
+    Layer? child = layer.firstChild;
+    while (child != null) {
+      final next = child.nextSibling;
+      if (child is ContainerLayer) _empty(child);
+      child = next;
+    }
+    layer.removeAllChildren();
+  }
+
+  // An emptied layer is drawn again when the box is shown.
+  static void _repaintLater(RenderObject child) {
+    child.markNeedsPaint();
+    child.visitChildren(_repaintLater);
+  }
+}
 
 /// One node on the canvas: its frame, drag grip and resize handles around
 /// either its module's widget or, for a box this device can't run, its
@@ -39,6 +98,8 @@ class BoxHost extends StatefulWidget {
     required this.childOrigin,
     required this.scaleOf,
     required this.onGripTap,
+    this.onKeyboardOpen,
+    this.openers,
     this.readOnly = false,
     this.find,
     this.attachments,
@@ -49,7 +110,15 @@ class BoxHost extends StatefulWidget {
     this.inkedBy,
     this.typeName,
     this.toolActive,
+    this.presentation = BoxPresentation.normal,
+    this.fillSize,
   });
+
+  final BoxPresentation presentation;
+
+  /// The size a focused box is laid out at, instead of its own; null keeps its
+  /// own size.
+  final Size? fillSize;
 
   /// The user-facing name of a box type, for the grip's accessible name.
   final String? Function(String typeId)? typeName;
@@ -94,6 +163,12 @@ class BoxHost extends StatefulWidget {
   /// Called when the grip is clicked, so the canvas can take focus.
   final VoidCallback onGripTap;
 
+  /// Called when Enter on the strip opened the box, so the canvas can show it.
+  final VoidCallback? onKeyboardOpen;
+
+  /// Where the box puts what Enter on its strip does, by id, while it is built.
+  final Map<String, VoidCallback>? openers;
+
   /// The page's images and files, handed to the module (Box API 0.7).
   final AttachmentStore? attachments;
 
@@ -107,12 +182,21 @@ class BoxHost extends StatefulWidget {
 class _BoxHostState extends State<BoxHost> {
   bool _hover = false;
   bool _autofocus = false;
+  bool _focusWhenReady = false;
 
   // Decoded data, cached by the identity of the raw data it came from. After
   // a commit the module's own object is cached, so it gets it back unchanged.
   RawJson? _decodedFrom;
   bool _decodedOff = false;
   BoxResolution? _resolution;
+
+  // The record the module last got from a build or committed: what its next
+  // commit is based on.
+  BoxRecord? _shown;
+
+  // The copy placed beside a replaced box since the module's last build (see
+  // [_placeBeside]).
+  BoxRecord? _placed;
 
   Offset? _gestureStart;
   Bounds? _gestureBounds;
@@ -121,6 +205,7 @@ class _BoxHostState extends State<BoxHost> {
   void initState() {
     super.initState();
     _autofocus = widget.controller.takeAutofocus(widget.node.id);
+    widget.openers?[widget.node.id] = _openAsked;
     widget.multiTouch?.addListener(_multiTouchChanged);
     widget.controller.editorFocusHeld.addListener(_holdChanged);
   }
@@ -140,6 +225,7 @@ class _BoxHostState extends State<BoxHost> {
 
   @override
   void dispose() {
+    if (widget.openers?[widget.node.id] == _openAsked) widget.openers?.remove(widget.node.id);
     widget.multiTouch?.removeListener(_multiTouchChanged);
     widget.controller.editorFocusHeld.removeListener(_holdChanged);
     _contentFocus.dispose();
@@ -206,6 +292,8 @@ class _BoxHostState extends State<BoxHost> {
       final r = _resolve(node);
       if (r is LiveBox && !widget.disallowedTypes.contains(node.typeId)) {
         live = r;
+        _shown = node;
+        _placed = null;
         module = c.modules.moduleFor(node.typeId);
       }
     }
@@ -215,6 +303,19 @@ class _BoxHostState extends State<BoxHost> {
     // delete: only its record can't change.
     final sealed = node is BoxRecord && node.isSealed;
     final editable = module != null && live != null && !readOnly;
+    final hidden = widget.presentation == BoxPresentation.hidden;
+    final focused = widget.presentation == BoxPresentation.focused;
+    final fill = focused ? widget.fillSize : null;
+    final conflicted = node is BoxRecord && node.isConflicted;
+    final landed = node is BoxRecord && node.landed != null;
+    final labelText = _labelText(node);
+    // Filling the area, the tags sit in a band above the content instead of on
+    // the box's top edge, which is the area's.
+    final chipShown = (conflicted || landed) && !readOnly && widget.onIssueTap != null;
+    final band = fill != null && (chipShown || labelText != null) ? _fillBand : 0.0;
+    final w = fill?.width ?? b.width;
+    final h = fill == null ? b.height : math.max(1.0, fill.height - band);
+    final tagTop = fill == null ? boxGripHeight - _badgeHeight / 2 : boxGripHeight + (_fillBand - _badgeHeight) / 2;
     final liveBox = live;
     // A box of a type the page disallows (not a switched-off module's box) can
     // be selected, for Delete only (0166): no grip, no handles, no editor.
@@ -239,7 +340,9 @@ class _BoxHostState extends State<BoxHost> {
           // While the host holds the editor focus (a menu has it for a
           // moment), losing it is not the end of editing.
           if (!focused && c.editorFocusHeld.value) return;
-          if (focused) _autofocus = false;
+          // A box Focus view hides doesn't become the one being edited.
+          if (focused && _hiddenByFocusView) return;
+          if (focused) _autofocus = _focusWhenReady = false;
           c.setEditing(node.id, focused);
         },
         child: module.hostBuild(
@@ -247,12 +350,15 @@ class _BoxHostState extends State<BoxHost> {
           BoxBinding(
             boxId: node.id,
             data: liveBox.data,
-            bounds: b.rect,
+            bounds: Rect.fromLTWH(b.x, b.y, w, h),
             readOnly: readOnly || sealed,
-            autoHeight: c.isAutoHeight(node as BoxRecord),
-            autofocus: _autofocus,
+            focusView: focused,
+            hidden: hidden,
+            autoHeight: fill == null && c.isAutoHeight(node as BoxRecord),
+            autofocus: _autofocus || (_focusWhenReady && selected && !hidden),
             commit: (data) => _commit(node.id, liveBox.codec, data),
-            requestBounds: (r) => _requestBounds(node.id, r),
+            // A box that fills the area keeps its bounds in the page.
+            requestBounds: fill != null ? (_) {} : (r) => _requestBounds(node.id, r),
             find: widget.find?.boxFind,
             attachments: widget.attachments,
             insertFilesBeside: widget.insertFilesBeside == null
@@ -293,21 +399,24 @@ class _BoxHostState extends State<BoxHost> {
     final noted = NotedColors.of(context);
     final metrics = NotedMetrics.of(context);
     final type = NotedTypography.of(context);
-    final conflicted = node is BoxRecord && node.isConflicted;
-    final landed = node is BoxRecord && node.landed != null;
     final frameless = module?.frameStyle == BoxFrameStyle.framelessUntilSelected;
     final member = c.multiSelection.contains(node.id);
-    final lit = selected || editing || member;
+    final lit = !focused && (selected || editing || member);
     final showGrip = editable && (_hover || selected || editing);
-    final w = b.width;
-    final h = b.height;
+    final top = boxGripHeight + band;
 
     return Positioned(
       left: b.x - widget.childOrigin.dx - m,
       top: b.y - widget.childOrigin.dy - boxGripHeight,
       width: w + 2 * m,
-      height: h + boxGripHeight + m,
-      child: MouseRegion(
+      height: h + top + m,
+      // Always in the tree, so a change of presentation keeps every element
+      // (the editor's state is the one it had).
+      child: _HiddenBox(
+        offstage: hidden,
+        child: ExcludeFocus(
+        excluding: hidden,
+        child: MouseRegion(
         onEnter: (_) => setState(() => _hover = true),
         onExit: (_) => setState(() => _hover = false),
         child: Stack(
@@ -320,13 +429,13 @@ class _BoxHostState extends State<BoxHost> {
                 left: m,
                 top: boxGripHeight,
                 width: w,
-                height: h,
+                height: h + band,
                 child: IgnorePointer(
                   child: DecoratedBox(
                     key: const ValueKey('box-frame-fill'),
                     decoration: BoxDecoration(
                       color: scheme.surface,
-                      borderRadius: metrics.borderLg,
+                      borderRadius: fill == null ? metrics.borderLg : null,
                       boxShadow: lit ? metrics.shadowSelected : null,
                     ),
                   ),
@@ -334,11 +443,11 @@ class _BoxHostState extends State<BoxHost> {
               ),
             Positioned(
               left: m,
-              top: boxGripHeight,
+              top: top,
               width: w,
               height: h,
               child: ClipRRect(
-                borderRadius: frameless
+                borderRadius: frameless || fill != null
                     ? BorderRadius.zero
                     : BorderRadius.circular(metrics.radiusLg - 1),
                 child: content,
@@ -352,7 +461,7 @@ class _BoxHostState extends State<BoxHost> {
                 left: m,
                 top: boxGripHeight,
                 width: w,
-                height: h,
+                height: h + band,
                 child: IgnorePointer(
                   child: DecoratedBox(
                     key: const ValueKey('conflict-frame'),
@@ -370,7 +479,7 @@ class _BoxHostState extends State<BoxHost> {
                 left: m,
                 top: boxGripHeight,
                 width: w,
-                height: h,
+                height: h + band,
                 child: IgnorePointer(
                   child: CustomPaint(
                     key: const ValueKey('box-frame-dashed'),
@@ -384,12 +493,12 @@ class _BoxHostState extends State<BoxHost> {
                   ),
                 ),
               )
-            else if (!frameless)
+            else if (!frameless && !focused)
               Positioned(
                 left: m,
                 top: boxGripHeight,
                 width: w,
-                height: h,
+                height: h + band,
                 child: IgnorePointer(
                   child: DecoratedBox(
                     key: const ValueKey('box-frame-border'),
@@ -409,7 +518,7 @@ class _BoxHostState extends State<BoxHost> {
                 left: m,
                 top: boxGripHeight,
                 width: w,
-                height: h,
+                height: h + band,
                 child: IgnorePointer(
                   child: DecoratedBox(
                     key: const ValueKey('landed-frame'),
@@ -429,7 +538,7 @@ class _BoxHostState extends State<BoxHost> {
                 left: m,
                 top: boxGripHeight,
                 width: w,
-                height: h,
+                height: h + band,
                 child: IgnorePointer(
                   child: ListenableBuilder(
                     listenable: widget.find!,
@@ -457,14 +566,15 @@ class _BoxHostState extends State<BoxHost> {
                   ),
                 ),
               ),
-            if (editable) ...[
+            if (editable && !focused) ...[
               Positioned(
                 left: m,
                 top: 0,
                 width: w,
                 height: boxGripHeight,
                 // The chrome is keyboard reachable: Ctrl+Shift+Space (Cmd+Shift
-                // on macOS) adds the box to the multi-selection or removes it.
+                // on macOS) adds the box to the multi-selection or removes it,
+                // Enter opens it.
                 child: Focus(
                   focusNode: _chromeFocus,
                   onKeyEvent: (_, e) => _chromeKey(e),
@@ -474,8 +584,8 @@ class _BoxHostState extends State<BoxHost> {
                       ? (widget.typeName?.call(node.typeId) ?? 'Box')
                       : 'Box',
                   hint: defaultTargetPlatform == TargetPlatform.macOS
-                      ? 'Command Shift Space adds it to the selection'
-                      : 'Control Shift Space adds it to the selection',
+                      ? 'Enter opens it, Command Shift Space adds it to the selection'
+                      : 'Enter opens it, Control Shift Space adds it to the selection',
                   selected: member,
                   child: MouseRegion(
                   key: ValueKey('box-chrome-${node.id}'),
@@ -531,10 +641,10 @@ class _BoxHostState extends State<BoxHost> {
             ],
             // The box label: a small neutral tag on the top edge, left. It
             // takes no pointer, so the grip under it still moves the box.
-            if (_labelText(node) case final text?)
+            if (labelText case final text?)
               Positioned(
                 left: m + metrics.space2,
-                top: boxGripHeight - _badgeHeight / 2,
+                top: tagTop,
                 height: _badgeHeight,
                 child: IgnorePointer(
                   child: Semantics(
@@ -568,11 +678,13 @@ class _BoxHostState extends State<BoxHost> {
               ),
             // The warning in the box's place: a small red chip on its top
             // edge. It opens that box's issue only.
-            if ((conflicted || landed) && !readOnly && widget.onIssueTap != null)
+            if (chipShown)
               Positioned(
-                right: m + metrics.space2,
+                // Filling the area, it leaves the corner to the page's issues
+                // icon.
+                right: m + metrics.space2 + (fill == null ? 0 : _fillBand),
                 // Centered on the top edge of the frame.
-                top: boxGripHeight - _badgeHeight / 2,
+                top: tagTop,
                 height: _badgeHeight,
                 child: IssueTapTarget(
                   key: ValueKey('issue-chip-${node.id}'),
@@ -610,10 +722,15 @@ class _BoxHostState extends State<BoxHost> {
           ],
         ),
       ),
+      ),
+      ),
     );
   }
 
   static const double _badgeHeight = 20;
+
+  // Room for the page's issues icon, which sits in the same corner.
+  static const double _fillBand = 48;
 
   // The text of [node]'s label tag, or null for none: the label (a value this
   // build doesn't know shows none); a sealed box without one shows SNAPSHOT,
@@ -708,9 +825,20 @@ class _BoxHostState extends State<BoxHost> {
     );
   }
 
-  // The grip: Ctrl+Shift+Space (Cmd+Shift+Space on macOS).
+  // The grip: Enter, and Ctrl+Shift+Space (Cmd+Shift+Space on macOS).
   KeyEventResult _chromeKey(KeyEvent e) {
     final k = HardwareKeyboard.instance;
+    if (e is KeyDownEvent &&
+        (e.logicalKey == LogicalKeyboardKey.enter || e.logicalKey == LogicalKeyboardKey.numpadEnter) &&
+        !k.isShiftPressed &&
+        !k.isControlPressed &&
+        !k.isAltPressed &&
+        !k.isMetaPressed) {
+      // A click with a tool in hand opens no box either.
+      if (widget.toolActive?.call() ?? false) return KeyEventResult.ignored;
+      _open();
+      return KeyEventResult.handled;
+    }
     final mac = defaultTargetPlatform == TargetPlatform.macOS;
     if (e is! KeyDownEvent ||
         e.logicalKey != LogicalKeyboardKey.space ||
@@ -723,6 +851,45 @@ class _BoxHostState extends State<BoxHost> {
     return widget.controller.toggleMulti(widget.node.id)
         ? KeyEventResult.handled
         : KeyEventResult.ignored;
+  }
+
+  // Opens the box from the keyboard: its editor takes the focus. A box with
+  // nothing to type in (a file, a locked encrypted box) is only selected, as
+  // a click on it does.
+  void _open() {
+    final editor = _editorNode();
+    if (editor == null) {
+      widget.onGripTap();
+      widget.controller.select(widget.node.id);
+    } else {
+      editor.requestFocus();
+    }
+    widget.onKeyboardOpen?.call();
+  }
+
+  // An editor that has the focus already keeps it, and its caret.
+  // Content still loading (a text file) has no editor yet: it takes the focus
+  // when it comes, if the box is still the selected one.
+  void _openAsked() {
+    if (_contentFocus.hasFocus) return;
+    if (_editorNode() == null) setState(() => _focusWhenReady = true);
+    _open();
+  }
+
+  // The outermost node in the content that takes the focus and is no button:
+  // Enter never presses a button the box shows (Unlock, Lock), nor leaves the
+  // focus on one, where the key still held would.
+  FocusNode? _editorNode() {
+    var level = _contentFocus.children.toList();
+    while (level.isNotEmpty) {
+      for (final n in level) {
+        final at = n.context;
+        if (at == null || !n.canRequestFocus || n is FocusScopeNode) continue;
+        if (Actions.maybeFind<ActivateIntent>(at) == null) return n;
+      }
+      level = [for (final n in level) ...n.children];
+    }
+    return null;
   }
 
   void _begin(Offset global) {
@@ -812,6 +979,12 @@ class _BoxHostState extends State<BoxHost> {
     _downTime = e.timeStamp;
   }
 
+  // Asked of the controller: Focus view may have started since the last build.
+  bool get _hiddenByFocusView {
+    final shown = widget.controller.focusViewId;
+    return shown != null && shown != widget.node.id;
+  }
+
   void _contentUp(PointerUpEvent e, String id) {
     final at = _downAt;
     final time = _downTime;
@@ -821,6 +994,8 @@ class _BoxHostState extends State<BoxHost> {
     void check() {
       final c = widget.controller;
       if (!mounted || c.readOnly || c.editingId == id) return;
+      // Focus view hid the box in the meantime.
+      if (_hiddenByFocusView) return;
       // A menu or dialog the click opened has the focus.
       if (!(ModalRoute.of(context)?.isCurrent ?? true)) return;
       if (c.page.node(id) == null) return;
@@ -856,10 +1031,89 @@ class _BoxHostState extends State<BoxHost> {
   }
 
   void _commit(String id, BoxCodec<Object?> codec, Object? data) {
-    final next = widget.controller.commit(id, data);
+    final c = widget.controller;
+    final base = _shown;
+    final now = c.page.node(id);
+    if (base != null && now is BoxRecord && _replaced(base, now) && !c.readOnly && !c.disallowedTypes.contains(base.typeId)) {
+      return _commitOver(c, base, codec, data);
+    }
+    final next = c.commit(id, data);
     if (next == null) return;
-    _decodedFrom = next.data;
+    _took(next, codec, data);
+  }
+
+  // The module's own object is cached, so the next build hands it back.
+  void _took(BoxRecord record, BoxCodec<Object?> codec, Object? data) {
+    _shown = record;
+    _decodedFrom = record.data;
     _resolution = LiveBox(codec, data);
+  }
+
+  // Whether the page's box holds other content than the module was given or
+  // last committed ([sameBoxContent], 0203), or was sealed since.
+  static bool _replaced(BoxRecord shown, BoxRecord now) =>
+      !identical(now, shown) && (!sameBoxContent(now, shown) || (now.isSealed && !shown.isSealed));
+
+  // The box was replaced (a sync, an AI write) and the module hasn't been
+  // rebuilt with it, so its [data] doesn't know the replacement. It is merged
+  // as another device's change is: both changes, or this one with the
+  // replacement recorded as a conflict (0051).
+  void _commitOver(CanvasController c, BoxRecord base, BoxCodec<Object?> codec, Object? data) {
+    // A sealed box is shown read-only and never written.
+    if (base.isSealed) return;
+    // Stamped as the controller stamps an edit.
+    final now = DateTime.now().millisecondsSinceEpoch;
+    final mine = commitBox(base, codec, data, device: c.deviceName, at: c.deviceName == null ? null : now);
+    final page = c.page;
+    final theirs = page.node(base.id)! as BoxRecord;
+    final from = page.replaceNode(base);
+    final edited = page.replaceNode(mine);
+    final merged = mergePage(
+      from,
+      edited,
+      page,
+      c.modules.codecs,
+      theirsTime: theirs.editedAt ?? now,
+      markLanded: false,
+    ).page;
+    _shown = mine;
+    if (mergeLosesRecord(base: from, mine: edited, theirs: page, merged: merged) != null) {
+      // The box holds a recorded version this build can't read, which the
+      // merge would drop (invariant 2): it stays as it is, with this version
+      // beside it as Place both puts it.
+      return _placeBeside(c, theirs, mine, codec, now);
+    }
+    c.commitMerged(merged);
+    // This version stayed: the module goes on with it. Otherwise the next
+    // build hands it the merged one.
+    final after = c.page.node(base.id);
+    if (after is BoxRecord && !_replaced(mine, after)) _took(after, codec, data);
+  }
+
+  // Puts [mine] beside [theirs]. The copy placed for the module's last commit
+  // is replaced (this one holds that edit too), but only as it was placed: one
+  // the user changed since stays, and another is placed.
+  void _placeBeside(CanvasController c, BoxRecord theirs, BoxRecord mine, BoxCodec<Object?> codec, int now) {
+    var page = c.page;
+    final last = _placed;
+    final again = last != null && identical(page.node(last.id), last);
+    if (again) page = page.removeNode(last.id);
+    final other = BoxConflict.other(node: mine.withoutConflicts().toRaw(), at: now);
+    page = placeBoth(
+      page.replaceNode(theirs.withoutConflicts().withConflict(other)),
+      theirs.id,
+      codec: codec,
+    ).replaceNode(theirs);
+    final at = page.indexOf(theirs.id) + 1;
+    var copy = page.nodes[at] as BoxRecord;
+    if (again) {
+      page = page.removeNode(copy.id);
+      copy = copy.withId(last.id);
+      page = page.insertNode(copy, at);
+    }
+    c.commitMerged(page);
+    final placed = c.page.node(copy.id);
+    _placed = placed is BoxRecord ? placed : null;
   }
 
   void _requestBounds(String id, Rect r) {

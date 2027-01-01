@@ -91,6 +91,51 @@ void main() {
     expect(check.refuses('${dir.path}${sep}home${sep}x.txt'), isFalse);
   });
 
+  test('an XDG value that is empty or not absolute is not set: the folder under home is refused', () async {
+    final dir = Directory.systemTemp.createTempSync('noted_export_roots4');
+    final nb = Notebook(PageStore(Directory('${dir.path}/pages')..createSync()), buildModules());
+    addTearDown(() => deleteTestFolder(dir, notebooks: [nb]));
+    final sep = Platform.pathSeparator;
+    final home = '${dir.path}/home';
+    for (final value in ['', 'relative/folder']) {
+      final roots = exportRefusedRoots(
+        nb,
+        environment: {'HOME': home, 'XDG_DATA_HOME': value, 'XDG_CONFIG_HOME': value, 'XDG_CACHE_HOME': value},
+        platform: 'linux',
+      );
+      for (final below in ['.local/share', '.config', '.cache']) {
+        expect(roots, contains('$home/$below${sep}Noted'), reason: '"$value" $below');
+      }
+    }
+    final set = '${dir.path}/xdg';
+    final roots = exportRefusedRoots(nb, environment: {'HOME': home, 'XDG_DATA_HOME': set}, platform: 'linux');
+    expect(roots, contains('$set${sep}Noted'));
+    expect(roots, isNot(contains('$home/.local/share${sep}Noted')));
+  });
+
+  test("both spellings of Noted's data folder are refused on Linux, with what is inside", () async {
+    final dir = Directory.systemTemp.createTempSync('noted_export_roots5');
+    // The notebook's own folders lie beside the made-up ones, not above them.
+    final nb = Notebook(
+      PageStore(Directory('${dir.path}/data/pages')..createSync(recursive: true)),
+      buildModules(),
+      bindersFile: File('${dir.path}/data/app/binders.json'),
+    );
+    addTearDown(() => deleteTestFolder(dir, notebooks: [nb]));
+    final home = '${dir.path}/home';
+    final data = '${dir.path}/xdg';
+    // Made-up folders only: none of them is created.
+    for (final (value, share) in [(null, '$home/.local/share'), (data, data)]) {
+      final roots = exportRefusedRoots(nb, environment: {'HOME': home, 'XDG_DATA_HOME': ?value}, platform: 'linux');
+      final check = ExportTargetCheck(roots: () => roots, caseInsensitive: false, resolve: (path) => path);
+      for (final folder in ['$share/Noted', '$share/noted']) {
+        expect(check.refuses('$folder/x.txt'), isTrue, reason: folder);
+        expect(check.refuses('$folder/inside/x.txt'), isTrue, reason: folder);
+      }
+      expect(check.refuses('$share/noted-notes/x.txt'), isFalse, reason: share);
+    }
+  });
+
   test('the .noted folder in the home folder is refused on Linux and macOS', () async {
     final dir = Directory.systemTemp.createTempSync('noted_export_roots2');
     final nb = Notebook(PageStore(Directory('${dir.path}/pages')..createSync()), buildModules());

@@ -18,6 +18,7 @@ import 'package:noted_canvas/noted_canvas.dart'
 import 'about_dialog.dart';
 import 'app_commands.dart';
 import 'app_settings.dart';
+import 'connect_ai_dialog.dart';
 import 'microsoft_account.dart';
 import 'notebook.dart';
 import 'webdav_sync.dart' show WebDavScope;
@@ -29,6 +30,7 @@ class SettingsMenu extends StatelessWidget {
 
   static const String _aboutId = 'about-noted';
   static const String _accountsId = 'accounts';
+  static const String _connectAiId = 'connect-ai';
 
   final AppSettings settings;
 
@@ -60,15 +62,22 @@ class SettingsMenu extends StatelessWidget {
               unawaited(showAccounts(context, microsoft!));
               return;
             }
+            if (id == _connectAiId && nb != null) {
+              unawaited(showConnectAi(context, nb));
+              return;
+            }
             final theme = themeCommands(settings);
             final toolbar = toolbarCommands(settings);
             final contextMenu = contextMenuCommands(settings);
+            final units = newBoxUnitsCommands(settings);
             if (theme[id] != null) {
               theme.invoke(id);
             } else if (contextMenu[id] != null) {
               contextMenu.invoke(id);
             } else if (toolbar[id] != null) {
               toolbar.invoke(id);
+            } else if (units[id] != null) {
+              units.invoke(id);
             } else if (nb != null) {
               _guard(context, () => folderSettingsCommands(nb).invoke(id));
             }
@@ -77,6 +86,7 @@ class SettingsMenu extends StatelessWidget {
             final theme = themeCommands(settings);
             final toolbar = toolbarCommands(settings);
             final contextMenu = contextMenuCommands(settings);
+            final units = newBoxUnitsCommands(settings);
             Widget check(Command c) => SizedBox(
               width: NotedMetrics.of(context).icon,
               child: (c.checked ?? false)
@@ -114,6 +124,14 @@ class SettingsMenu extends StatelessWidget {
                 label: 'Radial context menu',
                 leading: check(contextMenu[AppCommands.contextMenuId(ContextMenuStyle.radial)]!),
               ),
+              const NotedMenuHeading('Units for new plans'),
+              for (final s in UnitSystem.values)
+                NotedMenuItem<String>(
+                  key: ValueKey('new-box-units-${s.value}'),
+                  value: AppCommands.newBoxUnitsId(s),
+                  label: units[AppCommands.newBoxUnitsId(s)]!.label,
+                  leading: check(units[AppCommands.newBoxUnitsId(s)]!),
+                ),
               if (canPick) ...[
                 const NotedMenuHeading('Default page folder'),
                 NotedMenuItem<String>(
@@ -130,7 +148,15 @@ class SettingsMenu extends StatelessWidget {
                   icon: Icons.folder_open_rounded,
                 ),
               ],
-              if (microsoft != null || WebDavScope.maybeOf(context) != null) const NotedMenuDivider(),
+              if (nb?.aiAccess != null || microsoft != null || WebDavScope.maybeOf(context) != null)
+                const NotedMenuDivider(),
+              if (nb?.aiAccess != null)
+                const NotedMenuItem<String>(
+                  key: ValueKey('settings-connect-ai'),
+                  value: _connectAiId,
+                  label: 'Connect an AI',
+                  icon: Icons.hub_outlined,
+                ),
               if (microsoft != null)
                 const NotedMenuItem<String>(
                   key: ValueKey('settings-accounts'),

@@ -9,6 +9,7 @@ import 'dart:math';
 
 import 'package:noted_core/noted_core_read.dart';
 
+import 'closed_write_result.dart';
 import 'closed_writer.dart';
 import 'library.dart';
 import 'running_probe.dart';
@@ -77,8 +78,8 @@ const String aiMcpResultBinderUnusable = 'binder_unusable';
 const Duration defaultClosedHoldLimit = Duration(seconds: 5);
 
 /// The data version of an AI box this build writes, and the only one it
-/// writes into. Apart from the read table ([boxDataVersions]): what the server
-/// can show never decides what it stamps. A test keeps it in that table.
+/// writes into. Apart from the supported versions ([boxDataVersions]): what the
+/// server can show never decides what it stamps. A test keeps it in that table.
 const int aiWriteVersion = 1;
 
 final Random _random = Random.secure();
@@ -119,6 +120,8 @@ final class ClosedAccess {
     this.holdLimit = defaultClosedHoldLimit,
     this.greets,
     this.decode = decodeBoxData,
+    this.quiet = false,
+    this.grantsStand,
   }) :
        _clock = clock ?? DateTime.now;
 
@@ -141,6 +144,14 @@ final class ClosedAccess {
   /// Whether Noted's link greets (asked under the hold). Null: never.
   final Future<bool> Function()? greets;
 
+  /// Whether the grants of this computer a change rests on are still those it was
+  /// allowed by, and the folder written to the one that was chosen, asked right
+  /// before each publish; null when it rests on none.
+  final bool Function(String folder)? grantsStand;
+
+  /// Nothing is logged: to look at a code when no call uses it ([probe]).
+  final bool quiet;
+
   /// The MCP client's name (and version), as sent to the app; recorded in the
   /// log, cleaned.
   final String? app;
@@ -159,7 +170,8 @@ final class ClosedAccess {
 
   /// A test seam, null in production: called at each step of a closed
   /// `rollover_box` (`copied`, `verified`, `beforeClear`, `live-writer` with the
-  /// writer of a try of the live publish, so a test can set its seams).
+  /// writer of a try of the live publish, so a test can set its seams). A write
+  /// to a box calls it once with step `write-writer` and the writer it will use.
   Future<void> Function(String step, ClosedWriter writer)? rolloverSeam;
 
   /// A test seam, null in production: given to the writer of each `write_box`
@@ -189,23 +201,30 @@ final class ClosedAccess {
     return t.length > max ? t.substring(0, max) : t;
   }
 
-  Future<void> _log(
-    ClosedWriter writer,
-    AiCode code,
-    AiCodeTarget target,
-    String op,
-    String result,
-  ) => writer.appendLog(
-    AiMcpLogEntry(
-      time: _clock().toUtc(),
-      code: code.id,
-      target: target,
-      op: op,
-      app: _clean(app ?? '', aiLinkMaxAppLength),
-      label: _clean(code.label, 200),
-      result: result,
-    ).encode(),
-  );
+  // Logs the refusal [e] and gives it back. Noted asks the user because of a
+  // `pending_approval` row, so "it will ask you" is said only once that row is
+  // on the disk; otherwise the answer is `busy`.
+  Future<AiLinkError> _refused(ClosedWriter writer, AiCode code, AiCodeTarget target, String op, AiLinkError e, [String? result]) async {
+    final asks = e.message == approveInNotedFirst;
+    final logged = await _log(writer, code, target, op, asks ? aiMcpResultPendingApproval : result ?? e.wireCode);
+    return asks && !logged ? _error(AiLinkCode.busy) : e;
+  }
+
+  // False: the row is not on the disk.
+  Future<bool> _log(ClosedWriter writer, AiCode code, AiCodeTarget target, String op, String result) async {
+    if (quiet) return true;
+    return writer.appendLog(
+      AiMcpLogEntry(
+        time: _clock().toUtc(),
+        code: code.id,
+        target: target,
+        op: op,
+        app: _clean(app ?? '', aiLinkMaxAppLength),
+        label: _clean(code.label, 200),
+        result: result,
+      ).encode(),
+    );
+  }
 
   // Checks [token] up to approval. Returns the code and the store, or the
   // error to answer with (logged when the code is known). A code that lives in
@@ -253,8 +272,7 @@ final class ClosedAccess {
       return no(_error(AiLinkCode.badCode));
     }
     if (!composed.isApproved) {
-      await _log(writer, composed, composed.target, op, aiMcpResultPendingApproval);
-      return no(AiLinkError(AiLinkCode.notApproved, approveInNotedFirst));
+      return no(await _refused(writer, composed, composed.target, op, AiLinkError(AiLinkCode.notApproved, approveInNotedFirst)));
     }
     return _Checked(code: composed, view: view, hit: hit);
   }
@@ -276,8 +294,7 @@ final class ClosedAccess {
     }
     final c = verdict.code!;
     if (!c.isApproved) {
-      await _log(writer, c, c.target, op, aiMcpResultPendingApproval);
-      return no(AiLinkError(AiLinkCode.notApproved, approveInNotedFirst));
+      return no(await _refused(writer, c, c.target, op, AiLinkError(AiLinkCode.notApproved, approveInNotedFirst)));
     }
     return _Checked(code: c, view: view);
   }
@@ -315,6 +332,7 @@ final class ClosedAccess {
   // its conflicts is kept on the hit ([DocCodeHit.isRevoked]).
   DocCodeHit? _docHit(NotedLibrary library, String id) {
     for (final p in library.pages) {
+      if (quiet && !_typeAllowed(library, p, aiBoxTypeId)) continue;
       for (final h in findDocCode(p.page, id, _settingsOf)) {
         if (h.bound) return h;
       }
@@ -556,6 +574,97 @@ final class ClosedAccess {
   }
 
   // ---------------------------------------------------------------------------
+  // looking at a code without a call (the local grants)
+
+  /// Why a call with the code [token] would read no page now, by the saved files;
+  /// null when it would, until the code expires.
+  Future<({AiLinkCode? refusal, DateTime? expires})> readCheck(String token) async {
+    final r = await _check(token, '');
+    return (refusal: r.error?.code ?? (r.code!.canRead ? null : AiLinkCode.wrongRole), expires: r.code?.expires);
+  }
+
+  /// The folders of [library] where the code [id] belongs, by path: those of its
+  /// page, its box or its binder. Its key isn't checked. Empty when the saved
+  /// files don't say. A box its page disallows isn't read (0266): it counts where
+  /// this computer last found the code.
+  Future<Set<String>> homesOf(String id, NotedLibrary library) async {
+    final out = <String>{};
+    final store = await _store();
+    final target = store?.code(id)?.target;
+    final row = store?.localRow(id);
+    bool holds(LibraryPage? p) => p?.page.node(target!.id) is BoxRecord;
+    // A box id is only unique on its page: the page the code names comes first.
+    final named = target?.page == null ? null : library.page(target!.page!);
+    for (final p in library.pages) {
+      final at = switch (target?.kind) {
+        AiCodeTargetKind.page => p.id == target!.id,
+        AiCodeTargetKind.box => holds(p) && (p.id == named?.id || !holds(named)),
+        _ => false,
+      };
+      final inBox = _typeAllowed(library, p, aiBoxTypeId)
+          ? findDocCode(p.page, id, _settingsOf).any((h) => h.bound)
+          : row != null && p.id == row.page && row.box != null && p.page.node(row.box!) is BoxRecord;
+      if (at || inBox) out.add(p.location.path);
+    }
+    for (final l in library.binders) {
+      final whole = target?.kind == AiCodeTargetKind.binder && target!.id == l.binder!.id;
+      if (whole || l.binder!.steward?.data.code(id) != null) out.add(l.path);
+    }
+    for (final b in _stewardBoxes(library)) {
+      if (b.data?.code(id) != null) out.add(b.page.location.path);
+    }
+    return out;
+  }
+
+  /// Whether the saved codes are there and can't be read.
+  Future<bool> get storeUnreadable async =>
+      await _store() == null && await File('${dataDir.path}${Platform.pathSeparator}$aiAccessFileName').exists();
+
+  /// Whether [token] has the key of a code that is there and hasn't expired,
+  /// approved or not.
+  Future<bool> holdsKey(String token, String op, NotedLibrary library) async {
+    bool known(AiLinkCode? c) => !const {AiLinkCode.badCode, AiLinkCode.busy, AiLinkCode.expired}.contains(c);
+    if (known((await _check(token, op, library: library)).error?.code)) return true;
+    final steward = await _stewardCheck(token, op, library);
+    return steward is! AiLinkError || known(steward.code);
+  }
+
+  /// What the code [token] is good for in a call of [op], checked against
+  /// [library] and the store as a call with it is. Null: refused.
+  Future<ProbedCode?> probe(String token, String op, NotedLibrary library) async {
+    final r = await _check(token, op, library: library);
+    if (r.error != null) {
+      if (r.error!.code != AiLinkCode.badCode) return null;
+      final steward = await _stewardCheck(token, op, library);
+      return steward is _StewardChecked ? ProbedCode._(binderId: steward.binder, organizes: true) : null;
+    }
+    final code = r.code!;
+    final target = code.target;
+    switch (target.kind) {
+      case AiCodeTargetKind.binder:
+        return ProbedCode._(binderId: target.id, readsPages: code.canRead);
+      case AiCodeTargetKind.page:
+        final page = library.page(target.id);
+        return page == null ? null : ProbedCode._(page: page, readsPages: code.canRead);
+      case AiCodeTargetKind.box:
+        final found = _pageOfBox(library, target.id, target.page);
+        final page = found.page;
+        if (page == null || found.ambiguous) return null;
+        if (isDocumentCode(code) && page.id != target.page) return null;
+        if (!_typeAllowed(library, page, aiBoxTypeId)) return null;
+        final box = page.page.node(target.id);
+        if (box is BoxRecord && (stewardBoxIsEncrypted(box) || boxRefusesCode(box, code.id, _settingsOf))) return null;
+        return ProbedCode._(
+          page: page,
+          writesBox: code.canWriteBox ? target.id : null,
+          permission: r.hit?.access.writerPermission ?? r.view!.writerPermission(target.id),
+        );
+      case null:
+        return null;
+    }
+  }
+
+  // ---------------------------------------------------------------------------
   // writes
 
   /// Writes [content] (markdown) to the AI box [boxId] with the Writer code
@@ -564,9 +673,10 @@ final class ClosedAccess {
   /// is changed. [ClosedWriteResult.runningNow] says Noted turned out to be
   /// running: the caller sends the write over the link instead.
   ///
-  /// [expectRevision] (task 7): a replace is refused as `stale` unless the box
-  /// in the exact bytes it would replace has that content revision
-  /// ([boxContentRevision]); an append ignores it.
+  /// [expectRevision] (task 7, 0264): a write, an append too, is refused as
+  /// `stale` unless the box in the exact bytes it would replace has that
+  /// content revision ([boxContentRevision]). An entry that landed answers
+  /// "written" before `stale` does.
   ///
   /// [entryId] (run 2026-12-13-02): an append that landed under this id before,
   /// here or in the app, is answered as written and not written again. Each try
@@ -616,8 +726,8 @@ final class ClosedAccess {
     final view = r.view!;
     final writer0 = ClosedWriter(dataDir: dataDir, folders: const []);
     Future<ClosedWriteResult> done(AiLinkCode c, [LibraryPage? page, String? message, String? result]) async {
-      await _log(writer0, code, AiCodeTarget.box(boxId, page: page?.id ?? code.target.page), op, result ?? c.wire);
-      return ClosedWriteResult.response(message == null ? _error(c) : AiLinkError(c, message));
+      final target = AiCodeTarget.box(boxId, page: page?.id ?? code.target.page);
+      return ClosedWriteResult.response(await _refused(writer0, code, target, op, message == null ? _error(c) : AiLinkError(c, message), result));
     }
 
     final denied = _denied(code, view, boxId, mode, null);
@@ -690,6 +800,7 @@ final class ClosedAccess {
     _pruneSources(library, page, chain);
 
     final writer = ClosedWriter(dataDir: dataDir, folders: library.folders)..beforeAsideDelete = beforeAsideDelete;
+    await rolloverSeam?.call('write-writer', writer);
     // A row about this entry, as extra keys on a line of the access log.
     Future<bool> logEntry(AiEntryRow row) => writer.appendLog(
       jsonEncode({
@@ -727,6 +838,12 @@ final class ClosedAccess {
     // even while a read or a temp write is still blocked, unless the page has
     // been changed (committed).
     var expired = false;
+    // Whether the commit was given and not taken back: the page may have been
+    // replaced, so a try of an entry that fails with `busy` or `refused` now
+    // stays `started` (0264). Set when [mayCommit] says yes; cleared only by
+    // [uncommit], which the writer calls only when the page is known to be as it
+    // was: the move aside failed, or the publish was refused by the system and
+    // the page put back.
     var committed = false;
     var timerDue = false; // the limit passed while committed
     final timer = Timer(holdLimit, () {
@@ -741,6 +858,9 @@ final class ClosedAccess {
     // temporary file is written, so the commit asks the clock (no I/O).
     DateTime? codeExpires;
     var passedExpiry = false;
+    var grantsGone = false;
+    bool granted(String folder) => !(grantsGone = grantsStand?.call(folder) == false);
+    writer.isGranted = granted;
     // The move aside failed on a sharing violation and will be tried again: the
     // page has not changed, so the limit applies again, and has passed if it ran
     // out meanwhile (0144).
@@ -759,6 +879,7 @@ final class ClosedAccess {
         passedExpiry = true;
         return false;
       }
+      if (!granted(File(page.path!).parent.path)) return false;
       committed = true;
       return true;
     }
@@ -808,12 +929,15 @@ final class ClosedAccess {
         page.disallowed,
         [for (final o in others) (o.$1.metas.skip(1).toList(), o.$2)],
         doc ? (NotedPage p) => _docDenied(p, code.id, boxId, mode, again.view!) : (NotedPage p) => _legacyDenied(p, code.id, boxId, chain.metas.skip(1).toList(), page.location.binder, page.disallowed),
-        mode == AiLinkMode.append ? null : expectRevision,
+        expectRevision,
       );
       // The page moved under another parent since the library load: look again.
       if (next == null) return attempt == 0 ? null : _Refusal(AiLinkCode.busy, page);
       if (next is AiLinkCode) return _Refusal(next, page);
-      if (next is _Deny) return _Refusal(next.code, page, next.message, next.result);
+      // `stale` waits for the entry check: an entry that landed answers
+      // "Already written" whatever the box holds now (0264, rule 3).
+      if (next is _Deny && next.code != AiLinkCode.stale) return _Refusal(next.code, page, next.message, next.result);
+      final stale = next is _Deny ? next : null;
       if (expired) return _Refusal(AiLinkCode.busy, page);
       // ---- The entry (`entry_id`) -----------------------------------------
       // The logs are read after the bytes: a writer that landed in between has
@@ -864,6 +988,7 @@ final class ClosedAccess {
           case AiEntryStanding.none:
             break;
         }
+        if (stale != null) return _Refusal(stale.code, page, stale.message, stale.result);
         final started = AiEntryRow(
           time: _clock().toUtc(),
           code: code.id,
@@ -880,6 +1005,7 @@ final class ClosedAccess {
         row = started;
         if (expired) return stop(_Refusal(AiLinkCode.busy, page));
       }
+      if (stale != null) return _Refusal(stale.code, page, stale.message, stale.result);
       // The saved codes are read once more after the page read and the
       // splice, the last wait before the replace: a store that changed under
       // the hold (a synced copy) is honoured. Noted itself can't change it
@@ -910,18 +1036,26 @@ final class ClosedAccess {
           final revision = _revisionIn(next, boxId);
           if (row case final r?) await logEntry(r.to(AiEntryState.landed, _clock().toUtc(), after: revision));
           return _Written(wrote is BoxRecord && rolloverDue(wrote), revision);
+        // `changed`: the page differed from what was read, and any changed
+        // file was put back, so nothing was published: the try is void, also
+        // after the commit. Before the commit (or after it was taken back) the
+        // page was not touched either. For `busy` and `refused` past the commit
+        // the page may or may not hold the write: the answer says so, and a try
+        // of an entry stays `started`, and the box settles it later.
         case PageReplace.changed:
           return stop(attempt == 0 ? null : _Refusal(AiLinkCode.busy, page));
-        // After either of these the page may or may not hold the write: a try
-        // of an entry stays `started`, and the box settles it later.
         case PageReplace.busy:
-          return _Refusal(passedExpiry ? AiLinkCode.expired : AiLinkCode.busy, page);
+          if (committed) return _Refusal(AiLinkCode.busy, page, aiPublicationUnsureText);
+          // Asked before anything moved: nothing was published.
+          if (grantsGone) return stop(_Refusal(AiLinkCode.busy, page, localGrantsChangedText));
+          return stop(_Refusal(passedExpiry ? AiLinkCode.expired : AiLinkCode.busy, page));
         // Published but not confirmed (discovery R-7): it may have landed. No
         // landed row, no retry; a `started` row stays for the box to settle.
         case PageReplace.unconfirmed:
           return _Refusal(AiLinkCode.busy, page, aiPublicationUnsureText);
         case PageReplace.refused:
-          return _Refusal(AiLinkCode.saveFailed, page);
+          if (committed) return _Refusal(AiLinkCode.busy, page, aiPublicationUnsureText);
+          return stop(_Refusal(AiLinkCode.saveFailed, page));
       }
     }
 
@@ -966,7 +1100,7 @@ final class ClosedAccess {
     while (true) {
       try {
         // Never the running-lock file itself (a synced link to it).
-        final bytes = await (await LockIdentity.of(dataDir)).readBytes(path);
+        final bytes = await ClosedWriter.readingLog(dataDir, () async => (await LockIdentity.of(dataDir)).readBytes(path));
         if (bytes != null) return parseAiEntryRows(utf8.decode(bytes, allowMalformed: true));
         if (await FileSystemEntity.type(path) == FileSystemEntityType.notFound) return const [];
       } on Object {
@@ -1258,8 +1392,8 @@ final class ClosedAccess {
 
   // The data of an AI box as a JSON object: the one place this class parses box
   // data, after the gate (the type, the data version this server writes, not
-  // encrypted). Null when the gate refuses or the data isn't an object.
-  Map<String, Object?>? _aiBoxJson(BoxRecord box) => _boxJson(box, aiBoxTypeId, aiWriteVersion);
+  // encrypted, here or in a recorded version, which may revoke a code), else null.
+  Map<String, Object?>? _aiBoxJson(BoxRecord box) => stewardBoxIsEncrypted(box) ? null : _boxJson(box, aiBoxTypeId, aiWriteVersion);
 
   // The data of [box] as a JSON object when it is of [typeId] at [version]
   // and not encrypted; null otherwise. The gate comes before the only decode
@@ -1432,10 +1566,7 @@ final class ClosedAccess {
     final ai = hit.code.toAiCode(local: approval?.asLocalRow, revoked: data.revoked.contains(parsed.id));
     final verdict = verifyAiCode(token, [ai], _clock());
     final target = AiCodeTarget.binder(binderId);
-    Future<AiLinkError> refuse(AiLinkError e, [String? result]) async {
-      await _log(writer, ai, target, 'steward_$op', result ?? e.wireCode);
-      return e;
-    }
+    Future<AiLinkError> refuse(AiLinkError e, [String? result]) => _refused(writer, ai, target, 'steward_$op', e, result);
 
     if (!verdict.ok) {
       if (verdict.failure == AiCodeFailure.expired) return refuse(_error(AiLinkCode.expired));
@@ -1443,7 +1574,7 @@ final class ClosedAccess {
     }
     if (effective is StewardBlocked) return refuse(AiLinkError(AiLinkCode.busy, _blockedText(effective)));
     if (approval == null || !approval.isApproved) {
-      return refuse(AiLinkError(AiLinkCode.notApproved, approveInNotedFirst), aiMcpResultPendingApproval);
+      return refuse(AiLinkError(AiLinkCode.notApproved, approveInNotedFirst));
     }
     // Validity, for every tool (N7).
     final two = _binderBoxes(library, binderId, stewardBoxTypeId).length > 1 ||
@@ -1501,17 +1632,14 @@ final class ClosedAccess {
     final ai = code.toAiCode(local: approval?.asLocalRow, revoked: effective.revoked.contains(codeId));
     final verdict = verifyAiCode(token, [ai], _clock());
     final target = AiCodeTarget.binder(binder.id);
-    Future<AiLinkError> refuse(AiLinkError e, [String? result]) async {
-      await _log(writer, ai, target, 'steward_$op', result ?? e.wireCode);
-      return e;
-    }
+    Future<AiLinkError> refuse(AiLinkError e, [String? result]) => _refused(writer, ai, target, 'steward_$op', e, result);
 
     if (!verdict.ok) {
       if (verdict.failure == AiCodeFailure.expired) return refuse(_error(AiLinkCode.expired));
       return _error(AiLinkCode.badCode);
     }
     if (approval == null || !approval.isApproved) {
-      return refuse(AiLinkError(AiLinkCode.notApproved, approveInNotedFirst), aiMcpResultPendingApproval);
+      return refuse(AiLinkError(AiLinkCode.notApproved, approveInNotedFirst));
     }
     if (isLockedBinder(binder)) return refuse(_error(AiLinkCode.locked));
     // Two boxes bound to the settings' id (a foreign box doesn't count), or two
@@ -1624,8 +1752,11 @@ final class ClosedAccess {
     if (checked is AiLinkResponse) return ClosedWriteResult.response(checked);
     final c = checked as _StewardChecked;
     final writer0 = ClosedWriter(dataDir: dataDir, folders: const []);
+    var copyMade = false; // a rollover's archive copy was made or found
     Future<ClosedWriteResult> done(AiLinkResponse r) async {
-      await _log(writer0, c.ai, AiCodeTarget.binder(c.binder), 'steward_$op', r is AiLinkError ? r.wireCode : aiMcpResultOk);
+      final target = AiCodeTarget.binder(c.binder);
+      if (r is AiLinkError) return ClosedWriteResult.response(await _refused(writer0, c.ai, target, 'steward_$op', r), copyMade: copyMade);
+      await _log(writer0, c.ai, target, 'steward_$op', aiMcpResultOk);
       return ClosedWriteResult.response(r);
     }
 
@@ -1635,10 +1766,7 @@ final class ClosedAccess {
     // Writes while Noted is closed: only when the steward box allows them, and
     // the code was approved under that (B8).
     if (!c.data.closedWrites) return done(AiLinkError(AiLinkCode.notWritable, stewardClosedOffText));
-    if (!c.approval.grantedClosedWrites) {
-      await _log(writer0, c.ai, AiCodeTarget.binder(c.binder), 'steward_$op', aiMcpResultPendingApproval);
-      return ClosedWriteResult.response(AiLinkError(AiLinkCode.notApproved, approveInNotedFirst));
-    }
+    if (!c.approval.grantedClosedWrites) return done(AiLinkError(AiLinkCode.notApproved, approveInNotedFirst));
     final first = plan as _StewardPlan;
 
     // ---- The hold -------------------------------------------------------
@@ -1665,6 +1793,8 @@ final class ClosedAccess {
       unawaited(hold.release());
     });
     DateTime? codeExpires;
+    var grantsGone = false;
+    bool granted(String folder) => !(grantsGone = grantsStand?.call(folder) == false);
     // As in the replace above: a failed move aside that is tried again.
     void uncommit() {
       committed = false;
@@ -1674,13 +1804,18 @@ final class ClosedAccess {
       }
     }
 
-    bool mayCommit() {
+    // [folder] holds the page file about to be written.
+    bool mayCommit(String folder) {
       if (expired) return false;
       final until = codeExpires;
       if (until != null && !_clock().isBefore(until)) return false;
+      if (!granted(folder)) return false;
       committed = true;
       return true;
     }
+
+    // A write that failed: while the commit stands, a file may have changed.
+    AiLinkError failed(AiLinkCode code) => committed ? AiLinkError(AiLinkCode.busy, aiPublicationUnsureText) : _error(code);
 
     Future<Object?> held() async {
       final greeter = greets;
@@ -1701,7 +1836,7 @@ final class ClosedAccess {
       final plan2 = p2 as _StewardPlan;
       if (plan2.path != first.path) return null;
       codeExpires = checked2.ai.expires;
-      final writer = ClosedWriter(dataDir: dataDir, folders: again.folders);
+      final writer = ClosedWriter(dataDir: dataDir, folders: again.folders)..isGranted = granted;
       final roll = plan2.rollover;
       if (roll != null) {
         // The archive page is the same one the first plan named.
@@ -1715,8 +1850,11 @@ final class ClosedAccess {
           plan: plan2,
           attempt: attempt,
           alive: () => !expired,
+          granted: granted,
           mayCommit: mayCommit,
           abandonCommit: uncommit,
+          failed: failed,
+          onCopy: () => copyMade = true,
         );
       }
       if (plan2.create) {
@@ -1725,11 +1863,11 @@ final class ClosedAccess {
         if (bytes is! List<int>) return bytes;
         final last = await _stewardLastCheck(token, op, args, plan2, null);
         if (last != null) return last;
-        return switch (await writer.createPage(plan2.folder, plan2.newId!, bytes, alive: () => !expired, mayCommit: mayCommit)) {
+        return switch (await writer.createPage(plan2.folder, plan2.newId!, bytes, alive: () => !expired, mayCommit: () => mayCommit(plan2.folder), abandonCommit: uncommit)) {
           PageCreate.done => AiLinkStewardDone(plan2.result),
           PageCreate.taken => attempt == 0 ? null : AiLinkError(AiLinkCode.busy),
-          PageCreate.busy => _error(AiLinkCode.busy),
-          PageCreate.refused => _error(AiLinkCode.saveFailed),
+          PageCreate.busy => failed(AiLinkCode.busy),
+          PageCreate.refused => failed(AiLinkCode.saveFailed),
         };
       }
       final List<int> bytes;
@@ -1751,12 +1889,11 @@ final class ClosedAccess {
       final last = await _stewardLastCheck(token, op, args, plan2, bytes);
       if (last != null) return last;
       if (beforeReplace != null) await beforeReplace!(attempt);
-      return switch (await writer.replacePage(plan2.path, expected: bytes, text: next, alive: () => !expired, mayCommit: mayCommit, abandonCommit: uncommit)) {
+      return switch (await writer.replacePage(plan2.path, expected: bytes, text: next, alive: () => !expired, mayCommit: () => mayCommit(File(plan2.path).parent.path), abandonCommit: uncommit)) {
         PageReplace.done => AiLinkStewardDone(plan2.result),
         PageReplace.changed => attempt == 0 ? null : _error(AiLinkCode.busy),
-        PageReplace.busy => _error(AiLinkCode.busy),
-        PageReplace.unconfirmed => AiLinkError(AiLinkCode.busy, aiPublicationUnsureText),
-        PageReplace.refused => _error(AiLinkCode.saveFailed),
+        PageReplace.busy || PageReplace.unconfirmed => failed(AiLinkCode.busy),
+        PageReplace.refused => failed(AiLinkCode.saveFailed),
       };
     }
 
@@ -1769,6 +1906,7 @@ final class ClosedAccess {
     }
     if (outcome == null) return null;
     if (outcome is ClosedWriteResult) return outcome;
+    if (grantsGone) return done(AiLinkError(AiLinkCode.busy, committed || copyMade ? localGrantsChangedCopyText : localGrantsChangedText));
     return done(outcome as AiLinkResponse);
   }
 
@@ -2386,7 +2524,14 @@ final class ClosedAccess {
         if (json == null || json['document'] is! Map) return _error(AiLinkCode.notWritable);
         final why = stewardEditRefusal(json, c.code.id, mode, confirmedHere: c.confirmedAt(page.id, boxId), steward: c.ref);
         if (why == stewardAutoCommitUnconfirmed) return AiLinkError(AiLinkCode.notApproved, approveInNotedFirst);
+        if (why == stewardReplaceChangedText && (BoxSettings.read(settingsOfData(json))?.replacesOthers(c.ref) ?? false)) {
+          return AiLinkError(AiLinkCode.notPermitted, stewardCorrectionClosedText);
+        }
         if (why != null) return AiLinkError(AiLinkCode.notPermitted, why);
+        final expect = mode == StewardWriteMode.replace ? str(stewardExpectRevisionKey) : null;
+        if (expect != null && expect != boxContentRevision(json)) {
+          return AiLinkError(AiLinkCode.stale, aiStaleText(boxContentRevision(json)));
+        }
         final noteWrite = StewardWrite(content: content, mode: mode, code: stewardWriteCode(settingsOfData(json), c.ref, c.code.id));
         // A children field of an unknown shape is kept as it is: refused, not rewritten.
         if (stewardNoteWriteRefusal(json, noteWrite) != null) return _error(AiLinkCode.notWritable);
@@ -2663,6 +2808,8 @@ final class ClosedAccess {
               'level': level.wire,
               if (s.ownedBy(c.ref)) 'owned': true,
               if (!confirmed.covers(level)) 'confirmed': false,
+              // The user allowed replacing text this steward didn't write.
+              if (type == 'note' && s.replacesOthers(c.ref)) 'replace_others': true,
               // A box over its size limit: roll it over before the next write.
               if (rolloverDue(n)) 'rollover_due': true,
               // What the next write_box of the box may be conditioned on.
@@ -2823,13 +2970,16 @@ final class ClosedAccess {
     required _StewardPlan plan,
     required int attempt,
     required bool Function() alive,
-    required bool Function() mayCommit,
+    required bool Function(String folder) granted,
+    required bool Function(String folder) mayCommit,
     required void Function() abandonCommit,
+    required AiLinkError Function(AiLinkCode code) failed,
+    required void Function() onCopy,
   }) async {
     final r = plan.rollover!;
     final device = _computerName();
     final code = checked.code.id;
-    final writer = ClosedWriter(dataDir: dataDir, folders: library.folders);
+    final writer = ClosedWriter(dataDir: dataDir, folders: library.folders)..isGranted = granted;
     final archivePath = r.archive.path!;
     final livePath = plan.path;
     var archiveWritten = false;
@@ -2902,7 +3052,7 @@ final class ClosedAccess {
       blocks = built.blocks;
       final lastCopy = await _rolloverLastCheck(token, op, args, plan, null, checked, r, arch0.bytes, box0.typeId);
       if (lastCopy != null) return lastCopy;
-      final copied = await writer.replacePage(archivePath, expected: arch0.bytes, text: utf8.encode(out), alive: alive, mayCommit: mayCommit, abandonCommit: abandonCommit);
+      final copied = await writer.replacePage(archivePath, expected: arch0.bytes, text: utf8.encode(out), alive: alive, mayCommit: () => mayCommit(File(archivePath).parent.path), abandonCommit: abandonCommit);
       switch (copied) {
         case PageReplace.done:
           // A file has changed: from here the time limit no longer applies
@@ -2911,27 +3061,25 @@ final class ClosedAccess {
           break;
         case PageReplace.changed:
           return attempt == 0 ? null : _error(AiLinkCode.busy);
-        case PageReplace.busy:
-          return _error(AiLinkCode.busy);
         // The archive copy may be there: nothing more is moved (R-7).
-        case PageReplace.unconfirmed:
-          return AiLinkError(AiLinkCode.busy, aiPublicationUnsureText);
+        case PageReplace.busy || PageReplace.unconfirmed:
+          return failed(AiLinkCode.busy);
         case PageReplace.refused:
-          return _error(AiLinkCode.saveFailed);
+          return failed(AiLinkCode.saveFailed);
       }
     }
+    onCopy(); // every refusal from here says a copy may be there ([ClosedWriteResult.copyMade])
+    bool archiveHoldsNow() =>
+        ClosedWriter.archiveHoldsFileSync(archivePath, pageId: r.archive.id, boxId: copyId, typeId: box0.typeId, blocks: blocks, rollover: rolloverId);
     if (rolloverSeam != null) await rolloverSeam!('copied', writer);
 
     // ---- verify, from a fresh read of the archive file ----
-    const unverified = 'The archive copy could not be verified, so nothing was removed. It stays on the archive page.';
+    final unverified = AiLinkError(AiLinkCode.busy, aiRolloverUnverifiedText);
     final arch1 = await _readPageFile(archivePath);
     if (arch1 == null || !archiveHolds(arch1.page, boxId: copyId, typeId: box0.typeId, blocks: blocks, rollover: rolloverId) || arch1.page.id != r.archive.id) {
-      return AiLinkError(AiLinkCode.busy, unverified);
+      return unverified;
     }
     if (rolloverSeam != null) await rolloverSeam!('verified', writer);
-
-    bool archiveHoldsNow() =>
-        ClosedWriter.archiveHoldsFileSync(archivePath, pageId: r.archive.id, boxId: copyId, typeId: box0.typeId, blocks: blocks, rollover: rolloverId);
 
     // ---- clear: re-read, check again, publish; retried on a changed file ----
     for (var tries = 0; tries < 3; tries++) {
@@ -2977,15 +3125,18 @@ final class ClosedAccess {
       if (last != null) return last;
       // The archive file read once more, right before the live file moves, and
       // again right before the old bytes are retired.
-      final w = ClosedWriter(dataDir: dataDir, folders: library.folders);
+      final w = ClosedWriter(dataDir: dataDir, folders: library.folders)..isGranted = granted;
       if (rolloverSeam != null) await rolloverSeam!('live-writer', w);
+      var held = true; // the archive held the copy when last asked
+      var clearing = false; // the live page may have changed
       final res = await w.replacePage(
         livePath,
         expected: live.bytes,
         text: utf8.encode(out),
         alive: alive,
-        mayCommit: () => archiveHoldsNow() && mayCommit(),
+        mayCommit: () => clearing = (held = archiveHoldsNow()) && mayCommit(File(livePath).parent.path),
         abandonCommit: () {
+          clearing = false;
           if (!archiveWritten) abandonCommit();
         },
         stillRedundant: archiveHoldsNow,
@@ -2995,15 +3146,13 @@ final class ClosedAccess {
           return AiLinkStewardDone({...plan.result, 'archive_box': copyId, 'rollover': rolloverId});
         case PageReplace.changed:
           continue;
-        case PageReplace.busy:
-          return _error(AiLinkCode.busy);
-        case PageReplace.unconfirmed:
-          return AiLinkError(AiLinkCode.busy, aiPublicationUnsureText);
-        case PageReplace.refused:
-          return _error(AiLinkCode.saveFailed);
+        case PageReplace.busy || PageReplace.unconfirmed || PageReplace.refused:
+          if (!held) return unverified;
+          if (clearing) return AiLinkError(AiLinkCode.busy, aiPublicationUnsureText);
+          return _error(res == PageReplace.refused ? AiLinkCode.saveFailed : AiLinkCode.busy);
       }
     }
-    return AiLinkError(AiLinkCode.busy, 'The page keeps changing. The archive copy stays; try again.');
+    return AiLinkError(AiLinkCode.busy, 'The page keeps changing. Try again.');
   }
 
   // The last check before a rollover publish: the code, its approval and the
@@ -3046,19 +3195,6 @@ final class ClosedAccess {
   }
 }
 
-/// How a closed write ended: a response to give, or [runningNow] if Noted
-/// turned out to be running (the caller sends the write over the link).
-final class ClosedWriteResult {
-  ClosedWriteResult.response(AiLinkResponse this.response) : runningNow = null;
-  ClosedWriteResult.running(LockClass this.runningNow) : response = null;
-
-  final AiLinkResponse? response;
-
-  /// Why the server thinks Noted is running ([LockClass.running] or
-  /// [LockClass.unusable]).
-  final LockClass? runningNow;
-}
-
 class _Chain {
   _Chain(this.metas, this.pages, this.endId);
 
@@ -3087,6 +3223,27 @@ class _Deny {
   final AiLinkCode code;
   final String? message;
   final String? result;
+}
+
+/// What a saved code is good for ([ClosedAccess.probe]).
+final class ProbedCode {
+  const ProbedCode._({this.page, this.binderId, this.organizes = false, this.readsPages = false, this.writesBox, this.permission});
+
+  /// The page it is for, or the page of its box; null for a binder's code.
+  final LibraryPage? page;
+
+  /// The binder it is for, when it is a binder's.
+  final String? binderId;
+
+  /// An Organize code.
+  final bool organizes;
+
+  /// A page or binder code that reads.
+  final bool readsPages;
+
+  /// The box it writes, and what it may do there.
+  final String? writesBox;
+  final AiWriterPermission? permission;
 }
 
 // What [ClosedAccess._check] found: the code and the store, or an error.

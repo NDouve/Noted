@@ -77,7 +77,9 @@ void main() {
       nb = Notebook(store, buildModules(), bindersFile: File('${root.path}/binders.json'));
       await nb.load();
       final folder = await Directory('${root.path}/Work').create();
-      path = (await nb.addBinder(folder.path)).path;
+      // Not the folder's name, which would follow the new title.
+      await BinderStore(folder).create(Binder.create(title: 'Team', color: binderPalette.first));
+      path =(await nb.addBinder(folder.path)).path;
     });
     unawaited(nb.updateBinder(path, title: 'Renamed'));
     expect(nb.unsavedDescription, contains('binder cover edit'));

@@ -114,7 +114,10 @@ class _MobileSelectionServiceWidgetState
 
   @override
   void dispose() {
-    clearSelection();
+    // Noted patch: no word to the listeners, as from [clearSelection]: the `/`
+    // menu asked the editor that is going, and threw.
+    currentSelectedNodes = [];
+    _clearSelection();
     _lastPanOffset.dispose();
     currentSelection.dispose();
     WidgetsBinding.instance.removeObserver(this);

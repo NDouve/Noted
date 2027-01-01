@@ -82,6 +82,17 @@ abstract class BoxModule<D> {
   /// The live box on the canvas.
   Widget buildEditor(BuildContext context, BoxContext<D> box);
 
+  /// How Focus view shows this module's boxes (Box API 0.27).
+  FocusLayout get focusLayout => FocusLayout.fill;
+
+  /// The live box in Focus view (Box API 0.27): the module's own larger
+  /// editor, by default the normal one. It takes the place of [buildEditor]'s
+  /// widget in the tree, so a module that returns the same widget type with
+  /// another configuration keeps its live state (caret, draft, undo); one that
+  /// returns another type keeps its draft through
+  /// `CanvasController.addEditorCommit`.
+  Widget buildFocusEditor(BuildContext context, BoxContext<D> box) => buildEditor(context, box);
+
   /// The box shown read-only.
   Widget buildView(BuildContext context, BoxContext<D> box);
 
@@ -191,6 +202,8 @@ abstract class BoxModule<D> {
     final box = _TypedBoxContext<D>(binding);
     return binding.readOnly
         ? buildView(context, box)
+        : binding.focusView
+        ? buildFocusEditor(context, box)
         : buildEditor(context, box);
   }
 }
@@ -210,6 +223,8 @@ final class BoxBinding {
     this.attachments,
     this.insertFilesBeside,
     this.offscreen = false,
+    this.focusView = false,
+    this.hidden = false,
   });
 
   final String boxId;
@@ -233,6 +248,23 @@ final class BoxBinding {
   /// The view is drawn only to be rasterised for an export (see
   /// [BoxContext.offscreen]).
   final bool offscreen;
+
+  /// The box is in Focus view: the module's [BoxModule.buildFocusEditor] is
+  /// used.
+  final bool focusView;
+
+  /// Focus view shows another box, so this one isn't drawn (Box API 0.30). Its
+  /// widget stays in the tree; a module reads it as `box.hidden`.
+  final bool hidden;
+}
+
+/// Whether Focus view hides a box (Box API 0.30). An extension, so that code
+/// that implements [BoxContext] needs no change.
+extension BoxVisibility<D> on BoxContext<D> {
+  bool get hidden => switch (this) {
+    final _TypedBoxContext<D> box => box._b.hidden,
+    _ => false,
+  };
 }
 
 final class _TypedBoxContext<D> implements BoxContext<D> {
@@ -266,6 +298,17 @@ final class _TypedBoxContext<D> implements BoxContext<D> {
   bool get offscreen => _b.offscreen;
 
   static final ValueNotifier<BoxFind?> _noFind = ValueNotifier<BoxFind?>(null);
+}
+
+/// How Focus view shows a module's boxes (Box API 0.27).
+enum FocusLayout {
+  /// The box is laid out at the size of the canvas area, at 100%: content that
+  /// reflows.
+  fill,
+
+  /// The box keeps its own size and the view is fitted to it: content in page
+  /// coordinates (ink), or that keeps its proportions (a picture).
+  scale,
 }
 
 /// How the canvas frames a module's boxes (Box API 0.5, BoxFrame

@@ -160,6 +160,33 @@ void main() {
       expect(of(around('{"at":5,"variant":{"text":"only here"}}')), isA<StewardInBinder>());
     });
 
+    // Review 2026-12-26, run-diff R-1.
+    test('inside another recorded version: what it restricts counts at any depth, what it grants never does', () {
+      String entry(BoxRecord b) => '{"node":${b.toRaw().text},"at":1}';
+      BoxRecord under(BoxRecord b, int levels) => levels == 0
+          ? _recorded(_stewardBox(d), '[${entry(b)}]')
+          : under(_recorded(_stewardBox(d, rev: 'r-$levels'), '[${entry(b)}]'), levels - 1);
+      final inner = _stewardBox(d.withRevoked([_k1]).withCode(_code(_k3)).withClosedWrites(false), rev: 'r-in');
+      for (final levels in [1, 2, 40]) {
+        final box = under(inner, levels);
+        expect(stewardBoxVersionsOf(box).versions, hasLength(levels + 2));
+        expect(stewardBoxVersionsOf(box).unreadable, isFalse);
+        final e = effectiveSteward(binder: _migrated(d), copies: const [], files: [_file(_page([box]))]) as StewardInBinder;
+        expect(e.data.revoked, containsAll([_k1, _k2]), reason: '$levels');
+        expect(e.data.closedWrites, isFalse, reason: '$levels');
+        expect(e.code(_k3, 'bdr'), isNull, reason: 'its code grants nothing');
+      }
+      // On while the binder file has it off: stays off.
+      final on = under(_stewardBox(d, rev: 'r-in'), 1);
+      final off = effectiveSteward(binder: _migrated(d.withClosedWrites(false)), copies: const [], files: [_file(_page([on]))]);
+      expect((off as StewardInBinder).data.closedWrites, isFalse);
+      // One that doesn't decode is told, as an outer one is.
+      expect(stewardBoxVersionsOf(under(_stewardBox(d, rev: 'r-in', version: 2), 1)).unreadable, isTrue);
+      // Deeper than is read: nothing is authorized.
+      final deep = effectiveSteward(binder: _migrated(d), copies: const [], files: [_file(_page([under(inner, 64)]))]);
+      expect((deep as StewardBlocked).reason, stewardVersionRefusedText);
+    });
+
     test('a conflict copy that holds it blocks too', () {
       final e = effectiveSteward(
         binder: _migrated(d),
@@ -193,6 +220,15 @@ void main() {
 
     String entry(BoxRecord b, [String more = '']) => '{"node":${b.toRaw().text},"at":1$more}';
     final other = _stewardBox(d.withRevoked([_k1]), rev: 'r2');
+    // [b]'s node as one Noted doesn't own: a header field is missing.
+    String foreign(BoxRecord b, String field) {
+      final fields = field == 'type'
+          ? b.fields.set('noted', b.noted.remove(field).toRaw())
+          : b.fields.remove(field);
+      final node = readNode(fields.toRaw(), fallbackId: 'stw') as ForeignNode;
+      return '{"node":${node.raw.text},"at":1}';
+    }
+
     final boxes = {
       for (final mark in ['encrypted', 'cipher']) ...{
         'the box ($mark)': marked(_stewardBox(d), mark),
@@ -202,6 +238,17 @@ void main() {
           '[${entry(_recorded(other, '[${entry(marked(other, mark))}]'))}]',
         ),
         'a recorded version with a field twice ($mark)': _recorded(_stewardBox(d), '[${entry(marked(other, mark), ',"at":1')}]'),
+        // Discovery 2026-12-26, r3-nested R-1.
+        for (final field in ['x', 'id', 'type'])
+          'a version inside a foreign one without $field ($mark)': _recorded(
+            _stewardBox(d),
+            '[${foreign(_recorded(other, '[${entry(marked(other, mark))}]'), field)}]',
+          ),
+        'a version inside a foreign one inside a recorded one ($mark)': _recorded(
+          _stewardBox(d),
+          '[${entry(_recorded(other, '[${foreign(_recorded(other, '[${entry(marked(other, mark))}]'), 'x')}]'))}]',
+        ),
+        'a foreign recorded version ($mark)': _recorded(_stewardBox(d), '[${foreign(marked(other, mark), 'x')}]'),
       },
       'a recorded version of an encrypted type': _recorded(
         _stewardBox(d),
@@ -234,7 +281,7 @@ void main() {
       });
     }
 
-    test('one whose type is off, or that is foreign, blocks nothing; other box types are resolved as before', () {
+    test('one whose type is off, or that is foreign, blocks nothing; of other types only the marked version is not decoded', () {
       final box = boxes.values.first;
       expect(
         effectiveSteward(binder: _migrated(d), copies: const [], files: [_file(_page([box]), allowed: false)]),
@@ -245,9 +292,14 @@ void main() {
         effectiveSteward(binder: _migrated(d), copies: const [], files: [_file(_page([_stewardBox(d), foreign]))]),
         isA<StewardInBinder>(),
       );
-      final codec = _CountingCodec('noted.x');
-      final x = RawJson.trusted(box.toRaw().text.replaceFirst('"$stewardBoxTypeId"', '"noted.x"'));
-      expect((CodecRegistry()..register(codec)).resolve(readNode(x, fallbackId: 'stw') as BoxRecord), isA<LiveBox>());
+      BoxResolution resolved(String name, String type) {
+        final x = RawJson.trusted(boxes[name]!.toRaw().text.replaceAll('"$stewardBoxTypeId"', '"$type"'));
+        return (CodecRegistry()..register(_CountingCodec(type))).resolve(readNode(x, fallbackId: 'stw') as BoxRecord);
+      }
+
+      expect(resolved('the box (encrypted)', 'noted.x'), isA<UnsupportedBox>());
+      expect(resolved('a recorded version (encrypted)', 'noted.x'), isA<LiveBox>());
+      expect(resolved('the box (encrypted)', 'noted.encrypted'), isA<LiveBox>(), reason: 'it reads its own data');
     });
   });
 

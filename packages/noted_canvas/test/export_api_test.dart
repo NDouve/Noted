@@ -153,6 +153,7 @@ void main() {
     expect(ExportFormat.hostIds, {'jpeg', 'pdf'});
     expect(ExportFormat.png.extension, 'png');
     expect(ExportFormat.original.extension, '');
+    expect((ExportFormat.xlsx.id, ExportFormat.xlsx.extension), ('xlsx', 'xlsx'));
   });
 
   group('the module hooks', () {

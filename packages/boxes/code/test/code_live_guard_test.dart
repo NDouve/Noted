@@ -232,9 +232,12 @@ void main() {
     codeTest('a type disallowed on the page: no write, nothing decoded, the editor is read-only', (t) async {
       final (c, id, _) = await _pumpSpy(t);
       await _typeFirst(t, 'a');
-      final raw = (c.page.node(id)! as BoxRecord).data;
-      final before = _SpyCodec.decodes;
+      final typed = _dataOf(c, id).text;
       c.disallowedTypes = {CodeCodec.id}; // no frame yet: the editor is still on screen
+      // The session was ended before the set applied; its text was written while typing.
+      final raw = (c.page.node(id)! as BoxRecord).data;
+      expect(_dataOf(c, id).text, typed);
+      final before = _SpyCodec.decodes;
       _firstController(t).replaceSelection('z');
       expect(identical((c.page.node(id)! as BoxRecord).data, raw), isTrue, reason: 'no write');
       expect(_SpyCodec.decodes, before, reason: 'a disallowed record is never decoded (0111)');
@@ -268,6 +271,23 @@ void main() {
       expect(h.c.canUndo, isFalse);
       expect(readPage(writePage(h.c.page)).node(h.id)!.toRaw().text, v2.toRaw().text);
     });
+
+    for (final key in ['encrypted', 'cipher']) {
+      codeTest('a record marked $key is not written; the editor goes read-only', (t) async {
+        final h = await CodeHarness.pump(t, data: const CodeData(text: 'start'));
+        await h.focusEditor(t);
+        await h.type(t, 'a');
+        final old = h.c.page.node(h.id)! as BoxRecord;
+        final marked = readNode(
+          RawJson.trusted(old.toRaw().text.replaceFirst('"noted":{', '"noted":{"$key":true,')),
+          fallbackId: h.id,
+        );
+        h.c.applyExternal(h.c.page.replaceNode(marked));
+        h.controllerIn(t).replaceSelection('z');
+        expect(identical(h.c.page.node(h.id), marked), isTrue);
+        expect(h.editor(t).blocked, isTrue);
+      });
+    }
 
     codeTest('a sealed record is not written; the editor goes read-only', (t) async {
       final h = await CodeHarness.pump(t, data: const CodeData(text: 'start'));

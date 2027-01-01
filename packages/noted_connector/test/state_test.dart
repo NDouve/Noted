@@ -106,6 +106,7 @@ void main() {
       ('a phrase', 'bind', {'binder': 'b2', 'salt': 's', 'hash': 'h', 'fallback': 'nothing'}, {'c2'}),
       ('no phrase', 'unbind', {'binder': 'b1'}, both),
       ('a chosen folder', 'folder', {'item': 'i4', 'name': 'Noted/Four'}, both),
+      ('another name for a chosen folder', 'folder', {'item': 'i1', 'name': 'Noted/Uno'}, none),
       ('a folder unchosen', 'folder_removed', {'item': 'i1'}, both),
       ('signed out', 'signed_out', {}, both),
       ('the same account', 'account', {'account': 'a', 'drive': 'd', 'personal': true}, both),
@@ -194,6 +195,49 @@ void main() {
       final another = after([...chosen, account('b')]);
       expect(another.oneDrive!.folders, isEmpty);
       expect((another.defaults.length, another.connections['c1']!.grants.length), (0, 0));
+    });
+
+    test('another name for a chosen folder changes the name and no number', () {
+      final s = after(chosen), renamed = after([...chosen, ('folder', {'item': 'i1', 'name': 'Noted/Uno'})]);
+      expect([renamed.oneDrive!.folders, renamed.revision], [{'i1': 'Noted/Uno', 'i2': 'Noted/Two'}, s.revision]);
+    });
+
+    group('the name of a folder that isn\'t chosen any more', () {
+      // b1 is allowed in it to new connections and to c1.
+      final removed = [...chosen, ('folder_removed', {'item': 'i1', 'folder': 'One'})];
+      Object? kept(List<(String, Map<String, Object?>)> more) =>
+          (after([...removed, ...more]).toJson()['oneDrive']! as Map<String, Object?>)['removedFolders'];
+      const none = <String, Object?>{};
+      const name = {'One': 'Noted/One'};
+      const noDefault = ('default', {'binder': 'b1', 'permission': null}), noGrant = ('grant', {'connection': 'c1', 'binder': 'b1', 'permission': null});
+      for (final (what, more, expected) in <(String, List<(String, Map<String, Object?>)>, Object?)>[
+        ('nothing else', [], name),
+        ('signed out, and the same account again', [('signed_out', none), account('a')], name),
+        ('another folder chosen and removed', [('folder', {'item': 'i4', 'name': 'Four'}), ('folder_removed', {'item': 'i4', 'folder': 'Four'})], name),
+        ('no default any more', [noDefault], name),
+        ('the connection revoked', [('revoke', {'connection': 'c1'})], name),
+        ('neither', [noDefault, ('revoke', {'connection': 'c1'})], null),
+        ('both taken away', [noDefault, noGrant], null),
+        ('both given in another folder', [('default', {'binder': 'b1', 'permission': 'read', 'folder': 'b1/Two'}), ('grant', {'connection': 'c1', 'binder': 'b1', 'permission': 'read', 'folder': 'b1/Two'})], null),
+        ('the binder removed from all', [('remove', {'binder': 'b1'})], null),
+        ('another account', [account('b')], null),
+        ('another storage', [('storage', {'kind': 'local'})], null),
+      ]) {
+        test('is ${expected == null ? 'dropped' : 'kept'}: $what', () => expect(kept(more), expected));
+      }
+
+      test('is in a snapshot, which opens without it too, and not with a name that is none', () {
+        final json = jsonDecode(jsonEncode(after(removed).toJson())) as Map<String, Object?>, drive = json['oneDrive']! as Map<String, Object?>;
+        expect(ConnectorState.after(null, 9, 'snapshot', json).toJson(), json);
+        final older = {...json, 'oneDrive': {...drive}..remove('removedFolders')};
+        expect(ConnectorState.after(null, 9, 'snapshot', older).toJson(), older);
+        final wrong = {...json, 'oneDrive': {...drive, 'removedFolders': {'One': 1}}};
+        expect(() => ConnectorState.after(null, 9, 'snapshot', wrong), throwsFormatException);
+      });
+
+      test('isn\'t known from a row of an older version', () {
+        expect((after([...chosen, ('folder_removed', {'item': 'i1'})]).toJson()['oneDrive']! as Map<String, Object?>).containsKey('removedFolders'), isFalse);
+      });
     });
 
     test('another kind of storage takes away what was allowed; choosing the same one again doesn\'t', () {

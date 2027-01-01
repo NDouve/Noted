@@ -119,6 +119,28 @@ void main() {
       c.dispose();
     });
 
+    for (final key in ['encrypted', 'cipher']) {
+      for (final onMine in [true, false]) {
+        test('merged content is refused after the ${onMine ? 'box' : 'other version'} gained the mark $key', () {
+          BoxRecord version(String rev, String data, {bool marked = false}) =>
+              _read('${marked ? '"$key":true,' : ''}"type":"test.note","v":1,"rev":"$rev","data":"$data"');
+          BoxRecord conflicted({bool marked = false}) =>
+              version('s1', 'mine', marked: marked && onMine)
+                  .withConflict(BoxConflict.other(node: version('o1', 'other', marked: marked && !onMine).toRaw(), at: 1));
+          final open = conflicted();
+          final c = controller([open]);
+          final source = MergeSource.ofConflicted(open);
+          expect(c.sourceUnchanged(_id, source: source), isTrue);
+          c.applyExternal(pageWith([conflicted(marked: true)]), save: false);
+          expect(c.sourceUnchanged(_id, source: source), isFalse);
+          final before = writePage(c.page);
+          expect(c.resolveWithData(_id, 'merged', source: source), isFalse);
+          expect(writePage(c.page), before);
+          c.dispose();
+        });
+      }
+    }
+
     test('merged content is refused, also at acceptance after a synced change sealed the box', () {
       final other = _read('"type":"test.note","v":1,"rev":"o1","data":"other"').toRaw();
       final open = _read('"type":"test.note","v":1,"rev":"s1","data":"sealed text"')
