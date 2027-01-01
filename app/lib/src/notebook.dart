@@ -9512,7 +9512,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     final keptCopies = <String>[];
     // Removes only what this copy published, and only while it still holds
     // exactly that: a file that changed since is kept and reported, and a page
-    // that stays keeps its images and files (0196).
+    // that stays, under whatever name, keeps its images and files (0196).
     Future<void> removeCopies() async {
       for (final w in written) {
         var pageGone = false;
@@ -9524,7 +9524,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
         }
         if (!pageGone) {
           keptCopies.add('page file of $w');
-        } else if (!await _mayRemoveIn(toLoc) || !await removeCreated(copies[w], expect: expect)) {
+        } else if (!await _mayRemoveIn(toLoc) || !await removeCreated(copies[w], expect: expect, allow: () => !_pageMayBeIn(toStore.directory, w))) {
           keptCopies.add('attachments of $w');
         }
       }

@@ -950,14 +950,13 @@ extension NotebookUnfinishedSaves on Notebook {
         );
     // Its files first: they are in the page's folder.
     final files = AttachmentCopy();
+    var writing = false; // from here the page may be there even if its write fails (0196)
     final from = {_assetsDir(loc, id).path, _assetsDir(savedIn, id).path};
     try {
       for (final dir in from.map(Directory.new)) {
         if (!dir.existsSync()) continue;
         final (:held, :unreadable) = _notDownloadedIn([dir]);
-        if (held.isNotEmpty) {
-          throw _downloadRefusal(held, unreadable: unreadable);
-        }
+        if (held.isNotEmpty) throw _downloadRefusal(held, unreadable: unreadable);
         await _copyDirNotify(
           dir,
           _assetsDir(loc, copy.id),
@@ -968,9 +967,10 @@ extension NotebookUnfinishedSaves on Notebook {
         );
       }
       await _copyRefusal(files);
+      writing = true;
       await _writeNewPage(loc, copy);
     } on Object catch (e) {
-      await removeCreated(files);
+      await removeCreated(files, allow: () => !writing || !_pageMayBeIn(st.directory, copy.id));
       final out = _keptReport(e, [files]);
       if (out is NotebookException) throw out;
       debugPrint('Making a page of an unfinished save failed: $e');

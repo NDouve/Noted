@@ -81,6 +81,7 @@ void main() {
     Notebook.pairRetryDelay = const Duration(milliseconds: 500);
     Notebook.forceCopyMoveForTest = false;
     attachmentAfterPublishHook = null;
+    attachmentBeforeRemoveHook = null;
     debugSweepExists = null;
     for (final path in dataless) {
       debugUnmarkDataless(path);
@@ -258,6 +259,53 @@ void main() {
       isTrue,
       reason: 'the surviving page lost its file',
     );
+  });
+
+  test('R-1 (discovery): a failed copy move keeps the attachments of a destination page that sync renamed', () async {
+    release(); // no coordinator: any drive
+    final (nb, a, child) = await tree();
+    giveAssets('${pages.path}/$a.assets', 1);
+    Notebook.forceCopyMoveForTest = true;
+    final renamed = File('${extra.path}/Renamed by sync.canvas');
+    attachmentAfterPublishHook = (src, target) async {
+      File('${extra.path}/$a.canvas').renameSync(renamed.path);
+      File('${extra.path}/$child.canvas').writeAsStringSync('in the way'); // the subpage can't be published
+    };
+    Object? error;
+    try {
+      await nb.moveToFolder(a, extra.path);
+    } on Object catch (e) {
+      error = e;
+    }
+    expect(readPage(renamed.readAsStringSync()).id, a, reason: 'the renamed page survives');
+    expect(
+      File('${extra.path}/$a.assets/${hashName(1)}').existsSync(),
+      isTrue,
+      reason: 'the surviving page lost its file',
+    );
+    expect(
+      error,
+      isA<NotebookException>().having((e) => e.message, 'message', contains('were kept')),
+    );
+  });
+
+  test('R-1 (discovery): a failed copy move whose page arrives again between two files keeps the second', () async {
+    release();
+    final (nb, a, child) = await tree();
+    giveAssets('${pages.path}/$a.assets', 2);
+    Notebook.forceCopyMoveForTest = true;
+    late String text; // the destination page, as it was published
+    attachmentAfterPublishHook = (src, target) async {
+      text = File('${extra.path}/$a.canvas').readAsStringSync();
+      File('${extra.path}/$child.canvas').writeAsStringSync('in the way');
+    };
+    var looked = 0;
+    attachmentBeforeRemoveHook = (path) async {
+      if (++looked == 2) File('${extra.path}/$a (1).canvas').writeAsStringSync(text);
+    };
+    await ignoreFailure(() => nb.moveToFolder(a, extra.path));
+    expect(looked, 2, reason: 'both files were looked at');
+    expect(filesIn(Directory('${extra.path}/$a.assets')), hasLength(1), reason: 'the first went before the page came');
   });
 
   test('R-4: Save a copy with only the source released at the sweep: the source leftover is not swept', () async {
