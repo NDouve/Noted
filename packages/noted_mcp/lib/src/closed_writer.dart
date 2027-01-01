@@ -789,7 +789,7 @@ final class ClosedWriter {
   /// and the check of its bytes are bracketed by the file's identity
   /// (verification R-1, VR-1): a file replaced meanwhile, or an identity in
   /// doubt, is false. On a volume that gives no identity, both times, the bytes
-  /// decide.
+  /// decide. [allowedAbove]: as [archiveHolds] asks it, before the decode.
   static bool archiveHoldsFileSync(
     String path, {
     required String pageId,
@@ -797,19 +797,36 @@ final class ClosedWriter {
     required String typeId,
     required List<Object?> blocks,
     required String rollover,
+    required bool Function(PageMeta header) allowedAbove,
   }) {
     try {
       final before = publicationStamp(path);
       if (before == null) return false;
       final bytes = File(path).readAsBytesSync();
       archiveReadHookForTest?.call(path);
-      final holds = archiveHoldsBytes(bytes, pageId: pageId, boxId: boxId, typeId: typeId, blocks: blocks, rollover: rollover);
+      final holds = archiveHoldsBytes(bytes, pageId: pageId, boxId: boxId, typeId: typeId, blocks: blocks, rollover: rollover, allowedAbove: allowedAbove);
       archiveValidatedHookForTest?.call(path);
       return holds && publicationStamp(path) == before;
     } on Object {
       return false;
     }
   }
+
+  /// [typeAllowedAbove] with each file read directly, as [archiveHoldsFileSync]
+  /// reads the archive's. A file that is online only counts as unreadable:
+  /// reading it here would wait for its download.
+  static bool typeAllowedAboveFileSync(
+    PageMeta page,
+    String typeId, {
+    required Iterable<String> Function(String id) filesOf,
+    required String? binderFile,
+  }) => typeAllowedAbove(
+    page,
+    typeId,
+    filesOf: filesOf,
+    binderFile: binderFile,
+    read: (path) => isDataless(path) ? throw FileSystemException('Not downloaded', path) : File(path).readAsBytesSync(),
+  );
 
   static final Random _random = Random.secure();
 

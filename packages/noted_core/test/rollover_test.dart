@@ -136,7 +136,7 @@ void main() {
       final c = _copy(live);
       final page = _page('arch', [c.box]);
       bool holds(NotedPage p, {String id = 'arc', String r = '0123456789abcdef', List<Object?>? blocks}) =>
-          archiveHolds(p, boxId: id, typeId: 'noted.note', blocks: blocks ?? c.blocks, rollover: r);
+          archiveHolds(p, boxId: id, typeId: 'noted.note', blocks: blocks ?? c.blocks, rollover: r, allowedAbove: (_) => true);
       expect(holds(page), isTrue);
       expect(holds(page, id: 'other'), isFalse);
       expect(holds(page, r: 'fedcba9876543210'), isFalse);
@@ -161,12 +161,12 @@ void main() {
       ).withLabel(BoxLabel.snapshot).withSeal(c.box.seal!);
       for (final type in ['x.unknown', 'noted.flow']) {
         final page = _page('arch', [retyped(type)]);
-        expect(archiveHolds(page, boxId: 'arc', typeId: 'noted.note', blocks: c.blocks, rollover: '0123456789abcdef'), isFalse, reason: type);
+        expect(archiveHolds(page, boxId: 'arc', typeId: 'noted.note', blocks: c.blocks, rollover: '0123456789abcdef', allowedAbove: (_) => true), isFalse, reason: type);
         expect(unfinishedArchiveCopy(page, sourceBox: 'live', typeId: 'noted.note', after: null, live: rolloverBlocksOf(live.data)!), isNull, reason: type);
       }
       // Even when the live box says the same unsupported type, nothing is read.
       final odd = _page('arch', [retyped('x.unknown')]);
-      expect(archiveHolds(odd, boxId: 'arc', typeId: 'x.unknown', blocks: c.blocks, rollover: '0123456789abcdef'), isFalse);
+      expect(archiveHolds(odd, boxId: 'arc', typeId: 'x.unknown', blocks: c.blocks, rollover: '0123456789abcdef', allowedAbove: (_) => true), isFalse);
     });
 
     test('a page whose own header turns the type off: no copy, and nothing of it is decoded (invariant 2)', () {
@@ -176,11 +176,29 @@ void main() {
       final c = _copy(_box());
       final page = _page('arch', [c.box]);
       bool holds(NotedPage p) =>
-          archiveHoldsBytes(utf8.encode(writePage(p)), pageId: 'arch', boxId: 'arc', typeId: 'noted.note', blocks: c.blocks, rollover: '0123456789abcdef');
+          archiveHoldsBytes(utf8.encode(writePage(p)), pageId: 'arch', boxId: 'arc', typeId: 'noted.note', blocks: c.blocks, rollover: '0123456789abcdef', allowedAbove: (_) => true);
       expect(holds(page), isTrue);
       expect(decoded, 1);
       expect(holds(page.withMeta(page.meta.withBoxType('noted.note', false))), isFalse);
       expect(decoded, 1);
+    });
+
+    test('the type turned off above the page: no copy, and nothing of it is decoded (invariant 2)', () {
+      addTearDown(() => archiveDecodeHookForTest = null);
+      var decoded = 0;
+      archiveDecodeHookForTest = (_) => decoded++;
+      final c = _copy(_box());
+      final page = _page('arch', [c.box]);
+      final asked = <String>[];
+      expect(
+        archiveHolds(page, boxId: 'arc', typeId: 'noted.note', blocks: c.blocks, rollover: '0123456789abcdef', allowedAbove: (m) {
+          asked.add(m.id);
+          return false;
+        }),
+        isFalse,
+      );
+      expect(asked, ['arch']);
+      expect(decoded, 0);
     });
 
     test('bytes: an unreadable file, or another page, fails closed', () {
@@ -188,7 +206,7 @@ void main() {
       final c = _copy(live);
       final bytes = utf8.encode(writePage(_page('arch', [c.box])));
       bool holds(List<int> b, {String page = 'arch'}) =>
-          archiveHoldsBytes(b, pageId: page, boxId: 'arc', typeId: 'noted.note', blocks: c.blocks, rollover: '0123456789abcdef');
+          archiveHoldsBytes(b, pageId: page, boxId: 'arc', typeId: 'noted.note', blocks: c.blocks, rollover: '0123456789abcdef', allowedAbove: (_) => true);
       expect(holds(bytes), isTrue);
       const mark = [0xEF, 0xBB, 0xBF];
       expect(holds([...mark, ...bytes]), isTrue, reason: 'one byte order mark');
@@ -209,7 +227,7 @@ void main() {
       final c = _copy(_box());
       final file = File('${dir.path}/arch.canvas')..writeAsStringSync(writePage(_page('arch', [c.box])));
       bool holds() =>
-          archiveHoldsSync(file.path, pageId: 'arch', boxId: 'arc', typeId: 'noted.note', blocks: c.blocks, rollover: '0123456789abcdef');
+          archiveHoldsSync(file.path, pageId: 'arch', boxId: 'arc', typeId: 'noted.note', blocks: c.blocks, rollover: '0123456789abcdef', allowedAbove: (_) => true);
       expect(holds(), isTrue, reason: 'a stamp (control)');
       stampDoubtForTest = true;
       expect(holds(), isFalse, reason: 'doubt');

@@ -258,7 +258,7 @@ extension NotebookCorrect on Notebook {
       if (away() case final a?) return a;
       final denied = authorize();
       if (denied != null) return AiLinkResponse.error(denied);
-      if (!stewardReaches(effectiveAiAccess([saved.meta, ..._metaChain(pageId).skip(1)], binder: _aiBinderOf(pageId)).value)) {
+      if (!stewardReaches(_accessAsRead(saved.meta))) {
         return AiLinkResponse.error(AiLinkCode.noBox, 'No such page, or this steward does not reach it.');
       }
       if (c != null) {

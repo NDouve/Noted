@@ -911,6 +911,67 @@ void main() {
     }
     });
 
+    // The header just read names another parent than the library's: what is
+    // above the page now isn't known, so nothing of its boxes is read (0111).
+    test('edit_box: the page moved under a page that disallows note boxes mid-write: the box is not decoded', () async {
+      const above = 'd000000000000021';
+      final off = PageMeta.create(id: above, title: 'Off', order: 9).withAiAccess(AiAccess.open).withBoxType('noted.note', false);
+      File(pagePath(above)).writeAsStringSync(writePage(NotedPage.create(off)));
+      organizeN11();
+      install();
+      approve(levels: organized);
+      final file = File(pagePath(Ids.binderPriv));
+      final raw = (readPage(file.readAsStringSync()).node('n11')! as BoxRecord).data!.text;
+      var moved = '';
+      final decoded = <String>[];
+      final result = await ClosedAccess(
+        data,
+        decode: (r) {
+          if (moved.isNotEmpty) decoded.add(r.text);
+          return r.decode();
+        },
+        beforeRead: (_) async {
+          final p = readPage(file.readAsStringSync());
+          file.writeAsStringSync(moved = writePage(p.withMeta(p.meta.withPlacement(parentId: above, order: 1))));
+        },
+      ).steward(token(_id), 'edit_box', {'page_id': Ids.binderPriv, 'box_id': 'n11', 'content': 'x', 'mode': 'append'});
+      expect(result.response, isA<AiLinkError>().having((e) => e.code, 'code', AiLinkCode.notWritable));
+      expect(decoded, isNot(contains(raw)));
+      expect(file.readAsStringSync(), moved);
+    });
+
+    // The other way round: moved after its bytes were read, so the last check's
+    // library is the newer one. The bytes were judged by the chain they name.
+    test('edit_box: the page moved after its bytes were read: not reached by the chain of its new place', () async {
+      const above = 'd000000000000022';
+      File(pagePath(above)).writeAsStringSync(
+        writePage(NotedPage.create(PageMeta.create(id: above, title: 'Open', order: 9).withAiAccess(AiAccess.open))),
+      );
+      organizeN11();
+      install();
+      approve(levels: organized);
+      final file = File(pagePath(Ids.binderPriv));
+      var read = false;
+      var moved = '';
+      final result = await ClosedAccess(
+        data,
+        decode: (r) {
+          if (read && moved.isEmpty) {
+            final p = readPage(file.readAsStringSync());
+            file.writeAsStringSync(moved = writePage(p.withMeta(p.meta.withPlacement(parentId: above, order: 1))));
+          }
+          return r.decode();
+        },
+        beforeRead: (_) async => read = true,
+      ).steward(token(_id), 'edit_box', {'page_id': Ids.binderPriv, 'box_id': 'n11', 'content': 'must not land', 'mode': 'append'});
+      expect(moved, isNotEmpty);
+      expect(
+        result.response,
+        isA<AiLinkError>().having((e) => e.code, 'code', AiLinkCode.noBox).having((e) => e.message, 'message', stewardNotReachableText),
+      );
+      expect(file.readAsStringSync(), moved);
+    });
+
     test('create_flow_box: the page header disallows flow boxes mid-write (R-6)', () async {
       await raceWrite(
         'create_flow_box',

@@ -78,6 +78,12 @@ void main() {
       if (f is File && f.path.contains(page) && !f.path.endsWith('$page.canvas') && !f.path.endsWith('.tmp')) f.path,
   ];
 
+  // Changes [page]'s header on disk, as a sync brings it: the notebook hasn't read it yet.
+  void headerOnDisk(String page, PageMeta Function(PageMeta m) change) {
+    final p = saved(page);
+    fileOf(page).writeAsStringSync(writePage(p.withMeta(change(p.meta))));
+  }
+
   Future<void> setRollover(String page, String box, String mode, {int? limitKb}) async {
     final c = nb.current;
     if (c != null && c.page.id == page) {
@@ -365,6 +371,7 @@ void main() {
       var decoded = 0;
       late String parent;
       late String archive; // not the steward's page, whose file the job watches
+      late String strict; // a page that turns the type off
       late Zone outside; // the job's own zone may not queue a save
       final ways = <String, Future<void> Function()>{
         // As a sync brings it: the notebook hasn't read it yet.
@@ -375,23 +382,35 @@ void main() {
         'a page above': () => nb.setBoxType(parent, aiBoxTypeId, false),
         // The user's choice counts at once; its save waits behind the job.
         'the binder': () async => outside.run(() => unawaited(nb.setBinderBoxType(binderPath, aiBoxTypeId, false))),
+        // R-2: on disk only, above the archive page.
+        'a page above, on disk': () async => headerOnDisk(parent, (m) => m.withBoxType(aiBoxTypeId, false)),
+        'the binder, on disk': () async {
+          final f = File('$binderPath/$binderFileName');
+          f.writeAsStringSync(Binder.parse(f.readAsStringSync()).withBoxType(aiBoxTypeId, false).write());
+        },
+        // R-1: moved by a sync, the watcher not run yet.
+        'moved on disk under a page that turns it off': () async => headerOnDisk(archive, (m) => m.withParent(strict)),
+        'moved on disk under a page not listed yet': () async => headerOnDisk(archive, (m) => m.withParent(newId())),
       };
       setUp(() async {
         outside = Zone.current;
         decoded = 0;
         parent = await nb.createPage(binderPath: binderPath);
         archive = await nb.createPage(binderPath: binderPath, parentId: parent);
+        strict = await nb.createPage(binderPath: binderPath);
+        await nb.setBoxType(strict, aiBoxTypeId, false);
         await nb.open(parent); // so its header changes without a wait
       });
       tearDown(() => archiveDecodeHookForTest = null);
 
-      Future<String> makeAiBox() async {
-        final r = await tool('create_ai_box', {'page_id': p2});
+      Future<String> makeAiBox([String? page]) async {
+        final on = page ?? p2;
+        final r = await tool('create_ai_box', {'page_id': on});
         expect(r, isA<AiLinkStewardDone>(), reason: r is AiLinkError ? r.message : '$r');
         final id = (r as AiLinkStewardDone).result['box']! as String;
-        await setRollover(p2, id, 'steward');
+        await setRollover(on, id, 'steward');
         for (final t in ['one', 'two', 'three']) {
-          appendOnDisk(p2, id, t);
+          appendOnDisk(on, id, t);
         }
         return id;
       }
@@ -424,7 +443,7 @@ void main() {
             expect(said, endsWith(aiRolloverNotClearedText));
             // From the clear on, the live page is asked first: the binder is above both.
             if (at == 'copied') expect(said, startsWith('The archive page does not allow this kind of box.'));
-            if (at != 'copied' && way == 'the binder') expect(said, startsWith('This box does not take writes'));
+            if (at != 'copied' && way.startsWith('the binder')) expect(said, startsWith('This box does not take writes'));
             expect(decoded, 0);
             expect(fileOf(p2).readAsBytesSync(), before);
             expect(copies(archive).single.typeId, aiBoxTypeId);
@@ -447,7 +466,54 @@ void main() {
           kept.addAll([for (final s in strays(p2)) File(s).readAsStringSync()]);
           expect(kept, contains(before));
         });
+
+        if (way == 'a page above, on disk' || way == 'the binder, on disk' || way.startsWith('moved')) {
+          test('$way, before the copy is made: refused, nothing is written', () async {
+            final id = await makeAiBox();
+            await turnOff(way);
+            final before = [for (final p in [p2, archive]) fileOf(p).readAsBytesSync()];
+            expect((await tool('rollover_box', args(p2, id, archive))).ok, isFalse);
+            expect([for (final p in [p2, archive]) fileOf(p).readAsBytesSync()], before);
+            expect(decoded, 0);
+          });
+        }
       }
+
+      group('the page above the live page turns the type off on disk', () {
+        late String liveParent, live, id;
+        setUp(() async {
+          liveParent = await nb.createPage(binderPath: binderPath);
+          live = await nb.createPage(binderPath: binderPath, parentId: liveParent);
+          await nb.open(parent);
+          id = await makeAiBox(live);
+        });
+        tearDown(() => archiveReadHookForTest = null);
+        void off() => headerOnDisk(liveParent, (m) => m.withBoxType(aiBoxTypeId, false));
+
+        test('when its file is read: refused, the live file unchanged', () async {
+          final before = fileOf(live).readAsBytesSync();
+          nb.rolloverHookForTest = (step) async => step == 'verified' ? off() : null;
+          final said = err(await tool('rollover_box', args(live, id, archive)));
+          expect(said, allOf(startsWith('This box does not take writes'), endsWith(aiRolloverNotClearedText)));
+          expect(fileOf(live).readAsBytesSync(), before);
+        });
+
+        test('right before its file is replaced: refused, the live file unchanged', () async {
+          final before = fileOf(live).readAsBytesSync();
+          var read = false;
+          // Inside the publish's first check, after the page's own answer.
+          archiveReadHookForTest = (_) {
+            archiveReadHookForTest = null;
+            read = true;
+            off();
+          };
+          final said = err(await tool('rollover_box', args(live, id, archive)));
+          expect(read, isTrue);
+          expect(said, endsWith(aiRolloverNotClearedText));
+          expect(fileOf(live).readAsBytesSync(), before);
+          expect(strays(live), isEmpty);
+        });
+      });
     });
 
     test('the archive replaced after verify, when the live page is read: the publish is refused and nothing is cleared', () async {

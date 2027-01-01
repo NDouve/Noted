@@ -4674,26 +4674,54 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
 
   /// Page [id]'s header, then its parents' up to the top, nearest first. The
   /// open page's header comes from its controller. [loc] is where a page that
-  /// isn't listed would be.
-  List<PageMeta> _metaChain(String id, {String? loc}) {
-    final tree = _treeOf(_loc[id] ?? _standalone);
+  /// isn't listed would be. [header] stands for page [id]'s own, parent and all.
+  List<PageMeta> _metaChain(String id, {String? loc, PageMeta? header}) {
+    final place = loc ?? _loc[id] ?? _standalone, tree = _treeOf(header == null ? _loc[id] ?? _standalone : place);
+    String? parentIn(PageTree tree, String at) => at == header?.id ? header!.parentId : tree.parentIdOf(at);
     final chain = <PageMeta>[];
     final seen = <String>{};
     String? at = id;
     while (at != null && seen.add(at)) {
-      final m = (at == currentId ? _current?.page.meta : null) ?? _metas[at];
+      final m = at == header?.id ? header : (at == currentId ? _current?.page.meta : null) ?? _metas[at];
       if (m == null) break;
       chain.add(m);
-      at = tree.parentIdOf(at);
+      at = parentIn(tree, at);
     }
-    final place = loc ?? _loc[id] ?? _standalone, refused = _refusedPagesIn(place);
+    final refused = _refusedPagesIn(place);
     var whole = refused.isEmpty;
     for (var i = 1; whole && i < chain.length; i++) {
       final p = chain[i];
       whole = p.id != _preview?.id && chain[i - 1].parentId == p.id && !_holdsUnder(p.id);
     }
     if (whole) return chain;
-    return chainAsRead(id, chain, refused: refused, holds: _holdsUnder, headers: _headersOf, parentOf: _treeOf(place).parentIdOf);
+    List<PageMeta> headers(String at) => at == header?.id ? [header!] : _headersOf(at);
+    return chainAsRead(id, chain, refused: refused, holds: _holdsUnder, headers: headers, parentOf: (at) => parentIn(_treeOf(place), at));
+  }
+
+  // The chains that [m], a page's header as just read, counts with ([chainsAsRead]);
+  // [typeId]: the box type asked for; [at]: the folder it was read from, if not the listed one; [aboveRead]: the caller reads the pages above beside it too.
+  List<List<PageMeta>> _chainsAsRead(PageMeta m, {String? typeId, String? at, bool aboveRead = false}) {
+    final to = m.parentId, loc = at ?? _loc[m.id] ?? _standalone;
+    final folders = _isStandaloneLoc(loc) ? {_standalone: store.directory.path, for (final f in _folders.values) f.path: f.available ? f.path : null} : {loc: loc};
+    return chainsAsRead(
+      [m, ..._metaChain(m.id).skip(1)], moved: to != _metas[m.id]?.parentId,
+      listed: to == null || _refusedPagesIn(loc).containsKey(to) || (to == currentId || _metas.containsKey(to)) && _treeOf(_loc[to] ?? _standalone) == _treeOf(loc),
+      there: () => _metaChain(m.id, loc: loc, header: m), inFolder: () => _pageIdShape.hasMatch(to!) && mayHoldPageIn(folders, to, besides: aboveRead ? loc : null),
+      types: {...switchableBoxTypes, if (typeId != null && modules.isSwitchable(typeId)) typeId},
+    );
+  }
+
+  // What AI may do on the page of [m], a header just read.
+  AiAccess _accessAsRead(PageMeta m) => strictestAccess(_chainsAsRead(m), _aiBinderOf(m.id));
+
+  // Whether box type [typeId] is allowed on the page of [m], a header just read.
+  bool _typeAsRead(PageMeta m, String typeId, Binder? binder, {String? at, bool aboveRead = false}) => allowedOnAll(typeId, _chainsAsRead(m, typeId: typeId, at: at, aboveRead: aboveRead), binder);
+
+  // Whether [typeId] is allowed above the page of [m] by the files as they are
+  // now, read synchronously: for the last checks of a write.
+  bool _typeAllowedOnDisk(PageMeta m, String typeId) {
+    final loc = _loc[m.id] ?? _standalone;
+    return typeAllowedAboveSync(m, typeId, filesOf: _pathId.keysOf, binderFile: _isStandaloneLoc(loc) ? null : _binderStore(Directory(loc)).file.path);
   }
 
   // Whether page [id] counts as Guarded for the pages under it (0109), by what
@@ -4716,26 +4744,10 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     if (_preview?.id == id) ?_fileHeaderOf(id),
   ];
 
-  // The pages of the tree [loc] is in whose file was refused for a field that
-  // is there twice, by id, each with the headers it can be read with (maybe
-  // none). A refused file beside a page that is read from another one is a
-  // copy: it holds nothing.
+  // The pages of the tree [loc] is in whose file was refused ([refusedPages]).
   Map<String, List<PageMeta>> _refusedPagesIn(String loc) {
-    final out = {..._refusedOpen};
     final rows = _isStandaloneLoc(loc) ? unreadable : (_binders[loc]?.unreadable ?? const <UnreadablePage>[]);
-    for (final row in rows) {
-      final headers = row.refused;
-      if (headers == null) continue;
-      final name = row.path.split(RegExp(r'[\\/]')).last;
-      final ids = {
-        for (final h in headers) h.id,
-        if (name.endsWith('.canvas')) name.substring(0, name.length - '.canvas'.length),
-      };
-      for (final id in ids) {
-        if (!_metas.containsKey(id)) (out[id] = [...?out[id]]).addAll(headers);
-      }
-    }
-    return out;
+    return refusedPages(_refusedOpen, {for (final row in rows) row.path: ?row.refused}, listed: _metas.containsKey);
   }
 
   Binder? _binderOf(String id) => _binders[_loc[id] ?? _standalone]?.binder;
@@ -10897,6 +10909,14 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     return _templateTurn(() => _savePageAsTemplateNow(pageId, loc, name, into, snap));
   }
 
+  // The box types that are off for [read], a page just read for a template: by what the notebook knows, and by the
+  // pages above and the binder file as they are now. Asked before a box is decoded.
+  Set<String> _typesOffInTemplate(NotedPage read) => {
+    ..._typesOffUnder(read.id, [read.meta]),
+    for (final t in {for (final b in read.nodes) if (b is BoxRecord) b.typeId})
+      if (modules.isSwitchable(t) && !_typeAllowedOnDisk(read.meta, t)) t,
+  };
+
   Future<NotedTemplate> _savePageAsTemplateNow(
     String pageId,
     String loc,
@@ -10908,12 +10928,8 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     await _flushSaves();
     // A template carries no grants: codes, owners and auto-commit are left out
     // of every box's settings (0239).
-    final page = withoutCopiedSettings(
-      await _loadPage(_storeOf(loc), pageId),
-      modules.codecs,
-      skipTypes: disallowedBoxTypesFor(pageId),
-      dropTypes: const {stewardBoxTypeId, stewardInboxTypeId},
-    );
+    final read = await _loadPage(_storeOf(loc), pageId);
+    final page = withoutCopiedSettings(read, modules.codecs, skipTypes: _typesOffInTemplate(read), dropTypes: const {stewardBoxTypeId, stewardInboxTypeId});
     final title = page.meta.title.trim();
     final template = NotedTemplate.forPage(
       name: name.trim().isNotEmpty ? name.trim() : (title.isEmpty ? 'Untitled page' : title),
@@ -11137,18 +11153,9 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     final loaded = {for (final id in ordered) id: await _loadPage(st, id)};
     final pages = [
       for (final p in loaded.values)
-        withoutCopiedSettings(
-          p,
-          modules.codecs,
-          skipTypes: {...disallowedBoxTypesFor(p.id), ...boxTypesOffAbove(p, loaded)},
-          dropTypes: const {stewardBoxTypeId, stewardInboxTypeId},
-        ),
+        withoutCopiedSettings(p, modules.codecs, skipTypes: {..._typesOffInTemplate(p), ...boxTypesOffAbove(p, loaded)}, dropTypes: const {stewardBoxTypeId, stewardInboxTypeId}),
     ];
-    final template = NotedTemplate.forBinder(
-      name: name.trim().isNotEmpty ? name.trim() : section.title,
-      binder: binder,
-      pages: pages,
-    );
+    final template = NotedTemplate.forBinder(name: name.trim().isNotEmpty ? name.trim() : section.title, binder: binder, pages: pages);
     // The same order as a page's: list, gate, copy, then the template file.
     final (:held, :unreadable) = _notDownloadedIn([for (final id in ordered) _assetsDir(path, id)]);
     if (held.isNotEmpty) throw _downloadRefusal(held, unreadable: unreadable);
@@ -13087,11 +13094,9 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   }
 
   @override
-  bool aiMergeTypeAllowed(String pageId, String typeId, {NotedPage? page}) => effectiveBoxTypeAllowed(
-    typeId,
-    page == null ? _metaChain(pageId) : [page.meta, ..._metaChain(pageId).skip(1)],
-    binder: _aiBinderOf(pageId),
-  ).allowed;
+  bool aiMergeTypeAllowed(String pageId, String typeId, {NotedPage? page}) => page == null
+      ? effectiveBoxTypeAllowed(typeId, _metaChain(pageId), binder: _aiBinderOf(pageId)).allowed
+      : _typeAsRead(page.meta, typeId, _aiBinderOf(pageId));
 
   @override
   BoxCodec<Object?>? aiMergeCodec(String typeId) => modules.codecs.codecFor(typeId);
@@ -13357,7 +13362,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   // refuse (0111, 0166).
   bool _typeAllowedOn(NotedPage page, List<PageMeta> chain, Binder? binder, String typeId) =>
       effectiveBoxTypeAllowed(typeId, chain, binder: binder).allowed &&
-      effectiveBoxTypeAllowed(typeId, [page.meta, ..._metaChain(page.id).skip(1)], binder: _aiBinderOf(page.id)).allowed;
+      _typeAsRead(page.meta, typeId, _aiBinderOf(page.id), aboveRead: true);
 
   bool _snapAllows(_AiSnap s, String typeId) => _typeAllowedOn(s.page, s.chain, s.binder, typeId);
 
@@ -13375,11 +13380,15 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       '${binder == null ? '' : '${jsonEncode(Map.fromEntries(binder.boxTypeChoices.entries.toList()..sort((a, b) => a.key.compareTo(b.key))))}|${binder.aiAccess}'}';
 
   // What the page tree and the in-memory binder hold of [page]'s gating fields.
-  String _indexSigOf(NotedPage page) => _gateSig([page.meta, ..._metaChain(page.id).skip(1)], _aiBinderOf(page.id));
+  String _indexSigOf(NotedPage page) => [for (final c in _chainsAsRead(page.meta)) _gateSig(c, _aiBinderOf(page.id))].join('&');
 
   /// The gating fields a snapshot of page [id] is compared by.
   @visibleForTesting
   String gateSigForTest(String id) => _gateSig(_metaChain(id), _aiBinderOf(id));
+
+  /// What AI may do on the page of [m], a header just read.
+  @visibleForTesting
+  AiAccess accessAsReadForTest(PageMeta m) => _accessAsRead(m);
 
   // The box record without its place and size: what a move or a resize of it
   // on the screen leaves alone.
@@ -13549,12 +13558,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   // encrypted (headers only); null otherwise. With a snapshot [snap] of the
   // page the type check is the snapshot's, refused as well by the page tree.
   Object? _aiSettingsOn(NotedPage page, BoxRecord box, {_AiSnap? snap}) {
-    final chain = [page.meta, ..._metaChain(page.id).skip(1)];
-    if (snap != null) {
-      if (!_snapAllows(snap, box.typeId)) return null;
-    } else if (!effectiveBoxTypeAllowed(box.typeId, chain, binder: _aiBinderOf(page.id)).allowed) {
-      return null;
-    }
+    if (snap != null ? !_snapAllows(snap, box.typeId) : !_typeAsRead(page.meta, box.typeId, _aiBinderOf(page.id))) return null;
     final r = stewardBoxIsEncrypted(box) ? null : modules.codecs.resolve(box);
     return r is LiveBox ? r.codec.boxSettings(r.data) : null;
   }
@@ -13691,7 +13695,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       for (final n in page.nodes) {
         if (n is! BoxRecord || n.typeId != stewardBoxTypeId) continue;
         // Only a steward box this build reads, of a type allowed there (0166).
-        if (!_typeOnAsRead(page, n.typeId)) continue;
+        if (!_typeOnAsRead(page.meta, n.typeId)) continue;
         final r = modules.codecs.resolve(n);
         if (r is! LiveBox || r.data is! StewardBoxData) continue;
         var data = r.data! as StewardBoxData;
@@ -13810,10 +13814,8 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     return out;
   }
 
-  // Whether [page] allows [typeId], by its header as supplied too: a file just read may be ahead of the notebook.
-  bool _typeOnAsRead(NotedPage page, String typeId) =>
-      !disallowedBoxTypesFor(page.id).contains(typeId) &&
-      effectiveBoxTypeAllowed(typeId, [page.meta, ..._metaChain(page.id).skip(1)], binder: _binderOf(page.id)).allowed;
+  // Whether the page of [m] allows [typeId], by its header as supplied too: a file just read may be ahead of the notebook.
+  bool _typeOnAsRead(PageMeta m, String typeId) => !disallowedBoxTypesFor(m.id).contains(typeId) && _typeAsRead(m, typeId, _binderOf(m.id));
 
   // The decoded data of box [boxId] on [page] through its codec, when it is of
   // [typeId], allowed there, unconflicted and not encrypted; else null.
@@ -13823,7 +13825,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     // A sealed box is never written by the steward, and its settings grant
     // nothing (task 6): callers that answer why check sealRefusal first.
     if (b.isSealed) return null;
-    if (!_typeOnAsRead(page, typeId)) return null;
+    if (!_typeOnAsRead(page.meta, typeId)) return null;
     final r = modules.codecs.resolve(b);
     if (r is! LiveBox) return null;
     return (box: b, codec: r.codec, data: r.data);
@@ -14614,7 +14616,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
 
       // The page header as the write finds it, not the cached one: a restriction
       // synced in since the check refuses (0111).
-      bool allowed(NotedPage p) => effectiveBoxTypeAllowed(flowTypeId, [p.meta, ..._metaChain(p.id).skip(1)], binder: _binderOf(p.id)).allowed;
+      bool allowed(NotedPage p) => _typeAsRead(p.meta, flowTypeId, _binderOf(p.id));
 
       final r = await _stewardEdit(
         pageId,
@@ -14742,7 +14744,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       );
     }
 
-    bool allowed(NotedPage p) => effectiveBoxTypeAllowed(aiBoxTypeId, [p.meta, ..._metaChain(p.id).skip(1)], binder: _binderOf(p.id)).allowed;
+    bool allowed(NotedPage p) => _typeAsRead(p.meta, aiBoxTypeId, _binderOf(p.id));
 
     Object? refused;
     final r = await _stewardEdit(
@@ -14810,10 +14812,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     // A sealed box holds no codes and takes none (task 6).
     if (sealRefusal(b) case final why?) return AiLinkError(AiLinkCode.notWritable, why);
     // Before the box is decoded: a type the page or binder disallows is never read (0111, 0166).
-    if (disallowedBoxTypesFor(p.id).contains(aiBoxTypeId) ||
-        !effectiveBoxTypeAllowed(aiBoxTypeId, [p.meta, ..._metaChain(p.id).skip(1)], binder: _binderOf(p.id)).allowed) {
-      return AiLinkError(AiLinkCode.notWritable);
-    }
+    if (!_typeOnAsRead(p.meta, aiBoxTypeId)) return AiLinkError(AiLinkCode.notWritable);
     final r = isEncryptedBox(b) ? null : modules.codecs.resolve(b);
     if (r is! LiveBox || !r.codec.hasBoxSettings) return AiLinkError(AiLinkCode.notWritable);
     final settings = r.codec.boxSettings(r.data);
@@ -14906,10 +14905,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     if (shown is! BoxRecord || shown.typeId != aiBoxTypeId || sealRefusal(shown) != null || blocksAiWrite(shown)) return false;
     final codec = modules.codecs.codecFor(aiBoxTypeId);
     if (codec == null || shown.dataVersion > codec.dataVersion) return false;
-    if (disallowedBoxTypesFor(p.id).contains(aiBoxTypeId) ||
-        !effectiveBoxTypeAllowed(aiBoxTypeId, [p.meta, ..._metaChain(p.id).skip(1)], binder: _binderOf(p.id)).allowed) {
-      return false;
-    }
+    if (!_typeOnAsRead(p.meta, aiBoxTypeId)) return false;
     return _boxWritten(shown) == written;
   }
   /// A test seam: told each box whose data [_boxWritten] parses.
@@ -15000,7 +14996,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       why = null;
       // Reach on the page as its file holds it now (B3), as _stewardEdit does:
       // its own header with the chain above it.
-      if (!stewardReaches(effectiveAiAccess([p.meta, ..._metaChain(p.id).skip(1)], binder: _aiBinderOf(p.id)).value)) {
+      if (!stewardReaches(_accessAsRead(p.meta))) {
         why = AiLinkError(AiLinkCode.noBox, 'No such page, or this steward does not reach it.');
         return null;
       }
@@ -15388,8 +15384,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       final codeId = plan.recordedId;
       final token = parseAiToken(plan.recordedToken ?? '');
       if (page.id != plan.ask.page || codeId == null || token == null) return _CodeInFile.cantTell;
-      final chain = [page.meta, ..._metaChain(page.id).skip(1)];
-      if (!effectiveBoxTypeAllowed(aiBoxTypeId, chain, binder: _aiBinderOf(page.id)).allowed) return _CodeInFile.cantTell;
+      if (!_typeAsRead(page.meta, aiBoxTypeId, _aiBinderOf(page.id))) return _CodeInFile.cantTell;
       final live = _stewardLive(page, plan.ask.box, aiBoxTypeId);
       if (live == null || !live.codec.hasBoxSettings) return _CodeInFile.cantTell;
       final raw = live.codec.boxSettings(live.data);
@@ -15462,8 +15457,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     return b is BoxRecord &&
         !blocksAiWrite(b) &&
         !isEncryptedBox(b) &&
-        !disallowedBoxTypesFor(p.id).contains(b.typeId) &&
-        effectiveBoxTypeAllowed(b.typeId, [p.meta, ..._metaChain(p.id).skip(1)], binder: _binderOf(p.id)).allowed &&
+        _typeOnAsRead(p.meta, b.typeId) &&
         modules.codecs.resolve(b) is LiveBox;
   }
 
@@ -15628,7 +15622,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
 
           // The page header as the write finds it (0111), as for a flow box.
           bool allowed(NotedPage p) =>
-              effectiveBoxTypeAllowed(noteCodec.typeId, [p.meta, ..._metaChain(p.id).skip(1)], binder: _binderOf(p.id)).allowed;
+              _typeAsRead(p.meta, noteCodec.typeId, _binderOf(p.id));
 
           final r = await _stewardEdit(
             pageId,
@@ -16036,6 +16030,9 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       }
     }
 
+    // By what the notebook knows and by the files as they are now (0111).
+    bool typeOn(PageMeta m, String typeId) => _typeOnAsRead(m, typeId) && _typeAllowedOnDisk(m, typeId);
+
     // Everything about the live box that the steward alone decides, on [p]
     // (the file's bytes): the page's reach and types, then [rolloverRefusal].
     BoxRecord? liveBoxOn(NotedPage p) {
@@ -16043,7 +16040,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
         fail = AiLinkResponse.error(AiLinkCode.noBox);
         return null;
       }
-      if (!stewardReaches(effectiveAiAccess([p.meta, ..._metaChain(p.id).skip(1)], binder: _aiBinderOf(p.id)).value)) {
+      if (!stewardReaches(_accessAsRead(p.meta))) {
         fail = AiLinkResponse.error(AiLinkCode.noBox, 'No such page, or this steward does not reach it.');
         return null;
       }
@@ -16052,7 +16049,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
         fail = AiLinkResponse.error(AiLinkCode.noBox);
         return null;
       }
-      if (!_typeOnAsRead(p, b.typeId)) {
+      if (!typeOn(p.meta, b.typeId)) {
         fail = AiLinkResponse.error(AiLinkCode.notWritable);
         return null;
       }
@@ -16082,8 +16079,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
         fail = AiLinkResponse.error(AiLinkCode.noBox);
         return null;
       }
-      final chain = [p.meta, ..._metaChain(p.id).skip(1)];
-      if (!stewardReaches(effectiveAiAccess(chain, binder: _aiBinderOf(p.id)).value)) {
+      if (!stewardReaches(_accessAsRead(p.meta))) {
         fail = AiLinkResponse.error(AiLinkCode.noBox, 'No such page, or this steward does not reach it.');
         return null;
       }
@@ -16091,7 +16087,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
         fail = AiLinkResponse.error(AiLinkCode.notWritable, why);
         return null;
       }
-      if (!_typeOnAsRead(p, box0.typeId)) {
+      if (!typeOn(p.meta, box0.typeId)) {
         fail = AiLinkResponse.error(AiLinkCode.notWritable, 'The archive page does not allow this kind of box.');
         return null;
       }
@@ -16180,14 +16176,15 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       if (rolloverHookForTest != null) await rolloverHookForTest!('copied');
 
       // ---- verify, from the archive file ----
-      bool holdsNow() => boxTypeAvailabilityFor(archiveId, box0.typeId).allowed && archiveHoldsSync(archivePath, pageId: archiveId, boxId: cid, typeId: box0.typeId, blocks: held, rollover: rid);
+      bool above(PageMeta m) => typeOn(m, box0.typeId);
+      bool holdsNow() => archiveHoldsSync(archivePath, pageId: archiveId, boxId: cid, typeId: box0.typeId, blocks: held, rollover: rid, allowedAbove: above);
       // The first verify reads through the page-read gate (no read of a page file
       // outside it); the sync check stays inside the publish hooks, where it can't await.
       Future<bool> holdsGated() async {
         try {
           final bytes = await _stewardPageRead(() => File(archivePath).readAsBytes());
-          if (!_typeOnAsRead(readPage(decodePageBytes(bytes)), box0.typeId)) fail = AiLinkResponse.error(AiLinkCode.notWritable, 'The archive page does not allow this kind of box.');
-          return fail == null && archiveHoldsBytes(bytes, pageId: archiveId, boxId: cid, typeId: box0.typeId, blocks: held, rollover: rid);
+          if (!typeOn(readPage(decodePageBytes(bytes)).meta, box0.typeId)) fail = AiLinkResponse.error(AiLinkCode.notWritable, 'The archive page does not allow this kind of box.');
+          return fail == null && archiveHoldsBytes(bytes, pageId: archiveId, boxId: cid, typeId: box0.typeId, blocks: held, rollover: rid, allowedAbove: above);
         } on Object {
           return false;
         }
@@ -16206,7 +16203,9 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
 
       // ---- clear: every check again on the bytes being replaced ----
       var tries = 0;
+      var liveMeta = live0.meta;
       NotedPage? clearChange(NotedPage p) {
+        liveMeta = p.meta;
         if (++tries > 3) {
           fail = AiLinkResponse.error(AiLinkCode.busy, 'The page keeps changing. Try again.');
           return null;
@@ -16247,7 +16246,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
           screenWhy = why;
           return AiLinkCode.busy;
         }
-        return holdsNow() ? null : AiLinkCode.busy;
+        return _typeAllowedOnDisk(liveMeta, box0.typeId) && holdsNow() ? null : AiLinkCode.busy;
       }
 
       try {
@@ -16355,7 +16354,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
         // Reach on the page as its file holds it now (B3): its own header with
         // the chain above it.
         if (checkReach &&
-            !stewardReaches(effectiveAiAccess([p.meta, ..._metaChain(p.id).skip(1)], binder: _aiBinderOf(p.id)).value)) {
+            !stewardReaches(_accessAsRead(p.meta))) {
           unreached = true;
           return null;
         }
@@ -16798,8 +16797,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     if (box.typeId != aiBoxTypeId) return null;
     // The gate before any decode: encrypted boxes and the types the page disallows (0111, 0166).
     if (stewardBoxIsEncrypted(box)) return AiLinkCode.notWritable;
-    final chain = [page.meta, ..._metaChain(page.id).skip(1)];
-    if (!effectiveBoxTypeAllowed(box.typeId, chain, binder: _aiBinderOf(page.id)).allowed) return AiLinkCode.notWritable;
+    if (!_typeAsRead(page.meta, box.typeId, _aiBinderOf(page.id))) return AiLinkCode.notWritable;
     final r = modules.codecs.resolve(box);
     if (r is! LiveBox || !r.codec.hasBoxSettings) return AiLinkCode.notWritable;
     final settings = r.codec.boxSettings(r.data);
@@ -17163,10 +17161,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     final box = page.node(boxId);
     if (box is! BoxRecord) return AiLinkCode.noBox;
     if (sealRefusal(box) != null || isEncryptedBox(box)) return AiLinkCode.notWritable;
-    final chain = [page.meta, ..._metaChain(page.id).skip(1)];
-    if (snap != null
-        ? !_snapAllows(snap, box.typeId)
-        : !effectiveBoxTypeAllowed(box.typeId, chain, binder: _aiBinderOf(page.id)).allowed) {
+    if (snap != null ? !_snapAllows(snap, box.typeId) : !_typeAsRead(page.meta, box.typeId, _aiBinderOf(page.id))) {
       return AiLinkCode.notWritable;
     }
     final r = modules.codecs.resolve(box);
@@ -17261,8 +17256,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     try {
       final page = await _stewardPageRead(() => _storeOf(loc).load(pageId));
       final box = page.node(boxId);
-      final chain = [page.meta, ..._metaChain(pageId).skip(1)];
-      if (box is! BoxRecord || !effectiveBoxTypeAllowed(box.typeId, chain, binder: _aiBinderOf(pageId)).allowed) {
+      if (box is! BoxRecord || !_typeAsRead(page.meta, box.typeId, _aiBinderOf(pageId))) {
         return (due: false, revision: null);
       }
       return (due: rolloverDue(box), revision: _contentRevision(page, boxId));
@@ -19040,20 +19034,11 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   }
 
   // The box types page [id] disallows now, or would under any of [headers].
-  Set<String> _typesOffUnder(String id, Iterable<PageMeta> headers) {
-    final off = disallowedBoxTypesFor(id);
-    for (final v in headers) {
-      final p = v.parentId;
-      final loc = _loc[id] ?? _standalone;
-      final known = p != null && (p == currentId || _metas.containsKey(p) || _refusedPagesIn(loc).containsKey(p));
-      final parent = known ? p : _treeOf(loc).parentIdOf(id);
-      final chain = [v, if (parent != null) ..._metaChain(parent, loc: _loc[parent] ?? loc)];
-      for (final t in switchableBoxTypes) {
-        if (!effectiveBoxTypeAllowed(t, chain, binder: _binderOf(id)).allowed) off.add(t);
-      }
-    }
-    return off;
-  }
+  Set<String> _typesOffUnder(String id, Iterable<PageMeta> headers) => {
+    ...disallowedBoxTypesFor(id),
+    for (final t in switchableBoxTypes)
+      if (!headers.every((m) => _typeAsRead(m, t, _binderOf(id)))) t,
+  };
 
   // Whether the edits of [ep] (made against [eb]) are already in [nb]: every
   // box it added or changed is in [nb] exactly as it is there (a box with
@@ -28816,7 +28801,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   // counts boxes whose module could not be asked: switched off, not allowed
   // on the page, unknown, newer or unreadable data.
   ({List<String> files, List<String> unchecked, int unasked}) _folderAttachmentFiles(NotedPage page) {
-    final off = disallowedBoxTypesFor(page.id);
+    final off = _typesOffUnder(page.id, [page.meta]);
     final files = <String>{};
     final unchecked = <String>{};
     var unasked = 0;

@@ -161,6 +161,90 @@ void main() {
       });
     }
 
+    // R-2: what only the files say: the list and the binder in memory don't know it yet.
+    void moveOnDisk(String to) {
+      final p = readPage(fileOf(page).readAsStringSync());
+      fileOf(page).writeAsStringSync(writePage(p.withMeta(p.meta.withParent(to))));
+    }
+
+    final onDisk = <String, Future<void> Function(String type)>{
+      'moved under a page that turns it off': (type) async {
+        final strict = await spied.createPage(binderPath: binder);
+        await spied.setBoxType(strict, type, false);
+        await spied.flush();
+        moveOnDisk(strict);
+      },
+      'moved under a page not listed yet': (type) async => moveOnDisk(newId()),
+      'turned off by a page above': (type) async {
+        final p = readPage(fileOf(parent).readAsStringSync());
+        fileOf(parent).writeAsStringSync(writePage(p.withMeta(p.meta.withBoxType(type, false))));
+      },
+      'moved under a page that is turned off there too': (type) async {
+        final strict = await spied.createPage(binderPath: binder);
+        await spied.flush();
+        final p = readPage(fileOf(strict).readAsStringSync());
+        fileOf(strict).writeAsStringSync(writePage(p.withMeta(p.meta.withBoxType(type, false))));
+        moveOnDisk(strict);
+      },
+      'the page above can\'t be read': (type) async => fileOf(parent).writeAsStringSync('{"nodes":'),
+      'the page above is gone': (type) async => fileOf(parent).deleteSync(),
+      'turned off by the binder file': (type) async {
+        final f = File('$binder/$binderFileName');
+        f.writeAsStringSync(Binder.parse(f.readAsStringSync()).withBoxType(type, false).write());
+      },
+      'the binder file can\'t be read': (type) async => File('$binder/$binderFileName').writeAsStringSync('{'),
+    };
+    for (final MapEntry(key: way, value: change) in onDisk.entries) {
+      test('on disk only, $way: a page\'s template doesn\'t decode the box', () async {
+        await change(spyAi);
+        final before = fileOf(page).readAsBytesSync();
+        SpyCalls.reset();
+        final made = await spied.savePageAsTemplate(page, name: 'T');
+        expect(SpyCalls.total(spyAi), 0);
+        expect(made.page.nodes.whereType<BoxRecord>().single.data!.text, data[page]);
+        expect(fileOf(page).readAsBytesSync(), before);
+      });
+
+      test('on disk only, $way: a tracker stays as it is in a page\'s template, without its codes', () async {
+        // A decoded tracker loses its review in a template; one that is off keeps it.
+        final tracker = (stewardNewFlowData([
+          {'op': 'addItem', 'id': 'p1', 'title': 'Core'},
+        ], code: 'CODE1') as FlowOpsApplied).data.withTop({flowReviewKey: {'of': 'May'}});
+        final p = readPage(fileOf(page).readAsStringSync());
+        final box = commitBox(createBox(codec, const Bounds(40, 300, 600, 300)), codec, tracker);
+        fileOf(page).writeAsStringSync(writePage(p.insertNode(box)));
+        await change(flowTypeId);
+        final made = await spied.savePageAsTemplate(page, name: 'T');
+        final b = made.page.nodes.whereType<BoxRecord>().singleWhere((b) => b.typeId == flowTypeId);
+        final was = jsonDecode(box.data!.text) as Map<String, Object?>, now = jsonDecode(b.data!.text) as Map<String, Object?>;
+        expect(was[flowReviewKey], isNotNull);
+        expect({...now}..remove(flowSettingsKey), {...was}..remove(flowSettingsKey));
+        expect(box.data!.text, contains('CODE1'));
+        expect(b.data!.text, isNot(contains('CODE1')));
+      });
+    }
+
+    // The binder in memory doesn't say it yet.
+    for (final way in ['turned off by the binder file', 'the binder file can\'t be read']) {
+      test('on disk only, $way: a binder\'s template doesn\'t decode a box', () async {
+        await onDisk[way]!(spyAi);
+        final before = [for (final id in [parent, page]) fileOf(id).readAsBytesSync()];
+        SpyCalls.reset();
+        final made = await spied.saveBinderAsTemplate(binder, name: 'T');
+        expect(SpyCalls.total(spyAi), 0);
+        expect({for (final p in made.pages) for (final b in p.nodes.whereType<BoxRecord>()) b.data!.text}, data.values.toSet());
+        expect([for (final id in [parent, page]) fileOf(id).readAsBytesSync()], before);
+      });
+    }
+
+    test('moved on disk under a page not listed yet: a binder\'s template doesn\'t decode its box', () async {
+      final to = newId();
+      fileOf(to).writeAsStringSync(writePage(NotedPage.create(PageMeta.create(id: to, title: '', order: 9).withBoxType(spyAi, false))));
+      moveOnDisk(to);
+      await spied.saveBinderAsTemplate(binder, name: 'T');
+      expect(SpyCalls.of(spyAi, 'decode'), 1, reason: 'only the parent\'s own box');
+    });
+
     test('a page above, as just read with the binder: its pages are not decoded either', () async {
       headerOff(parent);
       await spied.saveBinderAsTemplate(binder, name: 'T');
