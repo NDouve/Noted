@@ -140,6 +140,28 @@ void main() {
     expect(now.conflicts.singleWhere((k) => !k.deleted).node, held.toRaw(), reason: 'its field is as stored');
   });
 
+  test('a draft in a box the outside page disallows but keeps gets no recorded version when another box loses one', () {
+    BoxRecord held(BoxRecord b, String records) {
+      final fields = b.fields.set('noted', b.noted.set('conflicts', RawJson.trusted(records)).toRaw());
+      return BoxRecord.tryRead(fields, fields.toRaw())!;
+    }
+
+    final kept = held(tbox('b', 'test.other', const Bounds(500, 100, 200, 100), 'beta'), '{"v":2}');
+    final page = tpage([held(box, '[$_unreadable]'), kept]);
+    final c = CanvasController(page, ModuleRegistry()
+      ..register(const TModule(_type), isDefault: true)
+      ..register(const TModule('test.other')));
+    addTearDown(c.dispose);
+    c
+      ..addEditorCommit(() => c.commit('a', 'typed'), boxId: 'a')
+      ..addEditorCommit(() => c.commit('b', 'typed too'), boxId: 'b');
+    final theirs = tpage([kept]);
+    c.applyExternal(theirs.withMeta(theirs.meta.withBoxType('test.other', false)));
+    expect(writePage(c.page), contains(_unreadable), reason: 'set-up: the record of the deleted box');
+    final now = c.page.node('b')! as BoxRecord;
+    expect(now.data!.decode(), 'typed too');
+    expect(now.noted['conflicts']!.text, '{"v":2}', reason: 'nothing of it was deleted');
+  });
   test('the same with records nested to the limit of the reader: the page still reads, the edit and the records stay', () {
     final deep = '{"v":${'[' * 506}${']' * 506}}';
     final fields = box.fields.set('noted', box.noted.set('conflicts', RawJson.trusted(deep)).toRaw());
