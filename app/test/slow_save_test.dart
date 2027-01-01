@@ -1236,8 +1236,10 @@ void main() {
       expect(writePage(nb.current!.page), allOf(contains('word 0.'), contains('word 1.')));
       gate.complete();
       nb.recoveryStoreForTest!.hook = null;
-      // no-fixed-wait: moves the clock; the condition below is waited for
-      await clock.forward(const Duration(seconds: 40), () => realIoPause(20));
+      // At each timer the file work ends first: a try that fails after the clock has gone by
+      // leaves the next one to a clock that nobody moves.
+      await ioOf(nb)();
+      await clock.forward(const Duration(seconds: 40), ioOf(nb));
       await realIoUntil(() => nb.trouble.kept == true, 'the edits to be kept');
       expect((kept(0), kept(1)), (true, true));
     }));
