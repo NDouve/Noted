@@ -1220,6 +1220,14 @@ void main() {
       });
     }
 
+    test('but one box where only the page has a label: none of the save is lost', () async {
+      await keep(
+        _page([labelled(version('then', r2, r1))]),
+        _page([version('then', r1), _note('00000000000000b1', 'only in the save')]),
+      );
+      expect(labels(), ['"red"']);
+    });
+
     test('but one box where the label is the same too', () async {
       await keep(
         _page([labelled(version('then', r1))]),
