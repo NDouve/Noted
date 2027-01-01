@@ -112,6 +112,20 @@ final class BadFile extends SourceProblem {
   final String text;
 }
 
+/// The place of the file can't be one that Noted wrote. A source has it without a
+/// [name]: each box names the file as it has it.
+final class FileNotFound extends BadFile {
+  const FileNotFound([this.name = '']) : super('File not found: $name');
+
+  final String name;
+
+  @override
+  bool operator ==(Object other) => other is FileNotFound && name == other.name;
+
+  @override
+  int get hashCode => name.hashCode;
+}
+
 /// The source has no column [name] any more, or it [hasSeveral]: another number
 /// of columns with that name than when the field was picked, so which one it was
 /// can't be told.

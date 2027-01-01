@@ -658,6 +658,37 @@ void main() {
       });
 
       reportTest(
+        'says its own name when it is not found, as does a slicer and a pick',
+        [
+          for (final (id, name) in [('v', 'January.csv'), ('w', 'February.csv')])
+            visual(id, _fileChart({...file, 'name': name, 'file': '../secret.csv'})),
+          slicer('f', regionSlicer(values(['North']), source: {'kind': 'file', 'hash': file['hash']})),
+        ],
+        (rig) async {
+          final reader = rig.read('v'), other = rig.read('w'), filter = rig.readSlicer('f');
+          await rig.wait();
+          expect(reader.settled!.text, 'File not found: January.csv');
+          expect(other.settled!.text, 'File not found: February.csv');
+          expect((filter.settled! as SlicerBlocked).why.text, 'File not found: January.csv');
+          expect(rig.report.loads, 1);
+
+          var told = 0;
+          other
+            ..addListener(() => told++)
+            ..look();
+          expect(told, 0);
+          final asked = other.readFields(rig.visualData('w').source!, attachments: rig.files);
+          await rig.wait();
+          expect((await asked)!.problem!.text, 'File not found: February.csv');
+
+          rig.replace(visual('w', _fileChart({...file, 'name': 'March.csv', 'file': '../secret.csv'})));
+          other.show(rig.visualData('w'), attachments: rig.files);
+          expect(other.settled!.text, 'File not found: March.csv');
+          expect(rig.files.reads, 0);
+        },
+      );
+
+      reportTest(
         'gives a slicer the name that the first chart with it has',
         [
           ...months,

@@ -105,7 +105,7 @@ abstract class SourceReader<D extends ReportData, S extends Object> extends Chan
       if (isAsked && source.problem != null) break;
     }
     final table = source.table;
-    if (table == null) return SourceFields.failed(ref, source.problem!);
+    if (table == null) return SourceFields.failed(ref, _problemIn(ref, source.problem!));
     try {
       final types = await inferTypes(table, token: run, limits: report.limits);
       if (types == null || run.isCancelled) return null;
@@ -117,6 +117,10 @@ abstract class SourceReader<D extends ReportData, S extends Object> extends Chan
       return SourceFields.failed(ref, stateOfRefusal(refusal));
     }
   }
+
+  /// [problem] as a box says it that has the source as [ref].
+  static SourceProblem _problemIn(ReportSource ref, SourceProblem problem) =>
+      problem is FileNotFound && ref is FileRef ? FileNotFound(ref.name) : problem;
 
   void _drop(PageSource? source) {
     if (source != null) report.release(source, this);
@@ -178,7 +182,7 @@ abstract class SourceReader<D extends ReportData, S extends Object> extends Chan
       old!.offer(target);
     }
     final source = _source;
-    why ??= source!.problem;
+    if (source?.problem case final problem?) why ??= _problemIn(target!, problem);
     if (why != null) {
       _stop();
       _question = null;

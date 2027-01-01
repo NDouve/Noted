@@ -276,7 +276,7 @@ final class PageSource {
     if (ref.file case {'size': final int size}) report.limits.checkFile(size);
     final file = AttachmentRef.fromJson(ref.file);
     if (file == null) throw const BadFile('The box doesn\'t say where its file is.');
-    if (attachmentNameInvalid(file)) throw BadFile('File not found: ${file.name}');
+    if (attachmentNameInvalid(file)) throw const FileNotFound();
     final AttachmentState state;
     final Uint8List? bytes;
     try {
