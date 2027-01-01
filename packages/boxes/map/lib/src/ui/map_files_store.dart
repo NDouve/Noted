@@ -45,6 +45,9 @@ final class _CheckedPageFiles extends PageMapFiles implements MapCheckedFiles {
   MapFilesFound get found => _foundIn[store] ??= MapFilesFound();
 
   @override
+  bool exists(String fileName) => store.exists(fileName);
+
+  @override
   Future<VerifiedAttachment> verify(String fileName, {required int size}) => _checked.verify(fileName, size: size);
 
   @override

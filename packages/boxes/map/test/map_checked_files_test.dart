@@ -120,6 +120,36 @@ void main() {
     expect(folder.notices, hasLength(1));
   });
 
+  test('a file that was set aside and is arriving again isn\'t here yet', () async {
+    final ref = folder.add('a.kml', _kml()), file = ref['file']! as String;
+    folder.files[file] = _kml('-41');
+    expect(await shown(loader(), dataOf(ref)), damaged);
+    folder.files[file] = Uint8List.sublistView(_kml(), 0, 20);
+    expect(await shown(loader(), dataOf(ref)), isA<MapLayerMissing>());
+    folder.files.remove(file);
+    expect(await shown(loader(), dataOf(ref)), damaged);
+    folder.placeholders.add(file);
+    final load = loader();
+    expect(await shown(load, dataOf(ref)), isA<MapLayerMissing>());
+    folder.placeholders.clear();
+    folder.arrive(file, _kml());
+    await settled(load);
+    expect(load.stateOf('a'), isA<MapLayerReady>());
+    expect(folder.notices, hasLength(1));
+  });
+
+  test('other damage of the same file is said again, and a retry of it isn\'t', () async {
+    final ref = folder.add('a.kml', _kml()), file = ref['file']! as String;
+    for (final lon in ['-41', '-42']) {
+      folder.files[file] = _kml(lon);
+      expect(await shown(loader(), dataOf(ref)), damaged);
+      expect(await shown(loader(), dataOf(ref)), damaged);
+    }
+    final asides = folder.files.keys.toList();
+    expect(asides, hasLength(2));
+    expect(folder.notices, [for (final aside in asides) contains('was kept as "$aside"')]);
+  });
+
   test('a kept copy is put back and shown', () async {
     final ref = folder.add('a.kml', _kml(), isThere: false), file = ref['file']! as String;
     folder.files['$file.kept-1'] = _kml();

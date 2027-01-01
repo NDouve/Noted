@@ -112,6 +112,13 @@ final class CheckedMapFolder extends MapFolder implements VerifyingAttachmentSto
   /// The copies kept for recovery: used where the folder has no good file.
   final Map<String, Uint8List> recovery = {};
 
+  /// Files that are only a placeholder here: they exist and have no length.
+  final Set<String> placeholders = {};
+
+  @override
+  bool exists(String fileName) =>
+      super.exists(fileName) || placeholders.contains(fileName) || recovery.containsKey(fileName);
+
   @override
   Future<int?> length(String fileName) async => await super.length(fileName) ?? recovery[fileName]?.length;
 

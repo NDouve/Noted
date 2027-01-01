@@ -33,6 +33,10 @@ abstract interface class MapCheckedFiles implements MapFileStore {
   Future<VerifiedAttachment> verify(String fileName, {required int size});
   Future<VerifiedAttachment> readVerified(String fileName, {required int size});
 
+  /// Whether there is anything under the name, a placeholder that isn't
+  /// downloaded too.
+  bool exists(String fileName);
+
   /// What was found in this folder so far.
   MapFilesFound get found;
 
@@ -429,7 +433,7 @@ final class MapLayerLoader extends ChangeNotifier {
           return const MapLayerDamaged('This layer names a file that can\'t be in the page\'s folder.');
         }
         if (file.split('.').first != ref['hash']) {
-          if (checked != null && checked.found.isNew(file)) checked.notify(otherFileNotice(shownFileName(name)));
+          if (checked != null && checked.found.isNewMisnamed(file)) checked.notify(otherFileNotice(shownFileName(name)));
           throw MapFileException.damaged(name, 'points to a file with other content, so it isn’t read.');
         }
       }
@@ -537,11 +541,14 @@ final class MapLayerLoader extends ChangeNotifier {
     return MapLayerDamaged(otherBytes(ref['name']! as String).message);
   }
 
-  // One that was set aside is gone, but nothing is on its way.
-  static MapLayerState _notHere(_Entry entry, Map<String, Object?> ref, MapCheckedFiles? checked) =>
-      checked != null && checked.found.isAside(ref['file']! as String)
-      ? _damaged(entry, ref)
-      : const MapLayerMissing();
+  // One that was set aside is gone, and until something is there under its name
+  // again nothing is on its way.
+  static MapLayerState _notHere(_Entry entry, Map<String, Object?> ref, MapCheckedFiles? checked) {
+    final file = ref['file']! as String;
+    return checked != null && checked.found.isAside(file) && !checked.exists(file)
+        ? _damaged(entry, ref)
+        : const MapLayerMissing();
+  }
 
   /// How long a file is as the page has it: embedded, or as it was saved.
   static int _savedLength(Map<String, Object?> ref) => switch (ref['data']) {

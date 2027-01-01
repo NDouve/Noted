@@ -11,18 +11,19 @@ import 'package:noted_canvas/noted_canvas.dart';
 /// What the maps of one page found out about its files, for as long as the page
 /// is open.
 final class MapFilesFound {
-  final Set<String> _told = {};
+  final Set<({String file, String? keptAs, String? leftAt})> _told = {};
+  final Set<String> _misnamed = {};
   final Set<String> _aside = {};
 
-  /// Whether [file] was damaged and set aside, and no good one has come since:
-  /// it is gone, but it isn't on its way.
+  /// Whether [file] was damaged and set aside, and no good one has come since.
   bool isAside(String file) => _aside.contains(file);
 
-  /// Whether nobody was told about [file] yet; they are now.
-  bool isNew(String file) => _told.add(file);
+  /// Whether nobody was told yet that [file] is named by another hash than the
+  /// map saved; they are now.
+  bool isNewMisnamed(String file) => _misnamed.add(file);
 
   /// Takes what a check of [file], [name] to the user, found, and gives what
-  /// there is to tell, once for each file.
+  /// there is to tell, once for each damaged copy: a retry finds the same one.
   String? take(String name, String file, VerifiedAttachment found) {
     final VerifiedAttachment(:state, :keptAs, :leftAt) = found;
     final isMet = keptAs != null || leftAt != null;
@@ -31,14 +32,14 @@ final class MapFilesFound {
         _aside.remove(file);
         if (isMet) break;
         // A later one that is damaged is news again.
-        _told.remove(file);
+        _told.removeWhere((told) => told.file == file);
         return null;
       case AttachmentState.damaged:
         if (isMet && leftAt != file) _aside.add(file);
       case AttachmentState.syncing:
         return null;
     }
-    return isNew(file) ? _notice(name, file, found) : null;
+    return _told.add((file: file, keptAs: keptAs, leftAt: leftAt)) ? _notice(name, file, found) : null;
   }
 }
 

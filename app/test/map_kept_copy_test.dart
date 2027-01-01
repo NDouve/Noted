@@ -26,6 +26,7 @@ void main() {
   late Directory root;
   late Directory assets;
   late List<String> notices;
+  PageMapFiles? files;
 
   final good = _kml('-40');
   final bad = _kml('-41');
@@ -55,6 +56,14 @@ void main() {
   File asset(String name) => File('${assets.path}/$name');
   List<String> names() => [for (final f in assets.listSync()) f.uri.pathSegments.last]..sort();
 
+  Future<void> settled(MapLayerLoader loader) async {
+    for (var i = 0; i < 500; i++) {
+      await Future<void>.delayed(const Duration(milliseconds: 10));
+      if (!loader.isBusy) return;
+    }
+    fail('It reads in a loop.');
+  }
+
   Future<MapLayerLoader> shown({bool readOnly = false}) async {
     final store = PageAttachments(
       pageFolder: Directory('${root.path}/pages'),
@@ -71,12 +80,9 @@ void main() {
     addTearDown(store.dispose);
     final loader = MapLayerLoader(budget: MapBudget(MapLimits.desktop), runner: (work) async => work());
     addTearDown(loader.dispose);
-    loader.show(layers, PageMapFiles.of(store));
-    for (var i = 0; i < 500; i++) {
-      await Future<void>.delayed(const Duration(milliseconds: 10));
-      if (!loader.isBusy) return loader;
-    }
-    fail('It reads in a loop.');
+    loader.show(layers, files = PageMapFiles.of(store));
+    await settled(loader);
+    return loader;
   }
 
   test('a map shows the kept copy of a file that is gone', () async {
@@ -113,6 +119,20 @@ void main() {
     expect(asset(aside).readAsBytesSync(), bad);
     expect(notices.single, contains('"a.kml" is damaged'));
     expect(loader.reads, lessThanOrEqualTo(2));
+  });
+
+  test('a damaged file that comes again in part is still arriving', () async {
+    asset(name).writeAsBytesSync(bad);
+    final loader = await shown();
+    expect(loader.stateOf('a'), isA<MapLayerDamaged>());
+    asset(name).writeAsBytesSync(Uint8List.sublistView(good, 0, 20));
+    loader
+      ..show(const [], files)
+      ..show(layers, files);
+    await settled(loader);
+    expect(loader.stateOf('a'), isA<MapLayerMissing>());
+    expect(names(), [name, aside]);
+    expect(notices, hasLength(1));
   });
 
   test('on a page that can\'t be changed nothing is renamed or put back', () async {
