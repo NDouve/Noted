@@ -672,6 +672,19 @@ void main() {
       expect(w.beside, ['Costs']);
     });
 
+    testWidgets('marked encrypted with nothing else changed: the same', (t) async {
+      final w = await naming(t);
+      final marked = readNode(
+        RawJson.trusted(w.record.toRaw().text.replaceFirst('"noted":{', '"noted":{"encrypted":true,')),
+        fallbackId: w.id,
+      ) as BoxRecord;
+      expect((marked.data, marked.rev), (w.record.data, w.record.rev));
+      w.c.applyExternal(w.c.page.replaceNode(marked));
+      expect(w.beside, ['Costs']);
+      await w.settle();
+      expect(w.beside, ['Costs']);
+    });
+
     testWidgets('replaced by a box of another type: the same', (t) async {
       final w = await naming(t);
       final other = BoxRecord.create(
