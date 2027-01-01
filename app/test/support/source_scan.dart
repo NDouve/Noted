@@ -59,8 +59,19 @@ typedef Literal = ({int start, int end, bool raw, String body});
         blank(i, end);
         i = end;
       } else if (source.startsWith('/*', i)) {
-        var end = source.indexOf('*/', i + 2);
-        end = end < 0 ? source.length : end + 2;
+        // Dart's block comments nest.
+        var open = 1, end = i + 2;
+        while (open > 0 && end < source.length) {
+          if (source.startsWith('*/', end)) {
+            open--;
+            end += 2;
+          } else if (source.startsWith('/*', end)) {
+            open++;
+            end += 2;
+          } else {
+            end++;
+          }
+        }
         blank(i, end);
         i = end;
       } else if (c == "'" || c == '"') {
