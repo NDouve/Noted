@@ -224,6 +224,19 @@ void main() {
       });
     }
 
+    // The binder in memory doesn't say it yet.
+    for (final way in ['turned off by the binder file', 'the binder file can\'t be read']) {
+      test('on disk only, $way: a binder\'s template doesn\'t decode a box', () async {
+        await onDisk[way]!(spyAi);
+        final before = [for (final id in [parent, page]) fileOf(id).readAsBytesSync()];
+        SpyCalls.reset();
+        final made = await spied.saveBinderAsTemplate(binder, name: 'T');
+        expect(SpyCalls.total(spyAi), 0);
+        expect({for (final p in made.pages) for (final b in p.nodes.whereType<BoxRecord>()) b.data!.text}, data.values.toSet());
+        expect([for (final id in [parent, page]) fileOf(id).readAsBytesSync()], before);
+      });
+    }
+
     test('moved on disk under a page not listed yet: a binder\'s template doesn\'t decode its box', () async {
       final to = newId();
       fileOf(to).writeAsStringSync(writePage(NotedPage.create(PageMeta.create(id: to, title: '', order: 9).withBoxType(spyAi, false))));

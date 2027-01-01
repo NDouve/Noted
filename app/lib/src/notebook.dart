@@ -10909,6 +10909,14 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     return _templateTurn(() => _savePageAsTemplateNow(pageId, loc, name, into, snap));
   }
 
+  // The box types that are off for [read], a page just read for a template: by what the notebook knows, and by the
+  // pages above and the binder file as they are now. Asked before a box is decoded.
+  Set<String> _typesOffInTemplate(NotedPage read) => {
+    ..._typesOffUnder(read.id, [read.meta]),
+    for (final t in {for (final b in read.nodes) if (b is BoxRecord) b.typeId})
+      if (modules.isSwitchable(t) && !_typeAllowedOnDisk(read.meta, t)) t,
+  };
+
   Future<NotedTemplate> _savePageAsTemplateNow(
     String pageId,
     String loc,
@@ -10921,10 +10929,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     // A template carries no grants: codes, owners and auto-commit are left out
     // of every box's settings (0239).
     final read = await _loadPage(_storeOf(loc), pageId);
-    // The pages above and the binder file count as they are now, before a box is decoded.
-    bool off(String t) => modules.isSwitchable(t) && !_typeAllowedOnDisk(read.meta, t);
-    final skip = {..._typesOffUnder(pageId, [read.meta]), ...{for (final b in read.nodes) if (b is BoxRecord) b.typeId}.where(off)};
-    final page = withoutCopiedSettings(read, modules.codecs, skipTypes: skip, dropTypes: const {stewardBoxTypeId, stewardInboxTypeId});
+    final page = withoutCopiedSettings(read, modules.codecs, skipTypes: _typesOffInTemplate(read), dropTypes: const {stewardBoxTypeId, stewardInboxTypeId});
     final title = page.meta.title.trim();
     final template = NotedTemplate.forPage(
       name: name.trim().isNotEmpty ? name.trim() : (title.isEmpty ? 'Untitled page' : title),
@@ -11148,18 +11153,9 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     final loaded = {for (final id in ordered) id: await _loadPage(st, id)};
     final pages = [
       for (final p in loaded.values)
-        withoutCopiedSettings(
-          p,
-          modules.codecs,
-          skipTypes: {..._typesOffUnder(p.id, [p.meta]), ...boxTypesOffAbove(p, loaded)},
-          dropTypes: const {stewardBoxTypeId, stewardInboxTypeId},
-        ),
+        withoutCopiedSettings(p, modules.codecs, skipTypes: {..._typesOffInTemplate(p), ...boxTypesOffAbove(p, loaded)}, dropTypes: const {stewardBoxTypeId, stewardInboxTypeId}),
     ];
-    final template = NotedTemplate.forBinder(
-      name: name.trim().isNotEmpty ? name.trim() : section.title,
-      binder: binder,
-      pages: pages,
-    );
+    final template = NotedTemplate.forBinder(name: name.trim().isNotEmpty ? name.trim() : section.title, binder: binder, pages: pages);
     // The same order as a page's: list, gate, copy, then the template file.
     final (:held, :unreadable) = _notDownloadedIn([for (final id in ordered) _assetsDir(path, id)]);
     if (held.isNotEmpty) throw _downloadRefusal(held, unreadable: unreadable);
