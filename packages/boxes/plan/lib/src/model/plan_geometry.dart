@@ -6,7 +6,8 @@ import 'dart:math' as math;
 
 /// Coordinates, offsets and sizes are saved to this step, in meters. 1/64 in is
 /// a whole number of them, so every length of a tape measure is exact.
-const double planStep = 0.000000001;
+const double planStep = 1 / _stepsPerMeter;
+const double _stepsPerMeter = 1000000000;
 
 /// What counts as touching, in meters. It is no step of what is saved: a plan
 /// can hold points that are nearer to each other.
@@ -56,7 +57,7 @@ final class PlanPoint {
 
 /// [value] in meters at the nearest [planStep], half away from zero, and never
 /// -0.
-double normalize(double value) => _rounded(value, 1000000000);
+double normalize(double value) => _rounded(value, _stepsPerMeter);
 
 /// An angle in degrees, or a share such as an opacity, at the nearest 0.000001.
 double normalizeNumber(double value) => _rounded(value, 1000000);

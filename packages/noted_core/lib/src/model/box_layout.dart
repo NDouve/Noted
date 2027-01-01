@@ -30,7 +30,7 @@ double layoutSpanWidth(int span) =>
 /// Where on the grid the layout puts a box: full width, the main column or the
 /// side column.
 enum LayoutArea {
-  full(0, 12),
+  full(0, layoutColumns),
   main(0, 8),
   side(8, 4);
 
@@ -109,7 +109,7 @@ final class BoxLayout {
     final span = o.integer('span');
     final order = o.string('order');
     if (col == null || span == null || order == null) return null;
-    if (col < 0 || col > 11 || span < 1 || span > 12 || col + span > 12) return null;
+    if (col < 0 || col >= layoutColumns || span < 1 || span > layoutColumns || col + span > layoutColumns) return null;
     if (!isValidOrderKey(order)) return null;
     // `col` and `span` must be integers as written (not 1.5).
     if (o['col']!.text.contains('.') || o['span']!.text.contains('.')) return null;
