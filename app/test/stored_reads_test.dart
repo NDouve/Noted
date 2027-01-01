@@ -144,6 +144,8 @@ const Map<String, _Allowed> _allowed = {
   'packages/noted_mcp/lib/src/local_filing.dart::LocalFiling._beside::readAsBytes': (count: 1, reason: _appState),
   'packages/noted_core/lib/src/storage/archive_holds.dart::archiveHoldsSync::readAsBytesSync': (count: 1, reason: _failClosed),
   'packages/noted_mcp/lib/src/closed_writer.dart::ClosedWriter.archiveHoldsFileSync::readAsBytesSync': (count: 1, reason: _failClosed),
+  'packages/noted_core/lib/src/storage/archive_holds.dart::typeAllowedAboveSync::readAsBytesSync': (count: 1, reason: _failClosed),
+  'packages/noted_mcp/lib/src/closed_writer.dart::ClosedWriter.typeAllowedAboveFileSync::readAsBytesSync': (count: 1, reason: _failClosed),
   'app/lib/src/notebook.dart::Notebook._stewardRollover::readAsBytes': (count: 1, reason: _failClosed),
   'packages/noted_mcp/lib/src/closed_writer.dart::ClosedWriter._replace::readAsBytesSync': (count: 1, reason: _mcp),
   // Its own temporary file, made and read again in the same call.

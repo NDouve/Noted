@@ -11,6 +11,7 @@ import 'package:noted_core/noted_core_read.dart';
 import 'package:noted_core/src/storage/drop_verified.dart' show noStampsHere;
 import 'package:noted_core/src/storage/exclusive_publish.dart' show debugFileIdError, debugPublishAsAndroid, nonLinkPublisher;
 import 'package:noted_mcp/noted_mcp.dart';
+import 'package:noted_mcp/src/rollover_plan.dart';
 
 import 'closed_test.dart' show token;
 import 'fixture.dart';
@@ -754,25 +755,83 @@ void main() {
       }
     }
 
-    test('its own header, right before the live file is replaced: nothing leaves the live box', () async {
-      final before = File(pagePath(livePage)).readAsBytesSync();
-      final out = await roll(seam: (step, w) async => step == 'live-writer' ? turnOff('its own header') : null);
-      expect(out.isError, isTrue);
-      expect(decoded, 0);
-      expect(File(pagePath(livePage)).readAsBytesSync(), before);
-      expect(strays(livePage), isEmpty);
+    for (final way in ways.keys) {
+      test('$way, right before the live file is replaced: nothing leaves the live box', () async {
+        final before = File(pagePath(livePage)).readAsBytesSync();
+        final out = await roll(seam: (step, w) async => step == 'live-writer' ? turnOff(way) : null);
+        expect(out.isError, isTrue);
+        expect(out.text, endsWith(notClearedText));
+        expect(decoded, 0);
+        expect(File(pagePath(livePage)).readAsBytesSync(), before);
+        expect(strays(livePage), isEmpty);
+      });
+
+      test('$way, once the live file is replaced: the old bytes are kept', () async {
+        final before = File(pagePath(livePage)).readAsBytesSync();
+        final out = await roll(
+          seam: (step, w) async {
+            if (step == 'live-writer') w.beforeAsideDelete = (_) async => turnOff(way);
+          },
+        );
+        expect(out.isError, isFalse, reason: out.text);
+        expect(decoded, 0);
+        expect(File(strays(livePage).single).readAsBytesSync(), before);
+      });
+    }
+
+    // What the library loaded last doesn't say: the files do.
+    const other = 'a300000000000003';
+    void restricted(String id) => File(pagePath(id)).writeAsStringSync(
+      writePage(page(id, 'Off', ai: 'open').withMeta(page(id, 'Off', ai: 'open').meta.withBoxType(aiBoxTypeId, false))),
+    );
+    void liveUnder(String parentId) => File(pagePath(livePage)).writeAsStringSync(
+      writePage(read(livePage).withMeta(read(livePage).meta.withPlacement(parentId: parentId, order: 1))),
+    );
+    for (final (name, change) in <(String, void Function())>[
+      ('the archive page moved under a page that turns the type off', () => replaceArchive((p) => p.withMeta(p.meta.withPlacement(parentId: other, order: 1)))),
+      ('the page above the archive page gone', () => File(pagePath(parent)).deleteSync()),
+      ('the page above the live page turning the type off', () => restricted('a300000000000004')),
+    ]) {
+      test('$name, right before the live file is replaced: nothing leaves the live box', () async {
+        restricted(other);
+        File(pagePath('a300000000000004')).writeAsStringSync(writePage(page('a300000000000004', 'Above', ai: 'open')));
+        liveUnder('a300000000000004');
+        final before = File(pagePath(livePage)).readAsBytesSync();
+        final out = await roll(
+          seam: (step, w) async {
+            if (step != 'live-writer') return;
+            change();
+            if (!name.contains('live page')) archiveDecodeHookForTest = (_) => decoded++;
+          },
+        );
+        expect(out.isError, isTrue);
+        expect(out.text, endsWith(notClearedText));
+        expect(decoded, 0);
+        archiveDecodeHookForTest = null;
+        expect(File(pagePath(livePage)).readAsBytesSync(), before);
+        expect(strays(livePage), isEmpty);
+        expect(texts(copies().single), ['one', 'two', 'three']);
+      });
+    }
+
+    test('a page above the archive page held by two files: nothing is written', () async {
+      File('$trips/copy.canvas').writeAsStringSync(writePage(page(parent, 'Parent', ai: 'open')));
+      final before = [for (final id in [livePage, archivePage]) File(pagePath(id)).readAsBytesSync()];
+      expect((await roll()).isError, isTrue);
+      expect([for (final id in [livePage, archivePage]) File(pagePath(id)).readAsBytesSync()], before);
     });
 
-    test('its own header, once the live file is replaced: the old bytes are kept', () async {
-      final before = File(pagePath(livePage)).readAsBytesSync();
-      final out = await roll(
-        seam: (step, w) async {
-          if (step == 'live-writer') w.beforeAsideDelete = (_) async => turnOff('its own header');
-        },
-      );
-      expect(out.isError, isFalse, reason: out.text);
-      expect(decoded, 0);
-      expect(File(strays(livePage).single).readAsBytesSync(), before);
+    test('a page above with a copy in another folder is not read as the one above', () async {
+      Future<bool> allowed() async {
+        final library = await NotedLibrary.load(data);
+        LibraryPage at(String id) => library.pages.singleWhere((p) => p.id == id);
+        final plan = RolloverPlan(library: library, live: at(livePage), archive: at(archivePage), boxId: _log, reason: '', rolloverId: 'r', copyId: 'c');
+        return plan.allowedOnDisk(at(archivePage).page.meta, aiBoxTypeId);
+      }
+
+      expect(await allowed(), isTrue, reason: 'control');
+      File('${data.path}/pages/copy.canvas').writeAsStringSync(writePage(page(parent, 'Parent', ai: 'open')));
+      expect(await allowed(), isFalse);
     });
   });
 

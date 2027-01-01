@@ -16180,14 +16180,14 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       if (rolloverHookForTest != null) await rolloverHookForTest!('copied');
 
       // ---- verify, from the archive file ----
-      bool holdsNow() => boxTypeAvailabilityFor(archiveId, box0.typeId).allowed && archiveHoldsSync(archivePath, pageId: archiveId, boxId: cid, typeId: box0.typeId, blocks: held, rollover: rid);
+      bool holdsNow() => boxTypeAvailabilityFor(archiveId, box0.typeId).allowed && archiveHoldsSync(archivePath, pageId: archiveId, boxId: cid, typeId: box0.typeId, blocks: held, rollover: rid, allowedAbove: (_) => boxTypeAvailabilityFor(archiveId, box0.typeId).allowed);
       // The first verify reads through the page-read gate (no read of a page file
       // outside it); the sync check stays inside the publish hooks, where it can't await.
       Future<bool> holdsGated() async {
         try {
           final bytes = await _stewardPageRead(() => File(archivePath).readAsBytes());
           if (!_typeOnAsRead(readPage(decodePageBytes(bytes)), box0.typeId)) fail = AiLinkResponse.error(AiLinkCode.notWritable, 'The archive page does not allow this kind of box.');
-          return fail == null && archiveHoldsBytes(bytes, pageId: archiveId, boxId: cid, typeId: box0.typeId, blocks: held, rollover: rid);
+          return fail == null && archiveHoldsBytes(bytes, pageId: archiveId, boxId: cid, typeId: box0.typeId, blocks: held, rollover: rid, allowedAbove: (_) => boxTypeAvailabilityFor(archiveId, box0.typeId).allowed);
         } on Object {
           return false;
         }
