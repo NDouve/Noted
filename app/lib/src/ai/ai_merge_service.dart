@@ -215,7 +215,13 @@ class AiMergeService implements PageAiMerge {
       _end(a, const AiMergeException(_notAllowed));
       return a.done.future;
     }
-    final request = page == null ? null : _build(page, pageId, boxId);
+    final _Request? request;
+    try {
+      request = page == null ? null : _build(page, pageId, boxId);
+    } on AiMergeException catch (e) {
+      _end(a, e);
+      return a.done.future;
+    }
     if (request == null) {
       _end(a, const AiMergeException("The page AI can't be asked about this box."));
       return a.done.future;
@@ -278,10 +284,35 @@ class AiMergeService implements PageAiMerge {
     } on FormatException {
       return null;
     }
-    if (json is! Map<String, Object?> || json['document'] is! Map) return null;
+    if (json is! Map<String, Object?>) return null;
+    final refusal = _shapeRefusal(json);
+    if (refusal != null) throw AiMergeException(refusal);
+    if (json['document'] is! Map) return null;
     final markdown = noteToMarkdown(json, markAi: box.typeId == aiBoxTypeId);
     if (utf8.encode(markdown).length > aiMergeMaxVersionBytes) return null;
     return _Version(json, AiLinkMergeVersion(at: at, device: device), box);
+  }
+
+  // Why a merge of [json] would lose content: the AI is given, and the proposal
+  // is built from, what reads as blocks. A shape that doesn't, at any depth, is
+  // refused, an entry that isn't a block as a `children` that isn't a list is.
+  static String? _shapeRefusal(Map<String, Object?> json) {
+    final doc = json['document'];
+    return unrecognizedDocumentShape(
+      doc is Map && !_readsAsBlocks(doc)
+          ? const {
+              'document': {'children': null},
+            }
+          : json,
+    );
+  }
+
+  // Whether [node] is a block whose `children`, where it has them, are blocks.
+  static bool _readsAsBlocks(Object? node) {
+    if (node is! Map) return false;
+    if (!node.containsKey('children')) return true;
+    final kids = node['children'];
+    return kids is List && kids.every(_readsAsBlocks);
   }
 
   // The AI's side (through the link) -----------------------------------------
@@ -313,6 +344,10 @@ class AiMergeService implements PageAiMerge {
     }
     return out;
   }
+
+  /// The page of request [requestId]; null if the request is gone.
+  String? pageOf(String requestId) =>
+      _asks.values.map((a) => a.request).nonNulls.where((r) => r.id == requestId).firstOrNull?.pageId;
 
   /// The AI's merged [markdown] for request [requestId], as [code] sent it:
   /// attaches it to the request and wakes the dialog. `no_request` if the

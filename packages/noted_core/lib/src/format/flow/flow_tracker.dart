@@ -441,13 +441,13 @@ String? stewardTrackerResultRefusal(FlowData before, FlowData after, {Map<String
     if (a == null) continue;
     final was = before.nearestPhaseOf(b.id), is_ = after.nearestPhaseOf(b.id);
     if (was != is_) {
-      return 'Moving work into or out of a phase is the user\'s call: $flowProposeInstead (propose). "${_name(b)}" would change phase.';
+      return 'Moving work into or out of a phase is the user\'s call: $flowProposeInstead (propose).';
     }
   }
   for (final a in after.items) {
     if (before.itemsById.containsKey(a.id)) continue;
     if (placed[a.id] != a.parent) {
-      return 'Items land in Inbox or Triage; $flowProposeInstead to move one. "${_name(a)}" was moved.';
+      return 'Items land in Inbox or Triage; $flowProposeInstead to move one.';
     }
   }
   return null;
@@ -516,9 +516,9 @@ String? trackerProposeRefusal(FlowData data, FlowWireOp o, {required int callOps
 /// checked (0204 refuses a step over an outside change). Only for a box that
 /// is a tracker after the change:
 /// - a newer tracker version changes nothing in its structure;
-/// - an item made Active while another phase is: "Finish or move (the other phase) first";
+/// - an item made Active while another phase is: "Finish or move the other active phase first";
 /// - a phase made Done needs an exit line the user confirmed, and every item
-///   under it closed: "Close or move N items first";
+///   under it closed: "Close or move its open items first";
 /// - Inbox and Triage can't be removed.
 String? flowTrackerUserRefusal(FlowData before, FlowData after) {
   if (!after.isTracker) return null;
@@ -538,8 +538,7 @@ String? flowTrackerUserRefusal(FlowData before, FlowData after) {
   if (activeAfter.length > 1) {
     final fresh = activeAfter.where((p) => !activeBefore.contains(p.id)).toList();
     if (fresh.isNotEmpty) {
-      final other = activeAfter.firstWhere((p) => p.id != fresh.first.id);
-      return 'Finish or move ${_name(other)} first.';
+      return 'Finish or move the other active phase first.';
     }
   }
   for (final p in after.phases) {
@@ -548,10 +547,9 @@ String? flowTrackerUserRefusal(FlowData before, FlowData after) {
     // Already a Done phase: nothing changes. An item that was no phase, or not
     // done, becomes one whichever step comes last.
     if (was != null && was.trackerKind == FlowItemKind.phase && was.trackerState == FlowPhaseStateValue.done) continue;
-    if (p.exit.isEmpty) return 'Give ${_name(p)} an exit line before marking it Done.';
-    if (!p.exitConfirmed) return 'Confirm ${_name(p)}\'s exit line before marking it Done.';
-    final open = after.itemsUnder(p.id).where((i) => !after.isClosed(i)).length;
-    if (open > 0) return 'Close or move $open ${open == 1 ? 'item' : 'items'} first.';
+    if (p.exit.isEmpty) return 'Give the phase an exit line before marking it Done.';
+    if (!p.exitConfirmed) return 'Confirm the phase\'s exit line before marking it Done.';
+    if (after.itemsUnder(p.id).any((i) => !after.isClosed(i))) return 'Close or move its open items first.';
   }
   return null;
 }

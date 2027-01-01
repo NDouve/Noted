@@ -31,7 +31,7 @@ enum PageBackground {
 /// Anything on a page: a Noted box, or a node Noted doesn't own.
 sealed class CanvasNode {
   /// The node's id. A [ForeignNode] without a usable id gets a synthetic one
-  /// that is never written to the file.
+  /// that is never written to the file and is no other node's id on the page.
   String get id;
 
   /// Where the node sits on the page, or null if it has no usable geometry.
@@ -60,8 +60,9 @@ final class BoxRecord extends CanvasNode {
     this._source,
   });
 
-  /// Creates a new box record. [picture] is its picture snapshot as stored
-  /// ([rawPicture]), or null for none.
+  /// Creates a new box record. [at] is written only with a [device] (0052).
+  /// [picture] is its picture snapshot as stored ([rawPicture]), or null for
+  /// none.
   factory BoxRecord.create({
     required String id,
     required String typeId,
@@ -82,7 +83,7 @@ final class BoxRecord extends CanvasNode {
       ('data', data),
       if (picture != null) ('picture', picture),
       if (device != null) ('device', RawJson.encode(device)),
-      if (at != null) ('at', RawJson.encode(at)),
+      if (device != null && at != null) ('at', RawJson.encode(at)),
     ]);
     final fields = RawObject([
       ('id', RawJson.encode(id)),
@@ -221,10 +222,17 @@ final class BoxRecord extends CanvasNode {
 
   /// Whether an entry of the `conflicts` field, or of a recorded version's own
   /// `conflicts` at any depth, can't be read because a field is there twice
-  /// ([BoxConflict.repeatsField]), or because it is nested deeper than the
-  /// reader goes. A merge records the other version whole, so an entry that
+  /// ([BoxConflict.repeatsField]), or because it is nested deeper than
+  /// [recordedVersionLevels]. A merge records the other version whole, so an entry that
   /// version carried is then one level deeper.
-  bool get hasRepeatingConflict => BoxConflict._anyRepeats(noted['conflicts']);
+  bool get hasRepeatingConflict => BoxConflict._anyRepeats(noted['conflicts'], 1);
+
+  /// The records of [conflicts] and, at any depth, those a recorded version
+  /// holds itself, each before the ones inside it. An entry that can't be read
+  /// is left out ([conflictsAllReadable]), and so is one deeper than
+  /// [recordedVersionLevels] ([hasRepeatingConflict] then holds). Box data is
+  /// never looked into.
+  Iterable<BoxConflict> get conflictsAtEveryDepth => _recordedVersions(noted['conflicts']).records;
 
   /// Whether the box carries any recorded `conflicts` field, readable or not
   /// (a newer format's entry too). Such a box is never removed automatically.
@@ -466,8 +474,9 @@ final class BoxRecord extends CanvasNode {
   /// becomes the base revision and [newRev] the current one.
   ///
   /// [device] and [at] stamp who wrote the content and when; a stamp left
-  /// null is removed, so the header never describes older content. So is the
-  /// picture snapshot when [picture] (as stored, [rawPicture]) is null.
+  /// null is removed, so the header never describes older content. Without a
+  /// [device] neither is written (0052). The picture snapshot is removed too
+  /// when [picture] (as stored, [rawPicture]) is null.
   ///
   /// Throws a [SealedBoxError] on a sealed record ([isSealed]).
   BoxRecord withContent({
@@ -486,7 +495,7 @@ final class BoxRecord extends CanvasNode {
         .set('data', data);
     n = picture == null ? n.remove('picture') : n.set('picture', picture);
     n = device == null ? n.remove('device') : n.set('device', RawJson.encode(device));
-    n = at == null ? n.remove('at') : n.set('at', RawJson.encode(at));
+    n = device == null || at == null ? n.remove('at') : n.set('at', RawJson.encode(at));
     n = rev == null ? n.remove('baseRev') : n.set('baseRev', RawJson.encode(rev));
     final f = fields
         .set('text', RawJson.encode(snapshotText))
@@ -577,16 +586,31 @@ final class BoxConflict {
   }
 
   /// Whether [repeatsField] holds for an entry of [conflicts] or, at any
-  /// depth, of the `conflicts` of a node recorded there. Box data is never
-  /// looked into.
-  static bool _anyRepeats(RawJson? conflicts) {
+  /// depth, of the `conflicts` of a node recorded there, or one is deeper than
+  /// [recordedVersionLevels]. Box data is never looked into.
+  static bool _anyRepeats(RawJson? conflicts, int level) {
     if (conflicts == null || !conflicts.isArray) return false;
     try {
-      return JsonSpanReader.readArray(conflicts.text)
-          .any((e) => repeatsField(e) || _anyRepeats(_member(_member(_member(e, 'node'), 'noted'), 'conflicts')));
+      final entries = JsonSpanReader.readArray(conflicts.text);
+      if (level > recordedVersionLevels) return entries.isNotEmpty;
+      return entries.any((e) => repeatsField(e) || _anyRepeats(_inside(_member(e, 'node')), level + 1));
     } on FormatException catch (e) {
       return e.message == JsonSpanReader.tooDeep;
     }
+  }
+
+  /// The `conflicts` the recorded [node] holds itself, whatever kind of node
+  /// it is.
+  static RawJson? _inside(RawJson? node) => _member(_member(node, 'noted'), 'conflicts');
+
+  /// The records the version recorded here holds itself, in stored order.
+  /// Only complete when [conflictsAllReadable] holds for the box.
+  List<BoxConflict> get inner {
+    final raw = _inside(node);
+    if (raw == null || !raw.isArray) return const [];
+    return [
+      for (final e in JsonSpanReader.readArray(raw.text)) ?BoxConflict.tryRead(e),
+    ];
   }
 
   static RawJson? _member(RawJson? o, String name) =>
@@ -678,22 +702,53 @@ bool conflictEntryReadable(RawJson entry) {
   return c.deleted ? node == null : node != null && node.isObject;
 }
 
-/// Whether every entry of [box]'s recorded `conflicts` reads on this build as
-/// exactly one thing the dialog shows (true when none is recorded): a plain
-/// deletion, or another version as a node object. Settling rewrites the array
+/// How many levels of versions recorded inside one another are read. A box with
+/// a deeper one counts as holding a version that can't be read.
+const int recordedVersionLevels = 64;
+
+// The one walk over the versions recorded in [conflicts], a box's field, and
+// inside them: the records in stored order, each before those inside it, and
+// whether every entry reads ([conflictEntryReadable]) within
+// [recordedVersionLevels].
+({List<BoxConflict> records, bool readable}) _recordedVersions(RawJson? conflicts) {
+  final records = <BoxConflict>[];
+  var readable = true;
+  void walk(RawJson? raw, int level) {
+    if (raw == null) return;
+    if (!raw.isArray) {
+      readable = false;
+      return;
+    }
+    try {
+      final entries = JsonSpanReader.readArray(raw.text);
+      if (level > recordedVersionLevels) {
+        if (entries.isNotEmpty) readable = false;
+        return;
+      }
+      for (final e in entries) {
+        if (!conflictEntryReadable(e)) readable = false;
+        final c = BoxConflict.tryRead(e);
+        if (c == null) continue;
+        records.add(c);
+        walk(BoxConflict._inside(c.node), level + 1);
+      }
+    } on FormatException {
+      readable = false;
+    }
+  }
+
+  walk(conflicts, 1);
+  return (records: records, readable: readable);
+}
+
+/// Whether every entry of [box]'s recorded `conflicts`, and of those a recorded
+/// version holds itself, at any depth to [recordedVersionLevels], reads on this
+/// build as exactly one thing the dialog shows (true when none is recorded): a
+/// plain deletion, or another version as a node object. Settling rewrites the array
 /// from the entries read, so while one doesn't read, or is ambiguous (a
 /// deletion that also carries a node), no choice settles anything: it would
 /// be dropped unseen (invariant 2, storage R-2).
-bool conflictsAllReadable(BoxRecord box) {
-  final raw = box.noted['conflicts'];
-  if (raw == null) return true;
-  if (!raw.isArray) return false;
-  try {
-    return JsonSpanReader.readArray(raw.text).every(conflictEntryReadable);
-  } on FormatException {
-    return false;
-  }
-}
+bool conflictsAllReadable(BoxRecord box) => _recordedVersions(box.noted['conflicts']).readable;
 
 /// Whether the conflicts recorded on [box] keep an AI and the steward from
 /// writing it: it is conflicted, or a recorded version can't be read here (a
@@ -790,11 +845,11 @@ CanvasNode readNode(RawJson raw, {required String fallbackId}) {
 ///
 /// It is shown read-only and written back exactly as it was read.
 final class ForeignNode extends CanvasNode {
-  ForeignNode._(this.raw, this.id, this.bounds, this.text, this.nodeType);
+  ForeignNode._(this.raw, this.id, this._storedId, this.bounds, this.text, this.nodeType);
 
   factory ForeignNode.read(RawJson raw, {required String fallbackId}) {
     if (!raw.isObject) {
-      return ForeignNode._(raw, fallbackId, null, null, null);
+      return ForeignNode._(raw, fallbackId, null, null, null, null);
     }
     final f = RawObject.parse(raw.text);
     final x = f.number('x');
@@ -804,9 +859,11 @@ final class ForeignNode extends CanvasNode {
     final bounds = (x == null || y == null || w == null || h == null)
         ? null
         : Bounds(x.toDouble(), y.toDouble(), w.toDouble(), h.toDouble());
+    final storedId = f.string('id');
     return ForeignNode._(
       raw,
-      f.string('id') ?? fallbackId,
+      storedId ?? fallbackId,
+      storedId,
       bounds,
       f.string('text'),
       f.string('type'),
@@ -819,6 +876,10 @@ final class ForeignNode extends CanvasNode {
   @override
   final String id;
 
+  // The id in the node's own `id` field, or null. [id] is made up when it isn't
+  // this one.
+  final String? _storedId;
+
   @override
   final Bounds? bounds;
 
@@ -829,7 +890,7 @@ final class ForeignNode extends CanvasNode {
   final String? nodeType;
 
   ForeignNode _withId(String newId) =>
-      ForeignNode._(raw, newId, bounds, text, nodeType);
+      ForeignNode._(raw, newId, _storedId, bounds, text, nodeType);
 
   /// Returns a copy with another id, written into the node's `id` field.
   /// Null if the node isn't a JSON object.
@@ -994,19 +1055,36 @@ final class NotedPage {
   /// Builds a page from parsed parts. Used by the page format reader.
   ///
   /// Nodes with duplicate ids are kept, but as [ForeignNode]s with synthetic
-  /// ids so the canvas never confuses two nodes.
-  factory NotedPage.fromParts(RawObject top, PageMeta meta, List<CanvasNode> nodes) {
+  /// ids so the canvas never confuses two nodes. A synthetic id is never one a
+  /// node of [nodes] has or stores: a node with an id of its own keeps it, and
+  /// the one whose id was made up gets another.
+  factory NotedPage.fromParts(RawObject top, PageMeta meta, List<CanvasNode> nodes) =>
+      NotedPage._(top, meta, _withDistinctIds(nodes));
+
+  static List<CanvasNode> _withDistinctIds(List<CanvasNode> nodes) {
+    String? stored(CanvasNode n) => n is ForeignNode ? n._storedId : n.id;
+    final storedIds = {for (final n in nodes) ?stored(n)};
+    final taken = {...storedIds, for (final n in nodes) n.id};
     final seen = <String>{};
     final unique = <CanvasNode>[];
+    var next = nodes.length;
     for (var i = 0; i < nodes.length; i++) {
       var n = nodes[i];
-      if (!seen.add(n.id)) {
+      final madeUp = n.id != stored(n);
+      if ((madeUp && storedIds.contains(n.id)) || !seen.add(n.id)) {
+        // From the position, or the first free number after every position, so
+        // the same file always gives the same ids.
+        var id = '#dup$i';
+        while (!taken.add(id)) {
+          id = '#dup${next++}';
+        }
+        seen.add(id);
         final f = n is ForeignNode ? n : ForeignNode.read(n.toRaw(), fallbackId: '');
-        n = f._withId('#dup$i');
+        n = f._withId(id);
       }
       unique.add(n);
     }
-    return NotedPage._(top, meta, unique);
+    return unique;
   }
 
   /// Top-level fields of the file, in file order. The `nodes` and `noted`
@@ -1028,6 +1106,7 @@ final class NotedPage {
 
   NotedPage withMeta(PageMeta value) => NotedPage._(top, value, nodes);
 
+  /// Puts [node] in the place of the node with its id, so no id changes.
   NotedPage replaceNode(CanvasNode node) {
     final i = indexOf(node.id);
     if (i < 0) return this;
@@ -1036,11 +1115,12 @@ final class NotedPage {
     return NotedPage._(top, meta, next);
   }
 
-  /// Inserts [node] at [index] (clamped), or on top if [index] is null.
+  /// Inserts [node] at [index] (clamped), or on top if [index] is null. If its
+  /// id is taken, the ids are told apart as in [NotedPage.fromParts].
   NotedPage insertNode(CanvasNode node, [int? index]) {
     final next = [...nodes];
     next.insert((index ?? next.length).clamp(0, next.length), node);
-    return NotedPage._(top, meta, next);
+    return NotedPage._(top, meta, indexOf(node.id) < 0 ? next : _withDistinctIds(next));
   }
 
   NotedPage removeNode(String id) =>

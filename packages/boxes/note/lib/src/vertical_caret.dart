@@ -8,8 +8,10 @@ import 'dart:math' as math;
 import 'package:appflowy_editor/appflowy_editor.dart';
 import 'package:flutter/material.dart';
 
+import 'note_clipboard.dart';
 import 'note_commands.dart';
 import 'note_link.dart';
+import 'note_paste.dart';
 
 /// Arrow up/down (and Shift+arrow) that work on a zoomed canvas.
 ///
@@ -27,7 +29,10 @@ final List<CommandShortcutEvent> noteCommandShortcuts = [
   _escape,
   _linkCommand,
   _openLinksCommand,
-  _pasteCommand,
+  noteCopyCommand,
+  noteCutCommand,
+  notePasteCommand,
+  notePastePlainCommand,
   _undo,
   _redo,
   _vertical(moveCursorUpCommand, up: true, extend: false),
@@ -40,7 +45,10 @@ final Set<String> _replaced = {
   exitEditingCommand.key,
   showLinkMenuCommand.key,
   openLinksCommand.key,
+  copyCommand.key,
+  cutCommand.key,
   pasteCommand.key,
+  pasteTextWithoutFormattingCommand.key,
   undoCommand.key,
   redoCommand.key,
   moveCursorUpCommand.key,
@@ -82,35 +90,6 @@ final CommandShortcutEvent _linkCommand = showLinkMenuCommand.copyWith(
       return KeyEventResult.ignored;
     }
     unawaited(target.editLink());
-    return KeyEventResult.handled;
-  },
-);
-
-/// Ctrl+V: an image on the clipboard becomes an image box beside the note
-/// (not inline); anything else is pasted into the note as before.
-final CommandShortcutEvent _pasteCommand = pasteCommand.copyWith(
-  handler: (editorState) {
-    // The editor and the note stay weakly held across the clipboard wait, so
-    // a box that locks meanwhile is not kept alive by it (invariant 3).
-    final weakEditor = WeakReference(editorState);
-    final focused = NoteCommandFocus.active.value;
-    final weakTarget = focused == null ? null : WeakReference(focused);
-    unawaited(() async {
-      final images = await clipboardImages();
-      final editor = weakEditor.target;
-      final target = weakTarget?.target;
-      if (images.isNotEmpty && target != null) {
-        // Only into the note that still has this editor (not locked, gone or
-        // read-only meanwhile, even if not yet collected).
-        if (editor != null && !editor.isDisposed && identical(target.commandEditor, editor)) {
-          target.insertFilesBeside(images);
-        } else {
-          linkLog('paste image skipped: the note was locked, gone or not focused');
-        }
-      } else if (editor != null && !editor.isDisposed) {
-        pasteCommand.handler(editor);
-      }
-    }());
     return KeyEventResult.handled;
   },
 );
@@ -242,9 +221,17 @@ Position? _positionAt(List<(Node, Rect)> blocks, Offset point) {
   return hit?.selectable?.getPositionInOffset(point);
 }
 
+/// How often [caretOnScreen] measured, for tests.
+@visibleForTesting
+int caretMeasures = 0;
+
 /// The caret's rectangle on screen and the zoom it is drawn at, measured
 /// from the caret's own block so it is right at any canvas zoom.
 (Rect, double)? caretOnScreen(EditorState editorState, Position position) {
+  assert(() {
+    caretMeasures++;
+    return true;
+  }());
   final selectable = editorState.document.nodeAtPath(position.path)?.selectable;
   if (selectable == null) return null;
   final local = selectable.getCursorRectInPosition(

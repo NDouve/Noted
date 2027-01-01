@@ -71,8 +71,11 @@ class PlanBoxViewState extends State<PlanBoxView> {
   /// There while the plan is edited.
   ActivePlan? _plan;
 
-  // The field that has got the keyboard.
-  PlanTextEntry? _entry;
+  // The field that has got the keyboard, and the one that is about to: until
+  // then the keys come here.
+  PlanTextEntry? _entry, _coming;
+  late final PlanKeyQueue _early = PlanKeyQueue(_pressInTurn);
+  bool _isPressing = false;
 
   late final PlanViewController _view = PlanViewController(
     onMoved: (place) => widget.module.keepPlace(widget.box.boxId, place),
@@ -201,7 +204,7 @@ class PlanBoxViewState extends State<PlanBoxView> {
     canvas.skipTraversal = true;
     FocusManager.instance
       ..addListener(_focusMoved)
-      ..addEarlyKeyEventHandler(_keyBeside);
+      ..addEarlyKeyEventHandler(_keyFirst);
   }
 
   void _letGoOfCanvas() {
@@ -211,7 +214,7 @@ class PlanBoxViewState extends State<PlanBoxView> {
     canvas.skipTraversal = _canvasSkipped;
     FocusManager.instance
       ..removeListener(_focusMoved)
-      ..removeEarlyKeyEventHandler(_keyBeside);
+      ..removeEarlyKeyEventHandler(_keyFirst);
   }
 
   bool get _isShown => _inFocusView && _canvas?.focusViewId == widget.box.boxId;
@@ -225,6 +228,50 @@ class PlanBoxViewState extends State<PlanBoxView> {
       if (identical(node, now)) return (_overlayText != null ? _field : _surface).requestFocus();
       if (node is FocusScopeNode) return;
     }
+  }
+
+  // Before what has the keyboard gets the key, whatever that is.
+  KeyEventResult _keyFirst(KeyEvent event) {
+    if (_isShown && _isFieldComing && event is! KeyUpEvent) return _earlyKey(PlanFieldKey(event));
+    return _keyBeside(event);
+  }
+
+  // Whether a field is open that hasn't got the keyboard yet, or a key pressed
+  // before then isn't done.
+  bool get _isFieldComing =>
+      _early.isWaiting || (_coming != null && identical(_coming, _overlayText)) || (_plan?.asksScale ?? false);
+
+  // Such a key does in the field what it does there.
+  KeyEventResult _earlyKey(PlanFieldKey key) {
+    if (!key.isForField) return KeyEventResult.ignored;
+    _early.add(key);
+    return KeyEventResult.handled;
+  }
+
+  Future<void>? _pressInTurn(PlanFieldKey key) {
+    _isPressing = true;
+    try {
+      return _press(key);
+    } finally {
+      _isPressing = false;
+    }
+  }
+
+  Future<void>? _press(PlanFieldKey key) {
+    final plan = _plan!, text = _overlayText;
+    if (plan.asksScale && text == null) {
+      plan.keepScaleKey(key);
+    } else if (text == null) {
+      // One before it ended the field.
+      key.press(plan);
+    } else if (key.isEnter || key.key == LogicalKeyboardKey.tab || key.key == LogicalKeyboardKey.escape) {
+      if (key.isRepeat) return null;
+      key.key == LogicalKeyboardKey.escape ? plan.escape() : plan.commitText();
+      if (_overlayText == null) _surface.requestFocus();
+    } else {
+      return key.edit(text.controller, start: text.start, isOpen: () => identical(text, _overlayText));
+    }
+    return null;
   }
 
   KeyEventResult _keyBeside(KeyEvent event) {
@@ -256,14 +303,15 @@ class PlanBoxViewState extends State<PlanBoxView> {
     )..addListener(_planChanged);
     _afterFrame(() {
       if (!identical(plan, _plan)) return;
-      module.active.enter(plan);
       if (plan.notice case final notice?) _announce(notice.text);
+      module.active.enter(plan);
     });
   }
 
   void _endPlan([PlanModule? module]) {
     final plan = _plan, active = (module ?? widget.module).active;
     if (plan == null) return;
+    _early.clear();
     _plan = null;
     _still = plan.scene;
     plan.removeListener(_planChanged);
@@ -293,12 +341,24 @@ class PlanBoxViewState extends State<PlanBoxView> {
   void _planChanged() {
     setState(_syncImage);
     final text = _overlayText;
+    // The keys that wait are the field's: they end with it, unless one of them
+    // ended it.
+    if (!identical(text, _entry) && !_isPressing) _early.clear();
     if (text != null && !identical(text, _entry)) {
+      _coming = text;
       _afterFrame(() {
         if (identical(text, _overlayText)) _field.requestFocus();
+        // It has the keyboard then.
+        scheduleMicrotask(() {
+          if (identical(text, _coming)) _coming = null;
+        });
       });
     }
     _entry = text;
+    if (_plan?.asksScale ?? false) {
+      // A field that isn't there with the next frame isn't coming.
+      _afterFrame(() => _plan?.takeScaleRequest());
+    }
     // Its field goes with the next frame.
     if (text == null && _field.hasFocus) {
       _afterFrame(() {
@@ -367,9 +427,19 @@ class PlanBoxViewState extends State<PlanBoxView> {
   }
 
   KeyEventResult _onKey(FocusNode node, KeyEvent event) {
+    if (_isFieldComing && event is! KeyUpEvent) return KeyEventResult.ignored;
     final plan = _plan;
     if (event.logicalKey != LogicalKeyboardKey.space || (plan != null && plan.input.isTyping && !_spaceHeld)) {
-      return plan == null ? KeyEventResult.ignored : planKey(plan, event);
+      if (plan == null) return KeyEventResult.ignored;
+      final hadSelection = !plan.selection.isEmpty, result = planKey(plan, event);
+      final isBack = event.logicalKey == LogicalKeyboardKey.tab && HardwareKeyboard.instance.isShiftPressed;
+      if (result != KeyEventResult.ignored || !isBack || !hadSelection || !plan.selection.isEmpty) return result;
+      // Back past the first item: the panel's fields of it go with the next
+      // frame, and the last of them would get the keyboard.
+      _afterFrame(() {
+        if (_surface.hasPrimaryFocus && plan.selection.isEmpty) _surface.previousFocus();
+      });
+      return KeyEventResult.handled;
     }
     final held = event is! KeyUpEvent;
     if (held != _spaceHeld) setState(() => _spaceHeld = held);
@@ -379,7 +449,7 @@ class PlanBoxViewState extends State<PlanBoxView> {
   // A key that no control beside the drawing took.
   KeyEventResult _onKeyBeside(FocusNode node, KeyEvent event) {
     final plan = _plan, at = FocusManager.instance.primaryFocus?.context;
-    if (plan == null || _surface.hasPrimaryFocus || _isText(at)) return KeyEventResult.ignored;
+    if (plan == null || _surface.hasPrimaryFocus || _isFieldComing || _isText(at)) return KeyEventResult.ignored;
     return planKeyBeside(
       plan,
       event,

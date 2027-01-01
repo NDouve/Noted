@@ -5,22 +5,11 @@
 import 'dart:math' as math;
 
 import 'package:noted_core/noted_core.dart' show newId;
+import 'package:noted_core/sheet.dart';
 
-import '../engine/address.dart';
-import '../engine/limits.dart';
-import '../engine/rewrite.dart';
-import '../engine/text.dart';
-import '../engine/value.dart';
-import 'cell_text.dart';
 import 'encoded_size.dart';
-import 'sheet_cell.dart';
 import 'sheet_clip.dart';
-import 'sheet_data.dart';
 import 'sheet_edit.dart';
-import 'sheet_limits.dart';
-import 'sheet_names.dart';
-import 'sheet_rows.dart';
-import 'sheet_style.dart';
 import 'typed_input.dart';
 
 /// What a command came to.
@@ -88,10 +77,14 @@ final class SheetCommands {
   ///
   /// A [forced] commit is one the host asks for (a page switch, an exit, a
   /// lock): it takes the box over a cap before it loses a text.
-  SheetOutcome commitText(CellAddress at, String text, {bool forced = false}) {
+  ///
+  /// [edited] says the text was made from the cell's own, not typed anew: a
+  /// number with more than 15 digits stays a number then, unless it is a plain
+  /// run of digits, such as an account number.
+  SheetOutcome commitText(CellAddress at, String text, {bool forced = false, bool edited = false}) {
     final old = data.cell(at);
     if (text == editTextOf(old)) return const SheetUnchanged();
-    final read = readTyped(text);
+    final read = readTyped(text, long: edited && isLongNumber(old));
     if (!forced) {
       if (_overLength(read.content, old?.content) case final reason?) return _refused(reason);
     }
@@ -353,23 +346,31 @@ final class SheetCommands {
       if (isSource || sources.containsKey(down ? column : row)) return;
       cells[placeOf(row, column)] = null;
     });
+    // The copies alone can be over the cap many times: the box they would make
+    // is never built.
+    var copied = 0;
+    late final now = encodedBytes(data);
     for (final MapEntry(key: line, value: source) in sources.entries) {
       for (var by = 1; by <= copies; by++) {
         final row = down ? range.top + by : line, column = down ? line : range.left + by;
         final old = sheet.cellAt(row, column);
         final copy = _copy(source, down ? by : 0, down ? 0 : by);
         if (_overLength(copy?.content, old?.content) case final reason?) return _refused(reason);
+        copied += copy?.bytes ?? 0;
+        if (copied > limits.encodedBytes && copied > now) return _refused(SheetRefusalReason.tooLarge);
         if (copy != old) cells[placeOf(row, column)] = copy;
       }
     }
     return _put(range.sheet, cells);
   }
 
-  /// Puts copied cells at [at]: values, styles, and formulas offset.
+  /// Puts copied cells at [at]: values, styles, and formulas offset. Cut cells
+  /// are moved instead ([SheetClip.movesIn]).
   SheetOutcome pasteClip(SheetClip clip, CellAddress at) {
     if (at.row + clip.rows > maxRows || at.column + clip.columns > maxColumns) {
       return _refused(SheetRefusalReason.outsideSheet);
     }
+    if (clip.movesIn(data)) return _moveClip(clip, at);
     final target = CellRange(at.sheet, at.row, at.column, at.row + clip.rows - 1, at.column + clip.columns - 1);
     final cells = <int, SheetCell?>{};
     _visit(target, (row, column, cell) {
@@ -384,6 +385,60 @@ final class SheetCommands {
       if (copy != old) cells[placeOf(row, column)] = copy;
     }
     return _put(at.sheet, cells);
+  }
+
+  /// Puts cut cells at [at]. Their formulas stay as they are, and every formula
+  /// follows the references to them. Those to the cells they replace stay.
+  SheetOutcome _moveClip(SheetClip clip, CellAddress at) {
+    // Whole columns and rows move whole, unless they go to another start.
+    final cut = clip.range;
+    final from = CellRange(
+      data.indexOf(clip.sheet),
+      cut.top,
+      cut.left,
+      at.row == cut.top ? cut.bottom : cut.top + clip.rows - 1,
+      at.column == cut.left ? cut.right : cut.left + clip.columns - 1,
+    );
+    final target = CellRange(at.sheet, at.row, at.column, at.row + from.rows - 1, at.column + from.columns - 1);
+    final home = data.sheets[from.sheet].name, to = data.sheets[at.sheet].name;
+    final edit = CellsMoved(home, from, to, at.row, at.column);
+    var tooLong = false;
+    SheetCell follow(SheetCell cell, String home, [String? newHome]) {
+      if (cell.content case FormulaContent(:final source)) {
+        final rewritten = rewriteFormula(source, edit, home: home, newHome: newHome);
+        if (rewritten == source) return cell;
+        tooLong |= rewritten.length > FormulaLimits.formulaLength && rewritten.length > source.length;
+        return cell.withRewritten(rewritten);
+      }
+      return cell;
+    }
+
+    final steps = <SheetStep>[];
+    for (final (i, sheet) in data.sheets.indexed) {
+      final cells = <int, SheetCell?>{};
+      sheet.visitStored((row, column, cell) {
+        final replaced =
+            i == target.sheet &&
+            row >= target.top &&
+            row <= target.bottom &&
+            column >= target.left &&
+            column <= target.right;
+        final followed = replaced ? null : follow(cell, sheet.name);
+        if (!identical(followed, cell)) cells[placeOf(row, column)] = followed;
+      });
+      if (i == target.sheet) {
+        clip.cells.forEach((place, cell) {
+          final row = at.row + rowOf(place), column = at.column + columnOf(place);
+          final moved = follow(cell, home, to);
+          moved == sheet.cellAt(row, column)
+              ? cells.remove(placeOf(row, column))
+              : cells[placeOf(row, column)] = moved;
+        });
+      }
+      if (cells.isNotEmpty) steps.add(PutCells(sheet.id, cells));
+    }
+    if (tooLong) return _refused(SheetRefusalReason.formulaTooLong);
+    return steps.isEmpty ? const SheetUnchanged() : _apply(steps);
   }
 
   /// Pastes tab-separated [text] at [at], each field as [readPasted] takes it.

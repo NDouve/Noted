@@ -489,7 +489,7 @@ void main() {
     final out = await exchange(s, request().encode());
     final r = AiLinkResponse.decode(out[1])!;
     expect(r.code, AiLinkCode.saveFailed);
-    expect(r.message, isNot(contains('secret')));
+    expect(r.message, aiReplaceUnsureText, reason: 'a box write may be in the file');
     expect(AiLinkResponse.decode((await exchange(s, request().encode()))[1])!.code, AiLinkCode.saveFailed);
   });
 

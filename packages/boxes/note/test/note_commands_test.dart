@@ -193,12 +193,14 @@ void main() {
     expect(c.page.meta.background, PageBackground.plain);
     expect(text(), 'first line');
 
-    // Redo: the editor's own redo first, then the page's.
+    // Redo goes back the way undo came: the page's step, then the typing,
+    // which became a page step when the page's undo ended the session.
+    String saved() => (c.page.node('n')! as BoxRecord).snapshotText.split('\n').first;
     await ctrl(t, LogicalKeyboardKey.keyY);
-    expect(text(), 'first line!');
-    expect(c.page.meta.background, PageBackground.plain);
-    await ctrl(t, LogicalKeyboardKey.keyZ, shift: true);
     expect(c.page.meta.background, PageBackground.graph);
+    expect(saved(), 'first line');
+    await ctrl(t, LogicalKeyboardKey.keyZ, shift: true);
+    expect(saved(), 'first line!');
 
     // Nothing anywhere: nothing happens, and the editor is still open.
     await ctrl(t, LogicalKeyboardKey.keyY);

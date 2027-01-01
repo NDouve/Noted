@@ -26,9 +26,39 @@ final class AliasReader {
   /// The code saved under [name], or null: unknown, malformed, a store that is
   /// missing, unreadable or of a newer format. The caller never says which.
   Future<String?> resolve(String name) async {
-    final d = dir;
     final clean = cleanAiAliasName(name);
+    if (clean == null) return null;
+    return _codeIn(await _read(), clean);
+  }
+
+  /// As [resolve], read in one step for the moment right before a change; null
+  /// also for a store in use.
+  String? codeNow(String name) {
+    final d = dir, clean = cleanAiAliasName(name);
     if (d == null || clean == null) return null;
+    try {
+      final bytes = File('${d.path}${Platform.pathSeparator}$aiAliasFileName').readAsBytesSync();
+      final parsed = AiAliasFile.parse(utf8.decode(bytes, allowMalformed: true));
+      return parsed.usable ? _codeIn(parsed, clean) : null;
+    } on FileSystemException {
+      return null;
+    }
+  }
+
+  static String? _codeIn(AiAliasFile? store, String name) {
+    final code = store?.named(name)?.code;
+    return code != null && parseAiToken(code) != null ? code : null;
+  }
+
+  /// Every saved name with a code that is well formed.
+  Future<List<AiAlias>> saved() async => [
+    for (final a in (await _read())?.aliases ?? const <AiAlias>[])
+      if (a.codeId != null) a,
+  ];
+
+  Future<AiAliasFile?> _read() async {
+    final d = dir;
+    if (d == null) return null;
     final file = File('${d.path}${Platform.pathSeparator}$aiAliasFileName');
     final deadline = DateTime.now().add(retryFor);
     while (true) {
@@ -36,8 +66,7 @@ final class AliasReader {
         final parsed = AiAliasFile.parse(
           utf8.decode(await file.readAsBytes(), allowMalformed: true),
         );
-        final code = parsed.usable ? parsed.named(clean)?.code : null;
-        return code != null && parseAiToken(code) != null ? code : null;
+        return parsed.usable ? parsed : null;
       } on FileSystemException {
         if (!await file.exists() || DateTime.now().isAfter(deadline)) {
           return null;

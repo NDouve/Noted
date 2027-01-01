@@ -625,6 +625,12 @@ final class PageHistory {
     _redo.clear();
   }
 
+  /// Records [change] as a step that is undone already: redo applies it. What
+  /// could be redone before it is dropped, as by any new change.
+  void recordUndone(PageChange change) => _redo
+    ..clear()
+    ..add(_Entry.of(change));
+
   // The keys changed after [since], or null if they weren't kept (no mark was
   // open): then everything counts as changed.
   Set<String>? _keysSince(int since) {
@@ -679,6 +685,77 @@ final class PageHistory {
       },
     );
   }
+
+  /// Takes box [id], which its editor left empty, off [page] and returns the
+  /// result. A box a step emptied is recorded as removed with the latest
+  /// content it held, also when other steps came after, so one undo brings it
+  /// back whole. Any other is forgotten ([forgetAdded]), unless redo would fill
+  /// it: then redo brings the box back first. [isEmpty] tells whether a version
+  /// of the box is empty.
+  NotedPage discardEmpty(
+    String id,
+    NotedPage page,
+    CodecRegistry codecs, {
+    required bool Function(BoxRecord box) isEmpty,
+  }) {
+    final index = page.indexOf(id);
+    final filled = _takeFilled(id, page, codecs, isEmpty);
+    if (filled != null) {
+      record(PageChange.removed(filled, index));
+      return page.removeNode(id);
+    }
+    forgetAdded(id);
+    final next = _redo.lastOrNull;
+    if (next != null && !next.anyStale && _isContentOf(next, id)) {
+      _redo.add(_Entry.of(PageChange.removed(page.nodes[index], index)));
+    }
+    return page.removeNode(id);
+  }
+
+  // The type of the encrypted box: what one held is never put in a new step.
+  static const _encryptedType = 'noted.encrypted';
+
+  // The empty box [id] of [page] with the latest content the undo steps give
+  // back, or null: it held none since it was added, or an outside change came
+  // in between (0204). The content steps gone back over leave the stack: the
+  // caller's removal takes their place. The steps between them stay.
+  BoxRecord? _takeFilled(String id, NotedPage page, CodecRegistry codecs, bool Function(BoxRecord box) isEmpty) {
+    final box = page.node(id);
+    if (box is! BoxRecord || box.typeId == _encryptedType) return null;
+    var was = page;
+    final taken = <(_Entry, _Member)>[];
+    for (final e in _undo.reversed) {
+      for (final m in e.members.reversed) {
+        switch (m.change) {
+          case _Added(id: final x) when x == id:
+            return null;
+          case _ContentChanged(id: final x) when x == id:
+          case _Replaced(before: CanvasNode(id: final x)) when x == id:
+            if (m.stale || (e.anyStale && !e.independent)) return null;
+            final r = m.change.revert(was, codecs);
+            if (r == null) return null;
+            was = r.$1;
+            taken.add((e, m));
+          default:
+            continue;
+        }
+        final before = _graft(page, was).node(id);
+        if (before is! BoxRecord || before.typeId == _encryptedType) return null;
+        if (isEmpty(before)) continue;
+        for (final (e, m) in taken) {
+          e.members.remove(m);
+        }
+        _undo.removeWhere((e) => e.members.isEmpty);
+        return before;
+      }
+    }
+    return null;
+  }
+
+  static bool _isContentOf(_Entry e, String id) => switch (e.single) {
+    _ContentChanged(id: final x) => x == id,
+    _ => false,
+  };
 
   /// Whether undo (redo) has a step that isn't blocked: the stack is
   /// non-empty and its top doesn't revert through a codec of a type in

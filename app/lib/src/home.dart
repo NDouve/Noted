@@ -11,6 +11,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/foundation.dart' show ValueListenable, listEquals;
 import 'package:flutter/services.dart';
 import 'package:noted_box_encrypted/noted_box_encrypted.dart' show EncryptedModule;
+import 'package:noted_box_steward/noted_box_steward.dart' show StewardBoxModule;
 import 'package:noted_canvas/noted_canvas.dart';
 import 'package:noted_core/noted_core.dart' show BoxRecord;
 import 'package:noted_sync/noted_sync.dart' show GuardQuestion;
@@ -183,6 +184,7 @@ class _HomeState extends State<Home> {
     super.initState();
     _seenFocusTick = _search.focusTick;
     notedLinkHost = _linkHost;
+    FocusManager.instance.addListener(_keepFocus);
     _revealPage = notebook.currentId;
     notebook.addListener(_dropStaleReveal);
     widget.window?.onNcPointerDown = _ncPointerDown;
@@ -473,6 +475,8 @@ class _HomeState extends State<Home> {
       _unwatch(s);
     }
     if (widget.window?.onNcPointerDown == _ncPointerDown) widget.window?.onNcPointerDown = null;
+    FocusManager.instance.removeListener(_keepFocus);
+    _keys.dispose();
     _search.removeListener(_searchChanged);
     _titleHighlight.dispose();
     unawaited(_notices?.cancel());
@@ -524,6 +528,24 @@ class _HomeState extends State<Home> {
     );
   }
 
+  // Hears the window's keys. It takes the focus itself only where there is no
+  // canvas to take it (a binder cover).
+  final FocusNode _keys = FocusNode(debugLabel: 'home', skipTraversal: true);
+  bool _hadFocus = false;
+
+  // A field that is done (Enter in a title, a click beside it) leaves the
+  // focus to the route, above [_keys]: no shortcut works from there. It goes to
+  // the canvas instead. A menu or a dialog has a scope of its own.
+  void _keepFocus() {
+    if (!mounted) return;
+    final now = FocusManager.instance.primaryFocus;
+    final lost = _hadFocus && now != null && now == _keys.enclosingScope;
+    _hadFocus = _keys.hasFocus;
+    if (!lost) return;
+    final canvas = _canvasKey?.currentState;
+    canvas != null ? canvas.focusCanvas() : _keys.requestFocus();
+  }
+
   /// App-level shortcuts (Ctrl+N: new page, Ctrl+Shift+F: search). Keys bubble
   /// up from the canvas, a note editor or the title field to here; only the
   /// commands that work while editing answer, and the rest is left alone.
@@ -573,8 +595,8 @@ class _HomeState extends State<Home> {
   @override
   Widget build(BuildContext context) {
     return Focus(
-      canRequestFocus: false,
-      skipTraversal: true,
+      focusNode: _keys,
+      includeSemantics: false,
       onKeyEvent: _onKey,
       child: Scaffold(
         key: _scaffold,
@@ -642,6 +664,7 @@ class _HomeState extends State<Home> {
     overlayShown: _overlayShown,
     onTogglePanel: _togglePanel,
     focusCanvas: () => _canvasKey?.currentState?.focusCanvas(),
+    openBox: (id) => _canvasKey?.currentState?.openBox(id),
   );
 
   bool _wideWindow(BuildContext context) => MediaQuery.sizeOf(context).width >= _panelInlineWidth;
@@ -775,7 +798,7 @@ class _HomeState extends State<Home> {
 
   // Closes the drawer once a page (or the cover) has been chosen in it.
   void _closeDrawerOnChoice() {
-    final choice = notebook.cover != null ? 'cover-${notebook.coverPath}' : notebook.currentId;
+    final choice = notebook.cover != null ? 'cover-${notebook.binderKeyOf(notebook.coverPath!)}' : notebook.currentId;
     if (choice == _lastChoice) return;
     _lastChoice = choice;
     WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -899,6 +922,10 @@ class _HomeState extends State<Home> {
       aiMerge: notebook.aiMerge,
       unlockToKeep: _unlockToKeep(current.page.id),
       extraCommands: () => [searchCommand(_search), importCommand(notebook, _runImportCommand)],
+      boxCommands: (boxId) => [
+        for (final m in notebook.modules.enabled)
+          if (m is StewardBoxModule && !notebook.disallowedBoxTypesFor(current.page.id).contains(m.codec.typeId)) ...m.boxCommands(boxId),
+      ],
       toolbar: (widget.settings?.toolbar ?? ToolbarStyle.tabs).layout,
       contextMenuStyle: widget.settings?.contextMenu ?? ContextMenuStyle.list,
       onCommandsChanged: isMobilePlatform ? null : _canvasCommandsChanged,
@@ -971,7 +998,7 @@ class _HomeState extends State<Home> {
                       narrow,
                       m,
                       BinderCover(
-                        key: ValueKey('cover-${notebook.coverPath}'),
+                        key: ValueKey('cover-${notebook.binderKeyOf(notebook.coverPath!)}'),
                         notebook: notebook,
                         path: notebook.coverPath!,
                       ))

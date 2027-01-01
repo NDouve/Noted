@@ -9,7 +9,7 @@ It covers page files (`<page id>.canvas`), binder files (`noted-binder.json`),
 attachment files (`<page id>.assets/`) and the way a sync client's conflict
 copies of page files are recognised and merged. Recovery entries are covered only in section 11.
 It does not cover template files (`.notedtemplate`), `settings.json`
-or the files the AI integration keeps. Only two fields of `binders.json` are covered (section 9).
+or the files the AI integration keeps. Only the optional fields of `binders.json` are covered (section 9).
 
 Source: `packages/noted_core` (`model/page.dart`, `format/page_format.dart`,
 `attachments/attachments.dart`, `binder/binder.dart`, `binder/binder_store.dart`,
@@ -253,23 +253,27 @@ edit, which removes grants.
                      "created":"ISO","expires":"ISO","box":"<box id>","page":"<page id>"}],
            "revoked":["<code id>"],
            "writerPermission":"append|edit|full","askBeforeWrite":true,"closedWrites":true},
- "steward":{"access":{"<code id>":"read|write|organize"},"autoCommit":["<code id>"],"text":"<sha256 of document>"}}
+ "steward":{"access":{"<code id>":"read|write|organize"},"autoCommit":["<code id>"],"text":"<sha256 of document>","replaceOthers":{"<steward id>":true}}}
 ```
 
 | Field | Meaning |
 |---|---|
 | `owner` | The box's owner: the binder's steward that made it (`steward`, its `steward.id`; absent in boxes older builds made) and the code that made it (`code`). A reader owns the box when its steward holds `code` (live or revoked, bound to the binder) or is `steward`, so rotating the code keeps ownership; the file is never rewritten for that. A box whose owner no steward resolves to is an orphan: the steward's settings offer to assign it (one box, a page or the binder), which writes the new owner and Organize. Absent means the user. |
 | `access` | An AI box's codes (the key's hash only), tombstones and Writer settings. A code grants only in the record whose box id is `box` on the page whose id is `page`; any other copy holds it inert, and so does a sealed box (4.1), whose `owner` and `steward` levels grant nothing either. Tombstones are never dropped. |
-| `steward` | The box's steward settings: each Organize code's level, and the steward's (`access`: keys are code ids or the steward id; values `read`, `write` or `organize`; the lowest entry among the steward's keys applies; with none, the owner has organize and anyone else read), the legacy `autoCommit` list (each code in it is `write` until `access` names it; setting a level removes it) and, for a note box, the hash of the document as its owning code last wrote it (`text`). |
+| `steward` | The box's steward settings: each Organize code's level, and the steward's (`access`: keys are code ids or the steward id; values `read`, `write` or `organize`; the lowest entry among the steward's keys applies; with none, the owner has organize and anyone else read), the legacy `autoCommit` list (each code in it is `write` until `access` names it; setting a level removes it) and, for a note box, the hash of the document as its owning code last wrote it (`text`; it counts only for the steward that owns the box, and goes when the box is given to another steward). `replaceOthers` maps a steward id to `true` where the user lets that steward replace text it didn't write in this note box; anything else is off, and it counts only with `write` or `organize`. Additive: a Noted that doesn't know it keeps it and refuses the replace. |
 
 Unknown keys are kept. Merges never conflict over `settings`: codes and
 tombstones merge as sets (a removal or revocation from either side wins), and
 a scalar both sides changed takes the restrictive value, and so does a
-steward level both sides changed (an absent entry counts as read). A copy of
-a box (keep both, a template) loses its codes, owner, levels and `autoCommit`
-and keeps its tombstones. Approval, the activity log, last use and the steward
+steward level both sides changed (an absent entry counts as read). For each
+steward in `replaceOthers` the side that switched it wins; both changed, or no
+common version: off. Settling a conflicted box keeps off what any of its
+versions switched off. A copy of
+a box (keep both, a template) loses its codes, owner, levels, `autoCommit` and `replaceOthers`
+and keeps its tombstones; *Save a copy elsewhere* loses only `replaceOthers`, and
+keeps that too in the content of a sealed box, an encrypted one and one of another data version (their readable recorded versions still lose it), and in data, settings or recorded versions it can't read. Approval, the activity log, last use and the steward
 levels confirmed on this machine (`stewardApprovals[].levelsConfirmed`:
-`{page, box, level}`) and, per steward, `stewardLevelsConfirmed` (`{binder, steward, page, box, level}`, which takes the place of those rows) stay local to each machine in `ai-access.json`. Two merged records whose owners name the same steward or code give each key of the group the same level (the lowest).
+`{page, box, level}`) and, per steward, `stewardLevelsConfirmed` (`{binder, steward, page, box, level}`, which takes the place of those rows) and `stewardReplaceConfirmed` (`{binder, steward, page, box}`: `replaceOthers` confirmed here) stay local to each machine in `ai-access.json`. Two merged records whose owners name the same steward or code give each key of the group the same level (the lowest).
 
 ### 4.1.2 Steward inbox entries
 
@@ -361,10 +365,9 @@ then `"folder"`). Every box reads both forms whatever the current setting is.
 
 Where the reference sits: an image box's `data` is
 `{"image":<ref>,"width":<px>,"height":<px>,"alt":"<text>"}` and a file box's
-`data` is `{"file":<ref>}`. Other keys in `data` are kept, but re-encoded and written after the known
-keys when the box is saved; unknown keys inside the reference are dropped
-when it is saved. The reference
-(`<ref>`) has these fields:
+`data` is `{"file":<ref>}`. Other keys in `data` and in the reference are kept, but
+re-encoded and written after the known keys when the box is saved. The
+reference (`<ref>`) has these fields:
 
 | Field | Meaning |
 |---|---|
@@ -575,7 +578,16 @@ following the winner: a side without a `layout` (a hold) wins, else a side with
 recovery replay), `layout` is one value that moves with `x` and `width`: the
 side that changed it brings them; if both did, the same order of winners
 applies (original means mine); where `layout` is the same on both sides,
-`x`/`width`, `y` and `height` merge separately, three-way. A box deleted on one
+`x`/`width`, `y` and `height` merge separately, three-way. A drawing whose
+content is in conflict there, or a box of a type the app can't run, combines
+nothing: the version kept and the one recorded each have their own bounds,
+`layout`, fixed height and label. Where a merge would rewrite the content of a
+box whose `text` isn't the one its type gives here for its `data` (written
+outside Noted, or by another version of it), the box is in conflict instead:
+one version keeps its content byte for byte and the other is recorded in
+`conflicts`. For a drawing the version kept also keeps its whole frame, as
+above; for other types the bounds, `layout`, fixed height and label are still
+merged. A box deleted on one
 side and moved only in `y` (by a reflow) on the other stays deleted.
 
 When the same node id differs and one side is a foreign node:
@@ -645,8 +657,10 @@ if either side has it.
   node, in a box's `noted` object, and in the binder file, unknown fields
   keep their position and original text. Inside the `data` of a box the app
   can run, the box module decides: the image and file modules keep unknown
-  keys of `data` but re-encode them and write them after the known keys, and
-  drop unknown keys inside an attachment reference (section 5). A node, a
+  keys of `data` and of an attachment reference, re-encoded and written after
+  the known keys (section 5). An image, file or drawing box whose `data` holds
+  a number too large to write back (`1e999`), in any field, is shown as an
+  unsupported box: read-only, its `data` kept byte for byte. A node, a
   header or a binder file that the app changes is rewritten compactly (no
   spaces between the keys and values it writes; values kept verbatim keep
   their own layout).
@@ -673,17 +687,19 @@ if either side has it.
 ## 9. The binder list (`binders.json`)
 
 This device's own list of binders and standalone folders, kept beside its settings. It is local to the device and is never synced. Beyond the fields the app has always
-written (`format` 1, `binders`, `standaloneFolders`), it holds two optional fields that record which binder each folder held, so the app can find binders another
-device made and remember the ones this device removed. `format` stays 1.
+written (`format` 1, `binders`, `standaloneFolders`), it holds optional fields that record which binder each folder held, so the app can find binders another
+device made, remember the ones this device removed and tell a renamed folder from a copy. `format` stays 1.
 
 - `binderIds`: an object from a folder path, as written in `binders`, to the `binderId` of the binder file found there (16 lowercase hex characters). Written for listed binders only; it may be `{}`. A file with no `binderIds` was written by an older build: on the first launch of a build that finds binders, every binder this device does not list is recorded as removed instead of added.
 - `removedBinders`: an array of binder ids this device took out of its list (at most 1000, oldest dropped first). Discovery never lists such a binder again; opening its folder by hand does, and clears the id.
+- `keptCopies`: an object from a `binderId` to `{"folder", "copies"}`, only for listed binders something waits for (edits in recovery, a held title or a cover change). `folder` is the identity of the binder's own folder (its volume and file id on Windows, its inode elsewhere; `null` where there is none), and `copies` lists other folders seen with that id, each as `{"path", "folder"}`. After a restart in which the binder's folder is missing, its kept edits and held titles follow it only to a folder with that same identity that isn't one of the copies. With no record, a malformed one or no identity they wait. `keptCopies` is rewritten whole: unknown fields and unreadable records are dropped.
+- `heldTitles`: page titles typed that their pages can't take yet, as a list of `{"binder" or "folder", "page", "title", "was"}`, with `gone` and `since` when they apply; absent when there are none. Exactly one of `binder` (a `binderId`, or `""` for the default folder of pages) and `folder` (the path of a folder of pages, or of a binder whose id isn't known, written as in `binders`) says where `page` (a page id) is. `title` is the title to give, and `was` the one it replaces: a page called anything else by then keeps its name. `gone: true` marks a page its binder is back without. `since` lists the other titles of this device the page may have had since `was`. An entry is removed once the page is saved with the title or the title is dropped. Unknown fields in an entry are kept. An entry not of this shape, or a second one for the same page, is kept as it is. So is a value that isn't a list; once a title is held it becomes an entry of the list.
 
-Both are optional. An older build keeps fields it does not know, so it keeps both; a `binderIds` key whose path has left `binders` (an older build removed that binder) is read as a removal. Discovery reads shared storage and never writes a file or folder there.
+All are optional. An older build keeps fields it does not know, so it keeps them; a `binderIds` key whose path has left `binders` (an older build removed that binder) is read as a removal. Discovery reads shared storage and never writes a file or folder there.
 
 A file that is locked or damaged is never rewritten, renamed or copied. While it can't be read, binders and extra page folders are hidden and binder and folder changes are refused; the app reads it again and carries on once it can. A file that stays missing is created again as `{"format":1,"binders":[],"binderIds":{}}`, never over another file.
 
-**Phones and tablets (iOS, iPadOS, Android).** The app's folders live inside an app container whose path can change when the app is reinstalled or restored, so a folder inside the app's documents folder is written as `@documents/<path relative to that folder, with forward slashes>` (for example `@documents/Noted/binders/Work`). This applies to the strings in `binders`, `standaloneFolders` and the keys of `binderIds` here, to `defaultPageFolder` and `defaultBinderFolder` in `settings.json`, and to the `folder` field of recovery entries. Folders outside the documents folder stay absolute. When reading, `@documents/...` is joined to the current documents folder (a `..` segment is refused, and the string is kept as written); an absolute path of the form `<old container>/Documents/Noted/...` (an old container that differs from the current one in one folder name, and where the old path no longer exists) is read as the same path in the current container. `format` stays 1. The strings are converted when a file is next saved, not at launch. Desktop builds write absolute paths only, as before.
+**Phones and tablets (iOS, iPadOS, Android).** The app's folders live inside an app container whose path can change when the app is reinstalled or restored, so a folder inside the app's documents folder is written as `@documents/<path relative to that folder, with forward slashes>` (for example `@documents/Noted/binders/Work`). This applies to the strings in `binders`, `standaloneFolders` and the keys of `binderIds` here, to `folder` in `heldTitles`, to each `path` in `keptCopies`, to `defaultPageFolder` and `defaultBinderFolder` in `settings.json`, and to the `folder` field of recovery entries. Folders outside the documents folder stay absolute. When reading, `@documents/...` is joined to the current documents folder (a `..` segment is refused, and the string is kept as written); an absolute path of the form `<old container>/Documents/Noted/...` (an old container that differs from the current one in one folder name, and where the old path no longer exists) is read as the same path in the current container. `format` stays 1. The strings are converted when a file is next saved, not at launch. Desktop builds write absolute paths only, as before.
 
 ## 10. Template files
 

@@ -339,7 +339,7 @@ void main() {
         if (step == 'copied') fileOf(p1).writeAsStringSync(archiveBefore);
       };
       final r = await tool('rollover_box', args(p2, id, p1));
-      expect(err(r), contains('could not be verified'));
+      expect(err(r), 'The archive copy could not be verified. $aiRolloverNotClearedText');
       expect(fileOf(p2).readAsStringSync(), liveBefore);
       nb.rolloverHookForTest = (step) async {
         if (step != 'copied') return;
@@ -423,7 +423,7 @@ void main() {
         };
         final r = await tool('rollover_box', args(p1, id, p2));
         expect(nb.asideFinalReadHookForTest, isNull, reason: 'the clear was published');
-        expect((r as AiLinkError).message, aiPublicationUnsureText);
+        expect((r as AiLinkError).message, '$aiPublicationUnsureText $aiRolloverCopyText');
         final c = nb.current!;
         expect(c.page.id, p1);
         final codec = nb.modules.codecs.codecFor((c.page.node(id)! as BoxRecord).typeId)!;
@@ -569,6 +569,59 @@ void main() {
       expect(copies(p1), hasLength(1));
     });
 
+    // Codex 2026-12-29 R-14: the answer looked the copy up, and decoded it.
+    for (final inherited in [false, true]) {
+      test('AI boxes turned off ${inherited ? 'in the binder' : 'on both pages'} before the clear: the archive page is not read again', () async {
+        final p3 = await nb.createPage(binderPath: binderPath);
+        await nb.open(p1);
+        final id = ((await tool('create_ai_box', {'page_id': p2})) as AiLinkStewardDone).result['box']! as String;
+        await setRollover(p2, id, 'steward');
+        appendOnDisk(p2, id, 'one');
+        Future<void>? off;
+        nb.rolloverHookForTest = (step) async {
+          if (step != 'verified') return;
+          if (inherited) {
+            off = Zone.root.run(() => nb.setBinderBoxType(binderPath, 'noted.ai', false));
+          } else {
+            for (final page in [p2, p3]) {
+              final p = saved(page);
+              fileOf(page).writeAsStringSync(writePage(p.withMeta(p.meta.withBoxType('noted.ai', false))));
+            }
+          }
+        };
+        var clearing = false;
+        nb.syncHook = (point, path) async {
+          if (point == 'closed-update-read' && path.contains(p2)) clearing = true;
+        };
+        final opened = <String>[];
+        final r = await IOOverrides.runWithIOOverrides(
+          () => tool('rollover_box', args(p2, id, p3)),
+          _FilesOpened((path) {
+            if (clearing && path.endsWith('$p3.canvas')) opened.add(path);
+          }),
+        );
+        await off;
+        expect(clearing, isTrue);
+        expect(opened, isEmpty, reason: 'nothing of the archive page is read or decoded for the refusal');
+        expect(err(r), 'This box does not take writes from an AI. $aiRolloverNotClearedText');
+        expect(copies(p3), hasLength(1));
+        expect(texts(saved(p2).node(id)! as BoxRecord), contains('one'));
+      });
+    }
+
+    test('the code revoked before the clear: the answer says that a copy may be there', () async {
+      final id = await makeBox(p2, ['one', 'two']);
+      final box = saved(p1).nodes.whereType<BoxRecord>().firstWhere((b) => b.typeId == stewardBoxTypeId).id;
+      Future<void>? revoked;
+      nb.rolloverHookForTest = (step) async {
+        if (step == 'verified') revoked = Zone.root.run(() => nb.revokeSteward(box, codeId));
+      };
+      final r = await tool('rollover_box', args(p2, id, p1));
+      await revoked;
+      expect(err(r), 'The code or alias is no longer valid or allowed. Ask the user to check it in Noted. $aiRolloverNotClearedText');
+      expect(texts(saved(p2).node(id)! as BoxRecord), ['one', 'two']);
+    });
+
     test('Off chosen on screen while the rollover runs stops the clear (R-3)', () async {
       await nb.open(p2);
       final id = await makeBox(p2, ['one', 'two', 'three']);
@@ -580,7 +633,11 @@ void main() {
       final r = await tool('rollover_box', args(p2, id, p1));
       await off;
       expect(r.ok, isFalse, reason: r is AiLinkError ? r.message : '$r');
-      expect(err(r), rolloverOffText, reason: 'the answer says why');
+      expect(
+        err(r),
+        '$rolloverOffText $aiRolloverNotClearedText',
+        reason: 'the answer says why, and that a copy may be there',
+      );
       await nb.flush();
       expect(texts(nb.current!.page.node(id)! as BoxRecord), ['one', 'two', 'three']);
       expect(nb.rolloverModeOf(id), 'off');
@@ -1106,4 +1163,17 @@ void main() {
       expect(after, 1, reason: 'the saved-bytes check of rollover_due is a gated reading');
     });
   });
+}
+
+// Tells [seen] the path of every file the code asks for.
+final class _FilesOpened extends IOOverrides {
+  _FilesOpened(this.seen);
+
+  final void Function(String path) seen;
+
+  @override
+  File createFile(String path) {
+    seen(path);
+    return super.createFile(path);
+  }
 }

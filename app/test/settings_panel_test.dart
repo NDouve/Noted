@@ -93,6 +93,8 @@ void main() {
       expect(find.text('Same as binder (Privileged)'), findsOneWidget);
       expect(selected(t, 'settings-ai-inherit'), isTrue);
       expect(find.textContaining('Now: Privileged, from the binder'), findsOneWidget);
+      // Every place an AI may write is named.
+      expect(find.textContaining("in an AI box, as a binder's steward, or in a binder's inbox"), findsOneWidget);
 
       // A subpage of a page that tightened further: source is the parent.
       final sub = await io(t, () => nb.createPage(parentId: page));

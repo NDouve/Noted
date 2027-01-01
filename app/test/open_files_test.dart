@@ -637,7 +637,7 @@ void main() {
         final dir = await Directory('${root.path}/Elsewhere').create();
         final s = await setup(dir, dir);
         await openExistingFile(s.nb, s.copy);
-        final away = '${dir.path}-away';
+        final away = awayFrom(dir.path);
         dir.renameSync(away);
         await s.nb.checkFolders();
         File('$away/copy-of-${s.id}.canvas').deleteSync();
@@ -782,9 +782,9 @@ void main() {
         // The binder's folder goes away and comes back: its store is made again.
         await s.nb.open(await s.nb.createPage());
         await settled(s.nb);
-        dir.renameSync('${dir.path}-away');
+        dir.renameSync(awayFrom(dir.path));
         await s.nb.checkFolders();
-        Directory('${dir.path}-away').renameSync(dir.path);
+        Directory(awayFrom(dir.path)).renameSync(dir.path);
         await s.nb.checkFolders();
         expect(path, isNotEmpty);
         expect(s.nb.pageTitleOf(s.id), 'Copy');
@@ -1162,7 +1162,7 @@ void main() {
             final s = await setup(dir, dir, binder: binder);
             final origBytes = bytes(s.orig);
             await leave(s);
-            final away = '${dir.path}-away';
+            final away = awayFrom(dir.path);
             dir.renameSync(away);
             await s.nb.checkFolders();
             Directory(away).renameSync(dir.path);
@@ -1232,7 +1232,7 @@ void main() {
               final origBytes = bytes(s.orig);
               await openExistingFile(s.nb, s.copy);
               s.nb.current!.updateMeta(s.nb.current!.page.meta.withTitle('Unsaved'));
-              final away = '${dir.path}-away';
+              final away = awayFrom(dir.path);
               dir.renameSync(away);
               await s.nb.checkFolders();
               Directory(away).renameSync(dir.path);

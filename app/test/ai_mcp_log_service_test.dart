@@ -175,6 +175,48 @@ void main() {
       expect(service.mcpLog.readAsStringSync(), endsWith('\n'));
     });
 
+    test('keeps the receipts of filings that count, before the lines it drops', () {
+      InboxReceiptRow receipt(String id, AiEntryState state, int days) => InboxReceiptRow(
+        time: DateTime.now().toUtc().subtract(Duration(days: days)),
+        connection: localConnectionId,
+        binder: 'bd',
+        folder: 'vol 7',
+        entry: id,
+        content: 'hash',
+        made: DateTime.utc(2026),
+        label: 'An app',
+        eol: '\n',
+        version: 'v1',
+        state: state,
+      );
+      final receipts = [
+        receipt('open', AiEntryState.started, 400),
+        receipt('done', AiEntryState.started, 89),
+        receipt('done', AiEntryState.landed, 89),
+        receipt('old', AiEntryState.started, 91),
+        receipt('old', AiEntryState.landed, 91),
+      ];
+      // The last of 'later' is among the lines that stay anyway.
+      final later = [receipt('later', AiEntryState.started, 1), receipt('later', AiEntryState.landed, 1)];
+      service.mcpLog.writeAsStringSync(
+        [
+          for (final r in receipts) r.encode(),
+          later.first.encode(),
+          for (var i = 0; i < 12; i++) entry(1, op: 'op$i').encode(),
+          later.last.encode(),
+          '',
+        ].join('\n'),
+      );
+      expect(service.trimMcpLog(keep: 3), isTrue);
+      expect(lines(), [
+        receipts[0].encode(),
+        receipts[2].encode(),
+        entry(1, op: 'op10').encode(),
+        entry(1, op: 'op11').encode(),
+        later.last.encode(),
+      ]);
+    });
+
     test('leaves a log of 1000 lines or fewer alone', () {
       append([for (var i = 0; i < 1000; i++) entry(1, op: 'op$i')]);
       final before = service.mcpLog.readAsBytesSync();

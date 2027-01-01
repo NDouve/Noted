@@ -3,12 +3,10 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 import 'package:noted_core/noted_core.dart' show flowCsvGuard;
+import 'package:noted_core/sheet.dart';
 
-import '../engine/address.dart';
-import '../engine/value.dart';
-import 'cell_text.dart';
-import 'sheet_cell.dart';
-import 'sheet_rows.dart';
+import 'sheet_edit.dart';
+import 'typed_input.dart';
 
 /// The most cells, blanks included, that one copy writes as text.
 const int maxCopiedCells = 1000000;
@@ -16,11 +14,17 @@ const int maxCopiedCells = 1000000;
 /// Cells copied from a box: the text for the clipboard, and the cells
 /// themselves for a paste in Noted.
 final class SheetClip {
-  const SheetClip._(this.row, this.column, this.rows, this.columns, this.cells, this.text);
+  const SheetClip._(this.sheet, this.range, this.rows, this.columns, this.cells, this.text, [this._left]);
+
+  /// The id of the sheet the copy was made on.
+  final String sheet;
+
+  /// The selection that was copied. It may go on past [rows] and [columns].
+  final CellRange range;
 
   /// Where the copy was made.
-  final int row;
-  final int column;
+  int get row => range.top;
+  int get column => range.left;
 
   final int rows;
   final int columns;
@@ -31,9 +35,54 @@ final class SheetClip {
   /// Tab-separated text of what the cells showed.
   final String text;
 
+  /// The box as the cut left it, for cells that were cut; null for a copy.
+  final SheetData? _left;
+
+  /// This copy as a cut, which left [data] without the cells.
+  SheetClip cutFrom(SheetData data) => SheetClip._(sheet, range, rows, columns, cells, text, data);
+
+  /// This clip once [before] has become [data], which [undo] takes back. A cut
+  /// stays one while every cell keeps its place and every sheet its name.
+  SheetClip after(SheetData before, SheetData data, SheetEdit undo) {
+    final keeps = undo.steps.every(
+      (step) => switch (step) {
+        // The step back for a new sheet takes it.
+        PutCells() || MoveSheet() || TakeSheet() || SetSheet(name: null) => true,
+        SetSheet() || PutSheet() || SpliceRows() || SpliceColumns() => false,
+      },
+    );
+    return keeps && movesIn(before) ? cutFrom(data) : this;
+  }
+
+  /// Whether a paste in [data] moves the cells: they were cut, the box is as
+  /// the cut left it, and nothing is in their place. Else it copies them: a
+  /// second paste, one after an outside change, or one in another box.
+  bool movesIn(SheetData data) {
+    if (_left == null || _left != data) return false;
+    var blank = true;
+    data.sheets[data.indexOf(sheet)].visitRows(range.top, range.bottom, (row, cells) {
+      for (var i = cells.firstAt(range.left); blank && i < cells.length && cells.columnAt(i) <= range.right; i++) {
+        blank = !cells.cells[i].isFilled;
+      }
+      return blank;
+    });
+    return blank;
+  }
+
   /// Whether the clipboard still holds this copy. A platform may change the
   /// line breaks.
   bool matches(String clipboard) => _unified(clipboard) == _unified(text);
+
+  /// Whether a paste of [text] alone gives every value that a cut clears: not a
+  /// formula, a number with more digits than it showed, or the text `5`.
+  bool get textHasAll {
+    final fields = parseTabbedText(text);
+    return cells.entries.every((entry) {
+      final cell = entry.value, row = rowOf(entry.key), column = columnOf(entry.key);
+      return !cell.isFilled ||
+          cell.cached == null && cell.extra.isEmpty && readPasted(fields[row][column]).content == cell.content;
+    });
+  }
 
   static String _unified(String text) => text.replaceAll('\r\n', '\n').replaceAll('\r', '\n');
 }
@@ -66,7 +115,7 @@ SheetClip? copyCells(ShownValues shown, CellRange range) {
       ..write('\t' * (right - next))
       ..write('\r\n');
   }
-  return SheetClip._(range.top, range.left, rows, columns, cells, text.toString());
+  return SheetClip._(sheet.id, range, rows, columns, cells, text.toString());
 }
 
 int _least(int whole, int used, int first) => used < first ? first : (used < whole ? used : whole);

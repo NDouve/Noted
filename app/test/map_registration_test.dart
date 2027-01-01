@@ -76,14 +76,21 @@ MapData _saved(ShellWorld w) => const MapCodec().decode(_box(w).data!.decode(), 
 Finder _tab(ToolbarStyle style) =>
     find.byKey(style == ToolbarStyle.tabs ? CommandToolbar.tabKey('map') : CommandToolbar.sectionKey('map'));
 
-/// Pumps frames and real time until [done].
+/// Pumps frames and real time until [done]. The test's clock goes no faster
+/// than the real one: leaving a page gives its queued saves 5 seconds
+/// (`leaveSaveLimit`) and then asks, and each round lets them go on by about
+/// one file step. Windows takes more of those.
 Future<void> _until(WidgetTester t, bool Function() done, String what) async {
-  for (var i = 0; i < 300 && !done(); i++) {
-    await t.pump(const Duration(milliseconds: 50));
+  final clock = Stopwatch()..start();
+  var rounds = 0;
+  for (; clock.elapsed < const Duration(seconds: 45) && !done(); rounds++) {
+    await t.pump(const Duration(milliseconds: 10));
     // no-fixed-wait: a bounded poll of the condition.
     await t.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 10)));
   }
-  expect(done(), isTrue, reason: 'waited too long for $what');
+  final took = '$rounds rounds, ${clock.elapsedMilliseconds} ms';
+  if (rounds > 200) debugPrint('Slow: $what took $took');
+  expect(done(), isTrue, reason: 'waited too long for $what: $took');
 }
 
 /// Inserts a map in the open page and opens it in Focus view.

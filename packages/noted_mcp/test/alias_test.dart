@@ -221,7 +221,8 @@ void main() {
       final texts = <String>[];
       for (final t in tools) {
         final props = t.inputSchema.properties ?? const {};
-        expect(props.keys, contains('code_alias'), reason: t.name);
+        // file_to_inbox takes no code: it goes by the user's grants alone.
+        expect(props.keys, t.name == 'file_to_inbox' ? isNot(contains('code_alias')) : contains('code_alias'), reason: t.name);
         texts.add(
           (await call(s, t.name, {
             'code_alias': 'Reader one',
@@ -574,10 +575,54 @@ void main() {
     });
   });
 
-  test('the server is 0.14.0', () async {
+  test('the instructions and the descriptions say what a call without a code reads, choose_alias and project_key', () async {
+    final s = await connect();
+    final instructions = lastInit.instructions!;
+    expect(instructions, contains('binders the user chose in Noted'));
+    expect(instructions, contains('never Guarded ones'));
+    expect(instructions, contains('choose_alias'));
+    expect(instructions, contains('"project_key"'));
+    final tools = {for (final t in (await s.listTools(ListToolsRequest())).tools) t.name: t};
+    for (final name in ['list_pages', 'read_page', 'read_box', 'search', 'list_binder']) {
+      expect(tools[name]!.description, contains('the user chose in Noted'), reason: name);
+      expect(tools[name]!.description, contains('Guarded'), reason: name);
+    }
+    expect(tools['write_box']!.description, contains('choose_alias'));
+    for (final t in tools.values) {
+      final properties = t.inputSchema.properties!;
+      expect((properties['project_key']! as Map)['description'], contains('a binder the user bound to that project'));
+      if (t.name == 'file_to_inbox') continue; // it takes no code
+      expect((properties['code_alias']! as Map)['description'], contains('choose_alias'));
+    }
+    expect(tools['file_to_inbox']!.description, allOf(contains('no code'), contains('add_inbox_entry'), contains('the user chose in Noted')));
+  });
+
+  test('what is said of the writes is what they are: the 90 days, the guide and the package', () async {
+    final s = await connect();
+    final tools = (await s.listTools(ListToolsRequest())).tools;
+    final filing = tools.singleWhere((t) => t.name == 'file_to_inbox').description!;
+    expect(filing, contains('for ${inboxReceiptKept.inDays} days'));
+    expect(filing, isNot(contains('never adds')));
+    // The guide names the tools that take no code_alias.
+    final takeNone = [
+      for (final t in tools)
+        if (!(t.inputSchema.properties ?? const {}).containsKey('code_alias')) t.name,
+    ];
+    final guide = File('../../docs/mcp.md').readAsLinesSync();
+    final line = guide.singleWhere((l) => l.contains('takes an optional `code_alias`'));
+    expect(line, startsWith('Every tool except ${takeNone.map((n) => '`$n`').join(', ')} takes'));
+    final package = File('pubspec.yaml').readAsLinesSync().singleWhere((l) => l.startsWith('description:'));
+    expect(package, allOf(contains('access log'), contains('AI box'), contains('steward'), contains('Inbox.md')));
+  });
+
+  test('the version the app offers is the one this package has', () {
+    expect(File('pubspec.yaml').readAsLinesSync(), contains('version: $notedServerVersion'));
+  });
+
+  test('the server is 0.19.0', () async {
     await connect();
     final init = lastInit;
-    expect(init.serverInfo.version, '0.14.0');
+    expect(init.serverInfo.version, '0.19.0');
   });
 
   test('the link client sends a request for Writer codes only to an app that lists alias1', () async {

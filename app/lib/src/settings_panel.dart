@@ -116,15 +116,12 @@ String conversionNotice(AttachmentConversion r, AttachmentStorage to) {
       AttachmentStorage.folder => 'Moved $n ${n == 1 ? 'attachment' : 'attachments'} to the folder',
     },
     if (r.overLimit.isNotEmpty) 'Kept in the folder (over 5 MB): ${r.overLimit.join(', ')}',
+    // The count holds refused boxes too, wherever their file is: no place is
+    // named, and no retry, which can't help those.
     if (r.failed > 0)
-      switch (to) {
-        AttachmentStorage.embedded =>
-          '${r.failed == 1 ? '1 attachment' : '${r.failed} attachments'} could not be embedded and '
-              '${r.failed == 1 ? 'stays' : 'stay'} in the folder. Try Embed attachments again later',
-        AttachmentStorage.folder =>
-          '${r.failed == 1 ? '1 attachment' : '${r.failed} attachments'} could not be moved to the folder and '
-              '${r.failed == 1 ? 'stays' : 'stay'} in the page. Try Move attachments to folder again later',
-      },
+      '${r.failed == 1 ? '1 attachment' : '${r.failed} attachments'} could not be '
+          '${to == AttachmentStorage.embedded ? 'embedded' : 'moved to the folder'} and '
+          '${r.failed == 1 ? 'was left as it was' : 'were left as they were'}',
     if (s > 0)
       '${s == 1 ? '1 box' : '$s boxes'} changed while this ran and ${s == 1 ? 'was' : 'were'} '
           'left as ${s == 1 ? 'it was' : 'they were'}; press $again again',
@@ -167,7 +164,17 @@ class _SettingsPanelState extends State<SettingsPanel> {
   Notebook get nb => widget.notebook;
   AiAccessService? get ai => nb.aiAccess;
   String? get _pid => widget.pageId;
-  String? get _path => widget.binderPath;
+  // The binder's folder, also after it was renamed while this is open.
+  String? get _path {
+    final key = _binderKey;
+    if (key == null) return null;
+    for (final b in nb.binders) {
+      if (nb.binderKeyOf(b.path) == key) return b.path;
+    }
+    return widget.binderPath;
+  }
+
+  late final String? _binderKey = widget.binderPath == null ? null : nb.binderKeyOf(widget.binderPath!);
 
   // Why the last change could not be made, and a note about the last
   // conversion of attachments.
@@ -271,6 +278,10 @@ class _SettingsPanelState extends State<SettingsPanel> {
           _layoutMode(context),
           _divider(m),
         ],
+        if (!widget.isPage) ...[
+          _folder(context),
+          _divider(m),
+        ],
         _imagesAndFiles(context),
         _divider(m),
         _aiAccess(context),
@@ -278,7 +289,7 @@ class _SettingsPanelState extends State<SettingsPanel> {
         // The steward (curator stage 1): set up here, its inbox included.
         if (!widget.isPage) ...[
           StewardSettingsSection(
-            key: ValueKey('steward-section-$_path'),
+            key: ValueKey('steward-section-$_binderKey'),
             notebook: nb,
             binderPath: _path!,
             readOnly: _readOnly,
@@ -436,6 +447,47 @@ class _SettingsPanelState extends State<SettingsPanel> {
         ),
       ],
     );
+  }
+
+  // The binder's folder, and the command that names it after the title (0280).
+  Widget _folder(BuildContext context) {
+    final m = NotedMetrics.of(context);
+    final path = _path!;
+    final why = nb.binderFolderRenameReason(path);
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        _heading(context, 'Location'),
+        SizedBox(height: m.space1),
+        _muted(context, "This binder's pages are in this folder:"),
+        SizedBox(height: m.space1),
+        SelectableText(
+          path,
+          key: const ValueKey('settings-binder-folder'),
+          style: Theme.of(context).textTheme.bodyMedium,
+        ),
+        SizedBox(height: m.space2),
+        OutlinedButton.icon(
+          key: const ValueKey('settings-rename-folder'),
+          icon: const Icon(Icons.drive_file_rename_outline_rounded),
+          label: const Text('Rename folder to match title'),
+          onPressed: (why != null && !why.passes) || _renaming ? null : _renameFolder,
+        ),
+        // Said at the top of the panel already in a pull-only location.
+        if (why != null && !_pullOnly) ...[
+          SizedBox(height: m.space1),
+          _muted(context, why.text, key: const ValueKey('settings-rename-folder-reason')),
+        ],
+      ],
+    );
+  }
+
+  bool _renaming = false;
+
+  Future<void> _renameFolder() async {
+    setState(() => _renaming = true);
+    await _run(() => nb.renameBinderFolderToTitle(_path!));
+    if (mounted) setState(() => _renaming = false);
   }
 
   Future<void> _showFolder(String folder) async {
@@ -658,7 +710,8 @@ class _SettingsPanelState extends State<SettingsPanel> {
         _muted(
           context,
           'Open: any AI using Noted can read it. Privileged: only a chat with a code can. '
-          'Guarded: no AI can. An AI writes only in its own AI box.',
+          'Guarded: no AI can. This is about reading. An AI writes only where you let it: in an AI box, '
+          "as a binder's steward, or in a binder's inbox.",
         ),
         SizedBox(height: m.space1),
         _muted(context, 'Now: $now.', key: const ValueKey('settings-ai-now')),

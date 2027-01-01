@@ -11,7 +11,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:noted_canvas/noted_canvas.dart';
 import 'package:noted_core/noted_core.dart';
 
-// The picture snapshot of a box this device can't run (0035, Box API 0.35):
+// The picture snapshot of a box this device can't run (0035, Box API 0.33):
 // shown under the label with the text as its description, or the text when
 // there is none that can be shown.
 

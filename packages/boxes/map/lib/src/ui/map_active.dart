@@ -8,7 +8,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/scheduler.dart';
 import 'package:noted_canvas/noted_canvas.dart';
 import 'package:noted_core/noted_core.dart'
-    show BoxCodec, BoxRecord, NotedLinkKind, RawJson, notedPageLink, parseNotedLink;
+    show BoxCodec, BoxRecord, NotedLinkKind, RawJson, commitBox, mergeLosesRecord, mergePage, notedPageLink, parseNotedLink;
 
 import '../../map_model.dart';
 import 'imagery_gate.dart';
@@ -55,7 +55,10 @@ final class MapNotice {
 /// The one name that has something typed in it that isn't written: the map's
 /// title, or a layer's or a pin's name.
 final class MapTextEntry {
-  MapTextEntry._(this.item, this.start, this.controller);
+  MapTextEntry._(this.item, this.start, this.controller, this._was);
+
+  // The map when the typing began.
+  final MapData _was;
 
   /// The layer or pin; null for the title.
   final String? item;
@@ -355,7 +358,7 @@ final class ActiveMap extends ChangeNotifier {
     final open = _text;
     if (open != null && identical(open.controller, controller)) return;
     commitText();
-    _text = MapTextEntry._(item, nameOf(item), controller);
+    _text = MapTextEntry._(item, nameOf(item), controller, data);
     // A name must not be lost with the view.
     _canvas.addEditorCommit(_hostCommit, boxId: boxId);
     _tell();
@@ -366,24 +369,70 @@ final class ActiveMap extends ChangeNotifier {
     final entry = _text;
     if (entry == null || _writing) return;
     final typed = entry.controller.text, item = entry.item;
-    if (typed != entry.start && (item == null || data[item] != null)) {
+    // What another device changed is known before the name is written.
+    if (_live.check(_canvas, boxId, data) == MapLiveState.changed) _loaded(_live.outside!);
+    if (identical(_text, entry) && typed != entry.start && (item == null || data[item] != null)) {
       final isPin = item != null && data[item] is MapPin;
-      edit(
-        (c) => item == null
-            ? c.setTitle(typed)
-            : isPin
-            ? c.renamePin(item, typed)
-            : c.renameLayer(item, typed),
-        done: item == null
-            ? 'Title changed'
-            : isPin
-            ? 'Pin renamed'
-            : 'Layer renamed',
-        isText: true,
-      );
+      MapOutcome change(MapCommands c) => item == null
+          ? c.setTitle(typed)
+          : isPin
+          ? c.renamePin(item, typed)
+          : c.renameLayer(item, typed);
+      if (_nameIn(data, item) != _nameIn(entry._was, item)) {
+        _merge(entry._was, change);
+      } else {
+        edit(
+          change,
+          done: item == null
+              ? 'Title changed'
+              : isPin
+              ? 'Pin renamed'
+              : 'Layer renamed',
+          isText: true,
+        );
+      }
     }
     if (identical(_text, entry)) _endText();
     _tell();
+  }
+
+  static String? _nameIn(MapData data, String? item) => item == null ? data.title : data[item]?.name;
+
+  // Another device gave the name a new value while one was typed: [change] is
+  // made to [was], the data it was typed in, and merged with what the page has
+  // (0020), so the box holds both. It isn't an undo step.
+  void _merge(MapData was, MapOutcome Function(MapCommands commands) change) {
+    if (_live.check(_canvas, boxId, data) == MapLiveState.blocked) return refuse('This map can\'t be changed now.');
+    final outcome = change(MapCommands(was));
+    if (outcome is MapRefused) return refuse(outcome.message);
+    if (outcome is! MapChanged) return;
+    _writing = true;
+    try {
+      final page = _canvas.page, record = page.node(boxId)! as BoxRecord;
+      // Stamped as the controller stamps an edit here.
+      final now = DateTime.now().millisecondsSinceEpoch, device = _canvas.deviceName;
+      final base = commitBox(record, _codec, was);
+      final mine = commitBox(base, _codec, outcome.data, device: device, at: device == null ? null : now);
+      final basePage = page.replaceNode(base), minePage = page.replaceNode(mine);
+      final merged = mergePage(
+        basePage,
+        minePage,
+        page,
+        _canvas.modules.codecs,
+        theirsTime: record.editedAt ?? now,
+        markLanded: false,
+      ).page;
+      // A recorded version this build can't read stays (invariant 2).
+      if (mergeLosesRecord(base: basePage, mine: minePage, theirs: page, merged: merged) != null) {
+        return refuse('This map can\'t be changed now.');
+      }
+      _canvas.applyExternal(merged);
+      if (_live.check(_canvas, boxId, data) == MapLiveState.changed) _take(_live.outside!);
+      _live.own = _record;
+      say('The map changed elsewhere too. Both versions are kept.');
+    } finally {
+      _writing = false;
+    }
   }
 
   /// Leaves the field without writing.
@@ -965,10 +1014,18 @@ final class ActiveMap extends ChangeNotifier {
     final pin = selectedPin;
     if (_isOpeningLink || pin == null) return;
     _isOpeningLink = true;
+    NotedLinkResult? result;
     try {
       final link = parseNotedLink(pin.href ?? '');
-      // Without a messenger: its notices tell the reasons apart.
-      if (link != null && link.kind == NotedLinkKind.page && await openNotedLink(link.href)) {
+      final host = notedLinkHost;
+      if (link != null && link.kind == NotedLinkKind.page && host != null) {
+        // Not by openNotedLink: it doesn't tell that the user chose to stay,
+        // and its notices tell the reasons apart.
+        try {
+          result = await host.open(link);
+        } on Object catch (e) {
+          debugPrint('Noted: opening a pin failed: ${e.runtimeType}');
+        }
         // The page is under this view.
         if (_isInFocus && link.id == _canvas.page.id) _canvas.leaveFocusView(boxId);
       }
@@ -978,7 +1035,7 @@ final class ActiveMap extends ChangeNotifier {
     } finally {
       _isOpeningLink = false;
     }
-    if (_isInFocus) refuse(linkNotice);
+    if (_isInFocus && result != NotedLinkResult.cancelled) refuse(linkNotice);
   }
 
   void _deselect() {

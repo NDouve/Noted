@@ -13,12 +13,16 @@ export 'src/ai/box_settings.dart';
 export 'src/ai/ai_access_store.dart';
 export 'src/ai/ai_alias.dart';
 export 'src/ai/ai_alias_store.dart';
+export 'src/ai/local_grant_store.dart';
+export 'src/ai/local_grants.dart';
+export 'src/ai/server_version.dart';
 export 'src/ai/ai_activity_log.dart';
 export 'src/ai/ai_box.dart';
 export 'src/ai/ai_code.dart';
 export 'src/ai/ai_code_format.dart';
 export 'src/ai/ai_link.dart';
 export 'src/ai/box_revision.dart';
+export 'src/ai/project_binding.dart';
 export 'src/ai/ai_token.dart';
 export 'src/attachments/attachments.dart';
 export 'src/binder/binder.dart';
@@ -40,22 +44,27 @@ export 'src/format/flow/flow_steward.dart';
 export 'src/format/flow/flow_text.dart';
 export 'src/format/flow/flow_tracker.dart';
 export 'src/format/flow/flow_tree.dart';
+export 'src/format/code_box_text.dart';
 export 'src/format/export_links.dart';
 export 'src/format/inbox_file.dart';
 export 'src/format/inbox_state.dart';
+export 'src/format/inbox_tidy.dart';
 export 'src/format/noted_link.dart';
 export 'src/format/note_blocks_build.dart';
 export 'src/format/note_html.dart';
+export 'src/format/note_html_import.dart';
 export 'src/format/note_markdown.dart';
 export 'src/format/note_markdown_import.dart';
 export 'src/format/note_snapshot.dart';
 export 'src/format/page_format.dart'
     hide pageParseCount, resetPageParseCount;
 export 'src/format/page_splice.dart';
+export 'src/format/snapshot_box_text.dart';
 export 'src/json/raw_json.dart';
-export 'src/merge/conflict_copy.dart';
+export 'src/merge/conflict_copy.dart' hide recordedForm;
 export 'src/merge/page_issues.dart';
-export 'src/merge/page_merge.dart';
+export 'src/merge/page_merge.dart' hide fitFrame;
+export 'src/merge/replaced_versions.dart';
 export 'src/model/bounds.dart';
 export 'src/model/box_layout.dart';
 export 'src/model/managed_layout.dart';
@@ -70,6 +79,7 @@ export 'src/search/search_index.dart'
 export 'src/search/search_query.dart';
 export 'src/search/text_folding.dart';
 export 'src/steward/rollover.dart';
+export 'src/steward/steward_correct.dart';
 export 'src/steward/steward_inbox.dart';
 export 'src/steward/steward_owner.dart';
 export 'src/steward/steward_effective.dart';
@@ -88,10 +98,19 @@ export 'src/storage/dataless.dart'
         debugResetDataless,
         debugUnmarkDataless,
         lstatBytes,
+        lstatInto,
         lstatKnown,
-        sfDataless;
+        lstatSymbolFor,
+        sfDataless,
+        StatFields,
+        statFields,
+        StatLayout,
+        statLayoutFor;
 export 'src/storage/exclusive_move.dart'
     hide
+        createFolderExclusiveUncoordinated,
+        debugNoFolderIdentity,
+        debugCreateFolderErrno,
         debugMoveStrategy,
         debugMoveVolumeOf,
         debugNoReplaceErrno,
@@ -111,8 +130,12 @@ export 'src/storage/exclusive_publish.dart'
         fileIdUnsupported,
         PublishRefused,
         nonLinkPublisher,
+        posixFolderIdentity,
         publicationStamp,
+        publicationStampOfWindows,
         publishExclusiveUncoordinated,
+        readWindowsMetadata,
+        WindowsMetadata,
         windowsPath;
 export 'src/storage/file_stamp.dart' show FileStamp, fileStamp, noFileStampsForTest, stampDoubtForTest;
 export 'src/storage/folder_locks.dart';

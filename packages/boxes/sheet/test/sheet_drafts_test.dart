@@ -10,6 +10,8 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:noted_box_sheet/noted_box_sheet.dart';
+import 'package:noted_box_sheet/src/ui/sheet_tabs.dart';
+import 'package:noted_core/noted_core.dart';
 
 import 'model_test_support.dart';
 import 'sheet_ui_support.dart';
@@ -146,6 +148,53 @@ void main() {
       expect((w.cell('B4'), w.cell('B2')), ('typed', ''));
     });
 
+    group('that moves its row: the selection goes with it,', () {
+      String address(WidgetTester t) => t.widget<Text>(find.byKey(const ValueKey('sheet-cell-name'))).data!;
+
+      for (final (key, next) in [(LogicalKeyboardKey.enter, 'B5'), (LogicalKeyboardKey.tab, 'C4')]) {
+        testWidgets('and ${key.keyLabel} goes on from there', (t) async {
+          final w = await typing(t);
+          w.outside(edited(start, (c) => c.insertRows(0, 0, 2)));
+          await t.pump();
+          expect((w.selected, address(t)), ('B4', 'B4'));
+          await w.key(key);
+          expect((w.cell('B4'), w.selected, address(t)), ('typed', next, next));
+        });
+      }
+
+      testWidgets('also when the grid hasn\'t shown it yet', (t) async {
+        final w = await typing(t);
+        w.outside(edited(start, (c) => c.insertRows(0, 0, 2)));
+        await w.key(LogicalKeyboardKey.enter);
+        expect((w.cell('B4'), w.selected), ('typed', 'B5'));
+      });
+
+      testWidgets('and so does a command', (t) async {
+        final w = await typing(t);
+        w.outside(edited(start, (c) => c.insertRows(0, 0, 2)));
+        await t.pump();
+        await w.run(SheetTool.deleteRows.id);
+        expect((w.cell('A3'), w.cell('A4')), ('a', 'g'));
+      });
+
+      testWidgets('and not back to a row like it that came with the text', (t) async {
+        final w = await typing(t);
+        w.outside(edited(start, (c) => c.pasteText('d\te\tf', at(start, 'A6'))));
+        await t.pump();
+        await w.key(LogicalKeyboardKey.enter);
+        expect((w.cell('B2'), w.cell('B6'), w.selected), ('typed', 'e', 'B3'));
+      });
+    });
+
+    testWidgets('that takes its row: a command writes the text to "Recovered text", and leaves it there', (t) async {
+      final w = await typing(t);
+      w.outside(edited(start, (c) => c.deleteRows(0, 1, 1)));
+      await t.pump();
+      await w.run(SheetTool.deleteRows.id);
+      expect(w.cell('Recovered text!A1'), 'typed');
+      expect(w.saved.sheets.first.usedRows, 2);
+    });
+
     testWidgets('that takes its row: it goes to "Recovered text", and the bar says so', (t) async {
       final w = await typing(t);
       w.outside(edited(start, (c) => c.deleteRows(0, 1, 1)));
@@ -154,6 +203,21 @@ void main() {
       await w.key(LogicalKeyboardKey.enter);
       expect((w.cell('B2'), w.cell('Recovered text!A1')), ('h', 'typed'));
       expect(w.state.sheet, 1);
+    });
+
+    testWidgets('that changes its row, which another was like: the other one stays as it is', (t) async {
+      final twins = box([
+        ['a'],
+        ['twice'],
+        ['twice'],
+      ]);
+      final w = await typing(t, data: twins, cell: 'A2');
+      w.outside(edited(twins, (c) => c.commitText(at(twins, 'A2'), 'theirs')));
+      await t.pump();
+      w.c.commitOpenEditors();
+      expect((w.cell('A2'), w.cell('A3')), ('theirs', 'twice'));
+      expect(contentAt(w.saved, 'Recovered text!A1'), 'TextValue(typed)');
+      await t.pump();
     });
 
     testWidgets('that takes its sheet', (t) async {
@@ -187,6 +251,79 @@ void main() {
       await t.pump();
       expect(find.text(sheetChangedNotice), findsOneWidget);
       expect(w.shown('A3'), 'again');
+    });
+  });
+
+  group('and a box from sync that can\'t be written:', () {
+    void outside(SheetWorld w, int version, Object? data) => w.c.applyExternal(
+      w.c.page.replaceNode(
+        w.record.withContent(
+          device: 'other',
+          at: 1900000000000,
+          data: RawJson.encode(data),
+          dataVersion: version,
+          snapshotText: 'theirs',
+          newRev: newId(),
+        ),
+      ),
+      save: false,
+    );
+
+    const newer = {'v': 99, 'cells': 'x'}, unreadable = {'v': 1, 'sheets': 'x'};
+    for (final (name, version, data) in [('a newer version', 99, newer), ('unreadable', 1, unreadable)]) {
+      testWidgets('$name: the text goes to a new box below it', (t) async {
+        final w = await typing(t, text: '=1+2');
+        outside(w, version, data);
+        await t.pump();
+        await t.pump();
+        expect((w.record.dataVersion, w.record.data), (version, RawJson.encode(data)), reason: 'it stays as it came');
+        final added = w.c.page.nodes.last as BoxRecord;
+        expect(w.c.page.nodes, hasLength(2));
+        expect(added.bounds.y, greaterThan(w.record.bounds.bottom));
+        final kept = const SheetCodec().decode(added.data!.decode(), added.dataVersion);
+        expect(kept.sheets.single.name, 'Recovered text');
+        expect(contentAt(kept, 'A1'), 'TextValue(=1+2)');
+        w.c.undo();
+        expect(w.c.page.nodes, hasLength(1));
+      });
+    }
+
+    for (final key in ['encrypted', 'cipher']) {
+      testWidgets('marked $key: the text goes to a new box below it', (t) async {
+        final w = await typing(t, text: '=1+2');
+        final marked = readNode(
+          RawJson.trusted(w.record.toRaw().text.replaceFirst('"noted":{', '"noted":{"$key":true,')),
+          fallbackId: w.record.id,
+        );
+        w.c.applyExternal(w.c.page.replaceNode(marked), save: false);
+        await t.pump();
+        await t.pump();
+        expect(w.record.toRaw().text, marked.toRaw().text, reason: 'it stays as it came');
+        final added = w.c.page.nodes.last as BoxRecord;
+        expect(w.c.page.nodes, hasLength(2));
+        expect(contentAt(const SheetCodec().decode(added.data!.decode(), added.dataVersion), 'A1'), 'TextValue(=1+2)');
+      });
+    }
+
+    testWidgets('a sheet name that is typed is kept too', (t) async {
+      final w = SheetWorld(t, start);
+      await w.pump();
+      await w.click('B2');
+      await w.run(SheetTool.renameSheet.id);
+      await t.enterText(find.byKey(const ValueKey('sheet-name-field')), 'Costs');
+      outside(w, 99, newer);
+      await t.pump();
+      await t.pump();
+      final added = w.c.page.nodes.last as BoxRecord;
+      expect(contentAt(const SheetCodec().decode(added.data!.decode(), 1), 'A1'), 'TextValue(Costs)');
+    });
+
+    testWidgets('a draft that changed nothing adds no box', (t) async {
+      final w = await typing(t, text: 'e');
+      outside(w, 99, newer);
+      await t.pump();
+      await t.pump();
+      expect(w.c.page.nodes, hasLength(1));
     });
   });
 
@@ -318,12 +455,93 @@ void main() {
     });
   });
 
+  group('a sheet name nobody typed in, and a rename from sync:', () {
+    final formulas = boxOf([
+      sheetJson([
+        ['1'],
+      ], name: 'Main'),
+      sheetJson([
+        [
+          {'f': '=Main!A1'},
+        ],
+      ], name: 'Other'),
+    ]);
+
+    Future<SheetWorld> renamed(WidgetTester t) async {
+      final w = SheetWorld(t, formulas);
+      await w.pump();
+      await w.click('A1');
+      await w.run(SheetTool.renameSheet.id);
+      w.outside(edited(w.saved, (c) => c.renameSheet(0, 'Budget')));
+      await t.pump();
+      await t.pump();
+      expect(find.byKey(sheetNameFieldKey), findsOneWidget);
+      return w;
+    }
+
+    void expectTheirs(SheetWorld w) {
+      expect(w.saved.sheets.first.name, 'Budget');
+      expect(w.cell('Other!A1'), '=Budget!A1');
+      expect(w.c.canUndo, isFalse, reason: 'nothing is written');
+    }
+
+    testWidgets('a click on a cell leaves theirs', (t) async {
+      final w = await renamed(t);
+      await w.click('B2');
+      expect(find.byKey(sheetNameFieldKey), findsNothing);
+      expectTheirs(w);
+    });
+
+    testWidgets('so does commitOpenEditors', (t) async {
+      final w = await renamed(t);
+      w.c.commitOpenEditors();
+      expectTheirs(w);
+      await t.pump();
+    });
+
+    testWidgets('so does a box that is taken away', (t) async {
+      final w = await renamed(t);
+      await t.pumpWidget(const SizedBox());
+      await t.pump();
+      expectTheirs(w);
+    });
+
+    testWidgets('a name that is typed is still written', (t) async {
+      final w = await renamed(t);
+      await t.enterText(find.byKey(sheetNameFieldKey), 'Costs');
+      await w.click('B2');
+      expect((w.saved.sheets.first.name, w.cell('Other!A1')), ('Costs', '=Costs!A1'));
+    });
+  });
+
   testWidgets('a type that is disallowed: it is written first', (t) async {
     final w = await typing(t);
     w.c.disallowedTypes = {SheetCodec.id};
     await t.pump();
     expect(find.byType(SheetBoxView), findsNothing);
     expect(w.cell('B2'), 'typed');
+  });
+
+  testWidgets('a page that changes another cell disallows the type: both are kept, and nothing is read after', (t) async {
+    final w = await typing(t);
+    final theirs = commitBox(
+      w.record,
+      const SheetCodec(),
+      edited(start, (c) => c.commitText(at(start, 'A3'), 'theirs')),
+      device: 'other',
+      at: 1900000000000,
+    );
+    final read = w.codec.decodes;
+    w.c.applyExternal(
+      w.c.page.withMeta(w.c.page.meta.withBoxType(SheetCodec.id, false)).replaceNode(theirs),
+      save: false,
+    );
+    w.c.disallowedTypes = {SheetCodec.id};
+    await t.pump();
+    await t.pump();
+    expect((w.cell('B2'), w.cell('A3')), ('typed', 'g'));
+    expect(w.record.conflicts.single.node, theirs.toRaw());
+    expect(w.codec.decodes, read, reason: 'a disallowed box is not decoded');
   });
 
   testWidgets('over a cap: Enter keeps it with the reason; the host\'s commit writes it', (t) async {
@@ -337,5 +555,42 @@ void main() {
     expect(w.selected, 'B2', reason: 'the draft stays where it is');
     w.c.commitOpenEditors();
     expect(w.cell('B2'), long);
+  });
+
+  group('over a cap in a new, still empty box: the box stays', () {
+    final long = 'x' * 32768;
+    Future<SheetWorld> left(WidgetTester t) async {
+      final w = SheetWorld(t, const SheetCodec().create());
+      await w.pump();
+      await w.click('A1');
+      await w.type('x');
+      await t.enterText(find.byKey(sheetCellEditorKey), long);
+      await w.key(LogicalKeyboardKey.enter);
+      await t.tap(find.byKey(outsideKey), kind: PointerDeviceKind.mouse);
+      await t.pump();
+      await t.pump();
+      expect(w.c.page.node(w.id), isNotNull);
+      expect(w.draftText, long);
+      return w;
+    }
+
+    testWidgets('with the text the host then asks for', (t) async {
+      final w = await left(t);
+      w.c.commitOpenEditors();
+      await t.pump();
+      expect(w.cell('A1'), long);
+    });
+
+    testWidgets('until the draft is dropped and the box is left', (t) async {
+      final w = await left(t);
+      await t.tap(find.byKey(sheetCellEditorKey), kind: PointerDeviceKind.mouse);
+      await t.pump();
+      await w.key(LogicalKeyboardKey.escape);
+      expect(w.c.page.node(w.id), isNotNull, reason: 'it has the keyboard');
+      await t.tap(find.byKey(outsideKey), kind: PointerDeviceKind.mouse);
+      await t.pump();
+      await t.pump();
+      expect(w.c.page.node(w.id), isNull, reason: 'nothing was typed in the end');
+    });
   });
 }

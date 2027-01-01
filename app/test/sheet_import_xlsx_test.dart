@@ -274,6 +274,23 @@ void main() {
       );
     });
 
+    test('a fraction of a second is lost, and reported, in a date spelled out as in a number', () {
+      final made = _import(
+        buildWorkbook([
+          sheetXml(
+            '<row r="1"><c r="A1" t="d"><v>2024-02-29T12:00:00.900Z</v></c><c r="B1" t="d"><v>2024-02-29T12:00:00.5</v></c>'
+            '<c r="C1" t="d"><v>2024-02-29T12:00:00.000Z</v></c><c r="D1" t="d"><v>2024-02-29T12:00:00.002Z</v></c>'
+            '<c r="E1" t="d"><v>2024-02-29</v></c><c r="F1" t="d"><f>A1</f><v>2024-02-29T12:00:00.900Z</v></c></row>',
+          ),
+        ]),
+      );
+      final data = sheetDataOf(made);
+      for (final at in ['A1', 'B1', 'C1', 'D1']) {
+        expect(sheetContent(data, at), DateValue.of(2024, 2, 29, 12 * 3600));
+      }
+      expect(made.report, ['Fractions of a second: 2 (Main!A1, Main!B1)']);
+    });
+
     test('bold, alignment, widths and the header row', () {
       final data = _read(
         buildWorkbook(
@@ -492,6 +509,42 @@ void main() {
           'xl/model/item.data: 1',
         ]..sort(),
       );
+    });
+
+    test('formulas with another result in Excel, by sheet and cell', () {
+      final made = _import(
+        buildWorkbook([
+          sheetXml(
+            '<row r="1"><c r="A1" t="str"><f>TEXT(DATE(2024,1,5),"mmm")</f><v>Jan</v></c>'
+            '<c r="B1"><f>1+1</f><v>2</v></c><c r="C1"><f>TODAY()</f><v>45000</v></c><c r="D1"><f>1+2</f></c></row>',
+          ),
+          sheetXml(
+            '<row r="1"><c r="A1" t="str"><f>IFERROR(TEXT(DATE(2024,1,5),"#,##0"),0)</f><v>45,296</v></c></row>',
+            name: 'My sheet',
+          ),
+        ]),
+      );
+      expect(made.report, [
+        'Formulas with another result in Excel: 2 (Main!A1 = "Jan", \'My sheet\'!A1 = "45,296")',
+      ]);
+      expect(sheetCell(sheetDataOf(made), 'A1')!.cached, isNull);
+      expect(sheetContent(sheetDataOf(made), 'A1'), const FormulaContent('=TEXT(DATE(2024,1,5),"mmm")'));
+    });
+
+    test('a 1904 workbook whose results agree has no line', () {
+      final made = _import(
+        buildWorkbook(
+          [
+            sheetXml(
+              '<row r="1"><c r="A1" s="1"><v>43889</v></c><c r="B1"><f>A1</f><v>43889</v></c>'
+              '<c r="C1" s="1"><f>A1+1</f><v>43890</v></c><c r="D1" s="2"><f>C1-A1-0.5</f><v>0.5</v></c></row>',
+            ),
+          ],
+          styles: stylesOf(['yyyy-mm-dd', 'h:mm']),
+          date1904: true,
+        ),
+      );
+      expect(made.report, isNot(contains(startsWith('Formulas with another result'))));
     });
 
     test('charts and images no sheet names, chart sheets and lost sheets', () {

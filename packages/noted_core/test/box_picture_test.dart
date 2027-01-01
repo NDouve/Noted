@@ -8,7 +8,7 @@ import 'dart:typed_data';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:noted_core/noted_core.dart';
 
-// The picture snapshot (0035, `noted.picture`, Box API 0.35): written with the
+// The picture snapshot (0035, `noted.picture`, Box API 0.33): written with the
 // content, and never lost, stale or leaked by what rewrites a box.
 
 /// A PNG chunk, its CRC left 0: a picture snapshot's isn't checked.

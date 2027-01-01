@@ -4,6 +4,29 @@
 
 import 'package:noted_core/noted_core.dart' show StewardLevel;
 
+/// One thing to switch about a steward replacing text others wrote in a box.
+final class StewardReplaceChoice {
+  const StewardReplaceChoice({required this.key, required this.steward, required this.allow, required this.on, required this.run});
+
+  /// The steward's id, or its code where it has none.
+  final String key;
+
+  /// The steward's name as shown.
+  final String steward;
+
+  /// Allows it; false: stops it.
+  final bool allow;
+
+  /// Whether the right counts now: stored, confirmed on this machine, and the
+  /// steward may write the box.
+  final bool on;
+
+  /// Makes the choice; throws what is fit to show when nothing was changed.
+  final Future<void> Function() run;
+
+  String get label => allow ? 'Let $steward replace text I wrote' : 'Stop $steward replacing text I wrote';
+}
+
 /// What the steward's boxes need from the app (0239): inserting them,
 /// issuing and revoking Organize codes and the closed-writes switch (box
 /// settings, kept out of undo), a box's steward level, and the inbox
@@ -41,6 +64,22 @@ abstract interface class StewardActions {
   /// note or flow box; Read and Organize on an AI box that [code] made; none
   /// on any other box, a user's own AI box included.
   Set<StewardLevel> stewardLevelsOffered(String boxId, String code);
+
+  /// What the user can switch about stewards replacing text others wrote in box
+  /// [boxId] on the open page: Allow for each steward approved here that has
+  /// Write or Organize in a writable note box, Stop for each right the box
+  /// holds, whoever it is for. Both while the right waits for its confirmation
+  /// on this machine.
+  List<StewardReplaceChoice> replaceChoices(String boxId);
+
+  /// Asks which of [replaceChoices] to make, for a button that stands for all.
+  Future<void> chooseReplace(String boxId);
+
+  /// Whether box [boxId] on the open page has *Previous versions*.
+  bool hasPreviousVersions(String boxId);
+
+  /// Shows the earlier texts kept of box [boxId], each with Restore.
+  Future<void> showPreviousVersions(String boxId);
 
   /// The rollover mode of box [boxId] on the open page, as its wire value
   /// (`off`, `size` or `steward`), or null when the box menu offers none (not a

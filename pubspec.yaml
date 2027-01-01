@@ -22,6 +22,7 @@ workspace:
   - packages/boxes/sheet
   - packages/boxes/steward
   - packages/noted_mcp
+  - packages/noted_connector
   - packages/noted_auth
   - packages/noted_sync
 

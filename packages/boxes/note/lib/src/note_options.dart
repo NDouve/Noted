@@ -8,6 +8,8 @@ import 'package:appflowy_editor/appflowy_editor.dart';
 import 'package:flutter/material.dart';
 import 'package:noted_canvas/noted_canvas.dart' show DesignMetrics;
 
+import 'note_page_undo.dart';
+
 /// How another box type marks some of the note blocks it shows (for
 /// example the AI box marks blocks an AI wrote). Opt-in: the note box itself
 /// uses none.
@@ -37,11 +39,13 @@ final class NoteEditorOptions {
     this.beforeCommit,
     this.copyHandler,
     this.lockSignal,
+    this.flushSignal,
     this.privateInput = false,
     this.documentCurrent,
     this.cutRefused,
     this.cutStale,
     this.textRefused,
+    this.pageUndo,
   });
 
   /// Marks some top-level blocks, in the editor and in the light view alike.
@@ -72,6 +76,12 @@ final class NoteEditorOptions {
   /// until the user closes them.
   final Listenable? lockSignal;
 
+  /// Fires when the host is about to end this editor's generation while it can
+  /// still save: typed text the editor holds back (on iOS and Android it is
+  /// applied a moment after it arrives) is applied and committed before the
+  /// signal returns. Never during a build. Null: it is applied in its own time.
+  final Listenable? flushSignal;
+
   /// Whether the host's record still holds what this editor shows. A Cut
   /// deletes only while it returns true (a sync may have replaced the record
   /// while the Cut waited for its copy). Null: always.
@@ -93,6 +103,11 @@ final class NoteEditorOptions {
   /// Opens the keyboard with learning, suggestions and autocorrect off (an
   /// encrypted box's editor; invariant 3). Default: the platform's own.
   final bool privateInput;
+
+  /// How an editing session becomes one page undo step, which holds the
+  /// document in the clear for as long as the page is open. Null (the default):
+  /// none is recorded, as an encrypted box must have it (invariant 3).
+  final NotePageUndo? pageUndo;
 }
 
 /// Wraps [child], a top-level block, with the mark of [mark] while it is

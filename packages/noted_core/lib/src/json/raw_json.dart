@@ -28,6 +28,10 @@ final class RawJson {
 
   final String text;
 
+  /// The length of [text] in UTF-16 code units, to check a size before
+  /// decoding.
+  int get length => text.length;
+
   /// Decodes the value. Each call returns a fresh object.
   Object? decode() => jsonDecode(text);
 
