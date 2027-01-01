@@ -932,10 +932,14 @@ Row '7 the user''s files in the installed folder survive an upgrade and an unins
   Assert (($left -join '|') -eq (@($mine | Sort-Object) -join '|')) "only the user's files are left ($($left -join ', '))"
   Assert ($r.Text.Contains('Files that didn''t come with Noted are still in')) 'the uninstaller says files are left'
   Assert ($null -eq (Get-Entry)) 'the uninstall entry is gone'
-  # Installing again over such a folder keeps them too.
+  # Without Noted's list the folder is the user's own: installing again keeps
+  # it whole beside the new one.
+  $before = Get-Tree $installed
   Install $Shipped
-  foreach ($name in $mine) { Assert (Test-Path -LiteralPath (Join-Path $installed $name)) "$name is there after installing again" }
-  Assert-NothingBeside
+  Assert-Installed $shippedName
+  $beside = @(Get-Beside)
+  Assert ($beside.Count -eq 1 -and $beside[0] -like 'Noted.kept-*') "one kept folder after installing again ($($beside -join ', '))"
+  Assert-Same $before (Join-Path $programs $beside[0]) 'the folder that was kept'
 }
 
 Row '7b a user file whose name the new version takes is kept beside it' {

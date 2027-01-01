@@ -195,6 +195,8 @@ var
   // The files this setup installs, and the folders it couldn't empty.
   NewFiles: TStringList;
   KeptFolders: String;
+  // The folders Noted's setup didn't make, kept whole.
+  KeptWhole: String;
   // A partly removed version that was set aside whole.
   SetAside: String;
   // Recover has changed something, so a refusal can't say nothing was.
@@ -458,8 +460,42 @@ begin
   end;
 end;
 
-// Adds the names in a list of installed files to Names. False when there is
-// no list.
+// Whether the list is one of Noted's: its first line is '# Noted ' and four
+// numbers with dots, as Write-InstalledFileList in build-installer.ps1 writes
+// it. What another list names is never deleted.
+function ListCounts(const ListPath: String): Boolean;
+var
+  Lines: TArrayOfString;
+  Version, Part: String;
+  I, Digits, Dots: Integer;
+begin
+  Result := False;
+  if not FileExists(ListPath) then
+    Exit;
+  if not LoadStringsFromFile(ListPath, Lines) then
+    Exit;
+  if GetArrayLength(Lines) = 0 then
+    Exit;
+  if Copy(Lines[0], 1, 8) <> '# Noted ' then
+    Exit;
+  Version := Copy(Lines[0], 9, Length(Lines[0]));
+  Digits := 0;
+  Dots := 0;
+  for I := 1 to Length(Version) do begin
+    Part := Copy(Version, I, 1);
+    if Pos(Part, '0123456789') > 0 then
+      Digits := Digits + 1
+    else if (Part = '.') and (Digits > 0) then begin
+      Dots := Dots + 1;
+      Digits := 0;
+    end else
+      Exit;
+  end;
+  Result := (Dots = 3) and (Digits > 0);
+end;
+
+// Adds the names in a list of installed files to Names, whoever wrote it.
+// False when there is no list.
 function AddNames(const ListPath: String; const Names: TStringList): Boolean;
 var
   Lines: TArrayOfString;
@@ -582,7 +618,26 @@ begin
   end;
 end;
 
-// Removes a version that was put aside, with a complete version in A. The
+// Keeps a folder Noted's setup didn't make as it is, renamed
+// Noted.kept-<time>. An empty one is removed.
+procedure KeepWhole(const Dir: String);
+var
+  Kept: String;
+begin
+  if RemoveDir(Dir) or not Exists(Dir) then begin
+    Note('removed ' + Dir + ', which was empty');
+    Exit;
+  end;
+  Kept := FreeName('kept');
+  if not MoveItem(Dir, Kept, 10) then
+    Kept := Dir;
+  Note('kept whole ' + Kept);
+  KeptWhole := KeptWhole + #13#10 + Kept;
+end;
+
+// Removes a version that was put aside, with a complete version in A. Only a
+// folder whose list counts is one, or a half-done install with no list at all
+// (it may have been stopped before its list landed); others are kept whole. The
 // marker goes first (without it Dir never counts as a whole version again)
 // and the list last (a stopped clean-up can be finished with it). A folder
 // that isn't empty afterwards is renamed Noted.kept-<time>.
@@ -590,16 +645,24 @@ procedure CleanFolder(const Dir: String; const HalfDone: Boolean);
 var
   Names: TStringList;
   Kept: String;
+  Listed: Boolean;
 begin
   if not Exists(Dir) then
     Exit;
+  Listed := ListCounts(Dir + '\{#ManifestName}');
+  if not Listed and (not HalfDone or Exists(Dir + '\{#ManifestName}')) then begin
+    KeepWhole(Dir);
+    Exit;
+  end;
   Note('cleaning ' + Dir);
   Names := NewNames;
   try
-    // A half-done install may have been stopped before its list landed.
-    if not AddNames(Dir + '\{#ManifestName}', Names) and HalfDone then begin
+    if Listed then
+      AddNames(Dir + '\{#ManifestName}', Names)
+    else begin
       Names.AddStrings(NewFiles);
-      AddNames(AppDir + '\{#ManifestName}', Names);
+      if ListCounts(AppDir + '\{#ManifestName}') then
+        AddNames(AppDir + '\{#ManifestName}', Names);
     end;
     DeleteOurs(Dir + '\{#MarkerName}');
     DeleteOurs(Dir + '\{#TrialName}');
@@ -624,6 +687,9 @@ begin
   if SetAside <> '' then
     SuppressibleMsgBox('An earlier version of Noted was only partly removed. What was left of it is in ' + SetAside + '. If you need nothing from it, you can delete it.', mbInformation, MB_OK, IDOK);
   SetAside := '';
+  if KeptWhole <> '' then
+    SuppressibleMsgBox('The folder Noted was installed over wasn''t put there by Noted''s setup. It was kept as it was:' + KeptWhole, mbInformation, MB_OK, IDOK);
+  KeptWhole := '';
   if KeptFolders <> '' then
     SuppressibleMsgBox('Some files in Noted''s old folder weren''t part of the new version and couldn''t be moved to it. They are in:' + KeptFolders, mbInformation, MB_OK, IDOK);
   KeptFolders := '';
@@ -680,8 +746,9 @@ var
   Kept: String;
 begin
   Result := '';
-  // Only by hand: there is nothing to go back to, so A is kept.
-  if Exists(TrialPath) and not HasMarker(PreviousDir) then
+  // Only by hand: there is nothing to go back to, so A is kept. In a folder
+  // Noted's setup didn't make, a file by that name is the user's.
+  if Exists(TrialPath) and not HasMarker(PreviousDir) and ListCounts(AppDir + '\{#ManifestName}') then
     DeleteOurs(TrialPath);
   if not Exists(PreviousDir) then
     Exit;
