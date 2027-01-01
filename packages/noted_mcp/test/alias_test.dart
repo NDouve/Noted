@@ -551,6 +551,18 @@ void main() {
       expect(direct.text, 'Your code expired yesterday.');
     });
 
+    test('a read and describe_code hide it too', () async {
+      writeAliases({'Chat': codeWriter});
+      await fake(answer: (_) => expired.encode());
+      final s = await connect();
+      for (final (name, args) in [('describe_code', <String, Object?>{}), ('read_page', <String, Object?>{'page_id': Ids.binderPriv})]) {
+        final viaAlias = await call(s, name, {...args, 'code_alias': 'Chat'});
+        expect((viaAlias.error, viaAlias.text), (true, badCodeText), reason: name);
+        final direct = await call(s, name, {...args, 'code': codeWriter});
+        expect(direct.text, contains('has expired'), reason: name);
+      }
+    });
+
     test('the label call after a write is unexpired too', () async {
       writeAliases({'Chat': codeWriter});
       await fake(

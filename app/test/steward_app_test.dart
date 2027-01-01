@@ -160,6 +160,42 @@ void main() {
     expect(asked, hasLength(1));
   });
 
+  test('an expired Organize code given directly is told it expired, approved or not; any other stays no code', () async {
+    await nb.insertSteward();
+    final box = boxOf(stewardBoxTypeId)!;
+    final past = DateTime.now().subtract(const Duration(minutes: 1));
+    final code = await nb.connectSteward(box, 'Mine', expires: past);
+    final id = parseAiToken(code)!.id;
+    Future<AiLinkResponse> describe(String code) => nb.handleAiLink(AiLinkDescribeCode(code: code, session: 's', app: 'Test'));
+    Future<AiLinkResponse> read(String code) => nb.handleAiLink(AiLinkAccess(code: code, session: 's', app: 'Test', action: AiLinkAction.readPage, target: nb.currentId));
+    List<String> logged() => [for (final e in service.log.entries()) '${e.op} ${e.code} ${e.result}'];
+    final expired = AiLinkResponse.error(AiLinkCode.expired).encode();
+    final none = AiLinkResponse.error(AiLinkCode.badCode).encode();
+
+    // Never approved here: as a steward tool answers it, and no one is asked.
+    expect((await tool(code, 'steward_info') as AiLinkError).code, AiLinkCode.expired);
+    expect((await describe(code)).encode(), expired);
+    expect((await read(code)).encode(), expired);
+    expect(logged(), ['steward_steward_info $id expired', 'describe_code $id expired', 'read_page $id expired']);
+    // Approved here before it expired.
+    service.store.approveSteward(id, binder: nb.binders.single.binder!.id, box: box, closedWrites: false);
+    expect((await describe(code)).encode(), expired);
+    expect((await read(code)).encode(), expired);
+    expect(logged(), hasLength(5));
+    // With another secret, an unknown code, and once it is revoked.
+    final wrong = '${code.substring(0, code.length - 4)}AAAA';
+    final unknown = newAiToken().token;
+    for (final other in [wrong, unknown]) {
+      expect((await describe(other)).encode(), none);
+      expect((await read(other)).encode(), none);
+    }
+    await nb.revokeSteward(box, id);
+    expect((await describe(code)).encode(), none);
+    expect((await read(code)).encode(), none);
+    expect(logged(), hasLength(5));
+    expect(asked, isEmpty);
+  });
+
   test('a revoked code is refused and nothing changes', () async {
     final code = await connected();
     expect((await tool(code, 'steward_info')).ok, isTrue);

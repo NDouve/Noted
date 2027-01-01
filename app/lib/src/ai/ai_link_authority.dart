@@ -721,12 +721,12 @@ class AiLinkAuthority {
       }
     }
     // An Organize code reads as a binder Reader (0239): the pages its steward
-    // reaches. It is described once it is approved; until then, and when it is no
-    // longer good, it answers as a code that doesn't exist.
+    // reaches. Expired, it is told so, approved or not, as a tool is (0108); else
+    // it is described once approved, and otherwise answers as no code.
     if (first.error == AiLinkCode.badCode && (request is AiLinkAccess || request is AiLinkDescribeCode)) {
       final (hit: _, code: organize, :error) = await _verifySteward(request.code);
       if (request is AiLinkAccess && error == null) return _stewardAccess(request, deadline, open);
-      if (request is AiLinkDescribeCode && organize != null && organize.isApproved && (error == null || error == AiLinkCode.busy)) {
+      if (organize != null && (error == AiLinkCode.expired || request is AiLinkDescribeCode && organize.isApproved && (error == null || error == AiLinkCode.busy))) {
         _log(request, organize, error?.wire ?? 'ok');
         return error == null ? AiLinkDescribed.of(organize) : AiLinkResponse.error(error);
       }
