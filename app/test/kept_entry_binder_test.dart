@@ -273,6 +273,34 @@ void main() {
     expect(entries(), hasLength(both ? 1 : 0));
   });
 
+  for (final moves in [false, true]) {
+    test("edits whose file names no binder, left in the folder by a removed one: ${moves ? 'a page with the same id moved there' : 'an edit of the other one that is kept for its closed page'} goes beside them", () async {
+      final loose = await nb.createPage();
+      await nb.flush();
+      await nb.open(nb.tree.roots.firstWhere((p) => nb.binderOfPage(p.id) == null && p.id != loose).id);
+      final at = nb.defaultFolderPath, was = readPage(File('$at/$loose.canvas').readAsStringSync());
+      NotedPage titled(String t) => was.withMeta(was.meta.withTitle(t));
+      final store = nb.recoveryStoreForTest!;
+      final e = await store.write(folder: nb.binders.single.path, page: titled('Theirs'), baseText: writePage(was), time: DateTime.utc(2026));
+      e.file.writeAsStringSync(jsonEncode(read(e.file)..remove('binder')));
+      await nb.refreshRecoveryIndexForTest();
+      await nb.removeBinder(nb.binders.single.path);
+      await swap();
+      await nb.addBinder(work);
+      final folder = nb.binders.single.path;
+      if (moves) {
+        await store.write(folder: at, page: titled('Own'), baseText: writePage(was), time: DateTime.utc(2026, 2));
+        expect(await nb.moveToLocation(loose, binderPath: folder), isTrue);
+        await replay();
+        expect(readPage(File('$work/$loose.canvas').readAsStringSync()).meta.title, 'Own');
+      } else {
+        expect((await nb.keepClosedForTest(titled('Own'), was, folder)).safe, isTrue);
+        expect([for (final f in entries()) readPage(read(f)['page'] as String).meta.title], unorderedEquals(['Theirs', 'Own']));
+      }
+      expect(readPage(read(e.file)['page'] as String).meta.title, 'Theirs');
+    });
+  }
+
   for (final declined in [true, false]) {
     test('a binder with a kept title and kept edits, ${declined ? 'its removal declined: it has both' : 'removed: the title is gone, the edits wait for it alone'}', () async {
       final box = await keptBox();

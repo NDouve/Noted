@@ -3939,11 +3939,10 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   Iterable<RecoveryEntry> _keptIn(String key) => [for (final e in _recovery?.indexEntries ?? const <RecoveryEntry>[]) if (_key(e.folder) == key) e];
 
   // The entries of page [id] in [folder] that are not another binder's.
-  List<RecoveryEntry> _entriesIn(RecoveryStore rec, String folder, String id) {
-    final at = _binderAt(folder);
-    return [for (final e in rec.entriesFor(folder, id)) if (at == null || (_keptBinders.idOf(e) ?? at) == at) e];
-  }
+  List<RecoveryEntry> _entriesIn(RecoveryStore rec, String folder, String id) => [for (final e in rec.entriesFor(folder, id)) if (!_ofAnother(e)) e];
 
+  // Whether [e] is of another binder than the one that its folder is listed for, or was last.
+  bool _ofAnother(RecoveryEntry e) => (_keptBinders.idOf(e) ?? _binderAt(e.folder)) != (_binderAt(e.folder) ?? _keptBinders.idOf(e));
   // The id of the binder that [folder] is listed for, or was last.
   String? _binderAt(String folder) => _binderIds[_key(folder)] ?? _removedIds[_key(folder)];
 
@@ -21476,6 +21475,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   // copies fail, take too long or leave no room, the entry is written beside.
   //
   // [beside]: an entry that isn't listed in the index is left alone as well.
+  // Another binder's entry always is, though its file may not say whose it is.
   // [canvasHeld]: entries that are passed over as well, but whose edits are in
   // [page]. [onGen] hears each generation before it is written; [older] deletes the
   // other entries, before any look. [atRisk]: boxes whose embedded files may be
@@ -21501,7 +21501,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       final gen = rec.generationFor(folder, time, baseText, writePage(page));
       onGen?.call(gen);
       replaceable.add(gen);
-      return tx.write(folder: folder, page: page, baseText: baseText, time: time, replaceable: replaceable, beside: beside, passOver: {...passOver, ...canvasHeld, for (final x in copies.keys) x.key});
+      return tx.write(folder: folder, page: page, baseText: baseText, time: time, replaceable: replaceable, beside: beside, passOver: {...passOver, ...canvasHeld, for (final x in copies.keys) x.key, for (final x in rec.entriesFor(folder, page.id)) if (_ofAnother(x)) x.key});
     }
 
     final by = (folder: folder, pageId: page.id, page: writePage(page), base: baseText);
