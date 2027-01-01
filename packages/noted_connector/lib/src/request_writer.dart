@@ -8,6 +8,8 @@ import 'dart:typed_data';
 
 import 'package:noted_core/noted_core_read.dart';
 // ignore: implementation_imports
+import 'package:noted_core/src/merge/conflict_copy.dart' show conflictCopyName;
+// ignore: implementation_imports
 import 'package:noted_core/src/model/ids.dart' show newId;
 // ignore: implementation_imports
 import 'package:noted_core/src/storage/dataless.dart' show hasStub, isDataless, stubTargetName;
@@ -15,6 +17,8 @@ import 'package:noted_core/src/storage/dataless.dart' show hasStub, isDataless, 
 import 'package:noted_core/src/storage/exclusive_publish.dart' show isFolderOfIdentity;
 // ignore: implementation_imports
 import 'package:noted_core/src/storage/replace_if_unchanged.dart';
+// ignore: implementation_imports
+import 'package:noted_core/src/storage/stored_read.dart' show StoredBytes, readStored;
 import 'package:noted_mcp/noted_mcp.dart' show LockClass, LockGate, LockIdentity;
 
 import 'storage.dart';
@@ -85,8 +89,9 @@ abstract interface class RequestReceipts {
 }
 
 /// What section 2 says of a request, on files read now: why it may not be sent,
-/// or what is asked again in the same uninterrupted step as the write.
-typedef RequestCheck = ({RequestAnswer? refusal, bool Function() stands});
+/// or what is asked again before a write, and in the same uninterrupted step as a
+/// publication ([RequestCheck.unchanged] reads the files again: only there).
+typedef RequestCheck = ({RequestAnswer? refusal, bool Function() stands, bool Function() unchanged});
 
 /// One request to send.
 final class RequestOrder {
@@ -125,7 +130,7 @@ final class RequestOrder {
 
 /// The queue files of a folder, as read at one time.
 final class QueueView {
-  QueueView._(this.requests, this.results, this.months, this.setAside, this.unreadable);
+  QueueView._(this.requests, this.results, this.months, this.setAside, this.leftovers, this.unreadable, this.unjudged);
 
   final Map<String, QueuedRequest> requests;
   final Map<String, RequestResult> results;
@@ -137,9 +142,16 @@ final class QueueView {
   /// set aside, by name: the asides.
   final Map<String, List<String>> setAside;
 
+  /// The files set aside beside a month file that is there, by its name.
+  final Map<String, List<String>> leftovers;
+
   /// Whether a queue file or the folder can't be read, so that it isn't known
   /// what they hold.
   final bool unreadable;
+
+  /// Why a queue file can't be judged, so that a request it holds may not be
+  /// seen; null when all were.
+  final String? unjudged;
 
   /// What became of the request [id], or null.
   RequestResult? resultOf(String id) => results[id];
@@ -165,6 +177,9 @@ final class RequestWriter {
   /// How long Noted's lock is held at most (0144).
   Duration lockLimit = const Duration(seconds: 5);
 
+  /// A test seam for how long the lock has been held. Null in production.
+  Duration Function()? debugHeldFor;
+
   /// How often a request is tried while others change the file.
   static const int tries = 5;
 
@@ -179,6 +194,12 @@ final class RequestWriter {
   static const String noExclusive = 'The drive of the binder\'s folder can\'t add a file without replacing, so this server writes nothing there.';
   static const String tooManyWaiting = '$requestMaxUnfinished requests wait for Noted in this binder. No more are queued until Noted has answered some.';
   static const String fileFull = 'The binder\'s queue file of this month is full.';
+  static const String queuesTooLarge = 'The binder\'s queue files are too large together to be read. The user has to look in the binder\'s folder.';
+  static const String unjudgedQueue =
+      'One of the binder\'s queue files is too large, newer or not one this server knows, so it can\'t be told whether the request is already there. The user has to look in the binder\'s folder.';
+
+  /// The most that is read from the queue files of one folder.
+  static const int queuesMaxBytes = 32 * 1024 * 1024;
   static const String lineTooLong = 'The request is too long: its line may have 64 KB at most.';
   static const String changing = 'The queue file kept changing. Call again with the same entry_id.';
   static const String withdrawn = 'What this server may do, or the binder, changed before the request was sent, so it wasn\'t sent. Call again.';
@@ -187,11 +208,31 @@ final class RequestWriter {
   static const String unsure = 'It can\'t be told whether the request was queued. Call again with the same entry_id.';
 
   static final String _sep = Platform.pathSeparator;
-  static final RegExp _aside = RegExp(r'^(noted-requests-[0-9]{4}-[0-9]{2}\.jsonl)\.[0-9]+-[0-9a-f]+-[0-9a-f]+\.cas-(old|verified)$');
+  static final RegExp _aside = RegExp(r'^(noted-requests-[0-9]{4}-[0-9]{2}\.jsonl)(\.[0-9]+-[0-9a-f]+-[0-9a-f]+\.cas-(old|verified))+$');
+  static final RegExp _temporary = RegExp(
+    r'^\.noted-requests(-[0-9]{4}-[0-9]{2}\.jsonl)?\.noted_connector-[0-9]+-[0-9a-f]{16}(-probe)?\.tmp$',
+  );
+
+  // The temporary files this process is writing.
+  static final Set<String> _inUse = {};
 
   final Map<String, Future<void>> _turns = {};
 
   Future<void> _step(RequestStep step) async => await onStep?.call(step);
+
+  /// Whether [path], a file that is no link, is Noted's lock under another name:
+  /// opening and closing it would let go of the lock (not on Windows).
+  bool isLock(String path) {
+    final data = _to.notedData;
+    if (data == null || Platform.isWindows) return false;
+    try {
+      final lock = LockGate.lockPath(data);
+      if (FileSystemEntity.typeSync(lock) == FileSystemEntityType.notFound) return false;
+      return FileSystemEntity.identicalSync(path, File(lock).resolveSymbolicLinksSync());
+    } on FileSystemException {
+      return true;
+    }
+  }
 
   /// Completes when nothing is sent any more.
   Future<void> get idle => Future.wait(_turns.values.toList());
@@ -213,41 +254,78 @@ final class RequestWriter {
     final requests = <ChangeRequest>[], results = <RequestResult>[];
     final months = <String, ({Uint8List bytes, QueueFile<ChangeRequest> file})>{};
     final asides = <String, List<String>>{};
-    var unreadable = false;
+    var unreadable = false, total = 0;
+    String? unjudged;
     try {
       final entries = await Directory(folder).list(followLinks: false).toList()
         ..sort((a, b) => a.path.compareTo(b.path));
       final identity = _to.notedData == null ? LockIdentity.none : await LockIdentity.of(_to.notedData!);
       for (final e in entries) {
         final listed = e.path.split(_sep).last, name = stubTargetName(listed) ?? listed;
-        if (_aside.firstMatch(name)?.group(1) case final month?) {
-          (asides[month] ??= []).add(name);
-          continue;
-        }
+        // A set-aside file's lines count as read.
+        final month = _aside.firstMatch(name)?.group(1);
         final isResults = isRequestResultsFileName(name);
-        if (!isResults && !isRequestFileName(name)) continue;
+        if (month == null && !isResults && !isRequestFileName(name)) continue;
+        if (month != null) (asides[month] ??= []).add(name);
         // Not downloaded, a link or a folder: what it holds isn't known.
         if (listed != name || e is! File || isDataless(e.path) || await identity.isLock(e.path)) {
           unreadable = true;
           continue;
         }
-        // One over the limit isn't read at all.
-        final bytes = await e.length() > requestFileMaxBytes ? null : await e.readAsBytes();
+        // One over the limit isn't read at all, nor is any past the total.
+        final length = await e.length();
+        if (length > requestFileMaxBytes) {
+          if (!isResults) unjudged ??= unjudgedQueue;
+        } else if ((total += length) > queuesMaxBytes) {
+          unjudged = queuesTooLarge;
+          continue;
+        }
+        Uint8List? bytes;
+        if (length <= requestFileMaxBytes) {
+          final stored = await readStored(e.path);
+          if (stored is! StoredBytes) {
+            unreadable = true;
+            continue;
+          }
+          bytes = stored.bytes;
+        }
         if (isResults) {
-          if (bytes != null) results.addAll(QueueFile.results(bytes, binderId: binderId).lines);
+          if (bytes != null) {
+            final read = QueueFile.results(bytes, binderId: binderId);
+            results.addAll(read.lines);
+            if (read.problem != null && read.problem != QueueProblem.otherBinder) unjudged ??= unjudgedQueue;
+          } else {
+            unjudged ??= unjudgedQueue;
+          }
           continue;
         }
         final file = bytes == null ? null : QueueFile.requests(bytes, binderId: binderId);
-        if (file != null) requests.addAll(file.lines);
-        if (isRequestMonthName(name)) {
+        if (file != null) {
+          requests.addAll(file.lines);
+          if (file.problem != null && file.problem != QueueProblem.otherBinder) unjudged ??= unjudgedQueue;
+        }
+        if (month == null && isRequestMonthName(name)) {
           months[name] = (bytes: bytes ?? Uint8List(0), file: file ?? QueueFile.requests(Uint8List(requestFileMaxBytes + 1), binderId: binderId));
         }
       }
     } on FileSystemException {
       unreadable = true;
     }
-    asides.removeWhere((month, _) => months.containsKey(month));
-    return QueueView._(requestsById(requests), resultsById(results), months, asides, unreadable);
+    return QueueView._(
+      requestsById(requests),
+      resultsById(results),
+      months,
+      {
+        for (final a in asides.entries)
+          if (!months.containsKey(a.key)) a.key: a.value,
+      },
+      {
+        for (final a in asides.entries)
+          if (months.containsKey(a.key)) a.key: a.value,
+      },
+      unreadable,
+      unjudged,
+    );
   }
 
   /// Sends [order], or says why not. Never throws.
@@ -267,7 +345,11 @@ final class RequestWriter {
       // 1 and 2: a look, and what it answers by itself. Nothing is written.
       final first = await read(folder, o.binderId);
       await _step(RequestStep.looked);
-      if (first.setAside.isEmpty && !first.unreadable) {
+      // A receipt that settles the answer is told whatever the folder or the
+      // lock shows now.
+      final receipt = _receipts.of(o.connectionId, o.requestId);
+      final isSettled = receipt != null && (receipt.hash != o.hash || receipt.binderId != o.binderId || receipt.isLanded);
+      if (isSettled || first.setAside.isEmpty && !first.unreadable) {
         if (_known(send, first) case final answer?) return answer;
       }
       // 3: Noted's lock, held through the write.
@@ -276,6 +358,7 @@ final class RequestWriter {
       if (_to.notedData case final data?) {
         final hold = await LockGate.instance.take(data);
         release = hold.release;
+        send.held.start();
         if (hold.lockClass != LockClass.held) {
           await hold.release();
           return _sent(send, _not(running));
@@ -305,7 +388,9 @@ final class RequestWriter {
   // [otherwise], or `unknown` where an earlier publication may have landed.
   RequestAnswer _sent(_Send send, RequestAnswer otherwise) {
     final receipt = _receipts.of(send.order.connectionId, send.order.requestId);
-    return receipt != null && !receipt.isLanded && receipt.base != null ? (status: 'unknown', data: unsure) : otherwise;
+    final o = send.order;
+    final isPending = receipt != null && !receipt.isLanded && receipt.base != null && receipt.hash == o.hash && receipt.binderId == o.binderId;
+    return isPending ? (status: 'unknown', data: unsure) : otherwise;
   }
 
   // What the files and the receipt say of this request without writing; null: it
@@ -316,7 +401,7 @@ final class RequestWriter {
     if (receipt != null && (receipt.hash != o.hash || receipt.binderId != o.binderId)) return _not(usedId);
     final there = view.requests[o.requestId], result = view.resultOf(o.requestId);
     if (there != null) {
-      if (there.isConflicted || there.request.hash != o.hash) return _not(usedId);
+      if (there.isConflicted || there.request.hash != o.hash) return _sent(send, _not(usedId));
       if (receipt != null) _seen(o.connectionId, o.requestId, receipt, result);
       return already(result);
     }
@@ -361,22 +446,40 @@ final class RequestWriter {
     final check = await o.check();
     await _step(RequestStep.checked);
     if (check.refusal case final refusal?) return _sent(send, refusal);
-    bool stands() {
+    // Whether the lock is still to be held: the timer can't fire inside a
+    // synchronous stretch. A replacement under way is finished.
+    bool inTime() => !send.isExpired && (send.isCommitted || (debugHeldFor?.call() ?? send.held.elapsed) <= lockLimit);
+    // What is asked without reading the binder's files.
+    bool holds() {
       try {
-        return !send.isExpired && _isChosen(o, folder) && check.stands();
+        return inTime() && _isChosen(o, folder) && check.stands();
       } on Object {
         return false;
       }
     }
 
-    // 4: put right what an interrupted replacement left, then look again.
-    if (!stands()) return _sent(send, _not(withdrawn));
+    // What is asked in the same uninterrupted step as a publication.
+    bool stands() {
+      try {
+        return holds() && check.unchanged() && inTime();
+      } on Object {
+        return false;
+      }
+    }
+
+    // 4: put right what was left behind, then look again.
+    if (!holds()) return _sent(send, _not(withdrawn));
+    await _sweep(folder);
     if (!await _canPublish(folder)) return _sent(send, _not(noExclusive));
     var view = await read(folder, o.binderId);
     if (view.setAside.isNotEmpty) {
       for (final MapEntry(key: month, value: asides) in view.setAside.entries) {
-        if (asides.length != 1 || !await _putBack(folder, month, asides.single, stands)) return _sent(send, _not(setAsideStays));
+        if (asides.length == 1) await _putBack(folder, month, asides.single, stands);
       }
+      view = await read(folder, o.binderId);
+    }
+    if (view.leftovers.isNotEmpty) {
+      await _tidy(folder, view, stands);
       view = await read(folder, o.binderId);
     }
     await _step(RequestStep.putRight);
@@ -396,6 +499,8 @@ final class RequestWriter {
     if (month != null) {
       if (_refusedFile(month.file) case final why?) return _sent(send, _not(why));
     }
+    // A file that can't be judged may hold this very request.
+    if (view.unjudged case final why?) return _sent(send, _not(why));
     if (unfinishedRequests(view.requests, view.results) >= requestMaxUnfinished) return _sent(send, _not(tooManyWaiting));
     if ((month?.bytes.length ?? requestHeaderBytes(o.binderId).length) + line.length > requestFileMaxBytes) {
       return _sent(send, _not(fileFull));
@@ -403,7 +508,7 @@ final class RequestWriter {
     // 5: the receipt, before anything is sent.
     if (receipt == null) {
       receipt = RequestReceipt(binderId: o.binderId, folderId: o.folderId, page: o.page, box: o.box, hash: o.hash, at: at, label: label);
-      if (!stands()) return _sent(send, _not(withdrawn));
+      if (!holds()) return _sent(send, _not(withdrawn));
       _receipts.keep(o.connectionId, o.requestId, receipt);
     }
     await _step(RequestStep.receipt);
@@ -424,7 +529,7 @@ final class RequestWriter {
       if (_refusedFile(month.file) case final why?) return _sent(send, _not(why));
     }
     // 7: the file and the line, over the bytes read.
-    return _append(send, receipt, name, month.bytes, line, stands);
+    return _append(send, receipt, name, month.bytes, line, holds, stands);
   }
 
   static String? _refusedFile(QueueFile<ChangeRequest> file) => switch (file.problem) {
@@ -439,14 +544,16 @@ final class RequestWriter {
     String name,
     Uint8List old,
     Uint8List line,
+    bool Function() holds,
     bool Function() stands,
   ) async {
     final o = send.order, path = '${send.folder}$_sep$name';
     // What the receipt records of the file, as the bytes it holds.
     final base = aiKeyHash(String.fromCharCodes(old));
     var isRecorded = false;
+    // Back to what the receipt said before this try.
     void unrecord() {
-      if (isRecorded) _tryKeep(o, receipt.replacing(null, null));
+      if (isRecorded) _tryKeep(o, receipt);
       isRecorded = false;
     }
 
@@ -461,7 +568,7 @@ final class RequestWriter {
           old,
           beforeMoveAside: () {
             onStep?.call(RequestStep.movingAside);
-            if (!stands()) throw const _Withdrawn();
+            if (!holds()) throw const _Withdrawn();
             send.isCommitted = true;
           },
           afterRead: () => onStep?.call(RequestStep.movedAside),
@@ -483,7 +590,7 @@ final class RequestWriter {
         return _sent(send, _not(withdrawn));
       } on PublishNotInstalled {
         unrecord();
-        return _not(cantWrite);
+        return _sent(send, _not(cantWrite));
       } on Object {
         // Whether it was published is what the file shows.
         if (!isRecorded) return _sent(send, _not(cantWrite));
@@ -492,7 +599,7 @@ final class RequestWriter {
       if (result.refused) {
         if (result.mayBeInstalled) return await _readBack(send, receipt);
         unrecord();
-        return _not(withdrawn);
+        return _sent(send, _not(withdrawn));
       }
       switch (result.outcome) {
         case ReplaceOutcome.replaced || ReplaceOutcome.publishedUnconfirmed:
@@ -525,7 +632,8 @@ final class RequestWriter {
   // A new temporary file for [name] holding [bytes], flushed. Its name is no
   // queue file's.
   static File _stage(String folder, String name, Uint8List bytes) {
-    final file = File('$folder$_sep.$name.noted_connector-${newId()}.tmp')..createSync(exclusive: true);
+    final file = File('$folder$_sep.$name.noted_connector-$pid-${newId()}.tmp')..createSync(exclusive: true);
+    _inUse.add(file.path);
     final raf = file.openSync(mode: FileMode.writeOnlyAppend);
     try {
       raf.writeFromSync(bytes);
@@ -539,13 +647,26 @@ final class RequestWriter {
     return file;
   }
 
-  // Removes a temporary file made here that was not published.
+  // Removes a temporary file of this library that was not published.
   static void _drop(File tmp) {
     if (!tmp.path.endsWith('.tmp')) throw ArgumentError.value(tmp.path);
+    _inUse.remove(tmp.path);
     try {
       if (FileSystemEntity.typeSync(tmp.path, followLinks: false) == FileSystemEntityType.file) tmp.deleteSync();
     } on FileSystemException {
       // Left behind: nothing reads it.
+    }
+  }
+
+  // Removes what a run that was killed left: this library's temporary names,
+  // which hold a request's text, but none that this process is writing.
+  static Future<void> _sweep(String folder) async {
+    try {
+      for (final e in await Directory(folder).list(followLinks: false).toList()) {
+        if (e is File && _temporary.hasMatch(e.path.split(_sep).last) && !_inUse.contains(e.path)) _drop(e);
+      }
+    } on FileSystemException {
+      // The next send tries again.
     }
   }
 
@@ -554,6 +675,7 @@ final class RequestWriter {
   static Future<bool> _canPublish(String folder) async {
     final tmp = _stage(folder, 'noted-requests', Uint8List(0));
     final probe = File('${tmp.path.substring(0, tmp.path.length - 4)}-probe.tmp');
+    _inUse.add(probe.path);
     try {
       return (await replaceIfUnchanged(tmp, probe.path, null)).replaced;
     } on FileSystemException {
@@ -569,14 +691,48 @@ final class RequestWriter {
     if (!isRequestMonthName(name)) return false;
     final from = File('$folder$_sep$aside'), to = '$folder$_sep$name';
     try {
-      if (FileSystemEntity.typeSync(from.path, followLinks: false) != FileSystemEntityType.file) return false;
-      if (hasStub(to) || isDataless(from.path)) return false;
-      if (_to.notedData case final data? when await (await LockIdentity.of(data)).isLock(from.path)) return false;
+      if (hasStub(to) || !await _isPlain(from.path)) return false;
       return (await replaceIfUnchanged(from, to, null, stillAllowed: stands)).replaced;
     } on FileSystemException {
       return false;
     }
   }
+
+  // A file that is here, and is neither a link nor Noted's lock.
+  Future<bool> _isPlain(String path) async {
+    if (FileSystemEntity.typeSync(path, followLinks: false) != FileSystemEntityType.file || isDataless(path)) return false;
+    return _to.notedData == null || !await (await LockIdentity.of(_to.notedData!)).isLock(path);
+  }
+
+  // A file set aside beside its month's file is never left to come back with old
+  // requests: one whose every line is in the month's file is removed, if it still
+  // holds those bytes; another is published, never over a file, under a conflict
+  // copy's name, which the readers join.
+  Future<void> _tidy(String folder, QueueView view, bool Function() stands) async {
+    for (final MapEntry(key: name, value: asides) in view.leftovers.entries) {
+      final month = view.months[name]!;
+      if (!isRequestMonthName(name) || month.file.problem != null || month.file.isOpenEnded) continue;
+      final there = _linesOf(month.bytes).toSet();
+      for (final aside in asides) {
+        final path = '$folder$_sep$aside';
+        try {
+          if (!await _isPlain(path)) continue;
+          final stored = await readStored(path);
+          if (stored is! StoredBytes || !stands()) continue;
+          if (stored.bytes.isEmpty || stored.bytes.last == 0x0A && _linesOf(stored.bytes).every(there.contains)) {
+            await deleteFileIfMatches(path, bytes: stored.bytes);
+          } else {
+            final copy = conflictCopyName(name, label: 'recovered', extension: '.jsonl');
+            await replaceIfUnchanged(File(path), '$folder$_sep$copy', null, stillAllowed: stands);
+          }
+        } on FileSystemException {
+          // The next send tries again; its lines count as read until then.
+        }
+      }
+    }
+  }
+
+  static Iterable<String> _linesOf(Uint8List bytes) => String.fromCharCodes(bytes).split('\n').where((l) => l.isNotEmpty);
 }
 
 // One request on its way.
@@ -585,6 +741,9 @@ final class _Send {
 
   final RequestOrder order;
   final String folder;
+
+  // How long Noted's lock has been held; zero where none is taken.
+  final Stopwatch held = Stopwatch();
 
   // The limit of the lock passed before anything was moved.
   bool isExpired = false;

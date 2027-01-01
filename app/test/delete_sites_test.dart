@@ -320,6 +320,12 @@ const List<Site> deleteSites = [
   ),
   ('packages/noted_connector/lib/src/microsoft.dart', 'await _store.delete(AuthSession.refreshKey(key));', 1, _call),
   (
+    'packages/noted_connector/lib/src/request_writer.dart',
+    'if (FileSystemEntity.typeSync(tmp.path, followLinks: false) == FileSystemEntityType.file) tmp.deleteSync();',
+    1,
+    'the change requests\' writer: $_unique, not published, or left by a run that was killed and removed under Noted\'s lock by its exact name shape, never one this process is writing',
+  ),
+  (
     'packages/noted_sync/lib/src/retire.dart',
     'await File(path).delete();',
     2,
@@ -709,6 +715,13 @@ const List<Site> writeSites = [
     '$_coordinatedMark: TemplateStore.save\'s folder create, write: the folder (C2)',
   ),
   ('packages/noted_core/lib/src/template/template.dart', 'await tmp.writeAsString(template.write(), flush: true);', 1, _freshTemp),
+  (
+    'packages/noted_connector/lib/src/request_writer.dart',
+    "final file = File('\$folder\$_sep.\$name.noted_connector-\$pid-\${newId()}.tmp')..createSync(exclusive: true);",
+    1,
+    '$_outsideMark: a temporary file of its own in a binder folder of the remote server, which registers no coordinator',
+  ),
+  ('packages/noted_connector/lib/src/request_writer.dart', 'final raf = file.openSync(mode: FileMode.writeOnlyAppend);', 1, '$_outsideMark: that temporary file, opened to write; the remote server registers no coordinator'),
   ('packages/noted_connector/lib/src/data_folder.dart', 'folder.createSync(recursive: true);', 1, '$_outsideMark: init makes the connector\'s own data folder, only when nothing is at the path'),
   (
     'packages/noted_connector/lib/src/data_folder.dart',

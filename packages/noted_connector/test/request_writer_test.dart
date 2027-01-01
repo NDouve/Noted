@@ -99,6 +99,7 @@ final class World {
       check: () async => (
         refusal: stands ? null : (status: 'unknown', data: 'no'),
         stands: () => stands,
+        unchanged: () => true,
       ),
     );
   }

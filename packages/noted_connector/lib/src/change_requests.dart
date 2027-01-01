@@ -13,6 +13,8 @@ import 'package:noted_core/src/merge/conflict_copy.dart' show conflictCopyOrigin
 import 'package:noted_core/src/storage/dataless.dart' show stubTargetName;
 // ignore: implementation_imports
 import 'package:noted_core/src/storage/exclusive_publish.dart' show isFolderOfIdentity;
+// ignore: implementation_imports
+import 'package:noted_core/src/storage/stored_read.dart' show StoredBytes, readStoredSync;
 import 'package:noted_mcp/noted_mcp.dart';
 
 import 'access_log.dart';
@@ -50,6 +52,9 @@ final class ChangeRequests {
   final bool Function() _isStopping;
 
   final RequestWriter writer;
+
+  /// A test seam for how [_basis] lists a folder. Null in production.
+  List<FileSystemEntity> Function(Directory folder)? debugList;
 
   static const String change = 'request_change';
   static const String status = 'request_status';
@@ -374,14 +379,17 @@ final class ChangeRequests {
   // All of section 2, read now, and what is asked again in the same
   // uninterrupted step as the write.
   Future<RequestCheck> _check(_Asking asking, _Box first, String pageId, String boxId, AiLinkMode mode, String? expect) async {
-    RequestCheck not(String status, [String? why]) => (refusal: (status: status, data: why), stands: () => false);
-    // Taken before the read: anything changed since is seen.
-    final basis = _basis(first.grant.folderId);
+    RequestCheck not(String status, [String? why]) => (refusal: (status: status, data: why), stands: () => false, unchanged: () => false);
+    final String basis;
     final _Box? now;
     try {
+      // Taken before the read: anything changed since is seen.
+      basis = _basis(first.grant.folderId);
       final (:read, :library) = await _library(asking);
       now = _look(asking, read, library, pageId, boxId);
     } on StorageUnavailable {
+      return not('not_queued', unreachable);
+    } on FileSystemException {
       return not('not_queued', unreachable);
     }
     if (now == null || now.grant != first.grant) return not('no_such_box');
@@ -395,27 +403,38 @@ final class ChangeRequests {
           !_isStopping() &&
           _store.state.storage == 'local' &&
           _grants.revisionOf(asking.connectionId) == asking.snapshot.revision &&
-          _folderStands(first.grant) &&
-          _basis(first.grant.folderId) == basis,
+          _folderStands(first.grant),
+      unchanged: () => _basis(first.grant.folderId) == basis,
     );
   }
 
   // What section 2 was read from, read again at once: the binder's files of the
-  // allowed folder, and the binder file of every other folder.
+  // allowed folder, and the binder file of every other folder. A file or another
+  // folder that can't be read is marked so, and neither stops the other pages of
+  // the binder; the allowed folder that can't be listed throws.
   String _basis(String folderId) {
     final out = StringBuffer();
     final folder = folderNameOf(folderId);
-    final folders = Directory(_to.binderRoot).listSync(followLinks: false).whereType<Directory>().toList()
-      ..sort((a, b) => a.path.compareTo(b.path));
+    final list = debugList ?? (Directory d) => d.listSync(followLinks: false);
+    final folders = list(Directory(_to.binderRoot)).whereType<Directory>().toList()..sort((a, b) => a.path.compareTo(b.path));
     for (final d in folders) {
       final name = d.path.split(Platform.pathSeparator).last;
       final all = name == folder;
-      final files = d.listSync(followLinks: false).toList()..sort((a, b) => a.path.compareTo(b.path));
       out.write('$name:');
+      final List<FileSystemEntity> files;
+      try {
+        files = list(d)..sort((a, b) => a.path.compareTo(b.path));
+      } on FileSystemException {
+        if (all) rethrow;
+        out.write('!;');
+        continue;
+      }
       for (final f in files) {
         final listed = f.path.split(Platform.pathSeparator).last, real = stubTargetName(listed) ?? listed;
         if (all ? !(isBinderFolderFile(real) || real.contains('.canvas.')) : real != binderFileName) continue;
-        out.write('$listed=${f is File && listed == real ? aiKeyHash(String.fromCharCodes(f.readAsBytesSync())) : '?'};');
+        // Noted's lock isn't opened, nor is a file that isn't downloaded.
+        final stored = f is File && listed == real && !writer.isLock(f.path) ? readStoredSync(f.path) : null;
+        out.write('$listed=${stored is StoredBytes ? aiKeyHash(String.fromCharCodes(stored.bytes)) : '?'};');
       }
     }
     return out.toString();

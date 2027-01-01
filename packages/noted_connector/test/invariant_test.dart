@@ -102,7 +102,7 @@ void main() {
     expect(uses(names), isEmpty);
     // The one lock of Noted's that is taken: the change requests' writer holds it
     // through its write (0144).
-    expect(uses(RegExp(r'\bLockGate\b')), {'request_writer.dart': 2}, reason: 'the import and the one take');
+    expect(uses(RegExp(r'\bLockGate\b')), {'request_writer.dart': 3}, reason: 'the import, the one take, and the path of the file that is never opened');
   });
 
   test('noted_sync and noted_auth are used in the OneDrive libraries only, and only what reads and the inbox', () {
@@ -151,23 +151,33 @@ void main() {
         if (e.key != 'data_folder.dart' && e.key != 'request_writer.dart' && writes.hasMatch(e.value.replaceAll(own, 'own('))) e.key,
     }, isEmpty);
     // The change requests' writer: a new file of its own beside the month's
-    // file, and only the core's replacing and publishing of that.
+    // file, and only the core's replacing, publishing and matched removal. With
+    // exactly these calls taken out, the scan above finds nothing in it, in
+    // either the blocking or the other form.
     final requests = sources['request_writer.dart']!;
-    int made(String of) => of.allMatches(requests).length;
-    expect(made('.createSync('), 1);
-    expect(made('createSync(exclusive: true)'), 1, reason: 'never over a file');
-    expect(made('.openSync('), 1);
-    expect(made('.writeFromSync('), 1);
-    expect(made('.deleteSync('), 1, reason: 'a temporary file of its own');
+    var rest = requests;
+    for (final call in [
+      '..createSync(exclusive: true)',
+      'file.openSync(mode: FileMode.writeOnlyAppend)',
+      'raf.writeFromSync(bytes)',
+      'tmp.deleteSync()',
+    ]) {
+      expect(call.allMatches(rest).length, 1, reason: call);
+      rest = rest.replaceFirst(call, '');
+    }
+    expect(writes.allMatches(rest).map((m) => m[0]), isEmpty);
     expect(requests, matches(RegExp(r'raf\.writeFromSync\(bytes\);\s+raf\.flushSync\(\);')));
-    expect(RegExp(r'FileMode\.(?!writeOnlyAppend\b)\w+').hasMatch(requests), isFalse);
-    expect(RegExp(r'\.(createTemp|rename|copy|truncate|setPosition|lock|setLastModified)(Sync)?\s*\(|\bopenWrite\b|Directory\([^)]*\)\.create').hasMatch(requests), isFalse);
-    expect(uses(RegExp(r'\breplaceIfUnchanged\s*\('))['request_writer.dart'], 4, reason: 'the header, the append, the probe, the put back');
+    expect(RegExp(r'Directory\([^)]*\)\.create').hasMatch(requests), isFalse);
+    expect(uses(RegExp(r'\breplaceIfUnchanged\s*\('))['request_writer.dart'], 5, reason: 'the header, the append, the probe, the put back, the copy of a set-aside file');
+    expect(uses(RegExp(r'\bdeleteFileIfMatches\s*\('))['request_writer.dart'], 1, reason: 'a set-aside file whose every line is in the month\'s file');
     // The names: the month's queue file, its temporary ones, and a set-aside one
-    // put back. Never a page, a binder file, Inbox.md or a results file.
-    expect(requests, contains("File('\$folder\$_sep.\$name.noted_connector-\${newId()}.tmp')"));
+    // put back, removed or kept as a copy. Never a page, a binder file, Inbox.md
+    // or a results file.
+    expect(requests, contains("File('\$folder\$_sep.\$name.noted_connector-\$pid-\${newId()}.tmp')"));
     expect(requests, contains('if (!isRequestMonthName(name)) return _sent(send, _not(cantWrite));'));
     expect(requests, contains('if (!isRequestMonthName(name)) return false;'));
+    expect(requests, contains('if (!isRequestMonthName(name) || '));
+    expect(requests, contains("conflictCopyName(name, label: 'recovered', extension: '.jsonl')"));
     expect(RegExp(r'Inbox|binder\.json|\.md\b|requestResults\w*Name\(').hasMatch(requests), isFalse);
     final src = sources['data_folder.dart']!;
     int count(String of) => of.allMatches(src).length;

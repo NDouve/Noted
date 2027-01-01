@@ -177,6 +177,7 @@ const Map<String, _Allowed> _allowed = {
   'packages/noted_connector/lib/src/data_folder.dart::DataFolder.DataFolder.open::openSync': (count: 1, reason: _writeOnly), // the lock file
   'packages/noted_connector/lib/src/data_folder.dart::DataFolder.isLockRefused::openSync': (count: 1, reason: _writeOnly), // the lock file
   'packages/noted_connector/lib/src/data_folder.dart::StoreFiles.append::openSync': (count: 1, reason: _writeOnly),
+  'packages/noted_connector/lib/src/request_writer.dart::RequestWriter._stage::openSync': (count: 1, reason: _writeOnly), // a temporary file of its own
   'app/lib/src/attachment_copy.dart::_streamCopy::open': (count: 1, reason: _writeOnly),
   'app/lib/src/attachment_copy.dart::_createExclusive::open': (count: 1, reason: _writeOnly),
   'app/lib/src/working_copies.dart::WorkingCopies.create::open': (count: 1, reason: _writeOnly),

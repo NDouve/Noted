@@ -531,6 +531,9 @@ const List<Site> writeSites = [
     1,
     _ownTemp,
   ),
+  ('packages/noted_connector/lib/src/request_writer.dart', "final file = File('\$folder\$_sep.\$name.noted_connector-\$pid-\${newId()}.tmp')..createSync(exclusive: true);", 1, _ownTemp),
+  ('packages/noted_connector/lib/src/request_writer.dart', 'final raf = file.openSync(mode: FileMode.writeOnlyAppend);', 1, _ownTemp),
+  ('packages/noted_connector/lib/src/request_writer.dart', 'raf.writeFromSync(bytes);', 1, _ownTemp),
   // The remote server's own data folder, whose lock one process holds; serving
   // refuses one inside the binder folder. First its lock file, never written.
   (
