@@ -1059,7 +1059,10 @@ open_part() {
     *) fail "$BACKUPS is a link or another disk. Backups are written only to a plain folder there. Take the link or the disk away, then run this again. To keep a backup somewhere else, copy the finished file there." ;;
   esac
   is_private . d || fail "Others could open a backup in $BACKUPS, and it holds your OneDrive sign-in. Use a file system that keeps rights."
-  { [ -w . ] && [ ! -e "$PART" ] && [ ! -h "$PART" ]; } || fail "This folder can't be written: $BACKUPS"
+  [ -w . ] || fail "This folder can't be written: $BACKUPS"
+  for _there in "$PART" "$PROBE"; do
+    { [ ! -e "$_there" ] && [ ! -h "$_there" ]; } || fail "No backup is made while this file is there. Move or delete it, then run this again: $(pwd -P)/$_there"
+  done
   WRITING=yes
   # Never a file that is there already. With `command` a failure doesn't end the shell.
   set -C

@@ -1499,7 +1499,7 @@ file_before_the_part() {
     instead_of ls 'case "$*" in *" .") echo theirs > noted.part ;; esac'
     noted $command
     OVER=
-    refuses "This folder can't be written: $STATE/backups"
+    refuses "No backup is made while this file is there. Move or delete it, then run this again: $(cd "$STATE/backups" && pwd -P)/noted.part"
     must "their file is there ($command)" is_equal "$(cat "$STATE/backups/noted.part")" theirs
     must "the server was not stopped ($command)" is_equal "$(count 'stop ')" 0
     rm -f "$STATE/backups/noted.part"
@@ -1515,6 +1515,15 @@ part_without_a_number() {
   says "This file can't be shown to be from a backup made here, so it isn't deleted. It may hold your OneDrive sign-in. Move or delete it before the next backup: $(cd "$STATE/backups" && pwd -P)/noted.part"
   never_says 'was written here'
   must 'it was left' is_equal "$(cat "$STATE/backups/noted.part")" 'a sign-in'
+  # The next backup names the file that is in its way, and not the folder or the disk.
+  for name in noted.part noted.link; do
+    rm -f "$STATE/backups/noted.part"
+    echo 'a sign-in' > "$STATE/backups/$name"
+    noted backup
+    refuses "No backup is made while this file is there. Move or delete it, then run this again: $(cd "$STATE/backups" && pwd -P)/$name"
+    must "the server was not stopped ($name)" is_equal "$(count 'stop ')" 0
+    must "$name was left" is_equal "$(cat "$STATE/backups/$name")" 'a sign-in'
+  done
 }
 # The part is moved to another name while it is written: nobody can say that it is gone.
 part_is_moved() {
