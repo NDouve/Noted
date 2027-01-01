@@ -3027,8 +3027,10 @@ class RecoveryStore {
   /// outcome ([takeRetire]); only then may an entry that is kept (its file can't
   /// be read, or the done mark could not be written) return normally. Without it
   /// that is a failure. [byUser]: the user asked for it, so [mayGo] isn't asked.
-  Future<void> delete(RecoveryEntry entry, {bool guarded = false, bool byUser = false}) =>
-      _serial((tx) => _deleteNow(entry, tx, guarded, byUser));
+  /// [twin]: another entry, for another folder, that holds the page too: it
+  /// counts as an entry of this one's own folder in [mayGo].
+  Future<void> delete(RecoveryEntry entry, {bool guarded = false, bool byUser = false, RecoveryEntry? twin}) =>
+      _serial((tx) => _deleteNow(entry, tx, guarded, byUser, twin));
 
   // Page checks for deletes the page justifies, by [RecoveryEntry.key]. A caller
   // sets one with [guardRetire] just before its delete and reads the outcome with
@@ -3143,7 +3145,7 @@ class RecoveryStore {
     return true;
   }
 
-  Future<void> _deleteNow(RecoveryEntry entry, [RecoveryTx? tx, bool guarded = false, bool byUser = false]) async {
+  Future<void> _deleteNow(RecoveryEntry entry, [RecoveryTx? tx, bool guarded = false, bool byUser = false, RecoveryEntry? twin]) async {
     // An outcome is kept only for a generation that a caller guarded (and will
     // take); an unguarded delete leaves none behind.
     void note(RetireOutcome o) {
@@ -3178,7 +3180,7 @@ class RecoveryStore {
     if (e.text == entry.pageText && e.base == entry.baseText && e.time == entry.time && e.ai == entry.ai) {
       await hook?.call('delete');
       if (tx?.abandoned ?? false) throw const RecoveryTimeout();
-      final mayGo = byUser ? null : await _askMayGo(_heldBy(e), f.path, tx?.looks);
+      final mayGo = byUser ? null : await _askMayGo(_heldBy(e), f.path, tx?.looks, null, [if (twin != null) _heldByEntry(twin)]);
       if (tx?.abandoned ?? false) throw const RecoveryTimeout();
       // The page check, then the unlink, with nothing awaited between.
       bool guardsHold() {
@@ -3370,7 +3372,7 @@ class RecoveryTx {
   /// that can't be read counts as holding; see [RecoveryStore._legacyCanvasHolds]).
   Future<bool> legacyCanvasHolds(String text) => store._legacyCanvasHolds(text);
 
-  Future<void> delete(RecoveryEntry entry, {bool guarded = false, bool byUser = false}) => store._deleteNow(entry, this, guarded, byUser);
+  Future<void> delete(RecoveryEntry entry, {bool guarded = false, bool byUser = false, RecoveryEntry? twin}) => store._deleteNow(entry, this, guarded, byUser, twin);
 
   /// What [RecoveryStore.mayGo] says of [entry] now. With [by], what is about to
   /// take its place: new edits, so no page folder is looked at.

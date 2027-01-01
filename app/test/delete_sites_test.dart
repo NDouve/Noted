@@ -136,9 +136,9 @@ const List<Site> deleteSites = [
   ),
   (
     'app/lib/src/notebook.dart',
-    'return tx.delete(e, guarded: guarded);',
+    'return tx.delete(e, guarded: guarded, twin: gone ? twin : null);',
     1,
-    'a recovery-store transaction (app-private)',
+    'a recovery-store transaction (app-private): an entry that landed, or while another entry still holds it all; an exact copy for another folder counts when the folder of this one is gone',
   ),
   (
     'app/lib/src/notebook.dart',
