@@ -1466,6 +1466,42 @@ void main() {
       expect(File(pagePath(archivePage)).readAsBytesSync(), archive);
     });
 
+    // An old iCloud stub beside a file that is there: it gives no stamp (V-7).
+    String stubbedCopy() {
+      final copy = '$trips/noted-binder (1).json';
+      writeSteward(boxData());
+      writeSteward(boxData(), to: copy);
+      File('$trips/.noted-binder (1).json.icloud').createSync();
+      return copy;
+    }
+
+    for (final step in ['archive-writer', 'live-writer']) {
+      test('an old iCloud stub beside a copy of the binder file, which withdraws closed writes at $step: nothing is written there', () async {
+        final copy = stubbedCopy();
+        final archive = File(pagePath(archivePage)).readAsBytesSync();
+        List<int>? live;
+        final out = await roll(
+          seam: (s, _) async {
+            if (s != step || live != null) return;
+            writeSteward(boxData().withClosedWrites(false), to: copy);
+            live = File(pagePath(livePage)).readAsBytesSync();
+          },
+        );
+        expect(live, isNotNull, reason: 'the step was reached');
+        expect(out.isError, isTrue, reason: out.text);
+        expect(File(pagePath(livePage)).readAsBytesSync(), live);
+        if (step == 'archive-writer') expect(File(pagePath(archivePage)).readAsBytesSync(), archive, reason: 'no archive entry');
+      });
+    }
+
+    test('an old iCloud stub beside a copy of the binder file, nothing changes: done as usual', () async {
+      stubbedCopy();
+      final out = await roll();
+      expect(out.isError, isFalse, reason: out.text);
+      expect(texts(copies().single), ['one', 'two', 'three']);
+      expect(texts(liveBox()), ['']);
+    });
+
     test('a steward in its box on a page, closed writes withdrawn there, at archive-writer: no archive entry', () async {
       final archive = File(pagePath(archivePage)).readAsBytesSync();
       var done = false;

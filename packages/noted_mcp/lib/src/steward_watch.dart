@@ -91,12 +91,18 @@ final class StewardWatch {
 
   // What [path] is now: its publication stamp, a link followed, and its bytes
   // for [whole] or where the volume gives no stamps. Other files are not opened:
-  // one may be a link to the running lock, which closing it would let go.
+  // one may be a link to the running lock, which closing it would let go. A file
+  // with no stamp (an old iCloud stub beside it) is told by its metadata (V-7).
   static Object _state(String path, {bool whole = false}) {
     if (isDataless(path)) return 'not downloaded';
     try {
-      final stamp = publicationStamp(File(path).resolveSymbolicLinksSync());
-      if (!whole && stamp != noStampsHere) return stamp ?? 'unknown';
+      final target = File(path).resolveSymbolicLinksSync();
+      final stamp = publicationStamp(target);
+      if (!whole && stamp != noStampsHere) {
+        if (stamp != null) return stamp;
+        final stat = FileStat.statSync(target);
+        return (stat.type, stat.size, stat.modified, stat.changed);
+      }
       final bytes = bytesNow(path);
       return bytes == null ? 'unreadable' : (stamp, String.fromCharCodes(bytes));
     } on FileSystemException {
