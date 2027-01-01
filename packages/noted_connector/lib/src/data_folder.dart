@@ -177,9 +177,13 @@ final class DataFolder {
       try {
         names = _namesIn(at.path);
       } on FileSystemException {
-        // A folder above that this account can't list: it can't be a binder it uses.
         if (at.path == real) rethrow;
-        names = const [];
+        // A folder above that this account can't list may still be a binder: its
+        // binder file, or the stub of one only in the cloud, is asked for by name.
+        names = [
+          for (final n in const [binderFileName, '.$binderFileName.icloud'])
+            if (FileSystemEntity.typeSync('${at.path}/$n', followLinks: false) != FileSystemEntityType.notFound) n,
+        ];
       }
       if (names.map((n) => stubTargetName(n) ?? n).any((n) => n == binderFileName || n.endsWith('.canvas'))) {
         throw const DataFolderProblem('The data folder is a binder, or lies in one. Keep it somewhere else.');

@@ -143,6 +143,20 @@ void main() {
       });
     }
 
+    for (final name in [binderFileName, '.$binderFileName.icloud']) {
+      test('by init under a binder that can\'t be listed, known by $name', () async {
+        File('$binder/$name').writeAsStringSync('{}');
+        final inside = Directory('$binder/made')..createSync();
+        Process.runSync('chmod', ['700', inside.path]);
+        Process.runSync('chmod', ['300', binder]);
+        addTearDown(() => Process.runSync('chmod', ['700', binder]));
+        final (code, out, err) = await run(['init', '--data-dir', inside.path]);
+        expect((code, out), (1, ''));
+        expect(err, contains(inBinder));
+        expect(inside.listSync(), isEmpty);
+      }, skip: Platform.isWindows ? 'dart:io has no ACLs' : null);
+    }
+
     test('by init in a folder that holds something else', () async {
       Directory(data).createSync();
       File('$data/letter.txt').writeAsStringSync('x');
