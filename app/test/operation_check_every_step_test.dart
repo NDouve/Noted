@@ -210,7 +210,7 @@ void main() {
               return delete(w);
             },
             worked: (w) async {
-              expect(w.error, isA<FileSystemException>());
+              expect(w.error, isA<NotebookException>());
               expectAt(w, w.pages, [_parent, _child]);
             },
             next: undoIt,

@@ -9169,24 +9169,20 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     const transient = _PutBackResult(_PutBack.transient);
     // The put-back's one check ([expect], or taken before the first await) rides the sweep, the
     // move and the clean-up (t2c). A location that is unavailable is transient for this page.
-    var taken = expect;
-    Directory? toDir;
+    final Directory to;
+    final CoordinationCheck check;
     try {
-      if (rec.inPlace || rec.dir.existsSync()) {
-        taken ??= captureCoordinationCheck([rec.dir.path, _assetsDir(target, p).path]);
-        await _assertThere(target);
-      }
-      // A set-aside that is gone is put back (an in-place one only while its
-      // folder is there to tell).
+      // A set-aside that is gone is put back (in place: only while its folder is there to tell).
+      if (!rec.inPlace && !rec.dir.existsSync()) return const _PutBackResult(_PutBack.moved);
+      to = _assetsDir(target, p);
+      check = expect ?? captureCoordinationCheck([rec.dir.path, to.path]);
+      await _assertThere(target);
       if (!rec.dir.existsSync()) {
         return rec.inPlace && !rec.dir.parent.existsSync() ? transient : const _PutBackResult(_PutBack.moved);
       }
-      toDir = _assetsDir(target, p);
     } on NotebookException catch (e) {
       return _PutBackResult(_PutBack.transient, error: e);
     }
-    final to = toDir;
-    final check = taken ?? captureCoordinationCheck([rec.dir.path, to.path]);
     try {
       await sweepAsideFiles(
         rec.dir,

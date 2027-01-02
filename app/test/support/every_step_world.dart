@@ -128,6 +128,7 @@ class Operation {
     required this.next,
     this.places = false,
     this.letGo = const {},
+    this.mayWait = const {},
     this.shown,
     this.worked,
   });
@@ -145,6 +146,10 @@ class Operation {
 
   /// Pages the operation is meant to end (the expiry of a delete let go).
   final Set<String> letGo;
+
+  /// Pages that may stay in recovery: the file in their place can't be read, and it is
+  /// never written over.
+  final Set<String> mayWait;
 
   /// More to check when the operation has ended, released or not.
   final Future<void> Function(World w)? shown;
@@ -614,6 +619,13 @@ void _together(World w) {
     if (w.operation.letGo.contains(p.id)) continue;
     final folder = w.nb.folderOfPage(p.id);
     if (folder == null) {
+      final entry = RegExp('recovery/${p.id}-[0-9a-f]+\\.entry\$');
+      if (w.operation.mayWait.contains(p.id) &&
+          Directory('${w.real}/app/recovery').listSync().any(
+            (f) => entry.hasMatch(f.path.replaceAll(r'\', '/')),
+          )) {
+        continue;
+      }
       w.failed('registered again: ${p.title} is not listed');
       continue;
     }
