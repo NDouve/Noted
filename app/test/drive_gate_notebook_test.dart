@@ -30,7 +30,7 @@ void main() {
   late String work; // a binder on it
   late IoLog io;
   late List<String> asked;
-  late Map<String, Completer<Object?>> open;
+  late Map<String, Completer<Object?>> open; // by pathKey
   late List<String> looks; // the page files looked at
   bool Function(String folder) silent = (_) => false;
 
@@ -59,19 +59,19 @@ void main() {
 
   void answer(String folder) {
     silent = (_) => false;
-    open.remove(folder)!.complete(typeNow(folder));
+    open.remove(pathKey(folder))!.complete(typeNow(folder));
   }
 
   void setGate(Notebook nb) {
     nb.driveGateForTest.question = (f) {
       asked.add(f);
       return silent(f)
-          ? (open[f] = Completer<Object?>()).future
+          ? (open[pathKey(f)] = Completer<Object?>()).future
           : Future.value(typeNow(f));
     };
     nb.driveGateForTest.limit = const Duration(milliseconds: 60);
     nb.syncHook = (point, path) async {
-      if (point == 'check-start') looks.add(path.split('/').last);
+      if (point == 'check-start') looks.add(path.split(RegExp(r'[/\\]')).last);
     };
   }
 
@@ -111,7 +111,7 @@ void main() {
     return (nb: nb, s: s, own: own, p1: p1);
   }
 
-  void driveSilent() => silent = (f) => f == work;
+  void driveSilent() => silent = (f) => samePath(f, work);
 
   // Someone else gives page [id] of the binder another title.
   Future<void> retitle(String id, String title) async {
@@ -156,10 +156,10 @@ void main() {
       }
       await idle(w.nb);
       expect(io.blockingIn(drive), isEmpty);
-      expect(asked.where((f) => f == work), hasLength(1));
+      expect(asked.where((f) => samePath(f, work)), hasLength(1));
       expect(checks(), 0, reason: 'the whole tick is put off');
       expect(w.s.missing, isFalse, reason: 'silent is not missing');
-      expect(w.nb.binders.single.path, work);
+      expect(w.nb.binders.single.path, isPath(work));
       expect(metaOf(w.nb, w.p1), isNotNull);
 
       answer(work);
@@ -199,7 +199,7 @@ void main() {
       await w.nb.filesChanged([path, path]);
       expect(io.blockingIn(drive), isEmpty, reason: 'filesChanged');
       expect(looks, isEmpty);
-      expect(asked.where((f) => f == work), hasLength(1));
+      expect(asked.where((f) => samePath(f, work)), hasLength(1));
       expect(titleOf(w.nb, w.p1), isNot('Changed elsewhere'));
 
       answer(work);
@@ -385,7 +385,7 @@ void main() {
       expect(checks(), 0);
       await w.nb.removeBinder(work);
       await realIoUntil(() => checks() > 0, 'the tick that was put off');
-      expect(open, contains(work), reason: 'it never answered');
+      expect(open, contains(pathKey(work)), reason: 'it never answered');
     });
   });
 
@@ -401,7 +401,7 @@ void main() {
         (await f.readAsString()).replaceAll(own, 'ffff000000000001'),
         flush: true,
       );
-      silent = (f) => f == drive;
+      silent = (f) => samePath(f, drive);
       io.blocking.clear();
       await w.nb.discoverBinders();
       expect(w.nb.binders, hasLength(1));
@@ -466,7 +466,7 @@ void main() {
         await w.nb.checkBinderFile('$work/$binderFileName');
         expect(w.s.available, isFalse);
         await idle(w.nb);
-        silent = (f) => f == work || f == drive;
+        silent = (f) => samePath(f, work) || samePath(f, drive);
         await w.nb.discoverBinders(); // asks both
         io.blocking.clear();
         final other = await Directory('${root.path}/other').create();
@@ -485,14 +485,14 @@ void main() {
       await countingIo(io, () async {
         final w = await world(watch: true);
         final notes = await Directory('$drive/Notes').create();
-        silent = (f) => f == notes.path;
+        silent = (f) => samePath(f, notes.path);
         expect(await w.nb.driveGateForTest.answers(notes.path), isFalse);
         await w.nb.addStandaloneFolder(notes.path);
         await idle(w.nb);
-        expect(io.watched, isNot(contains(notes.path)));
+        expect(io.watched, isNot(contains(isPath(notes.path))));
         answer(notes.path);
         await realIoUntil(
-          () => io.watched.contains(notes.path),
+          () => io.watched.any(isAt(notes.path)),
           'the folder to be watched',
         );
       });
@@ -505,7 +505,7 @@ void main() {
       final away = await Directory('${root.path}/away/Second')
           .create(recursive: true);
       final parent = away.parent.path;
-      silent = (f) => f == parent;
+      silent = (f) => samePath(f, parent);
       await w.nb.addBinder(away.path);
       await idle(w.nb);
       expect(io.blocking.where((c) => samePath(c.path, parent)), isEmpty);
@@ -551,9 +551,10 @@ void main() {
   // The questions about the folders in [slow] take so many ms, over the limit of
   // 60 ms; they are always answered.
   void slowDrives(Notebook nb, Map<String, int> slow) {
+    final times = {for (final MapEntry(:key, :value) in slow.entries) pathKey(key): value};
     nb.driveGateForTest.question = (f) {
       asked.add(f);
-      final ms = slow[f];
+      final ms = times[pathKey(f)];
       return ms == null
           ? Future.value(typeNow(f))
           : Future.delayed(Duration(milliseconds: ms), () => typeNow(f));
@@ -637,7 +638,7 @@ void main() {
           expect(checks(), one);
           for (final f in folders) {
             expect(
-              asked.where((a) => a == f).length,
+              asked.where((a) => samePath(a, f)).length,
               lessThanOrEqualTo(3),
               reason: '$f: once, and again only on a machine that stalls',
             );
@@ -685,7 +686,7 @@ void main() {
       expect(runs, 6, reason: 'folder checks');
       expect(longest, lessThan(const Duration(milliseconds: 8 * cycle)));
       for (final f in folders) {
-        expect(asked.where((a) => a == f).length, lessThan(30), reason: f);
+        expect(asked.where((a) => samePath(a, f)).length, lessThan(30), reason: f);
       }
       setGate(w.nb);
       await realIoUntil(() => w.nb.checkQueueIdleForTest, 'the last look');
@@ -721,7 +722,7 @@ void main() {
       expect(io.blockingIn(drive), isEmpty);
       await w.nb.removeBinder(work);
       await realIoUntil(() => checks() > 0, 'the tick that was put off');
-      expect(open, contains(work), reason: 'it never answered');
+      expect(open, contains(pathKey(work)), reason: 'it never answered');
     });
   });
 
@@ -871,7 +872,7 @@ void main() {
       await watched(work);
       await idle(w.nb);
       w.nb.driveGateForTest.limit = const Duration(minutes: 1);
-      silent = (f) => f == drive;
+      silent = (f) => samePath(f, drive);
       io.blocking.clear();
       final other = (await made('${root.path}/other')).path;
       await w.nb.addStandaloneFolder(other);
@@ -884,7 +885,7 @@ void main() {
       await realIoUntil(() => metaOf(w.nb, 'ext1') != null, 'the change');
       setGate(w.nb);
       silent = (_) => false;
-      open.remove(drive)?.complete(typeNow(drive));
+      open.remove(pathKey(drive))?.complete(typeNow(drive));
     });
   });
 
@@ -897,10 +898,10 @@ void main() {
       expect(await w.nb.driveGateForTest.answers(parent), isTrue);
       // no-fixed-wait: the answer gets older than the limit
       await Future<void>.delayed(const Duration(milliseconds: 100));
-      silent = (f) => f == parent;
+      silent = (f) => samePath(f, parent);
       await w.nb.addBinder(second);
       await watched(second);
-      await realIoUntil(() => open.containsKey(parent), 'the question');
+      await realIoUntil(() => open.containsKey(pathKey(parent)), 'the question');
       expect(blockingOn(parent), isEmpty);
       // Another binder arrives in it before its watcher starts.
       await made('$parent/Third');
@@ -934,11 +935,11 @@ void main() {
         final answered = <String>{};
         w.nb.driveGateForTest.question = (f) async {
           asked.add(f);
-          if (!folders.contains(f)) return typeNow(f);
+          if (!folders.any(isAt(f))) return typeNow(f);
           await Future<void>.delayed(
-            Duration(milliseconds: 150 + 70 * folders.indexOf(f)),
+            Duration(milliseconds: 150 + 70 * folders.indexWhere(isAt(f))),
           );
-          if (answered.add(f) && starts(f) > 0) early.add(f);
+          if (answered.add(pathKey(f)) && starts(f) > 0) early.add(f);
           return typeNow(f);
         };
         io.blocking.clear();
@@ -962,7 +963,7 @@ void main() {
         for (final f in folders) {
           expect(starts(f), 1);
           if (parents) expect(blockingOn(f), hasLength(1), reason: 'only its watcher');
-          expect(asked.where((a) => a == f).length, lessThanOrEqualTo(8));
+          expect(asked.where((a) => samePath(a, f)).length, lessThanOrEqualTo(8));
         }
         // no-fixed-wait: longer than any answer takes; nothing is asked in it
         await Future<void>.delayed(const Duration(milliseconds: 500));
@@ -977,7 +978,7 @@ void main() {
       final notes = (await made('$drive/Notes')).path;
       await writeFromElsewhere(notes, 'old1');
       await writeFromElsewhere(notes, 'old2');
-      silent = (f) => f == notes;
+      silent = (f) => samePath(f, notes);
       expect(await w.nb.driveGateForTest.answers(notes), isFalse);
       await w.nb.addStandaloneFolder(notes);
       await idle(w.nb);
@@ -1004,7 +1005,7 @@ void main() {
     final notes = (await made('$drive/Notes')).path;
     final usual = w.nb.driveGateForTest.question;
     w.nb.driveGateForTest.question = (f) =>
-        f == notes ? usual(f).then((_) => null) : usual(f);
+        samePath(f, notes) ? usual(f).then((_) => null) : usual(f);
     binder ? await w.nb.addBinder(notes) : await w.nb.addStandaloneFolder(notes);
     final page = binder ? w.own : await w.nb.createPage(folderPath: notes);
     await w.nb.flush();
@@ -1014,7 +1015,7 @@ void main() {
     final late = Completer<Object?>();
     var questions = 0;
     w.nb.driveGateForTest.question = (f) {
-      if (f != notes) return usual(f);
+      if (!samePath(f, notes)) return usual(f);
       asked.add(f);
       return switch (++questions) {
         1 => Future.value(), // the folder check's
@@ -1081,7 +1082,7 @@ void main() {
       w.late.complete(FileSystemEntityType.directory);
       await watched(w.notes);
       await idle(w.nb);
-      expect(asked.toSet().difference({w.notes}), isEmpty);
+      expect(asked.where((f) => !samePath(f, w.notes)), isEmpty);
     });
   });
 
@@ -1092,18 +1093,18 @@ void main() {
       final parent = (await made('${root.path}/away')).path;
       final second = (await made('$parent/Second')).path;
       final usual = w.nb.driveGateForTest.question;
-      w.nb.driveGateForTest.question = (f) => f == parent
+      w.nb.driveGateForTest.question = (f) => samePath(f, parent)
           ? usual(f).then((_) => FileSystemEntityType.notFound)
           : usual(f);
       await w.nb.addBinder(second);
       await watched(second);
       await idle(w.nb);
-      expect(asked, contains(parent));
+      expect(asked, contains(isPath(parent)));
       expect(blockingOn(parent), isEmpty);
-      final n = asked.where((f) => f == parent).length;
+      final n = asked.where((f) => samePath(f, parent)).length;
       // no-fixed-wait: nothing is asked in it
       await Future<void>.delayed(const Duration(milliseconds: 200));
-      expect(asked.where((f) => f == parent), hasLength(n));
+      expect(asked.where((f) => samePath(f, parent)), hasLength(n));
       // There again: the next pass asks.
       w.nb.driveGateForTest.question = usual;
       await w.nb.checkFolders();
@@ -1121,7 +1122,7 @@ void main() {
       unawaited(gate.whenAnswered(notes, () => file.future));
       await w.nb.addStandaloneFolder(notes);
       expect(starts(notes), 0);
-      expect(asked.where((f) => f == notes), isEmpty);
+      expect(asked.where((f) => samePath(f, notes)), isEmpty);
       file.complete(FileSystemEntityType.file);
       await watched(notes);
       expect(starts(notes), 1);
@@ -1167,7 +1168,7 @@ void main() {
         interval: const Duration(milliseconds: 50),
       );
       driveSilent();
-      await realIoUntil(() => open.containsKey(work), 'the silent question');
+      await realIoUntil(() => open.containsKey(pathKey(work)), 'the silent question');
       await realIoUntil(
         () => w.nb.driveGateForTest.isSilent(work),
         'the drive to be silent',
@@ -1181,7 +1182,7 @@ void main() {
           'entry $n of the other binder',
         );
       }
-      expect(open, contains(work), reason: 'still silent');
+      expect(open, contains(pathKey(work)), reason: 'still silent');
       expect(w.nb.inboxCount(work), 1);
       expect(io.blockingIn(drive), isEmpty);
       answer(work);
@@ -1210,7 +1211,7 @@ void main() {
         'the inbox of the other binder',
       );
       expect(checks(), 0, reason: 'the folder check is put off');
-      expect(asked.where((f) => f == work), hasLength(1));
+      expect(asked.where((f) => samePath(f, work)), hasLength(1));
       answer(work);
       await realIoUntil(
         () => checks() > 0 && w.nb.inboxCount(work) == 2,
@@ -1294,7 +1295,7 @@ void main() {
         () => cloud.channel.withVersionsCalls.length > scans,
         'the scan',
       );
-      expect(open, contains(work), reason: 'still silent');
+      expect(open, contains(pathKey(work)), reason: 'still silent');
       answer(work);
     });
 
@@ -1303,7 +1304,7 @@ void main() {
         await missedVersion();
         clock.advance(const Duration(minutes: 2));
         final drive = cloud.drive.path;
-        silent = (f) => f == drive;
+        silent = (f) => samePath(f, drive);
         final scans = cloud.channel.withVersionsCalls.length;
         io.blocking.clear();
         await nb.folderTickForTest();
@@ -1348,11 +1349,11 @@ void main() {
         );
         await w.nb.checkFolders();
         await realIoUntil(() => s.missing, 'the binder to be missing');
-        expect(w.nb.binders.map((b) => b.path), contains(other.path));
+        expect(w.nb.binders.map((b) => b.path), contains(isPath(other.path)));
         await idle(w.nb);
         asked.clear();
         await w.nb.inboxTickForTest();
-        expect(asked, isNot(contains(other.path)));
+        expect(asked, isNot(contains(isPath(other.path))));
       });
     },
   );
@@ -1399,7 +1400,7 @@ void main() {
         ),
         flush: true,
       );
-      silent = (f) => f == cloud.drive.path;
+      silent = (f) => samePath(f, cloud.drive.path);
       io.blocking.clear();
       f.onChanged!(page.path, null);
       await realIoUntil(
@@ -1423,7 +1424,7 @@ void main() {
         NotedPage.create(PageMeta.create(id: 'ext1', title: t, order: 5)),
       );
       await page.writeAsString(titled('First'), flush: true);
-      silent = (f) => f == cloud.drive.path;
+      silent = (f) => samePath(f, cloud.drive.path);
       f.onChanged!(page.path, null);
       await realIoUntil(
         () => nb.driveGateForTest.isSilent(cloud.drive.path),
@@ -1448,7 +1449,7 @@ void main() {
         final w = await world();
         w.nb.dispose();
         Directory(work).renameSync('$drive/Renamed');
-        silent = (f) => f == drive;
+        silent = (f) => samePath(f, drive);
         final nb = make();
         await nb.load();
         await realIoUntil(() => nb.driveGateForTest.isSilent(drive), 'the silence');
@@ -1489,7 +1490,7 @@ void main() {
         await w.nb.addBinder(fresh);
         await idle(w.nb);
         // Silent from the question of the rename's turn on.
-        silent = (f) => f == fresh && '${StackTrace.current}'.contains('_renameNow');
+        silent = (f) => samePath(f, fresh) && '${StackTrace.current}'.contains('_renameNow');
         await w.nb.updateBinder(fresh, title: 'Garden');
         await realIoUntil(() => w.nb.driveGateForTest.isSilent(fresh), 'the silence');
         io.blocking.clear();
@@ -1530,7 +1531,7 @@ void main() {
         expect(w.nb.holdTitle(w.p1, 'Typed', titleOf(w.nb, w.p1)!), isTrue);
         File('${away.path}/${w.p1}.canvas').deleteSync();
         away.renameSync(work);
-        silent = (f) => f == work && '${StackTrace.current}'.contains('_pageGone');
+        silent = (f) => samePath(f, work) && '${StackTrace.current}'.contains('_pageGone');
         await w.nb.checkFolders();
         await realIoUntil(() => w.nb.driveGateForTest.isSilent(work), 'the silence');
         await realIoPause(200); // no-fixed-wait: nothing says that nothing happens

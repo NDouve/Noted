@@ -20,6 +20,7 @@ import 'package:noted_canvas/noted_canvas.dart';
 import 'package:noted_core/noted_core.dart';
 
 import 'support/notebook_folder.dart';
+import 'support/same_path.dart';
 import 'support/user_move.dart';
 
 Map<String, Object?> _doc(String text) => {
@@ -303,7 +304,7 @@ void main() {
     nb = make();
     await nb.load();
     final id = nb.binderIdForTest(to);
-    Future<List<RecoveryEntry>> there() async => [for (final e in await entries()) if (e.folder == to) e];
+    Future<List<RecoveryEntry>> there() async => [for (final e in await entries()) if (samePath(e.folder, to)) e];
     final left = (await there()).single;
     expect(left.binder, id, reason: 'set-up');
     await nb.recoveryStoreForTest!.transaction((tx) => tx.markBinder(left, otherBinder.id));

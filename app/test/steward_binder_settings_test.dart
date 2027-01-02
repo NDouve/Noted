@@ -22,6 +22,7 @@ import 'package:noted_core/noted_core.dart';
 import 'support/notebook_folder.dart';
 import 'support/raw_fields.dart';
 import 'support/real_io.dart';
+import 'support/same_path.dart';
 import 'support/settle_saves.dart';
 
 // The steward in Binder settings through the running app (curator stage 1;
@@ -154,7 +155,7 @@ void main() {
     var waits = true;
     nb.driveGateForTest
       ..limit = const Duration(milliseconds: 60)
-      ..question = (f) => waits && f == binderPath
+      ..question = (f) => waits && samePath(f, binderPath)
           ? Future<void>.delayed(const Duration(milliseconds: 100), () => waits = false)
           : Future.value();
   }
@@ -303,7 +304,7 @@ void main() {
       final before = nb.stewardViewOf(binderPath);
       expect(await nb.stewardView(binderPath), isNull);
       await realIoUntil(() => !identical(nb.stewardViewOf(binderPath), before), 'the view');
-      expect(asked, contains(other));
+      expect(asked, contains(isPath(other)));
       await quiet(most: 6);
     });
 
@@ -375,13 +376,13 @@ void main() {
         final answer = Completer<Object?>();
         nb.driveGateForTest.question = (f) {
           asked.add(f);
-          return f == binderPath ? answer.future : Future.value();
+          return samePath(f, binderPath) ? answer.future : Future.value();
         };
         revokedElsewhere(id);
         for (var i = 0; i < 3; i++) {
           expect(await nb.stewardView(binderPath), isNull);
         }
-        expect(asked.where((f) => f == binderPath), hasLength(1));
+        expect(asked.where((f) => samePath(f, binderPath)), hasLength(1));
         expect(shows(id), isFalse);
         if (removed) await nb.removeBinder(binderPath);
         answer.complete(null);

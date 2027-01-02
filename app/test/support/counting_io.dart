@@ -60,7 +60,7 @@ class IoLog {
 
   /// Contents reads of the files whose path ends with [suffix].
   int reads(String suffix) =>
-      ops.where((o) => o.kind == 'read' && o.path.endsWith(suffix)).length;
+      ops.where((o) => o.kind == 'read' && pathKey(o.path).endsWith(pathKey(suffix))).length;
 
   /// All contents reads.
   int get totalReads => ops.where((o) => o.kind == 'read').length;

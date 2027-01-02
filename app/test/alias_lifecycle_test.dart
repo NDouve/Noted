@@ -18,6 +18,7 @@ import 'support/alias_world.dart';
 import 'support/counting_io.dart';
 import 'support/notebook_folder.dart';
 import 'support/real_io.dart';
+import 'support/same_path.dart';
 import 'support/user_move.dart';
 
 // What happens to an alias when its code changes, through a real notebook
@@ -209,7 +210,7 @@ void main() {
       var silent = true, asked = 0;
       w.nb.driveGateForTest
         ..limit = const Duration(milliseconds: 60)
-        ..question = (f) => silent && f == w.binderPath && asked++ >= after ? answer.future : Future.value();
+        ..question = (f) => silent && samePath(f, w.binderPath) && asked++ >= after ? answer.future : Future.value();
       return () {
         silent = false;
         answer.complete(null);
@@ -263,7 +264,7 @@ void main() {
       gate
         ..limit = const Duration(milliseconds: 60)
         ..question = (f) {
-          if (f != w.binderPath) return Future.value();
+          if (!samePath(f, w.binderPath)) return Future.value();
           answers.add(Completer());
           return answers.last.future;
         };

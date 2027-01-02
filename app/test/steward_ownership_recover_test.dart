@@ -25,6 +25,7 @@ import 'support/gate_store.dart';
 import 'support/notebook_folder.dart';
 import 'support/raw_fields.dart';
 import 'support/real_io.dart';
+import 'support/same_path.dart';
 import 'support/user_move.dart';
 
 // Replace, the end of a steward, and reassign (task 4b): what keeps and what
@@ -664,7 +665,7 @@ void main() {
       final answer = Completer<void>();
       nb.driveGateForTest
         ..limit = const Duration(milliseconds: 60)
-        ..question = (f) => f == binderPath ? answer.future : Future.value();
+        ..question = (f) => samePath(f, binderPath) ? answer.future : Future.value();
       await t.tap(find.byKey(ValueKey('steward-revoke-${parseAiToken(a)!.id}')));
       await waitFor(t, find.byKey(const ValueKey('steward-revoke-confirm')));
       expect(find.textContaining(binderUnreadableNowMessage), findsOneWidget);

@@ -31,6 +31,7 @@ import 'package:noted_core/noted_core.dart';
 import 'support/counting_io.dart';
 import 'support/png_builder.dart';
 import 'support/real_io.dart';
+import 'support/same_path.dart';
 import 'support/settle_saves.dart';
 import 'support/trouble_world.dart';
 
@@ -981,7 +982,7 @@ void main() {
       expect(shows('Available when the folder is back'), findsOneWidget);
       expect(io.blockingIn('${w.rec.path}/${assetsFolderName(pages.single)}'), isNotEmpty, reason: 'the calls are seen');
       expect(io.blockingIn(w.other.path), isEmpty);
-      expect(io.ops.where((o) => o.path.startsWith(w.other.path)), isEmpty);
+      expect(io.ops.where((o) => pathKey(o.path).startsWith(pathKey(w.other.path))), isEmpty);
       await close(t);
     } finally {
       IOOverrides.global = before;

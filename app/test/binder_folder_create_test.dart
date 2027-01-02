@@ -796,14 +796,14 @@ void main() {
       expect(late.existsSync(), isTrue);
       // Discovery, now and after a restart, doesn't list it either.
       await nb.discoverBinders();
-      expect(nb.keptEditsHolds.map((h) => h.path), [theirs.parent.path]);
+      expect(nb.keptEditsHolds.map((h) => h.path), [isPath(theirs.parent.path)]);
       await close(nb);
       final again = build('c');
       await again.load();
       await again.discoverBinders();
       await again.recoverNowForTest();
       expect(again.binders.map((b) => last(b.path)), ['Plain 2']);
-      expect(again.keptEditsHolds.map((h) => h.path), [theirs.parent.path]);
+      expect(again.keptEditsHolds.map((h) => h.path), [isPath(theirs.parent.path)]);
       expect(files(theirs.parent), [binderFileName]);
       expect(late.existsSync(), isTrue);
     });
@@ -831,7 +831,7 @@ void main() {
       await claimed.future;
       await nb.discoverBinders();
       expect(roots, greaterThanOrEqualTo(2), reason: 'the second pass ran');
-      expect(nb.keptEditsHolds.map((h) => h.path), [theirs.parent.path]);
+      expect(nb.keptEditsHolds.map((h) => h.path), [isPath(theirs.parent.path)]);
       // A pass that looks at the folder and doesn't find the binder lets it go.
       nb.binderHook = null;
       theirs.deleteSync();
