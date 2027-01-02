@@ -32,6 +32,7 @@ void main() {
   late Notebook nb;
   late List<File> opened;
   late List<String> notices;
+  var asked = 0; // questions to the drive that are out
 
   final good = Uint8List.fromList(List.generate(300, (i) => i % 251));
   final edited = Uint8List.fromList(good)..[10] ^= 0xff;
@@ -54,6 +55,11 @@ void main() {
       attachmentOpener: (f) async => opened.add(f),
       workingCopies: testCopies(root),
     );
+    final gate = made.driveGateForTest, ask = gate.question;
+    gate.question = (folder) {
+      asked++;
+      return ask(folder).whenComplete(() => asked--);
+    };
     made.attachmentNotices.listen(notices.add);
     return made;
   }
@@ -65,10 +71,23 @@ void main() {
     rec = Directory('${root.path}/app/recovery');
     opened = [];
     notices = [];
+    asked = 0;
   });
 
-  Future<T> real<T>(WidgetTester t, Future<T> Function() run) async =>
-      (await t.runAsync(run)) as T;
+  // A question to the drive that a frame sent is answered in the time of the test, and
+  // [run] can share it: it ends first, as no frame comes while [run] does.
+  Future<T> real<T>(WidgetTester t, Future<T> Function() run) async {
+    for (final clock = Stopwatch()..start(); asked > 0;) {
+      if (clock.elapsed > const Duration(seconds: 20) * realIoScale) {
+        fail('timed out waiting for the drive to answer');
+      }
+      await t.runAsync(
+        () => Future<void>.delayed(const Duration(milliseconds: 1)),
+      );
+      await t.pump();
+    }
+    return (await t.runAsync(run)) as T;
+  }
 
   // Frames and real IO in turn, until [done].
   Future<void> until(WidgetTester t, bool Function() done, String what) async {
