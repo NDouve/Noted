@@ -939,7 +939,7 @@ extension NotebookUnfinishedSaves on Notebook {
               ),
             ),
             modules.codecs,
-            skipTypes: _typesOffUnder(id, [now.meta]),
+            skipTypes: _typesOffUnder(id, [now.meta], at: _rulesAt(loc)),
             dropTypes: const {stewardBoxTypeId, stewardInboxTypeId},
           ),
         ).instantiatePage(

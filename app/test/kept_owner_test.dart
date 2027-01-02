@@ -9,15 +9,16 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
-import 'package:noted/main.dart';
 import 'package:noted/src/notebook.dart';
 import 'package:noted/src/recovery_store.dart';
+import 'package:noted/src/save_trouble.dart' show KeepKind;
 import 'package:noted_box_attachments/noted_box_attachments.dart';
 import 'package:noted_core/noted_core.dart';
 
 import 'support/notebook_folder.dart';
 import 'support/same_path.dart';
 import 'support/settle_saves.dart';
+import 'support/spy_modules.dart';
 import 'support/user_move.dart';
 
 void main() {
@@ -26,14 +27,16 @@ void main() {
   late Notebook nb;
   final other = Binder.create(title: 'Other', color: binderPalette[2]);
   Future<void> Function()? asking; // runs while a question is open
+  String? picked; // the folder picked for a copy
 
   Notebook make() => Notebook(
     PageStore(Directory('${root.path}/pages')..createSync()),
-    buildModules(),
+    spyModules(),
     saveDelay: const Duration(hours: 1),
     bindersFile: File('${root.path}/app/binders.json'),
     recoveryDirectory: Directory('${root.path}/recovery'),
     folderCheckInterval: Duration.zero,
+    pickFolder: () async => picked,
   )..questioner = (q, title) async {
       await asking?.call();
       return true;
@@ -315,5 +318,114 @@ void main() {
       await show();
       expect(nb.aiAccessFor(nb.currentId!).value, AiAccess.guarded);
     });
+  });
+
+  // The page is listed in the first binder; the one at [far] holds a page with that id too.
+  for (final own in [true, false]) {
+    group('a box type is off only in the binder ${own ? 'of the edits' : 'of the listed page, not in that of the edits'}:', () {
+      const box = 'd000000000000001';
+      late String its; // the folder of the edits' binder
+      late NotedPage base;
+      NotedPage drawn(List<double> ys) => base.replaceNode(withStrokes(base.node(box)! as BoxRecord, [for (final y in ys) spyStroke('s$y', y)]));
+      bool both(String s) => s.contains('"s60.0"') && s.contains('"s90.0"');
+      BoxRecord boxOf(NotedPage p) => p.node(box)! as BoxRecord;
+
+      Future<void> beside() async {
+        base = readPage(text).insertNode(spyDrawingBox(box, [spyStroke('s30.0', 30)]));
+        Directory(far).createSync();
+        File('$far/$binderFileName').writeAsStringSync(other.write());
+        File('$far/$page.canvas').writeAsStringSync(writePage(base));
+        await nb.addBinder(far);
+        its = nb.binders.firstWhere((b) => b.path != folder).path;
+        await nb.setBinderBoxType(own ? its : folder, spyDrawing, false);
+        await nb.flush();
+        expect(nb.binderOfPage(page), folder, reason: 'set-up');
+        SpyCalls.reset();
+      }
+
+      Future<RecoveryEntry> edit(List<double> ys, {int month = 1, RecoveryLanded? landed}) => store().write(
+        folder: its, page: drawn(ys), baseText: writePage(base), time: DateTime.utc(2026, month), freshSlot: true, landed: landed);
+
+      // What becomes of a box that two versions changed.
+      void expectBox(BoxRecord b, String reason) {
+        expect(SpyCalls.total(spyDrawing), own ? 0 : greaterThan(0), reason: '$reason: read or not');
+        expect(b.isConflicted, own, reason: '$reason: merged or not');
+        expect(both(b.data!.text), !own, reason: reason);
+      }
+
+      test('opening the kept edits, and saving a copy of them elsewhere', () async {
+        await beside();
+        await edit([30, 60]);
+        await edit([30, 90], month: 2);
+        await replay();
+        SpyCalls.reset();
+        await nb.openKept(nb.recoveryDamaged.firstWhere((u) => nb.canOpenKept(u.path)).path);
+        expect(nb.currentId, isNot(page), reason: 'set-up');
+        expectBox(boxOf(nb.current!.page), 'on screen');
+        expect(nb.disallowedBoxTypesFor(nb.currentId!), own ? {spyDrawing} : isEmpty);
+        expect(nb.current!.disallowedTypes.contains(spyDrawing), own);
+        expect(nb.current!.fileDisallowedTypes.contains(spyDrawing), own);
+        picked = (Directory('${root.path}/elsewhere')..createSync()).path;
+        await nb.saveCopyElsewhere();
+        final copy = Directory(picked!).listSync().whereType<File>().single.readAsStringSync();
+        expectBox(readPage(copy).nodes.whereType<BoxRecord>().single, 'the copy');
+      });
+
+      test('an edit kept beside one that is there', () async {
+        await beside();
+        for (final y in [60.0, 90.0]) {
+          expect((await nb.keepClosedForTest(drawn([30, y]), base, its)).kind, KeepKind.kept);
+        }
+        final all = [for (final f in files()) readPage(read(f)['page'] as String)];
+        expectBox(boxOf(all.single), 'in recovery');
+      });
+
+      test('whether an entry may go that the page in its folder holds no more', () async {
+        await beside();
+        final now = writePage(drawn([30, 90]));
+        File('$far/$page.canvas').writeAsStringSync(now);
+        await edit([30, 60], landed: RecoveryLanded.settle(out: now, superseded: true));
+        await nb.refreshRecoveryIndexForTest();
+        SpyCalls.reset();
+        await replay();
+        expect(SpyCalls.total(spyDrawing), own ? 0 : greaterThan(0));
+        expect(files(), own ? isNotEmpty : isEmpty, reason: 'what can\'t be read may hold a file');
+      });
+    });
+  }
+
+  for (final withBase in [true, false]) {
+    test('a page whose file is back before it is listed has the rules of its folder when an edit ${withBase ? 'with' : 'without'} a base lands in it', () async {
+      final base = readPage(text).insertNode(spyDrawingBox('d000000000000001', [spyStroke('s30.0', 30)]));
+      NotedPage drawn(double y) => base.replaceNode(withStrokes(base.node('d000000000000001')! as BoxRecord, [spyStroke('s30.0', 30), spyStroke('s$y', y)]));
+      await nb.setBinderBoxType(folder, spyDrawing, false);
+      await userDelete(File('$work/$page.canvas'));
+      await nb.filesChanged({'$work/$page.canvas'});
+      await nb.checkFolders();
+      expect(nb.binderOfPage(page), isNull, reason: 'set-up');
+      File('$work/$page.canvas').writeAsStringSync(writePage(drawn(60)));
+      await store().write(folder: folder, page: drawn(90), baseText: withBase ? writePage(base) : null, time: DateTime.utc(2026), freshSlot: true);
+      SpyCalls.reset();
+      await replay();
+      final b = readPage(File('$work/$page.canvas').readAsStringSync()).node('d000000000000001')! as BoxRecord;
+      expect((SpyCalls.total(spyDrawing), b.isConflicted), (0, true));
+    });
+  }
+
+  test('a page whose file is back before it is listed has the rules of its folder when an unfinished save is kept beside it', () async {
+    final base = readPage(text).insertNode(spyDrawingBox('d000000000000001', [spyStroke('s30.0', 30)]));
+    await nb.setBinderBoxType(folder, spyDrawing, false);
+    await userDelete(File('$work/$page.canvas'));
+    File('$work/$page.canvas.1700000000000000-0.tmp').writeAsStringSync(writePage(base.withMeta(titled('Of the save').meta)));
+    await restart();
+    await nb.unfinishedIdleForTest;
+    expect(nb.binderOfPage(page), isNull, reason: 'set-up');
+    File('$work/$page.canvas').writeAsStringSync(writePage(base));
+    SpyCalls.reset();
+    await nb.keepUnfinishedSave(nb.unfinishedSaves.single.path);
+    final pages = [for (final f in Directory(work).listSync()) if (f.path.endsWith('.canvas')) readPage(File(f.path).readAsStringSync()).meta.title];
+    expect(pages, contains('Of the save'), reason: 'set-up');
+    expect(pages, hasLength(2), reason: 'set-up');
+    expect(SpyCalls.total(spyDrawing), 0);
   });
 }

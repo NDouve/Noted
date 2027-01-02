@@ -3515,6 +3515,41 @@ void main() {
       expect(t.nb.heldAiWrites, isEmpty);
     });
 
+    test('2a. the page\'s file is back before it is listed, and its binder disallows the box type: held, nothing decoded or written', () async {
+      final nb = make(recovery: recDir());
+      await nb.load();
+      final s = await nb.addBinder(folder.path);
+      final p = await nb.createPage(binderPath: s.path);
+      nb.current!.insertBox(box('ba', text: 'old'));
+      await nb.flush();
+      final code = await issue('ba');
+      await nb.createPage(binderPath: s.path); // p is closed now
+      await nb.setBinderBoxType(s.path, 'test.ai', false);
+      await nb.flush();
+      final file = File('${folder.path}/$p.canvas');
+      final bytes = file.readAsBytesSync();
+      final page = readPage(utf8.decode(bytes));
+      await userDelete(file);
+      await nb.filesChanged({file.path});
+      await nb.checkFolders();
+      await idle(nb);
+      expect(nb.binderOfPage(p), isNull, reason: 'set-up');
+      await nb.recoveryStoreForTest!.write(
+        folder: folder.path,
+        page: page.replaceNode(box('ba', text: 'new')),
+        baseText: utf8.decode(bytes),
+        time: DateTime.now(),
+        ai: RecoveryAiOrigin(code: stored(code).id, hash: stored(code).hash, box: 'ba', mode: 'replace'),
+      );
+      file.writeAsBytesSync(bytes);
+      _Codec.decodes = 0;
+      await replay(nb);
+      expect(_Codec.decodes, 0);
+      expect(file.readAsBytesSync(), bytes);
+      expect(entryFiles(), hasLength(1));
+      expect(reasons(nb), hasLength(1));
+    });
+
     // R-2 (2026-12-20): the replay's write is not marked landed while the file
     // does not hold it; the entry retires only once it does, and lands once.
     test('2b. the older version put back during the replay\'s cleanup: no early landed mark, the append lands once', () async {

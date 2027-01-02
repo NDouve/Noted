@@ -24,6 +24,7 @@ const _anyBinder = {
 // The members that compare a binder's id themselves, each with why.
 const _ownCompare = {
   '_otherBinderOf': 'gives the title of the one that isAnothers told',
+  '_rulesOf': 'looks up where that binder is listed, for its rules; says nothing of whose the entry is',
   '_keptForId': 'the changes that follow a binder to its folder: also those that name none',
   '_rekeyBegin': 'writes the owner into the copy',
   '_homeOfKept': 'a guard\'s HeldPage, whose binder is the one idOf gives',

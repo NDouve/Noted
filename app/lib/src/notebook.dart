@@ -1088,6 +1088,9 @@ class TemplateItem {
   final bool builtIn;
 }
 
+// Where the rules for a page are looked up, and whether they are known there ([Notebook._rulesAt]).
+typedef _Rules = ({String loc, bool known});
+
 // What a binder's template work started with (see Notebook._templateSnap).
 typedef _TemplateSnap = ({BinderSection? section, String? id});
 
@@ -5301,11 +5304,12 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
 
   // The chains that [m], a page's header as just read, counts with ([chainsAsRead]);
   // [typeId]: the box type asked for; [at]: the folder it was read from, if not the listed one; [aboveRead]: the caller reads the pages above beside it too.
-  List<List<PageMeta>> _chainsAsRead(PageMeta m, {String? typeId, String? at, bool aboveRead = false}) {
+  // [other]: it is another page than the one listed with its id, whose parents say nothing of it.
+  List<List<PageMeta>> _chainsAsRead(PageMeta m, {String? typeId, String? at, bool aboveRead = false, bool other = false}) {
     final to = m.parentId, loc = at ?? _placeOf(m.id);
     final folders = _isStandaloneLoc(loc) ? {_standalone: store.directory.path, for (final f in _folders.values) f.path: f.available ? f.path : null} : {loc: loc};
     return chainsAsRead(
-      [m, ..._metaChain(m.id).skip(1)], moved: to != _metas[m.id]?.parentId,
+      [m, if (!other) ..._metaChain(m.id).skip(1)], moved: other ? to != null : to != _metas[m.id]?.parentId,
       listed: to == null || _refusedPagesIn(loc).containsKey(to) || (to == currentId || _metas.containsKey(to)) && _treeOf(_loc[to] ?? _standalone) == _treeOf(loc),
       there: () => _metaChain(m.id, loc: loc, header: m), inFolder: () => _pageIdShape.hasMatch(to!) && mayHoldPageIn(folders, to, besides: aboveRead ? loc : null),
       types: {...switchableBoxTypes, if (typeId != null && modules.isSwitchable(typeId)) typeId},
@@ -5316,7 +5320,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   AiAccess _accessAsRead(PageMeta m) => strictestAccess(_chainsAsRead(m), _aiBinderOf(m.id));
 
   // Whether box type [typeId] is allowed on the page of [m], a header just read.
-  bool _typeAsRead(PageMeta m, String typeId, Binder? binder, {String? at, bool aboveRead = false}) => allowedOnAll(typeId, _chainsAsRead(m, typeId: typeId, at: at, aboveRead: aboveRead), binder);
+  bool _typeAsRead(PageMeta m, String typeId, Binder? binder, {String? at, bool aboveRead = false, bool other = false}) => allowedOnAll(typeId, _chainsAsRead(m, typeId: typeId, at: at, aboveRead: aboveRead, other: other), binder);
 
   // Whether [typeId] is allowed above the page of [m] by the files as they are
   // now, read synchronously: for the last checks of a write.
@@ -5353,7 +5357,20 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
 
   // The place whose tree and binder count for page [id]: for kept edits that stand
   // apart on the screen, that of their own page.
-  String _placeOf(String id) => _apartOnScreen(id)?.loc ?? _loc[id] ?? _standalone;
+  String _placeOf(String id) => switch (_apartOnScreen(id)) { null => _loc[id] ?? _standalone, final p => _rulesOf(p.entries.first).loc };
+
+  // The place whose tree and binder say what is allowed on a page kept for, or read
+  // from, [folder], whichever page is listed with its id. [binder]: the id of the
+  // binder it is of, if known, which may be in another folder now. Not [known]: that
+  // binder is in no list, or its file wasn't read.
+  _Rules _rulesAt(String folder, [String? binder]) {
+    final own = _locOfFolder(resolveStoredPath(folder)) ?? folder;
+    bool holds(String loc) => binder == null || _binderIds[_key(loc)] == binder;
+    final loc = holds(own) ? own : _binders.keys.where(holds).firstOrNull ?? own;
+    return (loc: loc, known: holds(loc) && (_isStandaloneLoc(loc) || _binders[loc]?.binder != null));
+  }
+
+  _Rules _rulesOf(RecoveryEntry e) => _rulesAt(e.folder, _keptBinders.idOf(e));
 
   Binder? _binderOf(String id) => _binders[_placeOf(id)]?.binder;
 
@@ -5776,12 +5793,12 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   /// switched-off modules.
   ///
   /// Kept edits on screen that wait for another page than the listed one ([openKept])
-  /// follow their own header and binder, and what the listed page disallows: their
-  /// binder may be away, so its rules unknown.
+  /// follow their own header and binder; while that binder's rules aren't known, also
+  /// what the listed page disallows.
   Set<String> disallowedBoxTypesFor(String id) => {
     for (final t in switchableBoxTypes)
       if (!boxTypeAvailabilityFor(id, t).allowed) t,
-    if (_apartOnScreen(id) case final p?) ...disallowedBoxTypesFor(p.id),
+    if (_apartOnScreen(id) case final p? when !_rulesOf(p.entries.first).known) ...disallowedBoxTypesFor(p.id),
   };
 
   /// Sets page [id]'s own choice for [typeId] (null: inherit). Only the
@@ -6079,20 +6096,21 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   // of the same page, refer to and embed nowhere. [entry]: [older] is a kept
   // entry, [copies] what other kept copies hold. A type is decoded only when no
   // page here disallows it, or none of [under] if that is not empty: a kept copy
-  // lands nowhere, so its own old header doesn't count.
+  // lands nowhere, so its own old header doesn't count. [at]: as in [_typesOffUnder].
   AttachmentRisk _attachmentRisk(
     List<NotedPage> older,
     List<NotedPage> remaining, {
     bool entry = false,
     List<NotedPage> under = const [],
     List<NotedPage> copies = const [],
+    _Rules? at,
   }) {
     final id = (remaining.isEmpty ? older : remaining).first.id;
     return attachmentsAtRisk(
       older: older,
       remaining: remaining,
       // A box the page can't show is never decoded (0166).
-      codecs: older.isEmpty ? modules.codecs : _mergeCodecs(id, under.isEmpty ? [...older, ...remaining] : under),
+      codecs: older.isEmpty ? modules.codecs : _mergeCodecs(id, under.isEmpty ? [...older, ...remaining] : under, at: at),
       moves: _attachmentMoves[id] ?? const [],
       copies: copies,
       entry: entry,
@@ -6128,17 +6146,17 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   }) async {
     final failed = await _unheldAttachments(_assetsPath(loc, page.id), risk.names);
     onFailed?.call(failed);
-    return _repairOf(page, risk, failed);
+    return _repairOf(page, risk, failed, at: _rulesAt(loc));
   }
 
   // [_repairPage], when the folder is known not to hold the names in [failed].
-  _AttachmentRepair? _repairOf(NotedPage page, AttachmentRisk risk, Set<String> failed) {
+  _AttachmentRepair? _repairOf(NotedPage page, AttachmentRisk risk, Set<String> failed, {required _Rules at}) {
     if (risk.heldBesides(failed)) return null;
     final back = repairAttachments(
       page,
       risk,
       failed,
-      _mergeCodecs(page.id, [page]),
+      _mergeCodecs(page.id, [page], at: at),
       device: deviceName,
       at: deviceName == null ? null : DateTime.now().millisecondsSinceEpoch,
     );
@@ -6768,7 +6786,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     c.fileDisallowedTypes = fileDisallowedBoxTypes(
       _metaChain(c.page.id),
       // The saved binder file, not what the screen shows with settings queued.
-      binder: _binders[_loc[c.page.id] ?? _standalone]?.saved,
+      binder: _binders[_placeOf(c.page.id)]?.saved,
     );
   }
 
@@ -8071,12 +8089,12 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   Future<NotedPage?> _asLeft(SaveSession s, String loc, NotedPage file, String text) async {
     final last = s.last, wrote = s.published;
     if (last == null || text != last.over && !(wrote != null && last.over == wrote.over && text == wrote.text)) return null;
-    final risk = _attachmentRisk([file, ...s.embedded], [last.page]);
+    final risk = _attachmentRisk([file, ...s.embedded], [last.page], at: _rulesAt(loc));
     if (risk.isEmpty) return last.page;
     try {
       var failed = const <String>{};
       final page = (await _repairPage(loc, last.page, risk, onFailed: (f) => failed = f))?.page ?? last.page;
-      final left = _attachmentRisk([file, ...s.embedded], [page]);
+      final left = _attachmentRisk([file, ...s.embedded], [page], at: _rulesAt(loc));
       return left.isEmpty || left.heldBesides(failed) ? page : null;
     } on Object catch (e) {
       debugPrint('Putting the files of ${s.pageId} into it failed: $e');
@@ -19119,6 +19137,10 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     if (snap != null ? !_snapAllows(snap, box.typeId) : !_typeAsRead(page.meta, box.typeId, _aiBinderOf(page.id))) {
       return AiLinkCode.notWritable;
     }
+    // A page that isn't listed (yet) has the rules of the folder its file is in.
+    if (_loc[page.id] != loc && !_typeAsRead(page.meta, box.typeId, switch (_binders[loc]) { null => null, final s => _aiBinderFor(s) }, at: loc, other: true)) {
+      return AiLinkCode.notWritable;
+    }
     final r = modules.codecs.resolve(box);
     if (r is! LiveBox) return AiLinkCode.notWritable;
     if (blocksAiWrite(box)) return AiLinkCode.conflict;
@@ -21216,11 +21238,11 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   // version the merge reads (strictest wins), so a merge treats such a box
   // opaquely, as a switched-off module would (0111). The merged header is
   // picked per field, so a codec merge decided under one side's allow-list
-  // could land under a header that disallows the type.
-  CodecRegistry _mergeCodecs(String id, Iterable<NotedPage?> versions) {
+  // could land under a header that disallows the type. [at]: as in [_typesOffUnder].
+  CodecRegistry _mergeCodecs(String id, Iterable<NotedPage?> versions, {_Rules? at}) {
     final vs = versions.whereType<NotedPage>().toList();
     assert(vs.isNotEmpty, 'a merge reads at least one version');
-    final off = _typesOffUnder(id, [for (final v in vs) v.meta]);
+    final off = _typesOffUnder(id, [for (final v in vs) v.meta], at: at);
     final r = CodecRegistry();
     for (final c in modules.codecs.codecs) {
       r.register(c, enabled: modules.codecs.isEnabled(c.typeId) && !off.contains(c.typeId));
@@ -21228,12 +21250,23 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     return r;
   }
 
-  // The box types page [id] disallows now, or would under any of [headers].
-  Set<String> _typesOffUnder(String id, Iterable<PageMeta> headers) => {
-    ...disallowedBoxTypesFor(id),
-    for (final t in switchableBoxTypes)
-      if (!headers.every((m) => _typeAsRead(m, t, _binderOf(id)))) t,
-  };
+  // The box types page [id] disallows now, or would under any of [headers]. [at]: where
+  // the page with those headers is, or is to be. When another one is listed with its id,
+  // that one's place, parents and choices say nothing of it, unless its own rules
+  // aren't known: then both count.
+  Set<String> _typesOffUnder(String id, Iterable<PageMeta> headers, {_Rules? at}) {
+    final there = at == null || at.loc == _placeOf(id) && (_loc.containsKey(id) || _apartOnScreen(id) != null) ? null : at;
+    return {
+      if (there == null || !there.known || !_loc.containsKey(id)) ...{
+        ...disallowedBoxTypesFor(id),
+        for (final t in switchableBoxTypes)
+          if (!headers.every((m) => _typeAsRead(m, t, _binderOf(id)))) t,
+      },
+      if (there != null)
+        for (final t in switchableBoxTypes)
+          if (!headers.every((m) => _typeAsRead(m, t, _binders[there.loc]?.binder, at: there.loc, other: true))) t,
+    };
+  }
 
   // A save couldn't land: keep exactly what the save would have written, so
   // the edit survives quitting (0066). The only caller of RecoveryStore.write.
@@ -21437,13 +21470,14 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
           if (e.ai == null) ..._pagesHeld(e.pageText, e.baseText),
       ],
       [page, ?base],
+      at: _rulesAt(folder),
     );
     if (risk.isEmpty) return end(first);
     final loc = await _homeOf(page.id, folder, tx.looks);
     final failed = loc == null
         ? null
         : await tx.looks.soon(_storeOrFolder(loc).directory.path, leaveSaveLimit ~/ 2, () => _unheldAttachments(_assetsPath(loc, page.id), risk.names));
-    final repair = _repairOf(page, risk, failed ?? risk.names.keys.toSet());
+    final repair = _repairOf(page, risk, failed ?? risk.names.keys.toSet(), at: _rulesAt(folder));
     if (repair == null) return end(first);
     final RecoveryEntry last;
     try {
@@ -21562,7 +21596,9 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     final copy = going.page == going.base;
     if (copy && _reliedOn.containsKey(id)) return () => false;
     final moves = _attachmentMoves[id] ?? const <AttachmentMove>[];
-    if (stillEmbedded(older: older, remaining: const [], codecs: _mergeCodecs(id, older), moves: moves)) return () => true;
+    // By the rules of its own place and of the listed page, until it is known which of the two the page is.
+    var at = (loc: _rulesAt(going.folder, going.binder).loc, known: false);
+    if (stillEmbedded(older: older, remaining: const [], codecs: _mergeCodecs(id, older, at: at), moves: moves)) return () => true;
     final instead = by == null ? const <NotedPage>[] : _pagesHeld(by.page, by.base);
     // What is at risk with the page's file as [now]; null when it can't be read
     // and nothing else embeds everything.
@@ -21572,8 +21608,8 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       for (final o in others()) {
         o.page == o.base ? copies.addAll(_pagesHeld(o.page, null)) : kept.addAll(_pagesHeld(o.page, o.base));
       }
-      if (known) return _attachmentRisk(older, [...instead, ?page, ...kept], entry: true, under: [if (copy) ...[...instead, ?page, ...kept]], copies: copies);
-      return stillEmbedded(older: older, remaining: [...instead, ...kept, ...copies], codecs: _mergeCodecs(id, older), moves: moves) ? _attachmentRisk(const [], older) : null;
+      if (known) return _attachmentRisk(older, [...instead, ?page, ...kept], entry: true, under: [if (copy) ...[...instead, ?page, ...kept]], copies: copies, at: at);
+      return stillEmbedded(older: older, remaining: [...instead, ...kept, ...copies], codecs: _mergeCodecs(id, older, at: at), moves: moves) ? _attachmentRisk(const [], older) : null;
     }
 
     final within = leaveSaveLimit ~/ 2;
@@ -21582,6 +21618,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     if (look(unknown)?.isEmpty ?? false) return () => look(unknown)?.isEmpty ?? false;
     final apart = _anotherIn(going), loc = await _homeOfKept(going, looks);
     if (loc == null) return () => false;
+    at = _rulesAt(loc);
     final folder = _storeOrFolder(loc).directory.path;
     // Another binder may have come into the folder unseen: its page says nothing.
     if (_binderIds[_key(loc)] case final of? when (await looks?.soon(folder, within, () async => (await _idOnDisk(Directory(loc)),)))?.$1 != of) return () => false;
@@ -21697,7 +21734,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     // Each version is judged under the headers of both, as [e] is: a type one of
     // them disallows is not decoded (0166). Only a copy, once it is there, is
     // judged without its own old header ([_attachmentRisk]).
-    final off = _typesOffUnder(e.pageId, [e.page.meta, ?base?.meta]);
+    final off = _typesOffUnder(e.pageId, [e.page.meta, ?base?.meta], at: _rulesOf(e));
     final had = {for (final x in rec.indexEntries) x.key};
     for (final p in [e.page, ?base]) {
       final asked = p.withMeta(off.fold(p.meta, (m, t) => m.withBoxType(t, false)));
@@ -21809,7 +21846,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   // only the kept versions [older] hold. Null: nothing to do, or the file
   // changed.
   Future<NotedPage?> _writeKeptFiles(String loc, NotedPage page, String text, List<NotedPage> older) async {
-    if (await _repairPage(loc, page, _attachmentRisk(older, [page])) == null) return null;
+    if (await _repairPage(loc, page, _attachmentRisk(older, [page], at: _rulesAt(loc))) == null) return null;
     return _writeIfUnchanged(loc, page, text, older: older);
   }
 
@@ -21889,16 +21926,16 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     if (turn.stale) return true; // looked at again later
     final page = _tryRead(text);
     if (page == null || page.id != id) return false;
-    final risk = _attachmentRisk(older, [page], entry: true, under: [if (copy) page]);
+    final risk = _attachmentRisk(older, [page], entry: true, under: [if (copy) page], at: _rulesAt(loc));
     final repair = await _repairPage(loc, page, risk);
     if (repair == null) return held(risk);
     String? was;
     final next = await _updateClosedPage(loc, id, (p) {
       final back = repairAttachments(
         p,
-        _attachmentRisk(older, [p], entry: true, under: [if (copy) p]),
+        _attachmentRisk(older, [p], entry: true, under: [if (copy) p], at: _rulesAt(loc)),
         repair.failed,
-        _mergeCodecs(id, [p]),
+        _mergeCodecs(id, [p], at: _rulesAt(loc)),
         device: deviceName,
         at: DateTime.now().millisecondsSinceEpoch,
       );
@@ -22127,7 +22164,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
         final merged = mergeConflictCopy(
           np,
           e.page,
-          _mergeCodecs(page.id, [np, e.page]),
+          _mergeCodecs(page.id, [np, e.page], at: _rulesAt(folder)),
           copyTime: e.time.millisecondsSinceEpoch,
           topOfChain: top,
           forRecovery: true,
@@ -22146,7 +22183,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
         eb,
         e.page,
         np,
-        _mergeCodecs(page.id, [eb, e.page, np]),
+        _mergeCodecs(page.id, [eb, e.page, np], at: _rulesAt(folder)),
         theirsTime: DateTime.now().millisecondsSinceEpoch,
         markLanded: false,
       ).page;
@@ -23645,7 +23682,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     NotedPage required(NotedPage of) {
       var redo = e.page;
       if (m.touched.isNotEmpty || m.resolved.isNotEmpty || m.dismissed.isNotEmpty) {
-        final codecs = _mergeCodecs(id, [of, e.page]);
+        final codecs = _mergeCodecs(id, [of, e.page], at: _rulesAt(at));
         redo = NotedPage.fromParts(redo.top, redo.meta, [
           for (final n in redo.nodes)
             ?((m.touched.contains(n.id) ? null : m.settledOf(n, of, codecs)) ?? of.node(n.id)),
@@ -23660,7 +23697,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     }
 
     final asked = required(disk);
-    final missing = consumedCopyHeld(disk, asked, ownEnds: m.ownEnds, codecs: _mergeCodecs(id, [disk, asked]), topOfChain: _topOfChain(at, disk));
+    final missing = consumedCopyHeld(disk, asked, ownEnds: m.ownEnds, codecs: _mergeCodecs(id, [disk, asked], at: _rulesAt(at)), topOfChain: _topOfChain(at, disk));
     if (missing == null) {
       // The copy holds a file the page lost: back into the page first, and the
       // entry goes at the next look.
@@ -24288,7 +24325,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
           ? mergeConflictCopy(
               theirs,
               mine,
-              _mergeCodecs(id, [theirs, mine]),
+              _mergeCodecs(id, [theirs, mine], at: _rulesAt(loc)),
               copyTime: e.time.millisecondsSinceEpoch,
               topOfChain: _topOfChain(loc, theirs),
               forRecovery: true,
@@ -24297,7 +24334,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
               from,
               settled!,
               theirs,
-              _mergeCodecs(id, [from, settled, theirs]),
+              _mergeCodecs(id, [from, settled, theirs], at: _rulesAt(loc)),
               theirsTime: time,
               markLanded: false,
             ).page;
@@ -24318,7 +24355,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
         _aiHeld.remove(e.key);
       }
       // Also when only a file is to be embedded again (the write does it).
-      if (out != theirsText || await _repairPage(loc, merged, _attachmentRisk([base, mine], [merged])) != null) {
+      if (out != theirsText || await _repairPage(loc, merged, _attachmentRisk([base, mine], [merged], at: _rulesAt(loc))) != null) {
         await syncHook?.call('recover-before-publish', path);
         await _stewardBeforeReplay(loc, merged, theirsText, label);
         if (_deleteHolds(id)) return false;
@@ -26048,7 +26085,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     final again = marked && expectedText == null;
     final asked = page;
     final replaced = _pageOfText(page.id, expectedText);
-    final risk = _attachmentRisk([...older, ?replaced], [page]);
+    final risk = _attachmentRisk([...older, ?replaced], [page], at: _rulesAt(loc));
     _AttachmentRepair? repair;
     var relies = false; // on a kept copy, until the write has ended
     // Nothing is awaited, and no file looked at, for a page that drops nothing.
@@ -26061,14 +26098,14 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       final callers = stillRedundant;
       // Of the file that is replaced alone: what [older] holds is in kept
       // entries, which go through a check of their own.
-      final left = _attachmentRisk([?replaced], [page]);
+      final left = _attachmentRisk([?replaced], [page], at: _rulesAt(loc));
       if (!left.isEmpty) {
         final keep = !left.heldBesides(failed);
         if (keep) {
           _reliedOn.update(page.id, (n) => n + 1, ifAbsent: () => 1);
           relies = true;
         }
-        final copy = !keep ? null : await _keepReplaced(loc, replaced!, (x) => _attachmentRisk([replaced], [page], copies: [x]).isEmpty);
+        final copy = !keep ? null : await _keepReplaced(loc, replaced!, (x) => _attachmentRisk([replaced], [page], copies: [x], at: _rulesAt(loc)).isEmpty);
         stillRedundant = () =>
             (callers?.call() ?? true) && (copy != null && (_recovery?.entryHoldsText(copy) ?? false) || _attachmentsHeldNow(loc, page.id, left));
       }
@@ -28673,7 +28710,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     ({NotedPage copy, NotedPage merged, bool top}) mergeInto(NotedPage original) {
       final copy = required?.call(original) ?? source;
       final top = _topOfChain(loc, original);
-      final merged = mergeConflictCopy(original, copy, _mergeCodecs(id, [original, copy]), copyTime: time, topOfChain: top).page;
+      final merged = mergeConflictCopy(original, copy, _mergeCodecs(id, [original, copy], at: _rulesAt(loc)), copyTime: time, topOfChain: top).page;
       return (copy: copy, merged: conflictMergeHook?.call(merged) ?? merged, top: top);
     }
 
@@ -32228,6 +32265,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     final shown = page ?? sortedEntries.last.page;
     var merged = shown;
     String? unlandable = unreadable;
+    final at = entries.isEmpty ? null : _rulesOf(entries.first); // not on screen yet: the listed page may be another one
     final sorted = [...entries]..sort((a, b) => a.time.compareTo(b.time));
     for (final e in sorted) {
       final NotedPage eb;
@@ -32239,7 +32277,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
           final next = mergeConflictCopy(
             merged,
             e.page,
-            _mergeCodecs(id, [merged, e.page]),
+            _mergeCodecs(id, [merged, e.page], at: at),
             copyTime: e.time.millisecondsSinceEpoch,
             topOfChain: top,
             forRecovery: true,
@@ -32264,7 +32302,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
         eb,
         e.page,
         merged,
-        _mergeCodecs(id, [eb, e.page, merged]),
+        _mergeCodecs(id, [eb, e.page, merged], at: at),
         theirsTime: DateTime.now().millisecondsSinceEpoch,
         markLanded: false,
       ).page;
