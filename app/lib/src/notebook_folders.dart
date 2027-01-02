@@ -708,6 +708,8 @@ extension NotebookFolders on Notebook {
     if (_coverTypingPath == from) _coverTypingPath = to;
     if (_coverPending.remove(fromKey) case final waiting?) (_coverPending[toKey] ??= []).addAll(waiting);
     _carryOwed(from, to);
+    _movedPages.renamed((path) => Notebook._key(path) == fromKey, to);
+    _carriedKept.setAll(0, [for (final c in _carriedKept) c.to == from ? (key: c.key, file: c.file, to: to, id: c.id) : c]);
 
     _dropLandedIn(from);
     _asidePending.removeWhere((r) => r.loc == from); // they only wait to be deleted: the folder stays
@@ -818,7 +820,7 @@ extension NotebookFolders on Notebook {
   // Whether recovery keeps the open page, one of the folder [path], as it is now.
   bool _openKept(String path) {
     final text = writePage(_current!.page);
-    return _recovery?.entriesFor(path, _current!.page.id).any((e) => e.pageText == text) ?? false;
+    return _keptIn(Notebook._key(path)).any((e) => e.pageId == _current!.page.id && !_ofAnother(e) && e.pageText == text);
   }
 
   // A missing binder waits for the draft on its open page: looked for again when
@@ -977,7 +979,7 @@ extension NotebookFolders on Notebook {
           if (open != null) _heldTitles.given[open] = held.title;
         }
         if (open != null && !_trouble.isTrouble) await _flushSaves();
-        final kept = _recovery?.entriesFor(_storeOf(loc).directory.path, page).where(isKeptEdit) ?? const [];
+        final kept = _recovery?.entriesFor(_storeOf(loc).directory.path, page).where((e) => !_ofAnother(e) && isKeptEdit(e)) ?? const [];
         if (!await titleSaved(renamed ? now : held.title, kept, () => _afterSaves(() => _loadPage(_storeOf(loc), page))) || _disposed) continue;
       } on _TitleChanged {
         // The newer title is known now: settled as one that was there before.
@@ -1112,6 +1114,10 @@ extension NotebookFolders on Notebook {
       await _saveSettings();
       if (_recovery case final rec? when carried.isNotEmpty) {
         final files = {for (final e in rec.indexEntries) e.key: e.file.path};
+        // Back in the folder it came from: an old entry that is the copy now stays.
+        for (final c in [..._carriedKept]) {
+          if (carried.any((k) => k.freshGen == c.key.old.key) && _carriedKept.remove(c)) rec.goesFirst.remove(c.file);
+        }
         _carriedKept.addAll([for (final k in carried) (key: k, file: files[k.freshGen]!, to: to, id: id)]);
         for (final c in _carriedKept) {
           rec.goesFirst[c.file] = c.key.old;
@@ -1328,7 +1334,7 @@ extension NotebookFolders on Notebook {
       if (_binders.containsKey(listed) && !_listSaved(listed, now)) return false; // see [_settleCarried]
       if (of != null && of != now) return false; // the other binder's copy is of its own page
       final copies = [
-        for (final o in rec.entriesFor(_normalizePath(_storeOf(listed).directory.path), e.pageId))
+        for (final o in _entriesIn(rec, _normalizePath(_storeOf(listed).directory.path), e.pageId))
           if (_sameEdit(o, e)) o,
       ];
       // A copy marked as landed is only waiting to be deleted: it may be one that was taken back.

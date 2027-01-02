@@ -2188,7 +2188,7 @@ class RecoveryStore {
             if (e.rawKey == env.rawKey && e.timeOk && env.time.isAfter(e.time)) {
               // The copies its writer made of what [e] alone holds let it be replaced:
               // beside it, both would be merged. The first listing has no index yet.
-              final others = [for (final x in envs!) if (x.id == env.id && x.key == env.key && x.path != target.path) _heldBy(x)];
+              final others = [for (final x in envs!) if (x.id == env.id && x.key == env.key && x.path != target.path) _heldBy(x)]..removeWhere((x) => _apart(x.binder, _heldBy(env, f.path).binder));
               final mayGo = await _askMayGo(_heldBy(e), target.path, looks, _heldBy(env, f.path), others);
               if (!mayGo()) continue;
               await _settleTmp(f, text, target.path, e, replace: true, mayGo: mayGo);

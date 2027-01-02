@@ -112,4 +112,17 @@ void main() {
     nb.dispose();
     expect((read()['movedPages']! as Map).keys, [a]);
   });
+
+  for (final (what, also) in [('the folders it was in before', null), ('a value there that is no list of paths', {'x': 1})]) {
+    test('older: a move with $what is used and kept', () async {
+      final a = await moved();
+      final value = also ?? ['${root.path}/Before'];
+      change((json) => ((json['movedPages']! as Map)[a] as Map)['also'] = value);
+      final nb = await start();
+      expect(nb.pageTitleOf(a), 'typed after the move');
+      await nb.addStandaloneFolder((Directory('${root.path}/Extra')..createSync()).path);
+      nb.dispose();
+      expect(((read()['movedPages']! as Map)[a] as Map)['also'], value);
+    });
+  }
 }

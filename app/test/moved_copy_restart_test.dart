@@ -9,6 +9,7 @@ import 'package:noted/main.dart';
 import 'package:noted/src/notebook.dart';
 import 'package:noted_core/noted_core.dart';
 import 'support/notebook_folder.dart';
+import 'support/user_move.dart';
 
 void main() {
   late Directory root, pages, extra;
@@ -54,6 +55,70 @@ void main() {
       printOnFailure('binders: ${[for (final b in nb.binders) '${b.path} ${[for (final u in b.unreadable) u.reason]} tree ${b.tree.roots.length}']}');
       printOnFailure('shown in ${nb.folderOfPage(a)} binder ${nb.binderOfPage(a)}; unreadable ${[for (final u in nb.unreadable) '${u.path} ${u.reason}']}');
       expect(title, 'typed after the move');
+      nb.dispose();
+    });
+  }
+
+  // Each step moves the page, or renames the folder of the first binder.
+  for (final (how, steps) in [
+    ('moved twice', ['One', 'Two']),
+    ('moved three times', ['One', 'Two', 'Three']),
+    ('moved to a binder and back', ['One', 'pages']),
+    ('moved to a binder, back, and there again', ['One', 'pages', 'One']),
+    ('moved, and the binder folder renamed', ['One', 'rename']),
+    ('moved twice, the binder folder renamed between', ['One', 'rename', 'Two']),
+    ('moved twice, the binder folder renamed after', ['One', 'Two', 'rename']),
+    ('moved, and the binder folder renamed while Noted is closed', ['One']),
+  ]) {
+    test('a page $how, its originals left behind, is shown from where it is after a restart', () async {
+      final locks = FolderLocks();
+      Notebook make() => Notebook(PageStore(pages), buildModules(),
+          saveDelay: Duration.zero, bindersFile: File('${root.path}/app/binders.json'), folderLocks: locks, folderCheckInterval: Duration.zero);
+      var nb = make();
+      await nb.load();
+      final a = nb.currentId!;
+      await nb.rename(a, 'typed 0');
+      await nb.flush();
+      var one = '${root.path}/One';
+      for (final name in ['One', 'Two', 'Three']) {
+        await nb.addBinder((Directory('${root.path}/$name')..createSync()).path);
+      }
+      var at = pages.path;
+      var step = 0;
+      for (final to in steps) {
+        if (to == 'rename') {
+          await userMove(Directory(one), '${root.path}/Renamed');
+          await nb.checkFolders();
+          if (at == one) at = '${root.path}/Renamed';
+          one = '${root.path}/Renamed';
+        } else {
+          final left = File('${root.path}/$to/$a.canvas');
+          if (left.existsSync()) {
+            await userDelete(left);
+            await nb.filesChanged({left.path});
+          }
+          try {
+            await nb.moveToLocation(a, binderPath: to == 'pages' ? null : '${root.path}/$to');
+          } on OriginalsKeptException catch (_) {}
+          at = '${root.path}/$to';
+        }
+        await nb.rename(a, 'typed ${++step}');
+        await nb.flush();
+        expect(File('$at/$a.canvas').readAsStringSync(), contains('typed $step'), reason: 'set-up');
+      }
+      // One that is open stays as it is until the next start.
+      if (how.endsWith('while Noted is closed')) await nb.open(await nb.createPage());
+      await nb.flush();
+      nb.dispose();
+      if (how.endsWith('while Noted is closed')) {
+        await userMove(Directory(one), at = '${root.path}/Renamed');
+      }
+
+      nb = make();
+      await nb.load();
+      await nb.checkFolders();
+      expect(nb.pageTitleOf(a), 'typed $step');
+      expect(nb.folderOfPage(a), at);
       nb.dispose();
     });
   }

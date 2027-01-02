@@ -239,12 +239,13 @@ extension NotebookCorrect on Notebook {
 
   // Whether closed page [pageId] of [loc] has an edit waiting in recovery, which
   // may switch the right off or change the text; also while that isn't known yet.
-  bool _editWaits(String loc, String pageId) {
+  @visibleForTesting
+  bool editWaits(String loc, String pageId) {
     final rec = _recovery;
     if (rec == null) return false;
     if (!rec.indexed) return true;
     final folder = _normalizePath(_storeOf(loc).directory.path);
-    return rec.entriesFor(folder, pageId).any((e) => _waitingEntry(rec, e));
+    return _entriesIn(rec, folder, pageId).any((e) => _waitingEntry(rec, e));
   }
 
   // edit_box `replace` inside its job on the save chain, when it is a correction
@@ -275,7 +276,7 @@ extension NotebookCorrect on Notebook {
     AiLinkResponse? away() {
       final busy = AiLinkResponse.error(AiLinkCode.busy, Notebook._stewardBusyText);
       if (_disposed || _chain.generation != queuedOn || _loc[pageId] != loc || _isBusy(pageId) || _deleteHolds(pageId)) return busy;
-      if (c == null) return _current?.page.id == pageId || _openingId == pageId || _waitingAbsentId == pageId || _editWaits(loc, pageId) ? busy : null;
+      if (c == null) return _current?.page.id == pageId || _openingId == pageId || _waitingAbsentId == pageId || editWaits(loc, pageId) ? busy : null;
       if (!identical(_current, c) || session == null || !identical(_session, session)) return busy;
       if (c.readOnly) return AiLinkResponse.error(AiLinkCode.locked);
       return _trouble.isTrouble && _trouble.pageId == pageId ? _aiTroubled() : null;
