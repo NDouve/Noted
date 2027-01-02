@@ -1539,6 +1539,17 @@ void main() {
       });
     }
 
+    test('the folders listed with separators at the end, nothing changes: done in one round', () async {
+      final file = File('${data.path}/binders.json');
+      final json = jsonDecode(file.readAsStringSync()) as Map;
+      file.writeAsStringSync(jsonEncode({...json, 'binders': [for (final p in json['binders'] as List) '$p//']}));
+      final steps = <String>[];
+      final out = await roll(seam: (s, _) async => steps.add(s));
+      expect(out.isError, isFalse, reason: out.text);
+      expect([for (final s in steps) if (s.endsWith('-writer')) s], ['archive-writer', 'live-writer']);
+      expect(texts(copies().single), ['one', 'two', 'three']);
+    });
+
     test('an old iCloud stub beside a copy of the binder file, nothing changes: done as usual', () async {
       stubbedCopy();
       final out = await roll();

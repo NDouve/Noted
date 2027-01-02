@@ -145,6 +145,35 @@ void main() {
     closedRolloverSeam: seam,
   ).steward(op, code: token(_id), args: args);
 
+  void lists(void Function(Map<String, Object?> json) change) {
+    final file = File('${data.path}/binders.json');
+    final json = (jsonDecode(file.readAsStringSync()) as Map).cast<String, Object?>();
+    change(json);
+    file.writeAsStringSync(jsonEncode(json));
+  }
+
+  void listed(List<String> Function(List<String> now) change) => lists((j) => j['binders'] = change((j['binders']! as List).cast<String>()));
+
+  group('the page written to, its folder listed in another spelling than its path', () {
+    setUp(() => listed((now) => [for (final p in now) '$p//']));
+
+    for (final comes in [false, true]) {
+      test(comes ? 'another file of it comes in another binder: not as the check found it' : 'nothing changes: as the check found it', () async {
+        final library = await NotedLibrary.load(data);
+        final w = StewardWatch(data, library, binderId, folder: trips, op: 'edit_box', args: const {}, target: pagePath(_kid));
+        if (comes) File(pagePath(_kid)).copySync('${root.path}/Taxes/$_kid.canvas');
+        expect(w.stands(library), !comes);
+      });
+    }
+
+    test('moved aside, it is read there', () async {
+      final library = await NotedLibrary.load(data);
+      final moved = library.withPageAt(pagePath(_kid), '$trips/aside.canvas');
+      expect([for (final p in moved.pages) if (p.id == _kid) p.path], ['$trips/aside.canvas']);
+      expect([for (final p in moved.pages) if (p.id == _top) p.path], [for (final p in library.pages) if (p.id == _top) p.path]);
+    });
+  });
+
   // Every page of the binder as it lies on disk, and anything left beside them.
   Map<String, String> pages() => {
     for (final f in Directory(trips).listSync().whereType<File>())
@@ -360,7 +389,7 @@ void main() {
         ),
         createFile: (p) {
           final real = Zone.root.run(() => File(p));
-          return !armed || p != pagePath(_kid)
+          return !armed || filePathKey(p) != filePathKey(pagePath(_kid))
               ? real
               : _HeldFile(real, () {
                   if (++moves > 1) return;
@@ -373,20 +402,24 @@ void main() {
       return (out, moves);
     }
 
-    test('nothing changes: written', () async {
-      final (out, moves) = await editHeld(() {});
-      expect(out.isError, isFalse, reason: out.text);
-      expect(moves, 2);
-      expect(File(pagePath(_kid)).readAsStringSync(), contains('must not land'));
-    });
+    for (final (spelled, end) in [('', ''), (', its folder listed with separators at the end', '//')]) {
+      test('nothing changes$spelled: written', () async {
+        listed((now) => [for (final p in now) '$p$end']);
+        final (out, moves) = await editHeld(() {});
+        expect(out.isError, isFalse, reason: out.text);
+        expect(moves, 2);
+        expect(File(pagePath(_kid)).readAsStringSync(), contains('must not land'));
+      });
 
-    test('closed writes are withdrawn meanwhile: nothing is written', () async {
-      final before = pages();
-      final (out, moves) = await editHeld(() => writeSteward(boxData().withClosedWrites(false)));
-      expect(out.text, stewardClosedOffText);
-      expect(moves, 1, reason: 'not moved again');
-      expect(pages(), before);
-    });
+      test('closed writes are withdrawn meanwhile$spelled: nothing is written', () async {
+        listed((now) => [for (final p in now) '$p$end']);
+        final before = pages();
+        final (out, moves) = await editHeld(() => writeSteward(boxData().withClosedWrites(false)));
+        expect(out.text, stewardClosedOffText);
+        expect(moves, 1, reason: 'not moved again');
+        expect(pages(), before);
+      });
+    }
   });
 
   test('edit_box: the level is no longer confirmed between the plan and the last check: nothing is written', () async {
@@ -697,15 +730,6 @@ void main() {
       File('${File(path).parent.path}/.${path.split('/').last}.icloud').createSync();
     }
 
-    void lists(void Function(Map<String, Object?> json) change) {
-      final file = File('${data.path}/binders.json');
-      final json = (jsonDecode(file.readAsStringSync()) as Map).cast<String, Object?>();
-      change(json);
-      file.writeAsStringSync(jsonEncode(json));
-    }
-
-    void listed(List<String> Function(List<String> now) change) => lists((j) => j['binders'] = change((j['binders']! as List).cast<String>()));
-
     final anywhere = <String, void Function()>{
       'a page with a steward box in another binder': () => put(taxes('$other.canvas'), pageText(other, steward: true)),
       'a page with a steward box in a standalone folder': () => put(loose('$other.canvas'), pageText(other, steward: true)),
@@ -716,6 +740,16 @@ void main() {
       'another binder listed as a standalone folder too': () => lists((j) => j['standaloneFolders'] = ['${root.path}/Taxes']),
       'the folders listed twice': () => listed((now) => [...now, ...now]),
       'the folders listed twice, first with a separator at the end': () => listed((now) => [for (final p in now) '$p/', ...now]),
+      'the folders listed with two separators at the end': () => listed((now) => [for (final p in now) '$p//']),
+    };
+    // One folder in other spellings that only Windows takes for it.
+    final windows = <String, void Function()>{
+      'the folders listed with `/` only': () => listed((now) => [for (final p in now) p.replaceAll(r'\', '/')]),
+      'the folders listed with `\\` only': () => listed((now) => [for (final p in now) p.replaceAll('/', r'\')]),
+      'the folders listed twice, first with `\\` at the end': () => listed((now) => [for (final p in now) '$p\\', ...now]),
+      'the folders listed twice, first in upper case': () => listed((now) => [for (final p in now) p.toUpperCase(), ...now]),
+      'the folders listed twice, first with the drive letter in lower case': () =>
+          listed((now) => [for (final p in now) '${p[0].toLowerCase()}${p.substring(1)}', ...now]),
     };
     final posix = <String, void Function()>{
       'the folders listed first through a link': () {
@@ -741,7 +775,7 @@ void main() {
       },
     };
     for (final (op, args) in [create, edit]) {
-      for (final MapEntry(key: name, value: make) in {...anywhere, ...posix}.entries) {
+      for (final MapEntry(key: name, value: make) in {...anywhere, ...posix, ...windows}.entries) {
         test('$op, $name: written in one round', () async {
           make();
           final before = Directory(trips).listSync().length;
@@ -753,7 +787,16 @@ void main() {
           } else {
             expect(Directory(trips).listSync(), hasLength(before + 1));
           }
-        }, skip: Platform.isWindows && posix.containsKey(name));
+        }, skip: (Platform.isWindows ? posix : windows).containsKey(name));
+      }
+
+      for (final MapEntry(key: name, value: make) in {...anywhere, ...windows}.entries.where((e) => e.key.contains('listed'))) {
+        test('$op, $name, the page above is turned off after the last check: nothing is written', () async {
+          make();
+          final (out, _, after) = await late(op, args, () => guard(_top));
+          expect(out.isError, isTrue, reason: out.text);
+          expect(pages(), after);
+        }, skip: !Platform.isWindows && windows.containsKey(name));
       }
 
       // Refused before the last check, each with its own reason.

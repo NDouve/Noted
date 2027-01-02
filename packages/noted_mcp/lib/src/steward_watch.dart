@@ -35,6 +35,9 @@ import 'running_probe.dart' show LockGate;
 /// A file's stamp doesn't tell whether it can be read, which decides the ids a page
 /// file counts for and leaves the permission in doubt (R-6): page files are
 /// compared in that with what the last check's load found, the others by bytes.
+///
+/// A path is a key, and is compared, as [filePathKey] gives it: a folder may be
+/// listed in another spelling than the writer gives the page it moves aside.
 final class StewardWatch {
   /// For [op] with [args] in the binder [binderId], whose folder is [folder].
   /// [target] is the page file about to be replaced, null for a new page. Made
@@ -51,7 +54,9 @@ final class StewardWatch {
        _args = args,
        _target = target,
        _folders = _foldersOf(library, _binderId),
-       _rests = {NotedLibrary.binderFilePath(folder), ?target, ..._restsOf(library, op, args, target)} {
+       _rests = {
+         for (final path in [NotedLibrary.binderFilePath(folder), ?target, ..._restsOf(library, op, args, target)]) filePathKey(path): path,
+       } {
     _elsewhere = _pagesElsewhere();
     _before = _take(null);
   }
@@ -66,12 +71,13 @@ final class StewardWatch {
   final Map<String, _Folder> _folders;
 
   // The files the operation rests on, wherever they lie: compared by their bytes
-  // too, and one that can't be read leaves the permission in doubt.
-  final Set<String> _rests;
+  // too, and one that can't be read leaves the permission in doubt. By their keys.
+  final Map<String, String> _rests;
   late final Map<String, Object>? _before;
 
-  // The page files of the other folders; null when one can't be listed.
-  late final Map<String, Object>? _elsewhere;
+  // The page files of the other folders, by their keys; null when one can't be
+  // listed.
+  late final Map<String, (String path, Object state)>? _elsewhere;
 
   /// Whether [stands] last said no.
   bool changed = false;
@@ -84,7 +90,7 @@ final class StewardWatch {
   /// page away from its path.
   bool stands(NotedLibrary library, {String? aside}) {
     final before = _before;
-    final now = before != null && _same(_folders, _foldersOf(library, _binderId)) && (aside != null || !_copyCame(library)) && _readAsLoaded(library, aside) ? _take(aside) : null;
+    final now = before != null && _same(_byKey(_folders), _byKey(_foldersOf(library, _binderId))) && (aside != null || !_copyCame(library)) && _readAsLoaded(library, aside) ? _take(aside) : null;
     return !(changed = now == null || !_same(before!, now));
   }
 
@@ -92,6 +98,10 @@ final class StewardWatch {
     for (final path in library.standalone) path: _Folder.standalone,
     for (final u in library.unusableBinders) u.path: u.binderId == binderId ? _Folder.own : _Folder.binder,
     for (final b in library.binders) b.path: b.binder!.id == binderId ? _Folder.own : _Folder.binder,
+  };
+
+  static Map<String, Object> _byKey(Map<String, _Folder> folders) => {
+    for (final MapEntry(key: path, value: kind) in folders.entries) filePathKey(NotedLibrary.binderFilePath(path)): kind,
   };
 
   // Whether a page file outside the steward's binder is new or changed, or can be
@@ -104,11 +114,11 @@ final class StewardWatch {
     final ids = _idsOf(library, _op, _args, _target);
     final lock = _lockNow();
     bool counts(FileIds carried) => carried.unknown || carried.ids.any(ids.contains);
-    for (final MapEntry(key: path, value: state) in now.entries) {
+    for (final MapEntry(:key, value: (path, state)) in now.entries) {
       // Unchanged and read as at the load: the load counted it. One that was read
       // then is asked only when its name alone would count.
-      if (was[path] == state) {
-        final read = library.pageFilesRead[path];
+      if (was[key]?.$2 == state) {
+        final read = library.pageFilesRead[key];
         if (read == true && !counts(NotedLibrary.idsOf(path, null)) || read == _reads(path, lock)) continue;
       }
       try {
@@ -127,10 +137,16 @@ final class StewardWatch {
   bool _readAsLoaded(NotedLibrary library, String? aside) {
     try {
       final lock = _lockNow();
+      final asideKey = aside == null ? null : filePathKey(aside);
+      bool stays(String path) {
+        final key = filePathKey(path);
+        return key == asideKey || library.pageFilesRead[key] == (_rests.containsKey(key) || _reads(path, lock));
+      }
+
       return [
         for (final MapEntry(key: folder, value: kind) in _folders.entries)
           if (kind == _Folder.own) ...NotedLibrary.pageFilesNow(folder),
-      ].every((path) => path == aside || library.pageFilesRead[path] == (_rests.contains(path) || _reads(path, lock)));
+      ].every(stays);
     } on FileSystemException {
       return false;
     }
@@ -148,12 +164,12 @@ final class StewardWatch {
     }
   }
 
-  Map<String, Object>? _pagesElsewhere() {
+  Map<String, (String path, Object state)>? _pagesElsewhere() {
     try {
       return {
         for (final MapEntry(key: folder, value: kind) in _folders.entries)
           if (kind != _Folder.own)
-            for (final path in NotedLibrary.pageFilesNow(folder)) path: _state(path),
+            for (final path in NotedLibrary.pageFilesNow(folder)) filePathKey(path): (path, _state(path)),
       };
     } on FileSystemException {
       return null;
@@ -167,7 +183,7 @@ final class StewardWatch {
       for (final a in args.values)
         if (a is String) a,
       for (final p in library.pages)
-        if (p.path == target || p.page.nodes.any((n) => n is BoxRecord && n.typeId == stewardBoxTypeId)) p.id,
+        if (isSameFilePath(p.path, target) || p.page.nodes.any((n) => n is BoxRecord && n.typeId == stewardBoxTypeId)) p.id,
     };
     final byId = _byId(library), below = <String, List<String>>{};
     for (final p in library.pages) {
@@ -225,28 +241,30 @@ final class StewardWatch {
       final binders = File.fromUri(_data.uri.resolve('binders.json')).path;
       // Its default page folder is a listed one.
       final settings = File.fromUri(_data.uri.resolve('settings.json')).path;
-      final found = {for (final path in [store, binders, settings]) path: _state(path, whole: true)};
+      final asideKey = aside == null ? null : filePathKey(aside);
+      final found = {for (final path in [store, binders, settings]) filePathKey(path): _state(path, whole: true)};
       for (final MapEntry(key: folder, value: kind) in _folders.entries) {
         if (kind == _Folder.standalone) continue;
         final own = kind == _Folder.own;
         final file = NotedLibrary.binderFilePath(folder);
-        found[file] = _state(file, whole: true);
+        found[filePathKey(file)] = _state(file, whole: true);
         if (!own) continue;
         for (final e in Directory(folder).listSync(followLinks: false)) {
-          final name = e.path.split(RegExp(r'[\\/]')).last;
-          if (e.path == aside || !_counts(stubTargetName(name) ?? name)) continue;
-          found[e.path] = _state(e.path, whole: isStewardCopyName(name) || _rests.contains(e.path));
+          final name = e.path.split(RegExp(r'[\\/]')).last, key = filePathKey(e.path);
+          if (key == asideKey || !_counts(stubTargetName(name) ?? name)) continue;
+          found[key] = _state(e.path, whole: isStewardCopyName(name) || _rests.containsKey(key));
         }
       }
       // The page moved aside, unless another file came to its path.
       if (aside != null) {
-        if (found.containsKey(_target)) return null;
-        found[_target!] = _state(aside, whole: true);
+        final target = filePathKey(_target!);
+        if (found.containsKey(target)) return null;
+        found[target] = _state(aside, whole: true);
       }
-      for (final path in _rests) {
-        found[path] ??= _state(path, whole: true);
+      for (final MapEntry(:key, value: path) in _rests.entries) {
+        found[key] ??= _state(path, whole: true);
       }
-      return [store, ..._rests].any((path) => _doubts.contains(found[path])) ? null : found;
+      return [filePathKey(store), ..._rests.keys].any((key) => _doubts.contains(found[key])) ? null : found;
     } on FileSystemException {
       return null;
     }
