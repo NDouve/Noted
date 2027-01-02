@@ -168,7 +168,7 @@ final class NotedLibrary {
   /// Kept bytes and listings, only after a load with `keepSources`.
   final LibrarySources? sources;
 
-  /// Every page file the load listed, by its path: whether it could be read. One
+  /// Every page file the load listed, by its [filePathKey]: whether it could be read. One
   /// that couldn't (not downloaded too, and the running lock) counts for its
   /// name's ids only.
   final Map<String, bool> pageFilesRead;
@@ -206,7 +206,7 @@ final class NotedLibrary {
   NotedLibrary withPageAt(String path, String aside) => NotedLibrary._(
     [
       for (final p in pages)
-        p.path != path
+        !isSameFilePath(p.path, path)
             ? p
             : LibraryPage(p.page, p.location, p.access, locked: p.locked, path: aside, disallowed: p.disallowed, restrictedBy: p.restrictedBy),
     ],
@@ -965,12 +965,12 @@ final class NotedLibrary {
         // an unreadable one (its name's ids, or any page without them).
         if (real != e.path || isDataless(real)) {
           carried[real] = fileIdsOf(real, null);
-          read[real] = false;
+          read[filePathKey(real)] = false;
           continue;
         }
         final bytes = await identity.readBytes(e.path);
         kept?.files[e.path] = bytes;
-        read[e.path] = bytes != null;
+        read[filePathKey(e.path)] = bytes != null;
         if (bytes != null) {
           carried[e.path] = _readFound(e.path, bytes, found, refused, kept);
           continue;
@@ -1159,6 +1159,24 @@ String? scanHeaderId(String text) {
   }
   return null;
 }
+
+/// The path of a file in a listed folder, in one spelling for telling whether two
+/// paths are one file: the folder's separators unified, and its case folded on
+/// Windows ([windows]: for a test), as [normalizedPath] does. No link is followed.
+/// The file's name stays as the folder lists it: two names that differ in case may
+/// be two files.
+String filePathKey(String path, {bool? windows}) {
+  final isWindows = windows ?? Platform.isWindows;
+  final p = isWindows ? path.replaceAll(r'\', '/') : path;
+  final cut = p.lastIndexOf('/') + 1;
+  final folder = p.substring(0, cut).replaceAll(RegExp('/+'), '/');
+  // A network path keeps its two separators in front.
+  return '${isWindows && p.startsWith('//') ? '/' : ''}${isWindows ? folder.toLowerCase() : folder}${p.substring(cut)}';
+}
+
+/// Whether [a] and [b] are one file, by their [filePathKey].
+bool isSameFilePath(String? a, String? b) =>
+    a == b || a != null && b != null && filePathKey(a) == filePathKey(b);
 
 /// The normal form of the folder path [path] for telling two spellings of one
 /// place apart: symbolic links resolved where it exists, separators unified,
