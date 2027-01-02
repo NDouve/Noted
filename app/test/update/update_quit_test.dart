@@ -20,6 +20,7 @@ import 'package:noted/src/update/update_run.dart';
 import 'package:noted_core/noted_core.dart';
 
 import '../support/notebook_folder.dart';
+import '../support/real_io.dart';
 import '../support/trouble_world.dart';
 import 'update_world.dart';
 
@@ -87,12 +88,13 @@ class _Quit {
     return q;
   }
 
-  /// Pumps until [done].
+  /// Pumps until [done]. The test clock goes far slower than real time: the exit
+  /// gives a kept copy 3 seconds to go, and on the test clock a slow disk must not
+  /// use them up, or a notice waits that nobody answers.
   Future<void> until(WidgetTester t, bool Function() done) async {
-    for (var i = 0; i < 2000 && !done(); i++) {
-      // no-fixed-wait: one step of the poll, in the real time files need; the expect comes after the loop.
-      await t.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 5)));
-      await t.pump(const Duration(milliseconds: 100));
+    final inTime = inRealTime();
+    while (!done() && inTime()) {
+      await pumpIoRound(t);
     }
     expect(done(), isTrue);
   }
