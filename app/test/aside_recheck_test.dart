@@ -197,10 +197,15 @@ void main() {
           second.id,
           modules.codecs.codecFor('noted.note')!.decode(doc('also mine'), 1),
         );
+        // The flush does not wait for the merge, and a listing taken while a
+        // delete renames its file can miss it: wait for the delete to say so.
+        var retired = false;
+        nb.syncHook = (point, _) async => retired |= point == 'copy-deleted';
         await nb.flush();
         // The kept copy is merged on the notebook's own idle, not by a watcher.
         await until(
           () =>
+              retired &&
               nodeIds(nb.current!.page)
                   .containsAll({mine.id, second.id, theirBox.id}) &&
               names().every((n) => n == '$id.canvas'),
@@ -235,10 +240,14 @@ void main() {
       addTearDown(() => nb.asideFinalReadHookForTest = null);
       final second = c.createBoxAt(const Bounds(10, 300, 0, 0));
       c.commit(second.id, modules.codecs.codecFor('noted.note')!.decode(doc('also mine'), 1));
+      // As in case 9: the listing can miss a file whose delete is renaming it.
+      var retired = false;
+      nb.syncHook = (point, _) async => retired |= point == 'copy-deleted';
       await nb.flush();
       expect(fired, isTrue);
       await until(
         () =>
+            retired &&
             nodeIds(nb.current!.page).containsAll({mine.id, second.id, theirBox.id}) &&
             names().every((n) => n == '$id.canvas'),
       );
