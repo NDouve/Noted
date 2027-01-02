@@ -5,6 +5,7 @@
 // The "Getting started" sample binder and the first-start offer of it.
 
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter/foundation.dart';
@@ -329,7 +330,7 @@ void main() {
     expect(binder.path, startsWith(device.binders.path));
     expect(tempLeft(), isEmpty);
 
-    const ids = [startPageId, drawPageId, findPageId, subPageId];
+    final ids = [for (final p in guidePages) p.id];
     final types = <String>{};
     final links = <String>[];
     for (final id in ids) {
@@ -346,14 +347,17 @@ void main() {
         links.addAll(RegExp(r'noted:(?:page|box)/[0-9a-f]+').allMatches(b.data!.text).map((m) => m[0]!));
       }
       expect(find.byWidgetPredicate((w) => '${w.runtimeType}' == 'UnsupportedBoxView'), findsNothing);
-      if (id == drawPageId) {
-        expect(find.byType(DrawingView), findsOneWidget);
+      if (id == drawPageId) expect(find.byType(DrawingView), findsOneWidget);
+      if (id == picturePageId) {
         final picture = find.descendant(of: find.byType(PageCanvas), matching: find.byType(RawImage));
         await until(t, () => picture.evaluate().isNotEmpty, 'the picture');
       }
     }
-    expect(types, {'noted.note', 'noted.drawing', 'noted.image'});
-    expect(links, hasLength(4));
+    expect(types, {
+      for (final type in ['note', 'drawing', 'image', 'file', 'code', 'textfile', 'sheet', 'flow', 'plan', 'ai'])
+        'noted.$type',
+    });
+    expect(links, hasLength(6));
     for (final href in links) {
       expect(ids, contains(parseNotedLink(href)!.id), reason: href);
     }
@@ -363,21 +367,21 @@ void main() {
     for (final id in ids) {
       expect(
         File('${binder.path}$_sep$id${PageStore.extension}').readAsStringSync(),
-        String.fromCharCodes(made['Getting started/$id${PageStore.extension}']!),
+        utf8.decode(made['Getting started/$id${PageStore.extension}']!),
         reason: id,
       );
     }
 
     // Ctrl and a click follows a link, as the page says.
-    unawaited(nb.open(startPageId));
-    await until(t, () => nb.currentId == startPageId, 'Start here');
+    unawaited(nb.open(aroundPageId));
+    await until(t, () => nb.currentId == aroundPageId, 'Finding your way');
     await settle(t);
     final link = find.descendant(
       of: find.byType(PageCanvas),
-      matching: find.textContaining('Find and organise', findRichText: true),
+      matching: find.text('Search', findRichText: true),
     );
     await t.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
-    await t.tapAt(t.getTopLeft(link) + const Offset(20, 10));
+    await t.tapAt(t.getTopLeft(link.last) + const Offset(20, 10));
     await t.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
     await until(t, () => nb.currentId == findPageId, 'the linked page');
 
@@ -447,7 +451,7 @@ void main() {
 
       // From a note: Esc twice (a letter at a selected box picks no tool), then
       // P or E; Esc puts the tool away.
-      await typeIn(t, 'Draw: press');
+      await typeIn(t, 'Draw with the Pen');
       await press(t, LogicalKeyboardKey.escape);
       await press(t, LogicalKeyboardKey.escape);
       await press(t, LogicalKeyboardKey.keyP);
@@ -458,14 +462,14 @@ void main() {
       expect(inUse(t, 'noted.drawing.eraser'), isFalse);
 
       // From a note: Esc, then Image.
-      await typeIn(t, 'Draw: press');
+      await typeIn(t, 'Draw with the Pen');
       await press(t, LogicalKeyboardKey.escape);
       await tab('insert');
       expect(button('noted.image.insert').hitTestable(), findsOneWidget);
 
       // While typing in a note: Table.
       await show(t, findPageId);
-      await typeIn(t, 'Search all pages:');
+      await typeIn(t, 'Search all pages with');
       await tab('insert');
       expect(button('noted.note.insertTable').hitTestable(), findsOneWidget);
       int tables() => find.byWidgetPredicate((w) => '${w.runtimeType}' == 'TableBlockComponentWidget').evaluate().length;
