@@ -298,9 +298,24 @@ class _EraserSession extends ToolSession {
   /// put it back as it was before the drag.
   final Set<String> _changed = {};
 
-  void _noteChanged(BoxRecord box) {
+  /// The strokes of each box that were erased before another device's drawing
+  /// merged into it and aren't in the merged one. That device may have erased
+  /// them too, which the page doesn't tell: Undo refuses them (0204).
+  final Map<String, Set<String>> _inDoubt = {};
+
+  /// Compares [box], whose content is [data] (null: it can't be read here), with
+  /// what the drag left.
+  void _noteChanged(BoxRecord box, DrawingData? data) {
     final left = _left[box.id];
     if (left != null && left.toRaw() != box.toRaw() && !onlyReflowMoved(left, box)) _changed.add(box.id);
+    // An edit of the content has its own revision, also when it erased the same
+    // strokes; a move keeps it.
+    if (left is! BoxRecord || left.rev == box.rev && sameBoxContent(left, box)) return;
+    final there = {...?data?.strokes.map((s) => s.id)};
+    _inDoubt[box.id] = {
+      for (final id in _erased[box.id]!.keys)
+        if (!there.contains(id)) id,
+    };
   }
 
   /// Each touched box's [DrawingData.storedErased] before this drag.
@@ -330,7 +345,8 @@ class _EraserSession extends ToolSession {
       ];
       if (hits.isEmpty) continue;
       final ids = {for (final s in hits) s.id};
-      _noteChanged(box);
+      _noteChanged(box, data);
+      _inDoubt[box.id]?.removeAll(ids);
       _before.putIfAbsent(box.id, () => box);
       _storedErased.putIfAbsent(box.id, () => data.storedErased);
       c.editBox(
@@ -368,7 +384,7 @@ class _EraserSession extends ToolSession {
       // is allowed again.
       final off = c.disallowedTypes.contains(box.typeId);
       final r = off ? null : c.modules.codecs.resolve(box);
-      _noteChanged(box);
+      _noteChanged(box, r is LiveBox ? r.data! as DrawingData : null);
       // A box with a recorded other version is never removed (0020, 0120), nor
       // is one sealed during the drag.
       if (r is LiveBox && !_changed.contains(id) && !box.isSealed && !box.hasRecordedConflicts && r.codec.isEmpty(r.data) && c.canDelete(id)) {
@@ -378,7 +394,10 @@ class _EraserSession extends ToolSession {
       // What another device put there since the erase stays as it has it.
       final now = r is LiveBox && _changed.contains(id) ? r.data! as DrawingData : null;
       final there = {...?now?.strokes.map((s) => s.id)};
-      final back = strokes.values.where((s) => !there.contains(s.id));
+      final inDoubt = _inDoubt[id] ?? const {};
+      // A part that is never as it was left: Undo says so and drops it.
+      if (inDoubt.isNotEmpty) kept.add(PageChange.replaced(box, over: box, same: (_, _) => false));
+      final back = strokes.values.where((s) => !there.contains(s.id) && !inDoubt.contains(s.id));
       if (back.isNotEmpty) kept.add(part(back, now?.storedErased == null ? _storedErased[id] : null));
     }
     if (kept.isNotEmpty || emptied.isNotEmpty) c.deleteBoxes(emptied, also: kept);

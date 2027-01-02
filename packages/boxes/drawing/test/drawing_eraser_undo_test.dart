@@ -90,7 +90,7 @@ void main() {
     expect(refused, isEmpty);
   });
 
-  test('one of them changed elsewhere during the drag: both are restored, with the change', () {
+  test('one of them changed elsewhere during the drag: its part is refused, the other restored', () {
     setup({'a': [20, 90], 'b': [20, 90]});
     erase(180, 330, during: () {
       final a = c.page.node('a')! as BoxRecord;
@@ -100,11 +100,14 @@ void main() {
       );
     });
     c.undo();
-    expect(ink(), {'a': ['a-20', 'a-90', 'm'], 'b': ['b-20', 'b-90']});
+    expect(refused, [false], reason: 'a-90 may be erased there too');
+    expect(ink(), {'a': ['a-20', 'm'], 'b': ['b-90']});
+    c.undo();
+    expect(ink(), {'a': ['a-20', 'm'], 'b': ['b-20', 'b-90']});
     expect(c.canUndo, isFalse);
     c.redo();
     expect(ink(), {'a': ['a-20', 'm'], 'b': ['b-90']});
-    expect(refused, isEmpty);
+    expect(refused, [false]);
   });
 
   /// One drag that left [after], from [before]: one Undo and one Redo.
@@ -266,7 +269,9 @@ void main() {
   });
 
   // What another device does to a box in the middle of the drag that empties it.
-  group('during the drag, a box changed elsewhere keeps the change and gets its ink back:', () {
+  // Ink erased before its drawing changed there, and not in it, may be erased
+  // there too: that part is refused (0204).
+  group('during the drag, a box changed elsewhere keeps the change and gets its own ink back:', () {
     BoxRecord a() => c.page.node('a')! as BoxRecord;
     DrawingData data() => codec.decode(a().data!.decode(), 1);
     void put(BoxRecord b) => c.applyExternal(c.page.replaceNode(b));
@@ -303,11 +308,21 @@ void main() {
           s.end();
           c.endToolSession();
           final left = ink()['a'] ?? const [];
+          final inDoubt = {
+            if (what == 'a stroke added' && when != 'before the first erased stroke') 'a-20',
+            if (what == 'a stroke added' && when == 'after the last') 'a-50',
+          };
+          if (inDoubt.isNotEmpty) {
+            c.undo();
+            expect(refused, [false]);
+            expect(ink()['a'], left);
+            refused.clear();
+          }
           c.undo();
           for (var again = 0; again < 2; again++) {
             expect(refused, isEmpty);
             expect(c.canUndo, isFalse);
-            expect(ink()['a'], containsAll(['a-20', 'a-50', if (what == 'a stroke added') 'm']));
+            expect(ink()['a'], unorderedEquals({'a-20', 'a-50', if (what == 'a stroke added') 'm'}.difference(inDoubt)));
             expect(ink()['a']!.toSet(), hasLength(ink()['a']!.length), reason: 'each stroke once');
             expect(ink()['b'], ['b-20']);
             final box = a();
@@ -337,13 +352,15 @@ void main() {
     });
   });
 
-  test('random outside changes during one drag, 500 seeds: Undo gives back all it erased', () {
-    var changed = 0;
+  test('random outside changes during one drag, 500 seeds: Undo gives back all it erased but what is in doubt', () {
+    var changed = 0, doubts = 0;
     for (var seed = 1; seed <= 500; seed++) {
       final r = math.Random(seed);
       setup({for (final id in ['a', 'b', 'c']) id: [for (final y in [20.0, 50.0, 80.0]) if (r.nextInt(3) > 0) y]}, apart: 210);
       final all = {for (final ids in ink().values) ...ids};
-      final theirs = <String>{};
+      // By box, the strokes there so far, and those erased before its drawing changed.
+      final had = {for (final MapEntry(:key, :value) in ink().entries) key: value.toSet()};
+      final inDoubt = <String>{};
       // Each box as another device last left it: place and size.
       final places = {for (final n in c.page.nodes) n.id: n.bounds};
       c.beginToolMark();
@@ -362,7 +379,9 @@ void main() {
           case 2:
             final d = codec.decode(b.data!.decode(), 1), id = 'o$changed';
             c.applyExternal(c.page.replaceNode(commitBox(b, codec, d.copyWith(strokes: [...d.strokes, _line(id, 65)]))));
-            theirs.add(id);
+            inDoubt.addAll(had[b.id]!.difference({for (final s in d.strokes) s.id}));
+            had[b.id]!.add(id);
+            all.add(id);
           case 3:
             c.applyExternal(c.page.moveNode(b.id, r.nextInt(3)));
         }
@@ -371,12 +390,19 @@ void main() {
       s.end();
       c.endToolSession();
       final left = ink();
-      while (c.canUndo) {
+      if (inDoubt.isNotEmpty) {
+        doubts++;
         c.undo();
+        expect(refused, [false], reason: 'seed $seed');
+        expect(ink(), left, reason: 'seed $seed');
+        refused.clear();
       }
+      c.undo();
+      expect(c.canUndo, isFalse, reason: 'seed $seed');
+      all.removeAll(inDoubt);
       for (var again = 0; again < 2; again++) {
-        expect({for (final ids in ink().values) ...ids}, {...all, ...theirs}, reason: 'seed $seed');
-        expect([for (final ids in ink().values) ...ids], hasLength(all.length + theirs.length), reason: 'seed $seed');
+        expect({for (final ids in ink().values) ...ids}, all, reason: 'seed $seed');
+        expect([for (final ids in ink().values) ...ids], hasLength(all.length), reason: 'seed $seed');
         expect({for (final n in c.page.nodes) n.id: n.bounds}, places, reason: 'seed $seed');
         expect(order(c.page), orderThen, reason: 'seed $seed');
         if (!c.canRedo) break; // nothing was hit
@@ -387,6 +413,7 @@ void main() {
       expect(refused, isEmpty, reason: 'seed $seed');
     }
     expect(changed, greaterThan(1000));
+    expect(doubts, greaterThan(50));
   });
 
   test('sealed, newer and conflicted boxes in the way', () {
@@ -501,7 +528,7 @@ void main() {
       await t.pump();
     });
 
-    testWidgets('and a change made elsewhere before that stays', (t) async {
+    testWidgets('and a change made elsewhere before that stays, its part refused', (t) async {
       setup({'a': [20], 'b': [20, 90]});
       await pump(t);
       final g = await drag(t);
@@ -511,9 +538,10 @@ void main() {
       await g.up();
       c.readOnly = false;
       c.undo();
-      expect(refused, isEmpty);
-      expect(ink()['a'], ['a-20']);
-      expect(ink()['b'], unorderedEquals(['b-20', 'm']));
+      expect(refused, [false]);
+      c.undo();
+      expect(refused, [false]);
+      expect(ink(), {'a': ['a-20'], 'b': ['m']});
       expect(c.canUndo, isFalse);
       await t.pump();
     });
@@ -620,7 +648,8 @@ void main() {
                   _Part(id, give: hits[id]!),
             ];
             for (final p in parts) {
-              if (!model.containsKey(p.box)) p.stale = true;
+              // Gone, or its drawing changed after the erase: refused.
+              if (p.box == changed) p.stale = true;
             }
             for (final p in parts) {
               if (p.whole != null) model.remove(p.box);
