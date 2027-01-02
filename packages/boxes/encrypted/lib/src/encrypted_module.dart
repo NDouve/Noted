@@ -546,6 +546,9 @@ class _EncryptedBoxState extends State<_EncryptedBox> {
   /// Tells the inner editor to forget its Undo and Redo steps ([_wrapTaken]).
   final LockPulse _clearSteps = LockPulse();
 
+  /// The inner editor had steps to forget.
+  bool _editorStepsLost = false;
+
   /// Focus view shows another box: this one holds no plaintext and no key.
   bool _hidden = false;
 
@@ -968,12 +971,13 @@ class _EncryptedBoxState extends State<_EncryptedBox> {
       _lockQuietly();
       return;
     }
+    // Before a new body replaces the editor, which would take its steps untold.
+    _wrapTaken(before);
     final body = d.body;
     if (body == before.body) {
       // A rewrap, or the same content again: the editor already shows it, and
       // keeps its generation (waiting copies, a Cut, images, dialogs).
       _markBuilt();
-      _wrapTaken(before);
       _commitUnsaved();
       return;
     }
@@ -1263,6 +1267,7 @@ class _EncryptedBoxState extends State<_EncryptedBox> {
           lockSignal: _auxiliaryLock,
           flushSignal: _flushInput,
           clearHistorySignal: _clearSteps,
+          stepsForgotten: () => _editorStepsLost = true,
           privateInput: true,
           documentCurrent: () => identical(origin, _origin) && _documentCurrent(),
           cutRefused: () => _say('Only text can be cut from an encrypted box'),

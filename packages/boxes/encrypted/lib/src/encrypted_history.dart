@@ -4,7 +4,7 @@
 
 part of 'encrypted_module.dart';
 
-/// Said when a passphrase change took steps from the page's Undo and Redo.
+/// Said when a passphrase change took steps from Undo and Redo: the page's or the editor's.
 const String encryptedHistoryEndedNotice =
     'Changing the passphrase cleared this box’s earlier edits and conflict choices from Undo and Redo.';
 
@@ -75,25 +75,42 @@ extension _EncryptedHistory on _EncryptedBoxState {
     final next = _current.withWrap(scope: ref.scope, kdf: ref.kdf, wrap: wrap);
     final was = _current;
     widget.box.commitEndingContentHistory(next);
-    final lost = _canvas?.takeEndedContentHistory(widget.box.boxId) ?? false;
+    final pageStepsLost = _canvas?.takeEndedContentHistory(widget.box.boxId) ?? false;
     // Refused: the box keeps the passphrase it has.
     if (_liveData()?.wrap != wrap) return;
     _show(next);
-    _wrapTaken(was);
+    _wrapTaken(was, pageStepsLost: pageStepsLost);
     // Merged into a synced body: the editor shows the older one until the next
     // frame, and a Cut is refused until then.
     if (_liveHolds(_current)) _markBuilt();
     _m.references.replace(_current, pageId: _pageId);
-    if (lost) _say(encryptedHistoryEndedNotice);
   }
 
   /// The editor goes on under the wrap of [_current], [was] before: what was typed
   /// under another one is no longer in its Undo and Redo. Its text, caret, copies
-  /// and generation stay.
-  void _wrapTaken(EncryptedBoxData was) {
+  /// and generation stay. Says so, once, when the editor or the page
+  /// ([pageStepsLost]) lost a step.
+  void _wrapTaken(EncryptedBoxData was, {bool pageStepsLost = false}) {
     final now = _current;
+    _editorStepsLost = false;
     if (was.wrap != now.wrap || was.scope != now.scope || was.kdf != now.kdf || was.kid != now.kid) _clearSteps.fire();
+    if (pageStepsLost || _editorStepsLost) _sayHistoryEnded(_messenger);
   }
+
+  // After the frame: a synced change comes in a build. Static, so the wait holds
+  // nothing of this box (invariant 3). Long, so it stays and can be closed.
+  static void _sayHistoryEnded(ScaffoldMessengerState? messenger) => WidgetsBinding.instance
+    ..addPostFrameCallback((_) {
+      if (messenger == null || !messenger.mounted) return;
+      messenger.showSnackBar(
+        const SnackBar(
+          content: Text(encryptedHistoryEndedNotice),
+          duration: Duration(seconds: 20),
+          showCloseIcon: true,
+        ),
+      );
+    })
+    ..ensureVisualUpdate();
 
   /// Whether the text on the screen is this box's on [canvas] now: unlocked, shown,
   /// and made from what the page holds ([BoxModule.privateEditor]). A sync that
