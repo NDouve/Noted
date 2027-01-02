@@ -16,6 +16,7 @@ import 'package:noted_mcp/src/rollover_plan.dart';
 
 import 'closed_test.dart' show token;
 import 'fixture.dart';
+import 'slow_compare.dart';
 
 // rollover_box while Noted is closed (task 8, 0244, 0249): copy to a sealed
 // archive box, verify from a fresh read, then clear the verified blocks, under
@@ -1581,6 +1582,24 @@ void main() {
         expect(copies(), hasLength(step == 'live-writer' ? 1 : 0));
       });
     }
+
+    // No timer runs while the files are compared (0144).
+    test('the comparison before the archive is written takes longer than the time left: no archive entry', () async {
+      const limit = Duration(seconds: 2);
+      final archive = File(pagePath(archivePage)).readAsBytesSync();
+      final out = await roll(limit: limit, seam: (s, _) async => s == 'archive-writer' ? slowNextCompare(limit) : null);
+      expect(out.text, linkErrorOutput(AiLinkError(AiLinkCode.busy)).text);
+      expect(File(pagePath(archivePage)).readAsBytesSync(), archive);
+      expect(texts(liveBox()), ['one', 'two', 'three']);
+    });
+
+    test('the comparison after the archive is written takes longer than the time left: still done', () async {
+      const limit = Duration(seconds: 2);
+      final out = await roll(limit: limit, seam: (s, _) async => s == 'live-writer' ? slowNextCompare(limit) : null);
+      expect(out.isError, isFalse, reason: out.text);
+      expect(texts(copies().single), ['one', 'two', 'three']);
+      expect(texts(liveBox()), ['']);
+    });
   });
 }
 

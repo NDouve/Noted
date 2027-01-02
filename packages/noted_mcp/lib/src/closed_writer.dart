@@ -307,7 +307,10 @@ final class ClosedWriter {
   /// [PageReplace.unconfirmed] with nothing at the page's path. [abandonCommit] takes
   /// back [mayCommit]'s yes when the page is known to be as it was: nothing was
   /// moved aside, or the aside is back at the page's path because it could not be
-  /// read or the system refused the publish.
+  /// read, [mayPublish] said no or the system refused the publish.
+  ///
+  /// [mayPublish] is asked with the aside right before the new text is published:
+  /// false puts the page back ([PageReplace.busy]).
   ///
   /// The page's folder is checked, by its identity, right before each of these
   /// steps: nothing is moved, published or deleted in another folder that took
@@ -328,6 +331,7 @@ final class ClosedWriter {
     required List<int> text,
     bool Function()? alive,
     bool Function()? mayCommit,
+    bool Function(File aside)? mayPublish,
     void Function()? abandonCommit,
     bool Function()? stillRedundant,
   }) => _replace(
@@ -337,6 +341,7 @@ final class ClosedWriter {
     text: text,
     alive: alive,
     mayCommit: mayCommit,
+    mayPublish: mayPublish,
     abandonCommit: abandonCommit,
     stillRedundant: stillRedundant,
   );
@@ -364,6 +369,7 @@ final class ClosedWriter {
     required List<int> text,
     bool Function()? alive,
     bool Function()? mayCommit,
+    bool Function(File aside)? mayPublish,
     void Function()? abandonCommit,
     bool Function()? stillRedundant,
   }) async {
@@ -481,9 +487,12 @@ final class ClosedWriter {
       if (beforePublish != null) await beforePublish!();
       // What is published is the text this writer wrote.
       final own = staged.isOwn();
+      final withdrawn = own && mayPublish?.call(aside) == false;
       away = null;
-      if (!own || inbox && !mayCommit!()) {
-        return await _putBack(aside, file, at) ? PageReplace.busy : _notPutBack(path, inbox);
+      if (!own || withdrawn || inbox && !mayCommit!()) {
+        if (!await _putBack(aside, file, at)) return _notPutBack(path, inbox);
+        if (withdrawn) abandonCommit?.call();
+        return PageReplace.busy;
       }
       // Another folder is there now: the aside stays where it was moved.
       if (!at.stands) return _notPutBack(path, inbox);
