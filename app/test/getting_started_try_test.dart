@@ -117,7 +117,9 @@ String _label(WidgetTester t, Finder control) {
 // Presses [button], whose label the Try [line] must hold.
 Future<void> _named(WidgetTester t, Finder button, String what, String line) async {
   await pumpUntil(t, () => button.hitTestable().evaluate().isNotEmpty, what);
-  expect(line, contains(_label(t, button.hitTestable().first)), reason: 'the line names what is pressed ($what)');
+  // As whole words: "Pencil" does not name the Pen.
+  final label = RegExp.escape(_label(t, button.hitTestable().first));
+  expect(line, matches(RegExp('(?<![A-Za-z])$label(?![A-Za-z])')), reason: 'the line names what is pressed ($what)');
   await _press(t, button, what);
 }
 
