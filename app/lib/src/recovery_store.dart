@@ -147,16 +147,16 @@ class RecoveryEntry {
   /// The entry's file.
   File get file => File('${_dir.path}${Platform.pathSeparator}$_stem.entry');
 
-  /// A hash of the entry's time, base and page text.
-  late final String editHash = RecoveryStore._generationOf(storedFolder, time, baseText, pageText);
+  /// Names this generation: a hash of its time, base and page text. Two
+  /// entries with the same [gen] hold the same edits.
+  late final String gen = RecoveryStore._generationOf(storedFolder, time, baseText, pageText);
 
-  /// Names this generation: its [editHash], unless another binder's entry has that
-  /// ([EntryNames]). Two entries with the same [gen] hold the same edits.
-  late final String gen = _name ?? editHash;
+  /// Its [gen], numbered if another binder's entry has that name ([EntryNames]). Never stored.
+  late final String name = _name ?? gen;
 
-  /// Names this entry: its [gen] with the authority it is kept under (0235).
-  late final String key = keyOf(gen, ai);
-  static String keyOf(String gen, RecoveryAiOrigin? ai) => ai == null ? gen : '$gen ${jsonEncode(ai.toJson())}';
+  /// Names this entry: its [name] with the authority it is kept under (0235).
+  late final String key = keyOf(name, ai);
+  static String keyOf(String name, RecoveryAiOrigin? ai) => ai == null ? name : '$name ${jsonEncode(ai.toJson())}';
 }
 
 /// The `landed` key of an entry file (an optional key of format 2): a fact about
@@ -1127,14 +1127,14 @@ class RecoveryStore {
   static String _generationOf(String storedFolder, DateTime time, String? base, String pageText) =>
       contentHash(utf8.encode(jsonEncode([storedFolder, time.toUtc().toIso8601String(), base, pageText])));
 
-  // What the entry in each file is called ([RecoveryEntry.gen]); [path]: where [e] is, if it doesn't say.
+  // What the entry in each file is called ([RecoveryEntry.name]); [path]: where [e] is, if it doesn't say.
   final EntryNames _names = EntryNames();
-  String _genOf(_Env e, [String? path]) {
+  String _nameOf(_Env e, [String? path]) {
     final hash = _generationOf(e.folder, e.time, e.base, e.text), at = path ?? e.path;
     return at == null ? hash : _names.of(hash, _stemOf(at), e.binder);
   }
 
-  String _keyOfEnv(_Env e, [String? path]) => RecoveryEntry.keyOf(_genOf(e, path), e.ai);
+  String _keyOfEnv(_Env e, [String? path]) => RecoveryEntry.keyOf(_nameOf(e, path), e.ai);
 
   /// The generation hash of an entry for [resolvedFolder] (a path of this
   /// container) with these parts: the hash of the entry [write] would make.
@@ -1215,8 +1215,8 @@ class RecoveryStore {
       if (e.pageId == pageId) e,
   ];
 
-  /// Whether generation [gen] of authority [ai] landed in its page but is still on disk.
-  bool isLanded(String gen, [RecoveryAiOrigin? ai]) => _landed.contains((gen, ai));
+  /// Whether the entry [name] ([RecoveryEntry.name]) of authority [ai] landed in its page but is still on disk.
+  bool isLanded(String name, [RecoveryAiOrigin? ai]) => _landed.contains((name, ai));
 
   /// Whether the entry [key] ([RecoveryEntry.key]) still brings its edits back: it is
   /// in the index and did not land, and its file, read again now, holds exactly what
@@ -1224,19 +1224,19 @@ class RecoveryStore {
   /// this entry justifies ([guardRetire]). [file]: the one in that file.
   bool holdsNow(String key, [String? file]) {
     final e = _index.where((x) => x.key == key && (file == null || x.file.path == file)).firstOrNull;
-    return e != null && !isLanded(e.gen, e.ai) && !e.isDone && _stillHolds(e.file.path, _envOf(e));
+    return e != null && !isLanded(e.name, e.ai) && !e.isDone && _stillHolds(e.file.path, _envOf(e));
   }
 
-  /// Marks [gen] of authority [ai] as landed: open and replay delete it and merge nothing.
-  void markLanded(String gen, [RecoveryAiOrigin? ai]) {
-    _landed.add((gen, ai));
-    _retireTwin(gen, ai);
+  /// Marks [name] of authority [ai] as landed: open and replay delete it and merge nothing.
+  void markLanded(String name, [RecoveryAiOrigin? ai]) {
+    _landed.add((name, ai));
+    _retireTwin(name, ai);
   }
 
   /// The landed generations that are still in the index.
   List<RecoveryEntry> get landedEntries => [
     for (final e in _index)
-      if (isLanded(e.gen, e.ai)) e,
+      if (isLanded(e.name, e.ai)) e,
   ];
 
   void _indexPut(RecoveryEntry e) {
@@ -1253,8 +1253,8 @@ class RecoveryStore {
   }
 
   void _indexRemove(RecoveryEntry e) {
-    _index.removeWhere((x) => x.file.path == e.file.path && x.gen == e.gen);
-    if (!_index.any((x) => x.gen == e.gen && x.ai == e.ai)) _landed.remove((e.gen, e.ai));
+    _index.removeWhere((x) => x.file.path == e.file.path && x.name == e.name);
+    if (!_index.any((x) => x.name == e.name && x.ai == e.ai)) _landed.remove((e.name, e.ai));
   }
 
   static int _fnv(String s) {
@@ -1649,7 +1649,7 @@ class RecoveryStore {
         // Nor is a merged copy's entry by a write without its mark, or another binder's.
         if (_apart(e.binder, binder) || passOver.contains(held) || (e.ai != null && ai == null) || (e.consumed != null && consumed == null)) continue;
         selectedKey = held;
-        replaced = (_genOf(e), e.ai);
+        replaced = (_nameOf(e), e.ai);
         if (replaceable != null && !replaceable.contains(selectedKey)) {
           if (beside) {
             selectedKey = null;
@@ -2296,7 +2296,7 @@ class RecoveryStore {
     env.ai,
     env.consumed,
     env.binder,
-    _genOf(env, stem),
+    _nameOf(env, stem),
   );
 
   // The envelope [e] was listed from.
@@ -2330,7 +2330,7 @@ class RecoveryStore {
     e.ai,
     consumed,
     binder,
-    e.gen,
+    e.name,
   );
 
   Future<RecoveryListing> _listNow(RecoveryTx tx, FolderLooks? looks) async {
@@ -2386,7 +2386,7 @@ class RecoveryStore {
     if (tx.abandoned) throw const RecoveryTimeout();
     await _listOnce(entries, oldBytes, tx);
     for (final e in entries) {
-      if (_landedOld.contains((e.gen, e.ai))) _landed.add((e.gen, e.ai));
+      if (_landedOld.contains((e.name, e.ai))) _landed.add((e.name, e.ai));
     }
     _setDamagedAi(damagedAi);
     _setIndex(entries, complete: problems.isEmpty && damaged.isEmpty);
@@ -2434,7 +2434,7 @@ class RecoveryStore {
           if (!r.deleted && r.outcome != DeleteOutcome.absent) continue; // changed: keep listing it
         } on FileSystemException {
           // Can't be deleted now: listed once all the same, and landed with its twin.
-          (_twinOf[keep.key] ??= {}).add(other.gen);
+          (_twinOf[keep.key] ??= {}).add(other.name);
           (_aliasFile[other.key] ??= {}).add(other.file.path);
         }
         entries.remove(other);
@@ -2544,7 +2544,7 @@ class RecoveryStore {
         continue; // reported by the listing
       }
       if (!_isOldForm(env.folder)) continue;
-      final oldGen = _genOf(env, old.path);
+      final oldGen = _nameOf(env, old.path);
       // A generation that landed (the replay could not delete its entry) is
       // left for deletion, never re-keyed into a new generation that would
       // replay again.
@@ -2664,11 +2664,11 @@ class RecoveryStore {
       ..clear()
       ..addAll(entries);
     _indexed = true;
-    final gens = {for (final e in entries) (e.gen, e.ai)};
+    final gens = {for (final e in entries) (e.name, e.ai)};
     if (complete) _landed.removeWhere((g) => !gens.contains(g));
     // A done mark is a landed generation (found again after a restart).
     for (final e in entries) {
-      if (e.isDone) markLanded(e.gen, e.ai);
+      if (e.isDone) markLanded(e.name, e.ai);
     }
     // The settle marks are adopted here, in the same synchronous step as the
     // fill, before anything reads the new index (P6).
@@ -2746,7 +2746,7 @@ class RecoveryStore {
       return no(LandedMarkOutcome.failed);
     }
     final f = entry.file;
-    if (binder != null) _names.given(entry.editHash, entry._stem, binder);
+    if (binder != null) _names.given(entry.gen, entry._stem, binder);
     _Env? publishedOver; // what a try that may have landed was made from
     for (var attempt = 0; attempt < 2; attempt++) {
       final List<int> bytes;
@@ -2845,7 +2845,7 @@ class RecoveryStore {
 
   // The index's copy of [entry] holds what [_markNow] wrote: [binder], else [consumed], else [mark].
   void _indexMarked(RecoveryEntry entry, RecoveryLanded? mark, RecoveryConsumed? consumed, String? binder) {
-    final at = _index.indexWhere((x) => x.file.path == entry.file.path && x.gen == entry.gen);
+    final at = _index.indexWhere((x) => x.file.path == entry.file.path && x.name == entry.name);
     if (at < 0) return;
     final e = _index[at];
     _index[at] = _marked(e, landed: binder == null && consumed == null ? mark : e.landed, consumed: binder == null && consumed != null ? consumed : e.consumed, binder: binder ?? e.binder);
@@ -2965,7 +2965,7 @@ class RecoveryStore {
       case LandedMarkOutcome.published:
         break;
     }
-    markLanded(entry.gen, entry.ai);
+    markLanded(entry.name, entry.ai);
     note(RetireOutcome.deleted);
     final remaining = {...aliases};
     for (final ag in aliases) {
@@ -2977,7 +2977,7 @@ class RecoveryStore {
     }
     if (remaining.isNotEmpty) {
       _twinOf[entry.key] = remaining;
-      _retireTwin(entry.gen, entry.ai);
+      _retireTwin(entry.name, entry.ai);
       return;
     }
     if (_aliasMayBeUnknown(entry.pageId)) {
@@ -3022,7 +3022,7 @@ class RecoveryStore {
       final bytes = await file.readAsBytes();
       final env = _envOfBytes(file, bytes);
       if (env == null) return false;
-      if (_genOf(env) != gen) return true;
+      if (_nameOf(env) != gen) return true;
       // An entry of its own now, which landed nowhere: the next listing offers it.
       if (env.ai != ai) return true;
       final r = await (deleteForTest ?? deleteFileIfUnchanged)(path, bytes);
@@ -3118,7 +3118,7 @@ class RecoveryStore {
         _indexRemove(entry);
         note(RetireOutcome.gone);
       case LandedMarkOutcome.published:
-        markLanded(entry.gen, entry.ai);
+        markLanded(entry.name, entry.ai);
         note(RetireOutcome.deleted);
     }
   }
@@ -3255,7 +3255,7 @@ class RecoveryStore {
       // Only the bytes that were read above: a file put in the slot since stays.
       final r = await deleteFileIfMatches(f.path, bytes: bytes, stillRedundant: () => guardsHold() && !(tx?.abandoned ?? false));
       if (r.deleted || r.outcome == DeleteOutcome.absent) {
-        _retireTwin(entry.gen, entry.ai);
+        _retireTwin(entry.name, entry.ai);
         _indexRemove(entry);
         note(r.deleted ? RetireOutcome.deleted : RetireOutcome.gone);
         return;

@@ -2,7 +2,7 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-/// What each kept entry is called while Noted runs: the hash of its edits, or that
+/// What each kept entry is called while Noted runs ([RecoveryEntry.name]): the hash of its edits, or that
 /// with a number where the files of two binders in one folder hold the same edits,
 /// kept at the same time. A mark is looked up by it, so that of one binder's entry
 /// never counts for another's. A file keeps its name while it holds those edits.

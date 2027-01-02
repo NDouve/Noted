@@ -35,7 +35,7 @@ class Rekey {
   final text = writePage(e.page);
   for (var time = e.time; ; time = time.add(const Duration(microseconds: 1))) {
     final hash = rec.generationFor(toFolder, time, e.baseText, text);
-    final same = rec.entriesFor(toFolder, e.pageId).where((x) => x.editHash == hash && x.ai == e.ai);
+    final same = rec.entriesFor(toFolder, e.pageId).where((x) => x.gen == hash && x.ai == e.ai);
     final left = same.where(usable).firstOrNull;
     if (left != null || same.isEmpty) return (time: time, left: left);
   }

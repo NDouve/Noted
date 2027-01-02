@@ -481,7 +481,7 @@ List<String> kept(Notebook nb, String id) {
   return [
     for (final e in rec.entriesOfPage(id)..sort((a, b) => a.time.compareTo(b.time)))
       '${live(e.page)} over ${e.baseText == null ? 'none' : live(readPage(e.baseText!))}'
-          '${e.landed != null ? ', marked' : ''}${rec.isLanded(e.gen, e.ai) ? ', landed' : ''}${e.consumed != null ? ', a merged copy' : ''}',
+          '${e.landed != null ? ', marked' : ''}${rec.isLanded(e.name, e.ai) ? ', landed' : ''}${e.consumed != null ? ', a merged copy' : ''}',
   ];
 }
 
