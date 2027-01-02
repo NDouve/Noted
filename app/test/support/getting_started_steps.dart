@@ -171,12 +171,13 @@ final class CellTyped extends Expected {
   final num total;
 }
 
-/// The flow box [boxId] is saved showing [view].
+/// The flow box [boxId] is saved showing [view], and lists [titles].
 final class FlowShows extends Expected {
-  const FlowShows(this.boxId, this.view);
+  const FlowShows(this.boxId, this.view, this.titles);
 
   final String boxId;
   final String view;
+  final List<String> titles;
 }
 
 /// The box [boxId] fills the page (Focus view).
@@ -186,11 +187,18 @@ final class InFocusView extends Expected {
   final String boxId;
 }
 
-/// The search lists the page called [title].
+/// The search lists the page [pageId].
 final class SearchLists extends Expected {
-  const SearchLists(this.title);
+  const SearchLists(this.pageId);
 
-  final String title;
+  final String pageId;
+}
+
+/// The text file an export wrote holds [holding].
+final class BoxExported extends Expected {
+  const BoxExported(this.holding);
+
+  final String holding;
 }
 
 /// A page under [parentId] that wasn't there.

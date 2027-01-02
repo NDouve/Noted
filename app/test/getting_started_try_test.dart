@@ -19,12 +19,12 @@ import 'package:noted/src/app_commands.dart';
 import 'package:noted/src/app_settings.dart';
 import 'package:noted/src/binder_zip/binder_zip_flow.dart';
 import 'package:noted/src/encrypted_access_service.dart';
+import 'package:noted/src/export/export_flow.dart' show exportSavePicker;
 import 'package:noted/src/getting_started.dart';
 import 'package:noted/src/import/import_limits.dart';
 import 'package:noted/src/import/zip_reader.dart';
 import 'package:noted/src/notebook.dart';
 import 'package:noted/src/notebook_search.dart';
-import 'package:noted/src/search_panel.dart';
 import 'package:noted/src/secure_clipboard.dart';
 import 'package:noted_canvas/noted_canvas.dart';
 import 'package:noted_core/noted_core.dart';
@@ -55,6 +55,8 @@ class _World {
   late final Directory saveTo;
 
   String get zipSaved => '${saveTo.path}${_sep}saved.zip';
+
+  String get textExported => '${saveTo.path}${_sep}saved.txt';
 
   File pageFile(String id) => File('${binder.path}$_sep$id${PageStore.extension}');
 
@@ -96,28 +98,54 @@ Future<void> _press(WidgetTester t, Finder button, String what) async {
   await pumpFrames(t);
 }
 
-Future<void> _act(WidgetTester t, _World w, TryAction action) async {
+// What a control says: the message of its tooltip without a shortcut, or its
+// first text.
+String _label(WidgetTester t, Finder control) {
+  for (final f in [
+    find.descendant(of: control, matching: find.byType(Tooltip), matchRoot: true),
+    find.ancestor(of: control, matching: find.byType(Tooltip)),
+  ]) {
+    for (final tip in t.widgetList<Tooltip>(f)) {
+      final message = (tip.message ?? '').replaceFirst(RegExp(r' \([^)]*\)$'), '');
+      if (message.isNotEmpty) return message;
+    }
+  }
+  final texts = find.descendant(of: control, matching: find.byType(Text), matchRoot: true);
+  return t.widget<Text>(texts.first).data!;
+}
+
+// Presses [button], whose label the Try [line] must hold.
+Future<void> _named(WidgetTester t, Finder button, String what, String line) async {
+  await pumpUntil(t, () => button.hitTestable().evaluate().isNotEmpty, what);
+  expect(line, contains(_label(t, button.hitTestable().first)), reason: 'the line names what is pressed ($what)');
+  await _press(t, button, what);
+}
+
+Future<void> _act(WidgetTester t, _World w, TryAction action, String line) async {
   switch (action) {
     case RunCommand(:final id, :final menu?, :final submenu):
-      await _press(t, _button('menu-top-$menu'), 'the $menu menu');
-      if (submenu != null) await _press(t, _button('menu-sub-$submenu'), 'the $submenu submenu');
-      await _press(t, _button('menu-$id'), id);
+      await _named(t, _button('menu-top-$menu'), 'the $menu menu', line);
+      if (submenu != null) await _named(t, _button('menu-sub-$submenu'), 'the $submenu submenu', line);
+      await _named(t, _button('menu-$id'), id, line);
     case RunCommand(:final id):
       if (w.settings.toolbar == ToolbarStyle.tabs && id != AppCommands.search) {
         final tab = tabbedToolbarLayout.tabs.firstWhere((tab) => tab.groups.any((g) => g.contains(id)));
+        // A line that names a tab names the right one.
+        if (RegExp(r'(\w+) tab\b').firstMatch(line) case final named?) expect(named[1], tab.label, reason: line);
         await _press(t, _button('toolbar-tab-${tab.id}'), 'the ${tab.label} tab');
       }
-      await _press(t, _button(id), 'the toolbar button $id');
+      await _named(t, _button(id), 'the toolbar button $id', line);
     case Press(:final key):
-      await _press(t, _button(key), key);
+      await _named(t, _button(key), key, line);
     case FollowLink(:final text):
+      expect(line, contains(text.split(': ').last), reason: 'the line names the link');
       // The link is in the page's second box; the Try line above it holds the
       // same words and no link.
       final guide = guidePages.firstWhere((p) => p.id == w.nb.currentId);
-      final line = _lineIn(_box(guide.exampleId), text);
-      final paragraph = t.renderObject<RenderBox>(line);
+      final found = _lineIn(_box(guide.exampleId), text);
+      final paragraph = t.renderObject<RenderBox>(found);
       await t.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
-      await t.tapAt(paragraph.localToGlobal(_linkPoint(t, line, text)));
+      await t.tapAt(paragraph.localToGlobal(_linkPoint(t, found, text)));
       await t.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
       await pumpFrames(t);
     case DragGrip(:final boxId, :final dx, :final dy):
@@ -222,15 +250,18 @@ bool _happened(WidgetTester t, _World w, GuidePage guide, Expected expect, Noted
       while (calculation.step(1 << 20) == CalculationStatus.running) {}
       return data.cell(CellAddress(0, row, column))?.content == NumberValue(value.toDouble()) &&
           calculation.result!.valueAt(0, totalRow, column) == NumberValue(total.toDouble());
-    case FlowShows(:final boxId, :final view):
-      return _boxOf(now(), boxId).data!.text.contains('"view":"$view"');
+    case FlowShows(:final boxId, :final view, :final titles):
+      return _boxOf(now(), boxId).data!.text.contains('"view":"$view"') &&
+          titles.every(
+            (s) => find.descendant(of: _box(boxId), matching: find.textContaining(s, findRichText: true)).evaluate().isNotEmpty,
+          );
     case InFocusView(:final boxId):
       return t.state<PageCanvasState>(find.byType(PageCanvas)).controller.focusViewId == boxId;
-    case SearchLists(:final title):
-      return find
-          .descendant(of: find.byType(SearchResultsView), matching: find.textContaining(title, findRichText: true))
-          .evaluate()
-          .isNotEmpty;
+    case SearchLists(:final pageId):
+      return _button('search-page-$pageId').evaluate().isNotEmpty;
+    case BoxExported(:final holding):
+      final file = File(w.textExported);
+      return file.existsSync() && file.readAsStringSync().contains(holding);
     case SubpageAdded(:final parentId):
       return made().where((id) => w.nb.treeOfPage(id).parentIdOf(id) == parentId).length == 1;
     case NewPageWith(:final typeId):
@@ -303,6 +334,7 @@ Future<_World> _open(WidgetTester t, ToolbarStyle style) async {
   appEncryptedAccess = w.access;
   addTearDown(() => appEncryptedAccess = null);
   binderZipSavePicker = (_) async => w.zipSaved;
+  exportSavePicker = (_, _) async => w.textExported;
   await t.pumpWidget(NotedApp(notebook: w.nb, settings: w.settings));
   await t.pump();
   await t.tap(_button('getting-started-open'));
@@ -427,7 +459,7 @@ void main() {
         // Not so before the action.
         expect(done(), isFalse, reason: 'before the step');
         for (final action in step.actions) {
-          await _act(t, w, action);
+          await _act(t, w, action, step.line);
         }
         // What is saved is read from the file, what is shown from the screen.
         await pumpUntil(t, () {

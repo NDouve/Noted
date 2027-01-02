@@ -37,6 +37,7 @@ const String encryptedPageId = '6e6f746564000013';
 const String filesPageId = '6e6f746564000014';
 const String syncPageId = '6e6f746564000015';
 const String aiPageId = '6e6f746564000016';
+const String exportPageId = '6e6f746564000017';
 
 /// The key table on "Search".
 const List<List<String>> sampleKeys = [
@@ -210,7 +211,7 @@ final List<GuidePage> guidePages = () {
         ]),
       ],
       step: TryStep(
-        'click in the last line below, then press Table (on the Insert tab, if there are tabs): '
+        'click in the last line below, then press Insert table (Insert tab, if there are tabs): '
         'a table appears.',
         start: FromTyping(_box(7), 'Add a table here.'),
         actions: const [RunCommand('noted.note.insertTable')],
@@ -373,7 +374,7 @@ final List<GuidePage> guidePages = () {
       step: TryStep(
         'press Timeline at the top of the box: the same steps show as a list.',
         actions: const [Press('flow-view-timeline')],
-        expect: FlowShows(_box(14), 'timeline'),
+        expect: FlowShows(_box(14), 'timeline', ['Pack', 'Drive', 'Camp']),
       ),
     ),
     GuidePage(
@@ -417,8 +418,10 @@ final List<GuidePage> guidePages = () {
       sentences: const [
         'The page list holds every page of a binder.',
         'The pages under this one show links, search, subpages and templates.',
+        'To remove this guide, choose Remove from sidebar in its Binder options menu; its folder stays '
+            'on disk until you delete it.',
       ],
-      introHeight: 83,
+      introHeight: 104,
       example: (top) => [
         note(_box(16), _at(top, 300, 87), [
           linkLine('', 'Links between pages', linksPageId),
@@ -465,7 +468,7 @@ final List<GuidePage> guidePages = () {
       step: const TryStep(
         'press Search all pages (the magnifier) and type hills: the Picture page is listed.',
         actions: [RunCommand('app.search'), TypeText('hills')],
-        expect: SearchLists('Picture'),
+        expect: SearchLists(picturePageId),
       ),
     ),
     GuidePage(
@@ -517,7 +520,8 @@ final List<GuidePage> guidePages = () {
       sentences: const [
         'What is in an encrypted box is saved only in encrypted form, and search and AI apps '
             'can\'t read it.',
-        'Only its passphrase opens it, and a forgotten passphrase can\'t be recovered.',
+        'You open it with its passphrase, unless you let a device remember it, and a forgotten '
+            'passphrase can\'t be recovered.',
       ],
       introHeight: 125,
       example: (top) => [
@@ -526,7 +530,8 @@ final List<GuidePage> guidePages = () {
         ]),
       ],
       step: const TryStep(
-        'press Encrypted box ($_ifTabs) and type a new passphrase twice: an encrypted box appears.',
+        'press Encrypted box ($_ifTabs) and type a new passphrase twice, then press OK: '
+        'an encrypted box appears.',
         actions: [
           RunCommand('noted.encrypted.insert'),
           TypeText('correct horse battery', at: InField('enc-passphrase')),
@@ -542,11 +547,11 @@ final List<GuidePage> guidePages = () {
       sentences: const [
         'A binder is an ordinary folder, with one .canvas file for each page and a folder of '
             'attached files beside a page that has them.',
-        'To back it up, copy the folder or save it as one .zip file.',
-        'To remove this guide, choose Remove from sidebar in the binder\'s Binder options menu; '
-            'its folder stays on disk until you delete it.',
+        'Back it up by copying the whole folder; a .zip, to share or to keep the pages and files, '
+            'leaves out the inbox.',
+        'Pages outside a binder need a backup of their own.',
       ],
-      introHeight: 125,
+      introHeight: 146,
       example: (top) => [
         code(
           _box(20),
@@ -559,7 +564,8 @@ final List<GuidePage> guidePages = () {
         ),
       ],
       step: const TryStep(
-        'choose File, Save binder as .zip… and pick a place: one file holds this binder.',
+        'choose File, Save binder as .zip… and pick a place: one file holds this binder\'s '
+        'pages and files.',
         actions: [RunCommand('app.binder.saveZip', menu: 'File')],
         expect: ZipSaved(),
       ),
@@ -571,7 +577,8 @@ final List<GuidePage> guidePages = () {
       sentences: const [
         'To use a binder on two computers, keep its folder in one that your cloud storage syncs; '
             'Noted has no server of its own.',
-        'If both change the same words, Noted keeps both versions until you choose, as on the note below.',
+        'If both change the same note and Noted can\'t combine the changes, it keeps both versions '
+            'until you choose, as on the note below.',
       ],
       introHeight: 125,
       example: (top) => [
@@ -590,13 +597,36 @@ final List<GuidePage> guidePages = () {
       ),
     ),
     GuidePage(
+      exportPageId,
+      'Export and import',
+      parentId: filesPageId,
+      sentences: const [
+        'File, Export… saves the selected box as a file: a note as plain text, Markdown, a web page, '
+            'a picture or a PDF.',
+        'Import, on the Insert tab if there are tabs, brings in documents and pictures, such as Word, '
+            'Excel, CSV, Markdown and PDF files.',
+      ],
+      introHeight: 125,
+      example: (top) => [
+        note(_box(23), _at(top, 400, 37), [line('Pack list: tent, stove, map.')]),
+      ],
+      step: TryStep(
+        'click in the note below, then choose File, Export…, press Export and pick a place: the note is '
+        'saved as a text file.',
+        start: FromTyping(_box(23), 'Pack list'),
+        actions: const [RunCommand('canvas.exportBox', menu: 'File'), Press('export-ok')],
+        expect: const BoxExported('Pack list: tent, stove, map.'),
+      ),
+    ),
+    GuidePage(
       aiPageId,
       'Connecting an AI',
       sentences: const [
-        'Every page starts as Guarded, which shows an AI app nothing; an app you connect (Settings, '
-            'Connect an AI) reads only the pages you open to it or give it a code for.',
-        'It changes nothing you have not allowed, such as an AI box you gave it a code for, and it '
-            'never reads what is in an encrypted box.',
+        'A page is Guarded unless you or its binder say otherwise: an AI app then sees nothing of it, '
+            'except an AI box whose own code you gave it.',
+        'An app you connect (Settings, Connect an AI) reads only what you open to it or give it a code '
+            'for, writes only where you allow it, such as in that AI box, and never reads what is in an '
+            'encrypted box.',
       ],
       introHeight: 100,
       example: (top) => [
