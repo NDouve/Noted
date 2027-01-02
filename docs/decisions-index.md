@@ -378,3 +378,4 @@ One line per entry of `decisions.md`: number, status, title. Generated from `dec
 - 0374 Active: Filing receipts are kept beside the access log while it is shortened
 - 0375 Active: Disconnect all finds the Readers that setup made by a mark
 - 0376 Active: `describe_code` knows an Organize code
+- 0377 Active: The first public build is unsigned; what is signed later
