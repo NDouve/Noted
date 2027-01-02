@@ -22760,7 +22760,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       return; // the user chose to stay on this page
     }
     final turn = ++_openTurn;
-    _endOpenWait(); // an open that is still reading has been overtaken
+    _openToken++; // an open that is still reading has been overtaken
     final rec = _recovery, e = _keptApart(path);
     if (rec == null || e == null) {
       // They landed, or went, while the page was left.
