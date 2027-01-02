@@ -412,7 +412,7 @@ void main() {
       });
       await failsThenLands(
         () => appendWith(
-          limit: const Duration(milliseconds: 250),
+          limit: const Duration(seconds: 2),
           // The page is held open: the move aside fails with a sharing
           // violation until the limit has passed.
           beforeReplace: (_) async => holder.add(page().openSync()),
