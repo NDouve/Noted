@@ -681,17 +681,36 @@ void main() {
       expect(c.canRedo, isFalse);
     });
 
-    testWidgets('stays after a rewrap', (t) async {
+    testWidgets('a passphrase change ends Undo and Redo of it: a settled conflict\'s old passphrase can\'t come back', (t) async {
       access.labels['binder:b1'] = 'Work';
+      const work = 'work passphrase';
       final (here, _) = await sealedData(passphrase: _p1, inner: noteInner('here'));
-      final (moved, _) = await sealedData(passphrase: 'work passphrase', scope: 'binder:b1', inner: noteInner('moved'));
-      final c = await undone(t, 'm', moved, pageOf([encryptedRecord('h', here), encryptedRecord('m', moved, y: 400)]));
+      final (moved, dataKey) = await sealedData(passphrase: work, scope: 'binder:b1', inner: noteInner('moved'));
+      final theirs = encryptedRecord('m', moved.withBody(sealBodyFor(dataKey, moved, 'theirs')), y: 400, rev: 'r-theirs');
+      final c = await pump(
+        t,
+        pageOf([
+          encryptedRecord('h', here),
+          encryptedRecord('m', moved, y: 400).withConflict(BoxConflict.other(node: theirs.toRaw(), at: 5, device: 'Laptop')),
+        ]),
+      );
+      c.resolveKeepTheirs('m');
+      c.undo();
+      await t.pumpAndSettle();
+      expect(c.canRedo, isTrue);
       await unlock(t, passphrase: _p1);
-      await unlock(t, passphrase: 'work passphrase');
+      await unlock(t, passphrase: work);
       await t.tap(k('enc-rewrap'));
       await t.pumpAndSettle();
-      expect(storedData(c.page, 'm').scope, appScope);
-      expect(c.canRedo, isTrue);
+      for (final step in [c.redo, c.undo]) {
+        step();
+        await t.pumpAndSettle();
+        final now = storedData(c.page, 'm');
+        expect(now.scope, appScope);
+        expect(() async => unwrapDataKey(await fakeKek(work, now.kdf), now), throwsA(isA<SealException>()));
+        expect(openBody(unwrapDataKey(await fakeKek(_p1, now.kdf), now), now.body!, now.kid)['type'], 'noted.note');
+      }
+      expect((c.canUndo, c.canRedo), (false, false));
     });
   });
 

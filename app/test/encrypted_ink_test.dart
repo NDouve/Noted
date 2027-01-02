@@ -2,8 +2,8 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-// Ink that starts in the encrypted box the user is working in would be stored
-// readable: it is refused (0024). Everywhere else a pen draws as before.
+// Ink that starts in an unlocked encrypted box would be stored readable: it is refused,
+// whether or not the box was clicked into (0024). Everywhere else a pen draws as before.
 
 import 'dart:async';
 import 'dart:typed_data';
@@ -45,8 +45,7 @@ final dot = DrawingData(
 );
 
 extension on CanvasController {
-  // The opened boxes, or null when there is none.
-  String? get openedPrivateBox => openedPrivateBoxes.isEmpty ? null : openedPrivateBoxes.join(' ');
+  bool isPrivate(String id) => privateEditor(id) != null;
 }
 
 void main() {
@@ -55,6 +54,8 @@ void main() {
   late DrawingModule drawing;
   late CanvasController c;
   late List<NotedPage> saved;
+  // The box of the page with [text] under the same data key, as another device writes it.
+  late BoxRecord Function(String text) withText;
 
   setUp(() {
     debugAllowWeakKdf = true;
@@ -95,16 +96,20 @@ void main() {
   String bytes() => writePage(c.page);
   Finder notice() => find.text(inkInPrivateBoxNotice);
 
-  Future<void> open(WidgetTester t, {List<BoxRecord> above = const [], bool unlock = true}) async {
+  Future<void> open(WidgetTester t, {List<BoxRecord> above = const [], bool unlock = true, bool held = false}) async {
     saved = [];
     await t.pumpWidget(const SizedBox());
     access = FakeEncryptedAccess(context: () => find.byType(PageCanvas).evaluate().first);
     encrypted = EncryptedModule(access: access, derive: fakeDerive);
     drawing = DrawingModule();
-    final (data, _) = await sealedData(passphrase: _passphrase, inner: noteInner('mine'));
+    final (data, dataKey) = await sealedData(passphrase: _passphrase, inner: noteInner('mine'));
+    withText = (text) => encryptedRecord('e', data.withBody(sealBodyFor(dataKey, data, text)), rev: 'theirs');
+    // With the key held the box opens by itself: nobody clicked into it.
+    if (held) encrypted.session.put(data.scope, data.kdf, await fakeKek(_passphrase, data.kdf));
     c = controllerOf(pageOf([encryptedRecord('e', data), ...above]));
     await show(t, PageCanvas(controller: c));
-    if (!unlock) return;
+    if (held) expect((k('enc-lock').evaluate().length, c.editingId), (1, null));
+    if (!unlock || held) return;
     await t.tap(k('enc-unlock').first, kind: PointerDeviceKind.mouse);
     await t.pumpAndSettle();
     await t.enterText(k('enc-passphrase'), _passphrase);
@@ -140,28 +145,31 @@ void main() {
   }
 
   for (final kind in [PointerDeviceKind.stylus, PointerDeviceKind.touch, PointerDeviceKind.mouse]) {
-    testWidgets('${kind.name}: a stroke in the box clicked into draws nothing, and says so once', (t) async {
-      await open(t);
-      await click(t, _inside);
-      // A stylus draws with Select picked; the others need the pen.
-      if (kind != PointerDeviceKind.stylus) {
-        canvas(t).tools.select(drawing.pen);
+    for (final touched in [true, false]) {
+      testWidgets('${kind.name}: a stroke in ${touched ? 'the box clicked into' : 'an unlocked box nobody touched'} draws nothing, and says so once', (t) async {
+        await open(t, held: !touched);
+        if (touched) await click(t, _inside);
+        // A stylus draws with Select picked; the others need the pen.
+        if (kind != PointerDeviceKind.stylus) {
+          canvas(t).tools.select(drawing.pen);
+          await t.pumpAndSettle();
+          expect(c.editingId, isNull, reason: 'the pen ends editing');
+        }
+        await refuses(t, () async {
+          await stroke(t, kind: kind);
+          await stroke(t, kind: kind);
+          await stroke(t, kind: kind, from: const Offset(110, 104)); // its header
+          await stroke(t, kind: kind, by: const Offset(500, 250)); // and leaves the box
+        });
+        await t.pumpAndSettle(); // shown whole: its time starts
+        await t.pump(const Duration(seconds: 10));
         await t.pumpAndSettle();
-        expect(c.editingId, isNull, reason: 'the pen ends editing');
-      }
-      await refuses(t, () async {
+        expect(notice(), findsNothing, reason: 'one notice, not a queue');
         await stroke(t, kind: kind);
-        await stroke(t, kind: kind);
-        await stroke(t, kind: kind, by: const Offset(500, 250)); // and leaves the box
+        await t.pump();
+        expect(notice(), findsOneWidget);
       });
-      await t.pumpAndSettle(); // shown whole: its time starts
-      await t.pump(const Duration(seconds: 10));
-      await t.pumpAndSettle();
-      expect(notice(), findsNothing, reason: 'one notice, not a queue');
-      await stroke(t, kind: kind);
-      await t.pump();
-      expect(notice(), findsOneWidget);
-    });
+    }
   }
 
   for (final kind in [PointerDeviceKind.touch, PointerDeviceKind.mouse]) {
@@ -236,7 +244,7 @@ void main() {
         final before = bytes();
         await press(t);
         await t.pumpAndSettle();
-        expect((k('enc-unlock').evaluate().length, c.openedPrivateBox, bytes()), (1, null, before));
+        expect((k('enc-unlock').evaluate().length, c.isPrivate('e'), bytes()), (1, false, before));
         expect(canvas(t).tools.active, drawing.pen);
         expect(notice(), findsNothing);
         await stroke(t, from: const Offset(150, 140));
@@ -338,15 +346,14 @@ void main() {
     });
   });
 
-  testWidgets('a click elsewhere takes the notice away, a click in the box does not', (t) async {
+  testWidgets('a click elsewhere leaves the notice: the box still refuses ink', (t) async {
     await open(t);
     await click(t, const Offset(130, 140));
     await stroke(t, from: const Offset(150, 140));
     await t.pumpAndSettle();
-    await click(t, const Offset(130, 140));
-    expect(notice(), findsOneWidget);
     await click(t, const Offset(900, 600));
-    expect(notice(), findsNothing);
+    expect(notice(), findsOneWidget);
+    await refuses(t, () => stroke(t, from: const Offset(150, 140)));
   });
 
   testWidgets('a notice still waiting behind another when the box locks never stays, and the other does', (t) async {
@@ -379,8 +386,6 @@ void main() {
     await stroke(t, from: const Offset(150, 140));
     await t.pumpAndSettle();
     final first = t.widget<SnackBarAction>(noticeLock);
-    await click(t, const Offset(630, 140));
-    expect(c.openedPrivateBox, 'f');
     await stroke(t, from: const Offset(650, 140));
     await t.pumpAndSettle();
     expect(noticeLock, findsOneWidget);
@@ -429,57 +434,43 @@ void main() {
     unawaited(canvas(t).commands[EncryptedCommands.insert]!.run());
     await t.pumpAndSettle();
     final box = c.page.nodes.whereType<BoxRecord>().last;
-    expect((box.typeId, c.editingId, c.openedPrivateBox), (encryptedBoxTypeId, box.id, box.id));
+    expect((box.typeId, c.editingId, c.isPrivate(box.id)), (encryptedBoxTypeId, box.id, true));
     await refuses(t, () => stroke(t, from: box.bounds.rect.center));
     await t.pumpAndSettle();
   });
 
-  testWidgets('drawn as before: a crossing stroke, and any stroke over a locked or not opened box', (t) async {
+  testWidgets('drawn as before: a crossing stroke, and any stroke over a locked box', (t) async {
     await open(t, unlock: false);
     await click(t, _inside);
     await stroke(t);
     expect(drawings(), hasLength(1), reason: 'locked');
 
     await open(t);
-    expect(c.openedPrivateBox, 'e', reason: 'after Unlock the caret is in it');
-    await click(t, const Offset(900, 600));
-    expect(c.openedPrivateBox, isNull);
-    await stroke(t);
-    expect(drawings(), hasLength(1), reason: 'unlocked, and left');
-
-    await open(t);
-    await click(t, _inside);
     await stroke(t, from: const Offset(60, 140), by: const Offset(200, 0));
     expect(drawings(), hasLength(1), reason: 'starts outside');
     expect(notice(), findsNothing);
-    await refuses2(t, c, () => stroke(t)); // the stroke outside was no click elsewhere
+    await refuses2(t, c, () => stroke(t));
     await t.pumpAndSettle();
   });
 
-  testWidgets('a click elsewhere with Select ends it; a scroll, the eraser and the pen don\'t', (t) async {
+  testWidgets('no scroll, eraser, pen or click elsewhere ends it', (t) async {
     await open(t);
     await click(t, _inside);
     final g = await t.startGesture(at(t, _outside));
     await g.moveBy(const Offset(0, 60));
     await g.up();
     await t.pumpAndSettle();
-    for (final tool in [drawing.eraser, drawing.pen]) {
+    await refuses2(t, c, () => stroke(t));
+    for (final tool in [drawing.eraser, drawing.pen, null]) {
       canvas(t).tools.select(tool);
       await t.pump();
-      await t.tapAt(at(t, _outside), kind: PointerDeviceKind.mouse);
-      await t.pump();
+      await t.tapAt(at(t, const Offset(900, 600)), kind: PointerDeviceKind.mouse);
+      await t.pumpAndSettle();
+      if (tool != drawing.eraser) await refuses2(t, c, () => stroke(t));
     }
-    expect(c.openedPrivateBox, 'e');
-    canvas(t).tools.select(null);
-    await t.pump();
-    await click(t, const Offset(900, 600));
-    expect(c.openedPrivateBox, isNull);
-    final before = drawings().length;
-    await stroke(t);
-    expect((drawings().length, notice().evaluate().length), (before + 1, 0));
   });
 
-  testWidgets('a click elsewhere ends it once the caret is out of the box, wherever it lands', (t) async {
+  testWidgets('wherever a click elsewhere lands, the box still refuses ink', (t) async {
     final (data, _) = await sealedData(passphrase: 'another phrase', inner: noteInner('locked'));
     await open(
       t,
@@ -501,21 +492,12 @@ void main() {
       ('a drawing over the box', Offset(340, 125)),
     ]) {
       await click(t, const Offset(130, 140));
-      expect((c.editingId, c.openedPrivateBox), ('e', 'e'), reason: 'before $name');
+      expect(c.editingId, 'e', reason: 'before $name');
       await click(t, point);
-      // Some clicks leave the caret where it is, as one on a locked box.
-      final caretStays = c.editingId == 'e';
-      if (name == 'empty page') expect(caretStays, isFalse);
-      if (name == 'a locked box') expect(caretStays, isTrue);
-      expect(c.openedPrivateBox, caretStays ? 'e' : null, reason: name);
-      if (!caretStays) continue;
+      if (name == 'empty page') expect(c.editingId, isNot('e'));
       final before = bytes();
       await stroke(t, from: const Offset(130, 140));
       expect((bytes(), notice().evaluate().length), (before, 1), reason: name);
-      canvas(t).tools.select(drawing.pen);
-      await t.pump();
-      expect((c.editingId, c.openedPrivateBox), (null, 'e'), reason: 'the caret left later, by no click');
-      canvas(t).tools.select(null);
       await t.pumpAndSettle();
     }
   });
@@ -529,10 +511,10 @@ void main() {
     testWidgets('$name ends it', (t) async {
       await open(t);
       await click(t, _inside);
-      expect(c.openedPrivateBox, 'e');
+      expect(c.isPrivate('e'), isTrue);
       await lock(t);
       await t.pumpAndSettle();
-      expect(c.openedPrivateBox, isNull);
+      expect(c.isPrivate('e'), isFalse);
       await stroke(t);
       expect((drawings().length, notice().evaluate().length), (1, 0));
     });
@@ -547,10 +529,10 @@ void main() {
       await stroke(t);
       expect(drawings(), hasLength(1), reason: 'in the same frame');
       await t.pumpAndSettle();
-      expect(c.openedPrivateBox, isNull);
+      expect(c.isPrivate('e'), isFalse);
       c.applyExternal(c.page.insertNode(box), save: false);
       await t.pumpAndSettle();
-      expect(c.openedPrivateBox, 'e', reason: 'it shows its text again, with no lock between');
+      expect(c.isPrivate('e'), isTrue, reason: 'it shows its text again, with no lock between');
       c.applyExternal(c.page.removeNode(drawings().single.id), save: false);
       await t.pumpAndSettle();
       await refuses(t, () => stroke(t));
@@ -571,38 +553,13 @@ void main() {
     await open(t);
     await t.tap(k('enc-lock'), kind: PointerDeviceKind.mouse);
     await t.pumpAndSettle();
-    expect(c.openedPrivateBox, isNull);
+    expect(c.isPrivate('e'), isFalse);
     await t.tap(k('enc-unlock').first, kind: PointerDeviceKind.mouse); // the key is held
     await t.pumpAndSettle();
-    expect(c.openedPrivateBox, 'e');
+    expect(c.isPrivate('e'), isTrue);
     await refuses(t, () => stroke(t));
     await t.pumpAndSettle();
   });
-
-  for (final byLock in [false, true]) {
-    testWidgets('deleted, everything locked, undone, Unlock: refused until ${byLock ? 'a lock with the box on the page' : 'a click outside'}', (t) async {
-      await open(t);
-      await click(t, _inside);
-      c.delete('e');
-      await t.pumpAndSettle();
-      access.lockAllNow();
-      await t.pumpAndSettle();
-      c.undo();
-      await t.pumpAndSettle();
-      await unlockAgain(t);
-      await refuses(t, () => stroke(t));
-      await t.pumpAndSettle();
-      if (byLock) {
-        access.lockAllNow(); // an unlock would put the caret in it again
-        await t.pumpAndSettle();
-      } else {
-        await click(t, const Offset(900, 600));
-      }
-      expect(c.openedPrivateBox, isNull);
-      await stroke(t);
-      expect((drawings().length, notice().evaluate().length), (1, 0));
-    });
-  }
 
   for (final gap in [false, true]) {
     testWidgets('the canvas remounted, ${gap ? 'the old one gone first' : 'the new one mounted first'}: a lock before it never ends a later refusal', (t) async {
@@ -620,7 +577,7 @@ void main() {
       await unlockAgain(t);
       await click(t, _inside);
       await remount();
-      expect((k('enc-lock').evaluate().length, c.openedPrivateBox), (1, 'e'));
+      expect((k('enc-lock').evaluate().length, c.isPrivate('e')), (1, true));
       await refuses(t, () => stroke(t));
       await t.pumpAndSettle();
     });
@@ -631,28 +588,43 @@ void main() {
     await click(t, _inside);
     final first = c;
     await show(t, PageCanvas(controller: controllerOf(pageOf([], id: 'q'))));
-    expect(first.openedPrivateBox, isNull);
+    expect(first.isPrivate('e'), isFalse);
     await show(t, PageCanvas(controller: first));
     expect(k('enc-lock'), findsOneWidget, reason: 'it opens by itself with the key of this run');
     c = first;
     await refuses(t, () => stroke(t));
   });
 
+  testWidgets('deleted, everything locked, undone, Unlock: refused until the next lock', (t) async {
+    await open(t);
+    c.delete('e');
+    await t.pumpAndSettle();
+    access.lockAllNow();
+    await t.pumpAndSettle();
+    c.undo();
+    await t.pumpAndSettle();
+    expect(c.isPrivate('e'), isFalse);
+    await unlockAgain(t);
+    await refuses(t, () => stroke(t));
+    await t.pumpAndSettle();
+    access.lockAllNow();
+    await t.pumpAndSettle();
+    await stroke(t);
+    expect((drawings().length, notice().evaluate().length), (1, 0));
+  });
+
   testWidgets('the same box shown by another page object: only the canvas on screen knows it as private', (t) async {
     await open(t);
-    await click(t, _inside);
     final first = c;
     c = controllerOf(first.page);
     await show(t, PageCanvas(controller: c));
-    expect((first.openedPrivateBox, c.openedPrivateBox), (null, null));
-    await click(t, _inside);
+    expect((first.isPrivate('e'), c.isPrivate('e')), (false, true));
     await refuses(t, () => stroke(t));
   });
 
-  testWidgets('two canvases: a click into the box on one leaves the other as it was', (t) async {
+  testWidgets('two canvases with a box of the same id: each answers for its own', (t) async {
     await open(t);
-    await click(t, _inside);
-    final (data, _) = await sealedData(passphrase: _passphrase, inner: noteInner('other'));
+    final (data, _) = await sealedData(passphrase: 'another phrase', inner: noteInner('other'));
     final other = controllerOf(pageOf([encryptedRecord('e', data)], id: 'q'));
     await show(
       t,
@@ -663,34 +635,29 @@ void main() {
         ],
       ),
     );
-    await click(t, _inside);
-    expect((c.openedPrivateBox, other.openedPrivateBox), ('e', null));
+    expect((c.isPrivate('e'), other.isPrivate('e')), (true, false), reason: 'the other is locked');
     await refuses(t, () => stroke(t));
+    final g = await t.startGesture(at(t, _inside) + const Offset(700, 0), kind: PointerDeviceKind.stylus);
+    await g.moveBy(const Offset(20, 5));
+    await g.up();
+    await t.pump();
+    expect(other.page.nodes.length, 2, reason: 'drawn on the other page');
   });
 
-  testWidgets('a drawing over the box is looked through, a note over it is not', (t) async {
-    const codec = DrawingCodec();
+  testWidgets('a drawing over the box is looked through, a note or a locked box over it is not', (t) async {
     BoxRecord over(BoxCodec<Object?> codec, Object? data) =>
         commitBox(createBox(codec, const Bounds(230, 120, 120, 60)), codec, data).withId('over');
-    await open(
-      t,
-      above: [
-        over(
-          codec,
-          dot,
-        ),
-      ],
-    );
-    await click(t, const Offset(130, 140));
-    expect(c.openedPrivateBox, 'e');
+    await open(t, held: true, above: [over(const DrawingCodec(), dot)]);
     final before = bytes();
     await stroke(t);
     expect((bytes(), notice().evaluate().length), (before, 1));
 
-    await open(t, above: [over(const NoteCodec(), NoteData(noteDoc('over')))]);
-    await click(t, const Offset(130, 140));
-    await stroke(t);
-    expect(drawings(), hasLength(1));
+    final (data, _) = await sealedData(passphrase: 'another phrase', inner: noteInner('locked'));
+    for (final top in [over(const NoteCodec(), NoteData(noteDoc('over'))), encryptedRecord('over', data, x: 230, y: 120)]) {
+      await open(t, held: true, above: [top]);
+      await stroke(t);
+      expect((drawings().length, notice().evaluate().length), (1, 0));
+    }
   });
 
   testWidgets('a click inside its area never ends it, whatever lies over it there', (t) async {
@@ -719,7 +686,7 @@ void main() {
         final spare = c.page;
         await t.tapAt(at(t, point), kind: kind);
         await t.pumpAndSettle();
-        expect(c.openedPrivateBoxes, contains('e'), reason: '$point ${kind.name}');
+        expect(c.isPrivate('e'), isTrue, reason: '$point ${kind.name}');
         final before = bytes();
         await stroke(t, from: const Offset(130, 140), by: const Offset(20, 5));
         expect(bytes(), before, reason: '$point ${kind.name}');
@@ -745,7 +712,6 @@ void main() {
     await pen.up();
     await t.pumpAndSettle();
     expect((c.page.nodes.length, canvas(t).view!.offset, canvas(t).view!.scale), (nodes, view.offset, view.scale));
-    expect(c.openedPrivateBox, 'e', reason: 'a palm is no click elsewhere');
     // With the pen picked, a palm draws nothing while the refused pen is down.
     canvas(t).tools.select(drawing.pen);
     await t.pump();
@@ -760,15 +726,158 @@ void main() {
     expect(drawings(), hasLength(1), reason: 'the refusal ended with its pointer');
   });
 
-  testWidgets('the eraser still erases over the opened box', (t) async {
+  testWidgets('the eraser still erases over the box', (t) async {
     await open(t);
-    await click(t, const Offset(900, 600));
-    await stroke(t); // left
+    await stroke(t, from: const Offset(60, 140), by: const Offset(200, 0)); // starts outside
     expect(drawings(), hasLength(1));
-    await click(t, const Offset(130, 140));
-    expect(c.openedPrivateBox, 'e');
-    await stroke(t, from: _inside - const Offset(8, 0), by: const Offset(60, 12), kind: PointerDeviceKind.invertedStylus);
+    await stroke(t, from: _inside - const Offset(30, 20), by: const Offset(0, 50), kind: PointerDeviceKind.invertedStylus);
     expect((drawings().length, notice().evaluate().length), (0, 0));
+  });
+
+  testWidgets('a refused finger draws nothing, a pen elsewhere does, a pen in the box doesn\'t, and a second finger still pinches', (t) async {
+    for (final cancel in [false, true]) {
+      await open(t, held: true);
+      canvas(t).tools.select(drawing.pen);
+      await t.pump();
+      final finger = await t.startGesture(at(t, _inside), pointer: 30);
+      final pen = await t.startGesture(at(t, _outside), pointer: 31, kind: PointerDeviceKind.stylus);
+      await pen.moveBy(const Offset(30, 0));
+      await pen.up();
+      await t.pump();
+      expect(drawings(), hasLength(1));
+      final inked = writePage(c.page);
+      await stroke(t);
+      // Out of the box: a refusal isn't thought over again.
+      await finger.moveBy(const Offset(450, 0));
+      await t.pump();
+      expect(writePage(c.page), inked);
+      expect(notice(), findsOneWidget);
+      await (cancel ? finger.cancel() : finger.up());
+      await t.pump();
+      await stroke(t, from: _outside, kind: PointerDeviceKind.touch);
+      expect(writePage(c.page), isNot(inked), reason: 'the refusal ended with its finger');
+      await t.pumpAndSettle();
+    }
+
+    await open(t, held: true);
+    canvas(t).tools.select(drawing.pen);
+    await t.pump();
+    final scale = canvas(t).view!.scale;
+    final one = await t.startGesture(at(t, _inside), pointer: 32);
+    final two = await t.startGesture(at(t, _inside + const Offset(120, 0)), pointer: 33);
+    await two.moveBy(const Offset(120, 0));
+    await t.pump();
+    expect(canvas(t).view!.scale, greaterThan(scale));
+    await one.up();
+    await two.up();
+    await t.pumpAndSettle();
+    expect(drawings(), isEmpty);
+  });
+
+  // Each ends the private text before the next frame: ink is ordinary at once, and the
+  // old notice's Lock doesn't reach what comes after.
+  Future<BoxRecord> replaced() async {
+    final (data, _) = await sealedData(passphrase: 'another phrase', inner: noteInner('theirs'));
+    return encryptedRecord('e', data, rev: 'theirs');
+  }
+
+  final ends = <String, Future<void> Function(WidgetTester)>{
+    'removed here': (t) async => c.delete('e'),
+    'removed by a sync': (t) async => c.applyExternal(c.page.removeNode('e'), save: false),
+    'given another body by a sync': (t) async =>
+        c.applyExternal(c.page.replaceNode(await replaced()), save: false),
+    'given another body and sealed by a sync': (t) async => c.applyExternal(
+      c.page.replaceNode((await replaced()).withSeal(BoxSeal(rev: 'theirs', at: 1, by: 'steward'))),
+      save: false,
+    ),
+    'of a newer version by a sync': (t) async {
+      final box = c.page.node('e')! as BoxRecord;
+      c.applyExternal(
+        c.page.replaceNode(
+          BoxRecord.create(
+            id: 'e',
+            typeId: box.typeId,
+            dataVersion: box.dataVersion + 1,
+            bounds: box.bounds,
+            data: RawJson.encode(box.data!.decode()), // read from a file: another object
+            snapshotText: box.snapshotText,
+            rev: 'newer',
+          ),
+        ),
+        save: false,
+      );
+    },
+    'of a type the page disallows': (t) async {
+      c.disallowedTypes = {encryptedBoxTypeId};
+      expect(c.isPrivate('e'), isFalse, reason: 'before the frame');
+      await show(t, PageCanvas(controller: c, disallowedTypes: c.disallowedTypes)); // as the app
+    },
+    'of a module switched off': (t) async => c.modules.setEnabled(encryptedBoxTypeId, false),
+    'locked as the app quits': (t) async => access.lockAllNow(),
+  };
+  ends.forEach((name, end) {
+    testWidgets('$name: no private text from that moment, and the notice goes', (t) async {
+      await open(t, held: true);
+      await stroke(t);
+      await t.pumpAndSettle();
+      final late = t.widget<SnackBarAction>(noticeLock).onPressed;
+      expect(c.isPrivate('e'), isTrue);
+      await end(t);
+      expect(c.isPrivate('e'), isFalse);
+      await stroke(t);
+      expect(drawings(), hasLength(1));
+      if (name.contains('module')) await show(t, PageCanvas(controller: c)); // as the app
+      await t.pumpAndSettle();
+      expect(notice(), findsNothing);
+      final before = bytes(), clears = access.secureCopyClears;
+      late();
+      await t.pumpAndSettle();
+      expect((bytes(), access.secureCopyClears, t.takeException()), (before, clears, null));
+    });
+  });
+
+  testWidgets('sealed by a sync with its text still on the screen: refused until it locks', (t) async {
+    await open(t, held: true);
+    c.applyExternal(
+      c.page.replaceNode((c.page.node('e')! as BoxRecord).withSeal(BoxSeal(rev: 'r-e', at: 1, by: 'steward'))),
+      save: false,
+    );
+    await refuses(t, () => stroke(t));
+    await t.pumpAndSettle();
+    expect(find.textContaining('mine', findRichText: true), findsOneWidget);
+    await refuses(t, () => stroke(t));
+    await t.pumpAndSettle();
+    access.lockAllNow();
+    await t.pumpAndSettle();
+    expect(notice(), findsNothing);
+    await stroke(t);
+    expect(drawings(), hasLength(1));
+  });
+
+  testWidgets('a Lock kept from before a lock or a replacement never locks what came after', (t) async {
+    for (final replace in [false, true]) {
+      await open(t, held: true);
+      await stroke(t);
+      await t.pumpAndSettle();
+      final late = t.widget<SnackBarAction>(noticeLock).onPressed;
+      final was = c.privateEditor('e')!.origin;
+      if (replace) {
+        // The same data key: the box stays unlocked, with another editor.
+        c.applyExternal(c.page.replaceNode(withText('theirs')), save: false);
+      } else {
+        c.privateEditor('e')!.lock();
+        await t.pumpAndSettle();
+        await t.tap(k('enc-unlock').first, kind: PointerDeviceKind.mouse); // the key is held
+      }
+      await t.pumpAndSettle();
+      expect(c.privateEditor('e')?.origin, allOf(isNotNull, isNot(same(was))), reason: 'replaced: $replace');
+      expect(notice(), findsNothing);
+      late();
+      await t.pumpAndSettle();
+      expect((k('enc-lock').evaluate().length, c.isPrivate('e')), (1, true));
+      await refuses(t, () => stroke(t));
+      await t.pumpAndSettle();
+    }
   });
 }
 

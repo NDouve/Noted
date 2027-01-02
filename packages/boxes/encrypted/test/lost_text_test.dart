@@ -79,7 +79,7 @@ void main() {
 
   final ways = <String, Future<void> Function(WidgetTester)>{
     'Lock': (t) => t.tap(k('enc-lock')),
-    'Lock in the notice of refused ink': (t) async => c.lockPrivateBox('e'),
+    'Lock in the notice of refused ink': (t) async => c.privateEditor('e')!.lock(),
     'Lock all, or auto-lock': (t) async => access.lockAllNow(),
     'closing the page': (t) => show(t, const SizedBox.expand()),
     'deleting the box': (t) async => c.delete('e'),

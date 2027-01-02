@@ -56,7 +56,7 @@ const double autoPanTouchBand = 16;
 const double autoPanSpeedAtEdge = 600;
 const double autoPanMaxSpeed = 3000;
 
-/// Said when ink starts in the encrypted box the user is working in (0024).
+/// Said when ink starts in an unlocked encrypted box (0024).
 const String inkInPrivateBoxNotice =
     'Handwriting can\'t be encrypted yet, so nothing was drawn. To draw over this box, lock it first.';
 
@@ -1441,15 +1441,16 @@ class PageCanvasState extends State<PageCanvas>
 
   void _toolDown(PointerDownEvent e) {
     final tool = _stylusTool(e.kind);
-    if (_readOnly || tool == null || _session != null || _refusedPen != null || _view == null || _geometry == null) return;
+    if (_readOnly || tool == null || _session != null || _view == null || _geometry == null) return;
+    if (_refused case final r? when _rank(e.kind) <= _rank(r.kind)) return;
     final usable = e.kind == PointerDeviceKind.mouse
         ? e.buttons & kPrimaryButton != 0
         : e.buttons & kMiddleMouseButton == 0;
     if (!usable) return;
     if (tool.stylusRole != StylusRole.eraser) {
-      if (_openedBoxAt(_toolPointer(e).position, tool) case final box?) {
-        if (e.kind != PointerDeviceKind.touch) _refusedPen = e.pointer;
-        _sayInkRefused(box);
+      if (_privateBoxAt(_toolPointer(e).position, tool) case (final box, final origin)?) {
+        _refused = e;
+        _sayInkRefused(box, origin);
         return;
       }
     }
@@ -1473,22 +1474,25 @@ class PageCanvasState extends State<PageCanvas>
     _overlay.repaint();
   }
 
-  // The pen or mouse whose ink was refused, until it lifts: a finger that lands
-  // meanwhile is a resting hand, as during a stroke.
-  int? _refusedPen;
+  // The pointer whose ink was refused, until it lifts. Meanwhile only one of a higher rank
+  // draws: a palm resting in the box holds off no pen. For a pen or mouse, a finger that
+  // lands is a resting hand, as during a stroke.
+  PointerDownEvent? _refused;
+  static int _rank(PointerDeviceKind k) => k == PointerDeviceKind.touch ? 0 : (k == PointerDeviceKind.mouse ? 1 : 2);
 
-  bool get _penHolds => _refusedPen != null || (_session != null && _lastToolEvent?.kind != PointerDeviceKind.touch);
+  bool get _penHolds => [_refused, if (_session != null) _lastToolEvent].any((e) => e != null && _rank(e.kind) > 0);
 
-  // The box with private text the user is working in that [tool] would write over at
-  // [world]. The tool's own boxes (drawings) are looked through: it writes on them.
-  String? _openedBoxAt(Offset world, CanvasTool tool) {
-    final opened = _c.openedPrivateBoxes;
-    if (opened.isEmpty || _focusOn) return null;
+  // The box with private text that [tool] would write over at [world], and its editor
+  // ([BoxModule.privateEditor]). The tool's own boxes (drawings) are looked through: it
+  // writes on them.
+  (String, Object)? _privateBoxAt(Offset world, CanvasTool tool) {
+    if (_focusOn) return null;
     for (final n in _c.page.nodes.reversed) {
       if (n.bounds?.rect.contains(world) != true) continue;
       final module = n is BoxRecord ? _c.modules.moduleFor(n.typeId) : null;
       if (module != null && module.tools.any((t) => identical(t, tool))) continue;
-      return opened.contains(n.id) ? n.id : null;
+      final editor = _c.privateEditor(n.id);
+      return editor == null ? null : (n.id, editor.origin);
     }
     return null;
   }
@@ -1496,8 +1500,8 @@ class PageCanvasState extends State<PageCanvas>
   // The notice of the last refusal.
   _InkNotice? _inkNotice;
 
-  // The notice goes once its box is no longer opened, or its page no longer shown:
-  // its Lock would do nothing, and it would hold up the next one. After the frame: a
+  // The notice goes once its box locked or got another editor, or its page is no longer
+  // shown: its Lock would do nothing, and it would hold up the next one. After the frame: a
   // lock can come from a build, and a box can come back in the same frame.
   void _checkInkNotice() {
     if (_inkNotice == null) return;
@@ -1505,20 +1509,20 @@ class PageCanvasState extends State<PageCanvas>
       ..addPostFrameCallback((_) {
         final notice = _inkNotice;
         if (notice == null) return;
-        if (mounted && identical(notice.canvas, _c) && _c.openedPrivateBoxes.contains(notice.box)) return;
+        if (mounted && identical(notice.canvas, _c) && notice.editor != null) return;
         _inkNotice = null;
         notice.withdraw();
       })
       ..ensureVisualUpdate();
   }
 
-  void _sayInkRefused(String box) {
-    if (_inkNotice case final n? when identical(n.canvas, _c) && n.box == box) return;
+  void _sayInkRefused(String box, Object origin) {
+    if (_inkNotice case final n? when identical(n.canvas, _c) && n.box == box && identical(n.origin, origin)) return;
     final messenger = ScaffoldMessenger.maybeOf(context);
     if (messenger == null) return;
     // Its Lock is for one box: the notice about another box goes first.
     _inkNotice?.withdraw();
-    final notice = _inkNotice = _InkNotice(messenger, _c, box);
+    final notice = _inkNotice = _InkNotice(messenger, _c, box, origin);
     final bar = messenger.showSnackBar(
       SnackBar(
         // Its own: the next notice would take over the state of a pressed Lock.
@@ -1532,7 +1536,7 @@ class PageCanvasState extends State<PageCanvas>
             return const Text(inkInPrivateBoxNotice);
           },
         ),
-        action: SnackBarAction(label: 'Lock', onPressed: () => notice.canvas.lockPrivateBox(box)),
+        action: SnackBarAction(label: 'Lock', onPressed: () => notice.editor?.lock()),
       ),
     );
     bar.closed.then((_) {
@@ -1540,35 +1544,6 @@ class PageCanvasState extends State<PageCanvas>
       if (identical(_inkNotice, notice)) _inkNotice = null;
     });
   }
-
-  // A press that no tool takes, until it lifts: a click if it hasn't moved.
-  (int, Offset)? _press;
-
-  void _pressUp(PointerUpEvent e) {
-    final press = _press, v = _view;
-    if (press == null || press.$1 != e.pointer) return;
-    _press = null;
-    if (v == null || _focusOn || _upWasPalm || _multiTouch || (e.localPosition - press.$2).distance > kTouchSlop) return;
-    final c = _c;
-    final under = nodesAtPoint(c.page, v.toWorld(e.localPosition));
-    if (under.firstOrNull case final id?) c.openPrivateBox(id);
-    // A box is left by a click outside it only, whatever lies over it, and not while
-    // the caret stays in it: two frames show where this click took the caret.
-    final except = {...under, ...nodesAtPoint(c.page, v.toWorld(press.$2))};
-    final click = _lastClick = Object();
-    WidgetsBinding.instance
-      ..addPostFrameCallback((_) {
-        WidgetsBinding.instance
-          ..addPostFrameCallback((_) {
-            if (identical(click, _lastClick)) c.leavePrivateBoxes(except: except);
-          })
-          ..scheduleFrame();
-      })
-      ..scheduleFrame();
-  }
-
-  // The last click, until the next press.
-  Object? _lastClick;
 
   void _toolMove(PointerMoveEvent e) {
     if (e.pointer != _sessionPointer) return;
@@ -3043,7 +3018,6 @@ class PageCanvasState extends State<PageCanvas>
                 child: Listener(
                   onPointerSignal: _onSignal,
                   onPointerDown: (e) {
-                    _lastClick = null;
                     if (e.buttons & kMiddleMouseButton != 0) {
                       _middlePointer = e.pointer;
                     } else {
@@ -3061,9 +3035,8 @@ class PageCanvasState extends State<PageCanvas>
                         _endPinch();
                         _toolDown(e);
                         // A finger already down is a resting hand.
-                        if (_session != null || _refusedPen != null) _palmPointers.addAll(_touches.keys);
+                        if (_session != null || _refused != null) _palmPointers.addAll(_touches.keys);
                       }
-                      if (e.buttons == kPrimaryButton && !_inkedBy(e.kind)) _press = (e.pointer, e.localPosition);
                     }
                   },
                   onPointerMove: (e) {
@@ -3076,10 +3049,9 @@ class PageCanvasState extends State<PageCanvas>
                   onPointerUp: (e) {
                     if (e.pointer == _middlePointer) _middlePointer = null;
                     _upWasPalm = _palmPointers.remove(e.pointer);
-                    _pressUp(e);
                     _touchEnd(e);
                     _toolUp(e);
-                    if (e.pointer == _refusedPen) _refusedPen = null;
+                    if (e.pointer == _refused?.pointer) _refused = null;
                     _fitAfter();
                   },
                   onPointerCancel: (e) {
@@ -3087,7 +3059,7 @@ class PageCanvasState extends State<PageCanvas>
                     _palmPointers.remove(e.pointer);
                     _touchEnd(e);
                     if (e.pointer == _sessionPointer) _cancelSession();
-                    if (e.pointer == _refusedPen) _refusedPen = null;
+                    if (e.pointer == _refused?.pointer) _refused = null;
                     _fitAfter();
                   },
                   onPointerHover: (e) {
@@ -3980,14 +3952,24 @@ class _TrackedCommand extends Command {
 /// The notice of refused ink about [box] on [canvas]. A messenger can only take away
 /// the bar on screen, so one withdrawn while it waits for its turn goes when it comes.
 class _InkNotice {
-  _InkNotice(this.messenger, this.canvas, this.box);
+  _InkNotice(this.messenger, this.canvas, this.box, this.origin);
 
   final ScaffoldMessengerState messenger;
   final CanvasController canvas;
   final String box;
+
+  /// The editor the ink was refused for ([BoxModule.privateEditor]).
+  final Object origin;
   bool closed = false;
   bool _onScreen = false;
   bool _withdrawn = false;
+
+  /// That editor if it is still the one of the box, asked each time: an old notice
+  /// must not lock another.
+  ({Object origin, VoidCallback lock})? get editor {
+    final now = canvas.privateEditor(box);
+    return now != null && identical(now.origin, origin) ? now : null;
+  }
 
   void withdraw() {
     _withdrawn = true;
