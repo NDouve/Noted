@@ -32,7 +32,6 @@ import 'attachment_risk.dart';
 import 'autosave_timer.dart';
 import 'binder_folder_name.dart';
 import 'binder_names.dart';
-import 'consumed_copy.dart';
 import 'cover_change.dart';
 import 'device_storage.dart';
 import 'export/exclusive_create.dart';
@@ -44,6 +43,7 @@ import 'kept_edits_hold.dart';
 import 'edits_in.dart';
 import 'kept_for.dart';
 import 'known_copies.dart';
+import 'merged_copies.dart';
 import 'moved_pages.dart';
 import 'page_attachments.dart';
 import 'page_parts.dart';
@@ -8016,19 +8016,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   // not in memory yet (then the copy's wait starts now).
   void _carryConsumed(ConsumedCopy? source, RecoveryConsumed rec, RecoveryEntry e, String gen) {
     if (_consumedCopies.containsKey(gen)) return;
-    final c = ConsumedCopy(gen, e.pageId, rec.copyTime, source?.since ?? now(), e.page)
-      ..deleting = source?.deleting ?? false
-      ..takeOwn(rec)
-      ..changedHere = source?.changedHere ?? false;
-    if (source != null) {
-      c
-        ..ownEnds.addAll(source.ownEnds)
-        ..rounds = source.rounds
-        ..parked = source.parked
-        ..unparked = source.unparked
-        ..failed = source.failed
-        ..decideNow = source.decideNow;
-    }
+    final c = ConsumedCopy.carried(source, rec, e, gen, now());
     _consumedCopies[gen] = c;
     _armConsumed(c);
   }
@@ -23308,12 +23296,12 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   // The entry carries the merged-copy mark (`consumed`) in its first write, with
   // the user's own changes [own] when the caller has them (the own-copy merge),
   // and the read-back requires the mark too: a restart then finds it.
-  Future<ConsumedCopy> _keepConsumedCopy(PageStore st, NotedPage copy, int copyTime, {_OwnEdits? own}) async {
+  Future<ConsumedCopy> _keepConsumedCopy(PageStore st, NotedPage copy, int copyTime, {OwnEdits? own}) async {
     const refused = FormatException('the merged copy could not be kept in recovery');
     final rec = _recovery;
     if (rec == null || _lockProblem() != null) throw refused;
     final m = ConsumedCopy('', copy.id, copyTime, now(), copy);
-    if (own != null) _applyOwnEdits(m, own);
+    if (own != null) m.takeEdits(own);
     final String gen;
     try {
       final folder = _normalizePath(st.directory.path);
@@ -23333,18 +23321,6 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     _consumedCopies[gen] = m;
     _armConsumed(m);
     return m;
-  }
-
-  // The shortest wait before a mark is looked at again.
-  static const Duration _consumedMinWait = Duration(milliseconds: 250);
-
-  // How long until [m] is due; for a mark already due that is waiting (the
-  // page open, a delete holding it, a lock problem), [copyRetireAfter] again.
-  // At least [_consumedMinWait].
-  Duration _consumedWait(ConsumedCopy m) {
-    final left = copyRetireAfter - now().difference(m.since);
-    final wait = left > Duration.zero ? left : copyRetireAfter;
-    return wait > _consumedMinWait ? wait : _consumedMinWait;
   }
 
   /// Test seam: runs the re-check of every consumed conflict copy now, as if
@@ -23403,7 +23379,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       debugPrint('Re-checking the merged copy of page ${m.pageId} failed: $ex');
     }
     if (_disposed || !identical(_consumedCopies[m.gen], m) || m.parked || m.timer != null) return;
-    _armConsumed(m, m.failed ? (_backoff.delay ?? backoffFirst) : _consumedWait(m));
+    _armConsumed(m, m.failed ? (_backoff.delay ?? backoffFirst) : m.wait(now(), copyRetireAfter));
   }
 
   // Whether a delete holds page [id] (0143, B10): from the delete's busy mark
@@ -23697,30 +23673,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       m.failed = true;
       return false;
     }
-    // What the file must hold, and what a redo merges: the copy without the
-    // nodes this app deleted since and without the conflicts and landed
-    // markers the user settled (0120), and with the user's own last AI access
-    // when they changed it (after a revert the disk's is the pre-merge one).
-    // One the file holds all the same (another writer put it back) is taken as
-    // the file has it: it stands for itself, never for a missing box of the copy,
-    // and the redo leaves it alone.
-    // It depends on the page it is asked of: a redo asks again of the one it reads.
-    NotedPage required(NotedPage of) {
-      var redo = e.page;
-      if (m.touched.isNotEmpty || m.resolved.isNotEmpty || m.dismissed.isNotEmpty) {
-        final codecs = _mergeCodecs(id, [of, e.page]);
-        redo = NotedPage.fromParts(redo.top, redo.meta, [
-          for (final n in redo.nodes)
-            ?((m.touched.contains(n.id) ? null : m.settledOf(n, of, codecs)) ?? of.node(n.id)),
-        ]);
-      }
-      if (m.headerTouched) {
-        final raw = m.userAi;
-        final fields = raw == null ? redo.meta.fields.remove(aiAccessKey) : redo.meta.fields.set(aiAccessKey, raw);
-        redo = redo.withMeta(PageMeta.tryRead(fields) ?? redo.meta);
-      }
-      return redo;
-    }
+    NotedPage required(NotedPage of) => m.requiredOf(e.page, of, () => _mergeCodecs(id, [of, e.page]));
 
     final asked = required(disk);
     final missing = consumedCopyHeld(disk, asked, ownEnds: m.ownEnds, codecs: _mergeCodecs(id, [disk, asked]), topOfChain: _topOfChain(at, disk));
@@ -23778,18 +23731,8 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       m.failed = true;
       rethrow;
     }
-    m.failed = false;
-    m.since = now();
-    m.rounds++;
-    if (m.rounds >= 3) {
-      // Sync keeps putting an older file back: no more redos until a change of
-      // the file (once) or a restart.
-      m.parked = true;
-      m.timer?.cancel();
-      m.timer = null;
-    } else {
-      _armConsumed(m);
-    }
+    m.redone(now());
+    _armConsumed(m); // cancels the timer of a parked one
     if (refused) {
       _replayProblems[_entryKey(e)] = (
         path: _entryPath(e),
@@ -23851,7 +23794,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       if (!m.parked || m.unparked || !identical(_consumedCopies[m.gen], m)) continue;
       m.parked = false;
       m.unparked = true;
-      _armConsumed(m, _consumedWait(m));
+      _armConsumed(m, m.wait(now(), copyRetireAfter));
     }
   }
 
@@ -23865,10 +23808,10 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   void _noteOwnEdits(String id, NotedPage? base, NotedPage mine) {
     final marks = base == null ? const <ConsumedCopy>[] : _marksOf({id}, (_) => _orphanLoc);
     if (base == null || marks.isEmpty) return;
-    final edits = _ownEditsOf(base, mine);
+    final edits = ownEditsOf(base, mine);
     for (final m in marks) {
       final before = m.record;
-      _applyOwnEdits(m, edits);
+      m.takeEdits(edits);
       // A change is written to the entry at once, apart from the caller (0183).
       if (m.record != before) _persistConsumedLater(m);
     }
@@ -23880,81 +23823,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   void _noteOwnRevisions(String id, NotedPage? from, NotedPage to) {
     if (from == null || identical(from, to)) return;
     for (final m in _marksOf({id}, (_) => _orphanLoc)) {
-      for (final n in to.nodes) {
-        if (n is! BoxRecord) continue;
-        final was = from.node(n.id);
-        final copied = m.page.node(n.id);
-        if (was is! BoxRecord || copied is! BoxRecord || identical(was, n)) continue;
-        final end = nextOwnEnd(copied: copied, end: m.ownEnds[n.id], from: was, to: n);
-        if (end == null) {
-          m.ownEnds.remove(n.id);
-        } else {
-          m.ownEnds[n.id] = end;
-        }
-      }
-    }
-  }
-
-  // What changing [base] into [mine] means for the marks of the page: pure, so the
-  // first write of a mark can hold it.
-  static _OwnEdits _ownEditsOf(NotedPage base, NotedPage mine) {
-    final kept = {for (final n in mine.nodes) n.id};
-    final ids = {
-      for (final n in base.nodes)
-        if (!kept.contains(n.id)) n.id,
-    };
-    // Issues the user settled (0120): a recorded version in base's box and
-    // not in mine's, unless mine's box is that version (the user took it), and
-    // a landed marker base's box has and mine's doesn't. Back in mine: no
-    // longer settled.
-    final baseBoxes = {for (final n in base.nodes) if (n is BoxRecord) n.id: n};
-    final settled = <String, List<BoxConflict>>{};
-    final cleared = <String>{};
-    final mineBoxes = [for (final n in mine.nodes) if (n is BoxRecord) n];
-    for (final n in mineBoxes) {
-      final b = baseBoxes[n.id];
-      if (b == null) continue;
-      if (b.landed != null && n.landed == null) cleared.add(n.id);
-      // Only a plain "keep mine" settles a record: the box is still base's
-      // version, which records the other one no more, at any depth, and no box
-      // of mine holds it (Place both, a merged result or Keep theirs carry it
-      // forward, so it stays required: after a revert it may be recorded
-      // again, but it is never lost).
-      if (!sameBoxVersion(n, b)) continue;
-      settled[n.id] = recordsSettledBetween(b, n, mineBoxes);
-    }
-    final ai = mine.meta.rawAiAccess;
-    return (kept: kept, deleted: ids, settled: settled, cleared: cleared, baseBoxes: baseBoxes, mineBoxes: mineBoxes, ai: ai, header: base.meta.rawAiAccess != ai);
-  }
-
-  static void _applyOwnEdits(ConsumedCopy m, _OwnEdits o) {
-    m.touched
-      ..removeAll(o.kept)
-      ..addAll(o.deleted);
-    for (final n in o.mineBoxes) {
-      final r = m.resolved[n.id];
-      final base = o.baseBoxes[n.id], held = m.settledOn[n.id];
-      // Followed only from the version it is, so never to a file put back.
-      final follows = r == null || base != null && held != null && sameBoxVersion(base, held);
-      if (r != null) r.removeAll(recordsStillOpen(r, n, o.mineBoxes));
-      final s = o.settled[n.id];
-      if (s != null && s.isNotEmpty) (m.resolved[n.id] ??= {}).addAll(s);
-      if (m.resolved[n.id]?.isEmpty ?? false) m.resolved.remove(n.id);
-      if (!m.resolved.containsKey(n.id)) {
-        m.settledOn.remove(n.id);
-      } else if (follows) {
-        m.settledOn[n.id] = n;
-      }
-      if (n.landed != null) m.dismissed.remove(n.id);
-    }
-    m.dismissed.addAll(o.cleared);
-    if (!o.header) return;
-    if (o.ai == m.copyAi) {
-      m.headerTouched = false;
-      m.userAi = null;
-    } else {
-      m.headerTouched = true;
-      m.userAi = o.ai;
+      m.follow(from, to);
     }
   }
 
@@ -28932,7 +28801,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     } else {
       // The own changes go into the mark's first write; a retried keep applies
       // them to the mark it has and writes it (_noteOwnEdits).
-      mark = await _keepConsumedCopy(st, copy, time, own: screen == null ? null : _ownEditsOf(copy, screen()));
+      mark = await _keepConsumedCopy(st, copy, time, own: screen == null ? null : ownEditsOf(copy, screen()));
       _consumedForCopy[ck] = (text: consumed, mark: mark);
     }
     if (screen != null) _noteOwnEdits(copy.id, copy, screen());
@@ -33464,19 +33333,6 @@ class _CheckJob {
 class _OwnCopyRun {
   bool repointed = false;
 }
-
-// The own changes of a page between two versions of it, as a consumed copy's
-// mark takes them (Notebook._ownEditsOf).
-typedef _OwnEdits = ({
-  Set<String> kept,
-  Set<String> deleted,
-  Map<String, List<BoxConflict>> settled,
-  Set<String> cleared,
-  Map<String, BoxRecord> baseBoxes,
-  List<BoxRecord> mineBoxes,
-  RawJson? ai,
-  bool header,
-});
 
 /// A page file that could not be read as text, and what to say about it.
 class _FileUnreadable implements Exception {
