@@ -4599,9 +4599,9 @@ A dated record of Noted's product and technical decisions. Each entry gives the 
 - **Date:** 2027-01-01
 - **Status:** Active (the build team, lanes `tooling` and `tooling-2`); adds to 0282, whose 0.5 % stays in force
 - **Decision:**
-  - Every package compares its golden pictures with the one rule in `packages/noted_canvas/test/support/goldens.dart`: at most 0.5 % of the pixels may differ, at most 30 pixels may be lost in any 16 px square, and at most 40 in one connected group. A pixel is lost when its colour isn't near it in the other picture.
-  - So a small mark that is missing fails where it is, however large the picture (`packages/noted_canvas/test/goldens_test.dart`, "lost pixels in one square, though apart", "a connected line", "the share of the picture, with lost pixels spread thin"), and text rasterised a little differently passes (same file, "glyphs rasterised a fraction of a pixel aside pass").
-  - Exact words and values are tested with finders, not with pictures.
+  - The rule for golden pictures that packages share is in `packages/noted_canvas/test/support/goldens.dart`: at most 0.5 % of the pixels may differ, at most 30 pixels may be lost in any 16 px square, and at most 40 in one connected group. A pixel is lost when its colour isn't near it in the other picture. Today the code package uses it. The app and the drawing, note, plan and sheet packages still have comparators of their own, with a share of the whole picture only; taking the shared rule is left for later.
+  - With the shared rule a lost mark of about 8 px fails where it is, however large the picture (`packages/noted_canvas/test/goldens_test.dart`, "lost pixels in one square, though apart", "a connected line", "the share of the picture, with lost pixels spread thin"), and text rasterised a little differently passes (same file, "glyphs rasterised a fraction of a pixel aside pass").
+  - **Limit:** a shift of 1 px, a mark of 5 px, a thin line of 40 px and a changed character or two in small text are not seen. So exact words, values and positions are tested with finders, not with pictures.
 - **Rationale:** a share of the whole picture lets a small mark disappear from a large one, and a stricter share fails on another machine's text.
 - **Alternatives considered:** none recorded.
 
@@ -4609,7 +4609,7 @@ A dated record of Noted's product and technical decisions. Each entry gives the 
 - **Date:** 2027-01-01
 - **Status:** Active (the build team, lane `folder-access`); extends 0189, 0190 and 0196; amends 0172's notices
 - **Decision:**
-  - An operation over several files takes its coordination check once, with its write gate and before its first step, and hands it to every step, rollback and clean-up (`app/test/operation_check_source_test.dart`, "a check captured in a loop, a catch or a finally fails", "the moves of a folder, the expiry and the merges are listed").
+  - An operation over several files takes its coordination check once, with its write gate and before its first step, and hands it to every step, rollback and clean-up (`app/test/operation_check_source_test.dart`, "an operation of the notebook takes one check and hands it to every step").
   - When the check no longer holds, the rest is busy: nothing more is moved or deleted, and what is unfinished is kept and said. A retry is a new operation (`app/test/operation_check_every_step_test.dart`, "by copy, the last attachment fails"; `app/test/operation_check_every_step_copies_test.dart`, "delete a template").
   - Attachments of a copied page are removed only once that page is known to be gone (`operation_check_every_step_test.dart`, "Delete the original").
   - The page on screen is saved by its own save, with a check of its own; a conflict copy merged into it is deleted only under the merge's check (`operation_check_every_step_copies_test.dart`, "a conflict copy is merged").
@@ -4687,7 +4687,7 @@ A dated record of Noted's product and technical decisions. Each entry gives the 
 ## 0366 — Tooltips and menus in the accessibility tree
 - **Date:** 2027-01-01
 - **Status:** Active (the build team, lane `app-stops`)
-- **Decision:** every control with a tooltip owns one semantics node (`app/test/tooltip_source_test.dart`, "every tooltip of the app and its boxes has a node of its own"; `app/test/tooltip_ax_tree_test.dart`, "every tooltip of the window is taken"), and nothing floats above a surface that hides its control (`app/test/drawer_ax_tree_test.dart`, "a tooltip that shows when the drawer opens goes", "the drawer opened by a command while a menu is open closes the menu").
+- **Decision:** every control with a tooltip owns one semantics node (`app/test/tooltip_source_test.dart`, "every tooltip of the app and its boxes has a node of its own"; `app/test/tooltip_ax_tree_test.dart`, "every tooltip of the window is taken"), and no tooltip or menu stays above the open drawer that hides its control (`app/test/drawer_ax_tree_test.dart`, "a tooltip that shows when the drawer opens goes", "the drawer opened by a command while a menu is open closes the menu").
 - **Rationale:** on Windows a tooltip shown without a node of its own made the engine refuse the accessibility update, and a screen reader reading the old tree then stopped the app.
 - **Alternatives considered:** none recorded.
 
