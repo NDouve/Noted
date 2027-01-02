@@ -15,6 +15,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:noted_canvas/noted_canvas.dart';
 import 'package:noted_core/noted_core.dart';
 
+import 'support/settle_saves.dart';
 import 'support/shell_world.dart';
 import 'support/typing.dart';
 
@@ -69,6 +70,7 @@ void main() {
     final saved = await t.runAsync(() => File('${w.dir.path}/New/$page.canvas').readAsString());
     expect((readPage(saved!).node('n') as BoxRecord).snapshotText, contains('abcd'));
     expect(hasConflicts(readPage(saved)), isFalse);
+    await letWorkEnd(t, w.nb); // recovery lets a saved entry go in its own time
     expect(_kept(w), isEmpty);
     // A file added now goes beside the page in its new folder.
     await t.runAsync(() => w.canvas(t).insertFiles([IncomingFile('a.png', _png)]));
@@ -122,6 +124,7 @@ void main() {
     final saved = await t.runAsync(() => File('${w.dir.path}/New/$page.canvas').readAsString());
     expect((readPage(saved!).node('n') as BoxRecord).snapshotText, contains('abxycd'));
     expect(hasConflicts(readPage(saved)), isFalse);
+    await letWorkEnd(t, w.nb); // recovery lets a saved entry go in its own time
     expect(_kept(w), isEmpty);
     expect(Directory('${w.dir.path}/Old').existsSync(), isFalse);
     await w.close(t);
