@@ -115,8 +115,7 @@ final class GuidePage {
   }
 }
 
-String _box(int page, [int box = 1]) =>
-    'b00000000000${page.toRadixString(16).padLeft(2, '0')}0$box';
+String _box(int page, [int box = 1]) => 'b00000000000${page.toRadixString(16).padLeft(2, '0')}0$box';
 
 Bounds _at(double top, double width, double height) => Bounds(guideLeft, top, width, height);
 
@@ -280,7 +279,7 @@ final List<GuidePage> guidePages = () {
       example: (top) => [file(_box(10), _at(top, 320, 64), pdfRef)],
       assets: {pdfRef.file!: pdf},
       step: const TryStep(
-        'press File ($_ifTabs) and choose any file: a box with its name appears.',
+        'press File in the toolbar ($_ifTabs) and choose any file: a box with its name appears.',
         actions: [RunCommand('noted.file.insert')],
         expect: BoxAdded('noted.file'),
       ),
@@ -334,7 +333,10 @@ final List<GuidePage> guidePages = () {
           ['Item', 'Cost'],
           ['Tent', 80],
           ['Stove'],
-          ['Total', {'f': '=SUM(B2:B3)'}],
+          [
+            'Total',
+            {'f': '=SUM(B2:B3)'},
+          ],
         ]),
       ],
       step: TryStep(
@@ -393,17 +395,38 @@ final List<GuidePage> guidePages = () {
           'units': 'metric',
           'scaled': true,
           'walls': [
-            {'id': 'w1', 'a': [0, 0], 'b': [4, 0]},
-            {'id': 'w2', 'a': [4, 0], 'b': [4, 3]},
-            {'id': 'w3', 'a': [4, 3], 'b': [0, 3]},
-            {'id': 'w4', 'a': [0, 3], 'b': [0, 0]},
+            {
+              'id': 'w1',
+              'a': [0, 0],
+              'b': [4, 0],
+            },
+            {
+              'id': 'w2',
+              'a': [4, 0],
+              'b': [4, 3],
+            },
+            {
+              'id': 'w3',
+              'a': [4, 3],
+              'b': [0, 3],
+            },
+            {
+              'id': 'w4',
+              'a': [0, 3],
+              'b': [0, 0],
+            },
           ],
           'openings': [
             {'id': 'd1', 'kind': 'door', 'wall': 'w3', 'offset': 1, 'width': 0.9, 'hinge': 'a', 'swing': 'right'},
             {'id': 'n1', 'kind': 'window', 'wall': 'w1', 'offset': 1.4, 'width': 1.2},
           ],
           'rooms': [
-            {'id': 'r1', 'name': 'Study', 'face': ['w1', 'w2', 'w3', 'w4'], 'at': [2, 1.5]},
+            {
+              'id': 'r1',
+              'name': 'Study',
+              'face': ['w1', 'w2', 'w3', 'w4'],
+              'at': [2, 1.5],
+            },
           ],
         }),
       ],
@@ -580,7 +603,7 @@ final List<GuidePage> guidePages = () {
             'Noted has no server of its own.',
         'If both change the same note and Noted can\'t combine the changes, it keeps both versions '
             'until you choose, as on the note below.',
-        'Press Silence in the window that opens to read this page.',
+        'The window that opens shows the two; Silence closes it for now.',
       ],
       introHeight: 125,
       example: (top) => [
@@ -616,7 +639,10 @@ final List<GuidePage> guidePages = () {
         'click in the note below, then choose File, Export…, press Export and pick a place: the note is '
         'saved as a text file.',
         start: FromTyping(_box(23), 'Pack list'),
-        actions: const [RunCommand('canvas.exportBox', menu: 'File'), Press('export-ok')],
+        actions: const [
+          RunCommand('canvas.exportBox', menu: 'File'),
+          Press('export-ok'),
+        ],
         expect: const BoxExported('Pack list: tent, stove, map.'),
       ),
     ),
