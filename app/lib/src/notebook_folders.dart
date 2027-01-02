@@ -813,7 +813,7 @@ extension NotebookFolders on Notebook {
   // Whether recovery keeps the open page, one of the folder [path], as it is now.
   bool _openKept(String path) {
     final text = writePage(_current!.page);
-    return _recovery?.entriesFor(path, _current!.page.id).any((e) => e.pageText == text) ?? false;
+    return _keptIn(Notebook._key(path)).any((e) => e.pageId == _current!.page.id && !_ofAnother(e) && e.pageText == text);
   }
 
   // A missing binder waits for the draft on its open page: looked for again when
@@ -972,7 +972,7 @@ extension NotebookFolders on Notebook {
           if (open != null) _heldTitles.given[open] = held.title;
         }
         if (open != null && !_trouble.isTrouble) await _flushSaves();
-        final kept = _recovery?.entriesFor(_storeOf(loc).directory.path, page).where(isKeptEdit) ?? const [];
+        final kept = _recovery?.entriesFor(_storeOf(loc).directory.path, page).where((e) => !_ofAnother(e) && isKeptEdit(e)) ?? const [];
         if (!await titleSaved(renamed ? now : held.title, kept, () => _afterSaves(() => _loadPage(_storeOf(loc), page))) || _disposed) continue;
       } on _TitleChanged {
         // The newer title is known now: settled as one that was there before.
@@ -1109,6 +1109,10 @@ extension NotebookFolders on Notebook {
         final files = {for (final e in rec.indexEntries) e.key: e.file.path};
         _carriedKept.addAll([for (final k in carried) (key: k, file: files[k.freshGen]!, to: to, id: id)]);
         for (final c in _carriedKept) {
+        // Back in the folder it came from: an old entry that is the copy now stays.
+        for (final c in [..._carriedKept]) {
+          if (carried.any((k) => k.freshGen == c.key.old.key) && _carriedKept.remove(c)) rec.goesFirst.remove(c.file);
+        }
           rec.goesFirst[c.file] = c.key.old;
         }
         await _settleCarried(rec);
@@ -1323,7 +1327,7 @@ extension NotebookFolders on Notebook {
       if (_binders.containsKey(listed) && !_listSaved(listed, now)) return false; // see [_settleCarried]
       if (of != null && of != now) return false; // the other binder's copy is of its own page
       final copies = [
-        for (final o in rec.entriesFor(_normalizePath(_storeOf(listed).directory.path), e.pageId))
+        for (final o in _entriesIn(rec, _normalizePath(_storeOf(listed).directory.path), e.pageId))
           if (_sameEdit(o, e)) o,
       ];
       // A copy marked as landed is only waiting to be deleted: it may be one that was taken back.

@@ -532,15 +532,12 @@ extension NotebookUnfinishedSaves on Notebook {
 
   Future<bool> _isHeldElsewhere(_Unfinished u) async {
     final id = u.pageId;
-    if (_recovery
-            ?.entriesOfPage(id)
-            .any((e) => textHash(e.pageText) == u.text) ??
-        false) {
-      return true;
-    }
+    final here = {?_loc[id], u.loc};
+    final kept = _recovery?.entriesOfPage(id) ?? const <RecoveryEntry>[];
+    if (kept.any((e) => here.any((loc) => !_ofOtherPage(e, loc)) && textHash(e.pageText) == u.text)) return true;
     // The page file: where the page is listed now, and in the temp's own folder.
     final files = <String>{};
-    for (final loc in {?_loc[id], u.loc}) {
+    for (final loc in here) {
       try {
         files.add(_storeOf(loc).pathFor(id));
       } on NotebookException {

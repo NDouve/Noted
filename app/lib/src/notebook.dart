@@ -2717,7 +2717,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       return true;
     }
     if (_key(e.folder) == _key(toFolder)) return true;
-    final there = rec.entriesFor(toFolder, e.pageId);
+    final there = _entriesIn(rec, toFolder, e.pageId);
     return !(e.ai != null && there.isNotEmpty && there.every(_isHeldAi));
   }
 
@@ -3903,7 +3903,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     final key = _key(path);
     return {
       for (final e in rec.indexEntries)
-        if (_key(e.folder) == key && isKeptEdit(e) && !rec.isLanded(e.name, e.ai) && !_superseded.containsKey(e.key)) e.pageId,
+        if (_key(e.folder) == key && isKeptEdit(e) && !rec.isLanded(e.name, e.ai) && !_superseded.containsKey(e.key) && !_ofAnother(e)) e.pageId,
     }.length;
   }
 
@@ -3922,7 +3922,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   }
 
   // Which binder each kept entry is of.
-  final KeptFor _keptBinders = KeptFor();
+  late final KeptFor _keptBinders = KeptFor(_binderAt);
 
   // What is kept for the folder [key].
   Iterable<RecoveryEntry> _keptIn(String key) => [for (final e in _recovery?.indexEntries ?? const <RecoveryEntry>[]) if (_key(e.folder) == key) e];
@@ -3931,7 +3931,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   List<RecoveryEntry> _entriesIn(RecoveryStore rec, String folder, String id) => [for (final e in rec.entriesFor(folder, id)) if (!_ofAnother(e)) e];
 
   // Whether [e] is of another binder than the one that its folder is listed for, or was last.
-  bool _ofAnother(RecoveryEntry e) => {_keptBinders.idOf(e), _binderAt(e.folder)}.nonNulls.length > 1;
+  bool _ofAnother(RecoveryEntry e) => _keptBinders.isAnothers(e);
 
   // The id of the binder that [folder] is listed for, or was last.
   String? _binderAt(String folder) => _binderIds[_key(folder)] ?? _removedIds[_key(folder)];
@@ -3939,8 +3939,8 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   // The binder that [e] was kept for, when its folder now holds another one: the
   // edits never go into that.
   ({String id, String title})? _otherBinderOf(RecoveryEntry e) {
-    final of = _keptBinders.idOf(e), now = _binderIds[_key(e.folder)];
-    return of == null || now == null || now == of ? null : (id: of, title: _binderTitle(of, e.folder));
+    final of = _keptBinders.idOf(e);
+    return _binderIds.containsKey(_key(e.folder)) && _ofAnother(e) ? (id: of!, title: _binderTitle(of, e.folder)) : null;
   }
 
   // What binder [id] is or was called, as far as is known: else the name of its [folder].
@@ -4018,7 +4018,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
 
   // The open page's banner in held folder [s].
   String _heldBanner(BinderSection s, String pageId, BinderHold h) {
-    final kept = _recovery?.entriesFor(_normalizePath(s.path), pageId).any(isKeptEdit) ?? false;
+    final kept = _keptIn(_key(s.path)).any((e) => e.pageId == pageId && !_ofAnother(e) && isKeptEdit(e));
     if (h == BinderHold.damaged) {
       return kept
           ? "This binder's file can't be read, so this page is read-only. Your unsaved changes are kept until it can be read."
@@ -7904,7 +7904,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       needsAction: true,
     );
     for (final p in ids) {
-      final preexisting = rec.entriesFor(toFolder, p).isNotEmpty;
+      final preexisting = _entriesIn(rec, toFolder, p).isNotEmpty;
       final olds = <RecoveryEntry>[];
       // The oldest first, each with its own time: two edits of one page are merged in
       // the order they were made.
@@ -12155,13 +12155,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     if (listed != null && (coverPendingFor(listed).isNotEmpty || (_binders[listed]?.pending.isNotEmpty ?? false))) {
       return true;
     }
-    final rec = _recovery;
-    if (rec != null) {
-      for (final e in rec.indexEntries) {
-        if (_key(e.folder) == key && isKeptEdit(e) && !rec.isLanded(e.name, e.ai) && !_superseded.containsKey(e.key)) return true;
-      }
-    }
-    return false;
+    return heldPagesFor(_normalizePath(path)) > 0;
   }
 
   /// Takes what the open cover of binder [path] has typed into its pending
@@ -21568,14 +21562,13 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   }
 
   // Whether [e] is of another page than the one with its id in [loc], as far as the
-  // lists say: its own folder lists such a page too, or is not there or listed to say.
-  // [_homeOf] asks the drive.
+  // lists say: its own folder lists such a page too, or a file of its name that can't be
+  // read, or is not there or listed to say. [_homeOf] asks the drive.
   bool _ofOtherPage(RecoveryEntry e, String loc) {
-    if (_otherBinderOf(e) != null) return true;
-    final own = _locOfFolder(e.folder);
-    if (own == null) return !_isKeptAt(e, loc);
-    if (own == loc) return false;
-    return _isLocked(own) || _duplicatesAt(own, e.pageId).isNotEmpty;
+    if (_ofAnother(e)) return true;
+    if (_isKeptAt(e, loc)) return false;
+    final own = _locOfFolder(e.folder), file = '${e.pageId}${PageStore.extension}';
+    return own == null || _isLocked(own) || _rowsAt(own).any((u) => u.duplicateOf == e.pageId || _baseName(u.path) == file);
   }
 
   // Whether the folder of [st], at [loc], holds a file of page [id], under its own
@@ -21811,7 +21804,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   Future<RecoveryEntry> _writeCopy(RecoveryStore rec, RecoveryTx tx, String folder, NotedPage page, DateTime time, {String? binder, bool Function()? stillWanted}) async {
     final text = writePage(page);
     for (final x in rec.entriesFor(folder, page.id)) {
-      if (_isKeptCopy(x) && x.pageText == text && {_keptBinders.idOf(x), binder ?? _binderAt(folder)}.nonNulls.length < 2) return x;
+      if (_isKeptCopy(x) && x.pageText == text && !_keptBinders.isNotOf(x, binder ?? _binderAt(folder))) return x;
     }
     return tx.write(
       folder: folder,
@@ -22711,7 +22704,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       _storeOrFolder(loc),
       null,
       null,
-      [for (final x in rec.entriesFor(e.folder, id)) if (_waitingEntry(rec, x) && _otherBinderOf(x)?.id == _otherBinderOf(e)?.id) x],
+      [for (final x in rec.entriesFor(e.folder, id)) if (_waitingEntry(rec, x) && _keptBinders.isSame(x, e)) x],
       unreadable: _replayProblems[_entryKey(e)]!.why,
       apart: true,
     );
@@ -22986,6 +22979,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       (x) =>
           x.pageId == e.pageId &&
           x.folder == e.folder &&
+          !_keptBinders.isNotOf(x, _keptBinders.idOf(e)) &&
           x.key != e.key &&
           x.landed == null &&
           x.consumed == null &&
@@ -23023,7 +23017,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
         _replayHardFailure.remove(e.pageId);
         _noteWriteFailing(e.pageId, null);
         // The notice goes once the last kept entry of the page has replayed.
-        if (!rec.entriesOfPage(e.pageId).any((x) => x.key != e.key && isKeptEdit(x) && !rec.isLanded(x.name, x.ai) && !_superseded.containsKey(x.key))) {
+        if (!rec.entriesOfPage(e.pageId).any((x) => x.key != e.key && !_ofAnother(x) && isKeptEdit(x) && !rec.isLanded(x.name, x.ai) && !_superseded.containsKey(x.key))) {
           _clearKeptNotice(e.pageId);
         }
         return true;
@@ -23302,7 +23296,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   // The marks of the pages [ids], each where it is listed, else where [was] says. A
   // page with that id in another folder is another one, whose mark stays as it is.
   List<ConsumedCopy> _marksOf(Set<String> ids, String? Function(String id) was) => [for (final m in _consumedCopies.values) if (ids.contains(m.pageId) && _markAt(m, _loc[m.pageId] ?? was(m.pageId))) m];
-  bool _markAt(ConsumedCopy m, String? loc) => loc != null && (_recovery?.indexEntries.any((e) => e.key == m.gen && _isKeptAt(e, loc) && !_ofAnother(e)) ?? false);
+  bool _markAt(ConsumedCopy m, String? loc) => loc != null && (_recovery?.indexEntries.any((e) => e.key == m.gen && !_ofOtherPage(e, loc)) ?? false);
 
   // Whether [e] is kept for the folder of [loc], or was until that got its name now ([_settleCarried]).
   bool _isKeptAt(RecoveryEntry e, String loc) {
@@ -24112,7 +24106,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       // The source waits where it is and is tried again by the backoff; once
       // that entry lands or goes, the page is re-keyed as an exact marked copy.
       // A copy kept for its files alone holds no edit, and may stay for good.
-      final there = rec.entriesFor(toFolder, id).where((o) => !_isKeptCopy(o)).toList();
+      final there = _entriesIn(rec, toFolder, id).where((o) => !_isKeptCopy(o)).toList();
       if (there.isNotEmpty) {
         // Entries that are all held don't change by waiting: no backoff for them.
         if (!_disposed && !there.every(_isHeldAi)) _backoff.schedule();
@@ -32413,7 +32407,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     final folder = _key(_normalizePath(_storeOrFolder(p.loc).directory.path));
     final pending = [
       for (final e in rec.indexEntries)
-        if (e.pageId == p.id && _keptFor(e.folder, folder) && _waitingEntry(rec, e)) e,
+        if (e.pageId == p.id && _keptFor(e.folder, folder) && _waitingEntry(rec, e) && (p.apart ? _keptBinders.isSame(e, p.entries.first) : !_ofAnother(e))) e,
     ];
     if (pending.isEmpty && p.apart) {
       // The page that is listed with this id is another one.
@@ -32538,6 +32532,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     final title = _trouble.title;
     final place = keptPlace;
     if (!await (place == null ? _ask(UserQuestion.discardKept, title) : _ask(UserQuestion.discardWaiting, '"$title" in $place'))) return;
+    final ofIts = {for (final e in p.entries) e.key: _keptBinders.stays(e)}; // the user can give them to another binder
     // A replay may have started while the question was open.
     if (saving()) {
       throw const NotebookException('Noted is still trying to save this page. Try again in a moment.');
@@ -32560,7 +32555,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
           if (_isHeldAi(e)) continue;
           if (stays && e.ai == null) continue;
           try {
-            if (await _deleteExactly(rec, tx, e)) {
+            if (await _deleteExactly(rec, tx, e, stillHeld: ofIts[e.key])) {
               deleted.add(e.key);
               continue;
             }
