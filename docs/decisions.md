@@ -4600,7 +4600,7 @@ A dated record of Noted's product and technical decisions. Each entry gives the 
 - **Status:** Active (the build team, lanes `tooling` and `tooling-2`); adds to 0282, whose 0.5 % stays in force
 - **Decision:**
   - The rule for golden pictures that packages share is in `packages/noted_canvas/test/support/goldens.dart`: at most 0.5 % of the pixels may differ, at most 30 pixels may be lost in any 16 px square, and at most 40 in one connected group. A pixel is lost when its colour isn't near it in the other picture. Today the code package uses it. The app and the drawing, note, plan and sheet packages still have comparators of their own, with a share of the whole picture only; taking the shared rule is left for later.
-  - With the shared rule a lost mark of about 8 px fails where it is, however large the picture (`packages/noted_canvas/test/goldens_test.dart`, "lost pixels in one square, though apart", "a connected line", "the share of the picture, with lost pixels spread thin"), and text rasterised a little differently passes (same file, "glyphs rasterised a fraction of a pixel aside pass").
+  - With the shared rule a lost mark of about 8 px fails where it is, however large the picture (`packages/noted_canvas/test/goldens_test.dart`, "lost pixels in one square, though apart", "a connected line", "the share of the picture, with lost pixels spread thin", "a wide picture catches the 8 px pin"), and text rasterised a little differently passes (same file, "glyphs rasterised a fraction of a pixel aside pass").
   - **Limit:** a shift of 1 px, a mark of 5 px, a thin line of 40 px and a changed character or two in small text are not seen. So exact words, values and positions are tested with finders, not with pictures.
 - **Rationale:** a share of the whole picture lets a small mark disappear from a large one, and a stricter share fails on another machine's text.
 - **Alternatives considered:** none recorded.
@@ -4609,10 +4609,10 @@ A dated record of Noted's product and technical decisions. Each entry gives the 
 - **Date:** 2027-01-01
 - **Status:** Active (the build team, lane `folder-access`); extends 0189, 0190 and 0196; amends 0172's notices
 - **Decision:**
-  - An operation over several files takes its coordination check once, with its write gate and before its first step, and hands it to every step, rollback and clean-up (`app/test/operation_check_source_test.dart`, "an operation of the notebook takes one check and hands it to every step").
+  - An operation over several files takes its coordination check once and hands it to every step, rollback and clean-up (`app/test/operation_check_source_test.dart`, "an operation of the notebook takes one check and hands it to every step"). It takes it with its write gate, before its first step.
   - When the check no longer holds, the rest is busy: nothing more is moved or deleted, and what is unfinished is kept and said. A retry is a new operation (`app/test/operation_check_every_step_test.dart`, "by copy, the last attachment fails"; `app/test/operation_check_every_step_copies_test.dart`, "delete a template").
   - Attachments of a copied page are removed only once that page is known to be gone (`operation_check_every_step_test.dart`, "Delete the original").
-  - The page on screen is saved by its own save, with a check of its own; a conflict copy merged into it is deleted only under the merge's check (`operation_check_every_step_copies_test.dart`, "a conflict copy is merged").
+  - A conflict copy merged into a page that isn't open is deleted only under the merge's check (`operation_check_every_step_copies_test.dart`, "a conflict copy is merged"). The page on screen is saved by its own save, with a check of its own; the cited test has the other page open, so it does not show that part.
 - **Rationale:** access to a folder can be lost and given again between two steps. With a check per step, the second half of an operation could run on a folder that changed in between.
 - **Alternatives considered:** none recorded.
 
