@@ -7,6 +7,7 @@ import 'package:noted_box_plan/noted_box_plan.dart' show PlanCodec;
 import 'package:noted_canvas/noted_canvas.dart';
 import 'package:noted_core/noted_core.dart';
 
+import 'kept_page_view.dart' show KeptPageView;
 import 'notebook.dart';
 import 'search_scope.dart';
 import 'settings_panel.dart' show boxTypeSingularName;
@@ -51,6 +52,7 @@ class NotebookLinkHost implements NotedLinkHost {
 
   @override
   Future<NotedLinkResult> open(NotedLink link) async {
+    if (KeptPageView.refusesLinks()) return NotedLinkResult.cancelled;
     final from = notebook.currentId;
     if (notebook.folderMoveEnd case final end?) {
       await end;

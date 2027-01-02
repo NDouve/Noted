@@ -8,6 +8,14 @@ version.
 
 Versions are listed newest first.
 
+## 0.36 — 2027-01-02
+- `BoxModule.dataForTypedText(String text)` in noted_canvas (default null) and `CanvasController.takeTypedText(String boxId)`: after a page is named with Enter, typing starts a box of the default module (0318), made with that data; its editor asks for the text once it has the keyboard. The note gives both.
+- Additive: a member with a default and a member of the host's controller class. Under 0.x `canHost` matches the exact version, so every 0.35 module must be rebuilt for 0.36.
+
+Host-only (not the Box API), same change: `CanvasController.offerTypedText`, `dropTypedText`, `newTypedBox`, `withTypedData`, `laidOut` and `addTypedBox`, `PageCanvasState.typeToStart`, `BoxHost.onRequestBounds`, and in noted_core `PageHistory.lastAdded` (the first typing in such a box is one undo step with the box).
+
+Host-only (not the Box API), for the kept page view (0317): `PageCanvas.toolbar` may be null (no toolbar), `PageCanvas.snapshotLabel` names a box without a module by its type, `copySelectedNoteText` in noted_box_note copies what is selected in a note, and `ImageModule.missingLabel` and `FileModule.missingLabel` replace "Still syncing".
+
 ## 0.35 — 2027-01-01
 - `BoxModule.privateEditor(canvas, id)` in noted_canvas (run 2027-01-01-01, task 3, 0024), default null: whether box `id` shows private text on that canvas now, as `origin` (the same object until the box locks or its editor is replaced) and `lock` (what the box's own Lock button runs). The canvas asks as a stroke starts in the box and refuses it, with every tool but an eraser. It asks again before it uses `lock` and keeps neither. The encrypted box answers it in every unlocked box, clicked into or not.
 - `commitEndingContentHistory(data)` on `BoxContext` (an extension, `BoxHistoryBoundary`, so classes that implement `BoxContext` need no change): a commit after which no Undo or Redo brings back what the box held before. Steps on the box's place and size, and its adding, stay. Where nothing can promise that (`BoxBinding.commitEndingContentHistory` is null: a preview), nothing is committed. The encrypted box uses it for a passphrase change.

@@ -249,6 +249,29 @@ void main() {
       expect(textOf(shown(box)), newText);
     });
 
+    test('on a drive that falls silent before its page is read: busy, and nothing is replaced', () async {
+      await boot();
+      final box = await note();
+      final p2 = await nb.createPage(binderPath: nb.binderOfPage(p1)!);
+      final gate = nb.driveGateForTest..limit = const Duration(milliseconds: 60);
+      final usual = gate.question;
+      final hangs = Completer<Object?>();
+      gate.question = (f) => '${StackTrace.current}'.contains('_stewardCorrect') ? hangs.future : usual(f);
+      final open = await replace(p1, box);
+      refused(open, AiLinkCode.busy, p1, box);
+      hangs.complete();
+      await realIoUntil(() => !gate.isSilent(nb.binderOfPage(p1)!), 'the answer');
+      gate.question = usual;
+      await nb.open(p2);
+      final again = Completer<Object?>();
+      gate.question = (f) => '${StackTrace.current}'.contains('_stewardCorrect') ? again.future : usual(f);
+      refused(await replace(p1, box), AiLinkCode.busy, p1, box);
+      again.complete();
+      await realIoUntil(() => !gate.isSilent(nb.binderOfPage(p1)!), 'the answer');
+      gate.question = usual;
+      expect((await replace(p1, box)).ok, isTrue);
+    });
+
     test('lowered to Read it counts for nothing, and is not offered', () async {
       await boot();
       final box = await note();

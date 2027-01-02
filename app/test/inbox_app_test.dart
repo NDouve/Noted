@@ -562,6 +562,23 @@ void main() {
       expect(rec.filed.single, InboxTarget(pageId, inboxFileBoxId(h, pageId)));
     });
 
+    test('File to page… on a drive that falls silent is refused as busy, and nothing is filed later (0316)', () async {
+      final answer = Completer<void>();
+      nb.driveGateForTest.limit = const Duration(milliseconds: 60);
+      nb.inboxSeamForTest = (s) {
+        if (s == 'before-publish') nb.driveGateForTest.question = (_) => answer.future;
+      };
+      await expectLater(
+        nb.inboxFileToPage(binderPath, h, pageId).timeout(const Duration(seconds: 10)),
+        throwsA(isA<NotebookException>().having((e) => e.message, 'message', contains('Try again in a moment'))),
+      );
+      answer.complete();
+      // no-fixed-wait: nothing says that nothing is filed
+      await realIoPause(300);
+      expect(boxesOf(h), 0);
+      expect(state().record(h), isNull);
+    });
+
     test('a filed box that is gone shows the entry open again with its text, targets kept', () async {
       await nb.inboxFileToPage(binderPath, h, pageId);
       final f = pageFile(pageId);

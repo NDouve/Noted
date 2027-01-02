@@ -7,6 +7,7 @@
 // From: the green Windows jobs of CI runs 53191505089 (ahead/tooling-2), 53191350018 (ahead/app-stops), 53197218723 and 53185522754 (ahead/release), 53207641111 and 53189505459 (ahead/folder-access), 53205975468 and 53188740325 (ahead/look), 2027-01-01.
 // What only run/data-safety had then is its time of 2026-12-28, scaled to these runs.
 // What only the module lanes have keeps its time of 2026-12-26 (lane/integrate).
+// drive_gate_actions, kept_page_view and title_then_type are estimates, not measured yet.
 const Map<String, int> testSeconds = {
   'packages/boxes/ai': 56,
   'packages/boxes/attachments': 69,
@@ -58,6 +59,7 @@ const Map<String, int> testSeconds = {
   'test/delete_undo_offered_test.dart': 34,
   'test/disallowed_focus_test.dart': 15,
   'test/draft_read_only_test.dart': 17,
+  'test/drive_gate_actions_test.dart': 30,
   'test/drop_taker_test.dart': 23,
   'test/encrypted_ink_random_test.dart': 16,
   'test/encrypted_plaintext_test.dart': 45,
@@ -85,6 +87,7 @@ const Map<String, int> testSeconds = {
   'test/insert_keyboard_test.dart': 70,
   'test/insert_later_keyboard_test.dart': 26,
   'test/insert_waiting_keyboard_test.dart': 158,
+  'test/kept_page_view_test.dart': 30,
   'test/kept_retry_test.dart': 17,
   'test/keyboard_box_test.dart': 74,
   'test/large_text_test.dart': 15,
@@ -142,6 +145,7 @@ const Map<String, int> testSeconds = {
   'test/templates_test.dart': 96,
   'test/title_focus_keys_test.dart': 53,
   'test/title_notice_test.dart': 128,
+  'test/title_then_type_test.dart': 90,
   'test/toolbar_focus_test.dart': 15,
   'test/tooltip_ax_tree_test.dart': 18,
   'test/tracker_join_test.dart': 38,

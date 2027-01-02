@@ -18,7 +18,7 @@ import 'package:noted_core/noted_core.dart';
 import 'math_blocks.dart';
 import 'math_input.dart';
 import 'note_caret.dart';
-import 'note_clipboard.dart' show notPlainText;
+import 'note_clipboard.dart';
 import 'note_codec.dart';
 import 'note_commands.dart';
 import 'note_editor_state.dart';
@@ -45,6 +45,24 @@ final class NoteModule extends BoxModule<NoteData> {
 
   @override
   BoxCodec<NoteData> get codec => const NoteCodec();
+
+  @override
+  NoteData dataForTypedText(String text) => NoteData({
+    'document': {
+      'type': 'page',
+      'children': [
+        for (final line in text.split('\n'))
+          {
+            'type': 'paragraph',
+            'data': {
+              'delta': [
+                if (line.isNotEmpty) {'insert': line},
+              ],
+            },
+          },
+      ],
+    },
+  });
 
   @override
   Widget buildEditor(BuildContext context, BoxContext<NoteData> box) =>
@@ -117,6 +135,20 @@ final class NoteModule extends BoxModule<NoteData> {
     });
     return (data, Size(width, 40));
   }
+}
+
+/// Copies what is selected in a note on the page of [canvas], as Ctrl+C in that note
+/// does: for a button, where there is no keyboard. Null when no text is selected, and
+/// false when the clipboard didn't take it.
+Future<bool>? copySelectedNoteText(CanvasController canvas) {
+  for (final s in _NoteEditorState._live.values.expand((l) => l)) {
+    final editor = s._editor;
+    if (editor == null || editor.isDisposed || !identical(_NoteEditorState._canvasOf(s), canvas)) continue;
+    final selection = editor.selection?.normalized;
+    if (selection == null || selection.isCollapsed) continue;
+    if (blocksText(selectedBlocks(editor, selection)).isNotEmpty) return NoteClipboard.copySelection(editor);
+  }
+  return null;
 }
 
 /// The note box's editor and read-only view for a [NoteData] box, for box
@@ -432,6 +464,30 @@ class _NoteEditorState extends State<_NoteEditor>
     _canvas?.editorHistory.changed();
   }
 
+  // A note made by typing (0318) holds its text already. Once its editor has
+  // the keyboard (after appflowy has opened its own text input), the text is
+  // put again as a step of the editor's, so Undo takes it, with the caret after.
+  void _takeTypedSoon() => scheduleMicrotask(_takeTyped);
+
+  void _takeTyped() {
+    final editor = _editor;
+    if (!mounted || editor == null || editor.isDisposed || !_focus.hasFocus) return;
+    if (editor.selection == null || editor.document.root.children.isEmpty) return;
+    final text = _canvas?.takeTypedText(widget.box.boxId);
+    if (text == null || text.isEmpty) return;
+    final lines = text.split('\n');
+    final clear = editor.transaction
+      ..deleteNodes([...editor.document.root.children])
+      ..insertNode([0], paragraphNode());
+    unawaited(editor.apply(clear, options: const ApplyOptions(source: TransactionSource.none), withUpdateSelection: false));
+    final put = editor.transaction..insertText(editor.getNodeAtPath([0])!, 0, lines.first);
+    if (lines.length > 1) {
+      put.insertNodes([1], [for (final line in lines.skip(1)) paragraphNode(text: line)]);
+    }
+    put.afterSelection = Selection.collapsed(Position(path: [lines.length - 1], offset: lines.last.length));
+    unawaited(editor.apply(put));
+  }
+
   // The canvas's Undo and Redo use the editor's own steps first, as Ctrl+Z and
   // Ctrl+Y do here: from the focus until the note is left ([_demote]) or locked.
   void _offerHistory() {
@@ -643,7 +699,10 @@ class _NoteEditorState extends State<_NoteEditor>
       this,
       focused: widget.editable && _focus.hasFocus,
     );
-    if (_focus.hasFocus) _restoreSelection();
+    if (_focus.hasFocus) {
+      _restoreSelection();
+      _takeTypedSoon();
+    }
     _offerHistory();
     if (!_focus.hasFocus) {
       _scheduleDemote();
@@ -698,7 +757,10 @@ class _NoteEditorState extends State<_NoteEditor>
   @override
   EditorState? get commandEditor => canInsert ? _editor : null;
 
-  void _selectionChanged() => NoteCommandFocus.edited(this);
+  void _selectionChanged() {
+    NoteCommandFocus.edited(this);
+    _takeTypedSoon();
+  }
 
   @override
   Future<void> editLink() async {

@@ -3,6 +3,7 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
@@ -21,6 +22,7 @@ import 'package:noted_core/noted_core.dart';
 import 'support/notebook_folder.dart';
 import 'support/raw_fields.dart';
 import 'support/real_io.dart';
+import 'support/same_path.dart';
 import 'support/settle_saves.dart';
 
 // The steward in Binder settings through the running app (curator stage 1;
@@ -145,6 +147,270 @@ void main() {
     await nb.insertSteward();
     return nb.connectBinderSteward(binderPath, 'Mine');
   }
+
+  // The binder's drive answers after the limit (0316): one question is refused, the
+  // next is answered.
+  Future<void> answersLate() async {
+    await settleNotebooks(notebooks: [nb]);
+    var waits = true;
+    nb.driveGateForTest
+      ..limit = const Duration(milliseconds: 60)
+      ..question = (f) => waits && samePath(f, binderPath)
+          ? Future<void>.delayed(const Duration(milliseconds: 100), () => waits = false)
+          : Future.value();
+  }
+
+  Future<void> answered() async {
+    await realIoUntil(() => !nb.driveGateForTest.isSilent(binderPath), 'the answer');
+    await settleNotebooks(notebooks: [nb]);
+  }
+
+  final cantRead = throwsA(isA<NotebookException>().having((e) => e.message, 'message', binderUnreadableNowMessage));
+
+  group('Connect on a drive that answers late is refused and writes nothing (0316)', () {
+    test('an older steward box: Connect later migrates it, with its codes, revocations, closed writes and rules', () async {
+      final (box, k1, k2) = await olderBox();
+      await answersLate();
+      final before = binderFile().readAsBytesSync();
+      await expectLater(nb.connectSteward(box, 'Mine'), cantRead);
+      expect(binderFile().readAsBytesSync(), before);
+      await answered();
+      await nb.connectSteward(box, 'Mine');
+      final st = savedBinder().steward!;
+      expect(st.id, box);
+      expect(st.migratedFrom!.box, box);
+      expect(st.data.code(k1), isNotNull);
+      expect(st.data.revoked, contains(k2));
+      expect(st.data.closedWrites, isTrue);
+      expect(st.data.codes, hasLength(3));
+      expect('${st.json}', contains('File decisions under Plans.'));
+    });
+
+    test('two steward boxes: Connect later says to delete one', () async {
+      await olderBox();
+      final page = nb.currentId!;
+      final away = await nb.createPage(binderPath: binderPath);
+      await nb.open(page);
+      await nb.flush();
+      final f = pageFile(away);
+      final second = BoxRecord.create(
+        id: newId(),
+        typeId: stewardBoxTypeId,
+        dataVersion: stewardBoxVersion,
+        bounds: const Bounds(0, 0, 100, 50),
+        data: RawJson.encode(StewardBoxData.empty().json),
+        snapshotText: '',
+        rev: 'r',
+      );
+      f.writeAsStringSync(writePage(readPage(f.readAsStringSync()).insertNode(second)));
+      await answersLate();
+      await expectLater(nb.connectBinderSteward(binderPath, 'Mine'), cantRead);
+      expect(savedBinder().hasStewardMember, isFalse);
+      await answered();
+      await expectLater(
+        nb.connectBinderSteward(binderPath, 'Mine'),
+        throwsA(isA<NotebookException>().having((e) => e.message, 'message', contains('Delete one first'))),
+      );
+      expect(savedBinder().hasStewardMember, isFalse);
+    });
+
+    test('steward boxes switched off: Connect later says so', () async {
+      await nb.setBinderBoxType(binderPath, stewardBoxTypeId, false);
+      await answersLate();
+      await expectLater(nb.connectBinderSteward(binderPath, 'Mine'), cantRead);
+      expect(savedBinder().hasStewardMember, isFalse);
+      await answered();
+      await expectLater(
+        nb.connectBinderSteward(binderPath, 'Mine'),
+        throwsA(isA<NotebookException>().having((e) => e.message, 'message', contains('not allowed'))),
+      );
+      expect(savedBinder().hasStewardMember, isFalse);
+    });
+
+    test('a binder with no steward: Connect works once it answers', () async {
+      await answersLate();
+      await expectLater(nb.connectBinderSteward(binderPath, 'Mine'), cantRead);
+      expect(savedBinder().hasStewardMember, isFalse);
+      await answered();
+      await nb.connectBinderSteward(binderPath, 'Mine');
+      expect(savedBinder().steward!.data.codes, hasLength(1));
+    });
+  });
+
+  // R-2: a late reading uses the answers that were collected for it.
+  group('a drive whose every answer comes after the limit (0316)', () {
+    late List<String> asked;
+
+    // From now on every answer about a folder in [slow] takes longer than the limit.
+    Future<void> alwaysLate(List<String> slow) async {
+      await settleNotebooks(notebooks: [nb]);
+      asked = [];
+      nb.driveGateForTest
+        ..limit = const Duration(milliseconds: 60)
+        ..question = (f) {
+          asked.add(f);
+          return slow.contains(f) ? Future<void>.delayed(const Duration(milliseconds: 110)) : Future.value();
+        };
+    }
+
+    // What another device saved: code [id] revoked.
+    void revokedElsewhere(String id) {
+      final b = savedBinder();
+      binderFile().writeAsStringSync(b.withSteward(b.steward!.withRevoked([id]).json).write());
+    }
+
+    bool shows(String id) => nb.stewardViewOf(binderPath)?.inBinder?.data.revoked.contains(id) ?? false;
+
+    Future<void> quiet({required int most}) async {
+      await settleNotebooks(notebooks: [nb]);
+      await realIoUntil(() => asked.toSet().every((f) => !nb.driveGateForTest.isSilent(f)), 'the last answer');
+      await settleNotebooks(notebooks: [nb]);
+      expect(asked.length, lessThanOrEqualTo(most), reason: '$asked');
+      final n = asked.length;
+      // no-fixed-wait: longer than several answers take; nothing is asked in it
+      await Future<void>.delayed(const Duration(milliseconds: 600));
+      expect(asked, hasLength(n), reason: 'the questions stop');
+    }
+
+    test('the view arrives after one round, and the questions stop', () async {
+      final id = parseAiToken(await nb.connectBinderSteward(binderPath, 'Mine'))!.id;
+      await alwaysLate([binderPath]);
+      revokedElsewhere(id);
+      expect(await nb.stewardView(binderPath), isNull);
+      await realIoUntil(() => shows(id), 'the view');
+      await quiet(most: 3);
+    });
+
+    test('with another slow folder that may hold a copy of the binder: one look over both', () async {
+      await nb.connectBinderSteward(binderPath, 'Mine');
+      await nb.flush();
+      // Listed with no id recorded and a binder file that can't be read: it may be one.
+      final other = (await Directory('${root.path}/Copy').create()).path;
+      File('$other/$binderFileName').writeAsStringSync('not a binder');
+      nb.dispose();
+      final list = File('${data.path}/binders.json');
+      final settings = jsonDecode(list.readAsStringSync()) as Map<String, Object?>;
+      settings['binders'] = [...settings['binders']! as List, other];
+      list.writeAsStringSync(jsonEncode(settings));
+      nb = Notebook(
+        PageStore(Directory('${data.path}/pages')),
+        buildModules(aiAccess: service),
+        saveDelay: Duration.zero,
+        bindersFile: list,
+        aiAccess: service,
+      );
+      await nb.load();
+      await alwaysLate([binderPath, other]);
+      final before = nb.stewardViewOf(binderPath);
+      expect(await nb.stewardView(binderPath), isNull);
+      await realIoUntil(() => !identical(nb.stewardViewOf(binderPath), before), 'the view');
+      expect(asked, contains(isPath(other)));
+      await quiet(most: 6);
+    });
+
+    test('a steward box that waits to be migrated is migrated once', () async {
+      final (box, k1, k2) = await olderBox();
+      await alwaysLate([binderPath]);
+      expect(await nb.prepareStewardSettings(binderPath), isNull);
+      expect(savedBinder().hasStewardMember, isFalse);
+      await realIoUntil(() => shows(k2), 'the view of the migrated steward');
+      await quiet(most: 6);
+      final st = savedBinder().steward!;
+      expect([st.id, st.migratedFrom!.box], [box, box]);
+      expect(st.data.code(k1), isNotNull);
+    });
+
+    test('a migration that fails does not keep the view away, and the answers still end with the round', () async {
+      await olderBox();
+      await alwaysLate([binderPath]);
+      var failed = 0;
+      NotebookSteward.filesListedHookForTest = (_) async {
+        if (failed++ == 0) throw const FileSystemException('the migration fails');
+      };
+      addTearDown(() => NotebookSteward.filesListedHookForTest = null);
+      final before = nb.stewardViewOf(binderPath);
+      expect(await nb.prepareStewardSettings(binderPath), isNull);
+      expect(failed, 0);
+      await realIoUntil(() => failed > 0, 'the migration');
+      await settleNotebooks(notebooks: [nb]);
+      expect(savedBinder().hasStewardMember, isFalse);
+      expect(nb.stewardViewOf(binderPath), allOf(isNotNull, isNot(same(before))));
+      await quiet(most: 6);
+      final n = asked.length;
+      expect(await nb.stewardView(binderPath), isNull, reason: 'asked again');
+      expect(asked.length, greaterThan(n));
+    });
+
+    test('what settle finds owed is landed in the same round', () async {
+      await olderBox();
+      await nb.prepareStewardSettings(binderPath);
+      bool retired() => savedBinder().steward!.migratedFrom!.retired;
+      final b = savedBinder(), st = b.steward!;
+      await alwaysLate([binderPath]);
+      // Retired elsewhere, and the box is there again.
+      binderFile().writeAsStringSync(b.withSteward(st.withMigratedFrom(st.migratedFrom!.withRetired(true)).json).write());
+      expect(await nb.stewardView(binderPath), isNull);
+      await realIoUntil(() => !retired(), 'what was owed');
+      await quiet(most: 6);
+    });
+
+    test('a page write that settle owes is still refused; it is not tried without end, and a later reading lands it', () async {
+      final (box, k1, _) = await olderBox();
+      await nb.prepareStewardSettings(binderPath);
+      revokedElsewhere(k1);
+      await nb.reopenForTest(binderPath);
+      await alwaysLate([binderPath]);
+      expect(await nb.stewardView(binderPath), isNull);
+      await realIoUntil(() => shows(k1), 'the view');
+      await quiet(most: 6);
+      expect(boxData(nb.currentId!, box).revoked, isNot(contains(k1)));
+      nb.driveGateForTest.question = (_) => Future.value();
+      await nb.stewardView(binderPath);
+      await realIoUntil(() => boxData(nb.currentId!, box).revoked.contains(k1), 'the mirror');
+    });
+
+    for (final removed in [false, true]) {
+      test('a folder that never answers is asked once and shows no view${removed ? '; removed meanwhile, it shows none later' : ''}', () async {
+        final id = parseAiToken(await nb.connectBinderSteward(binderPath, 'Mine'))!.id;
+        await alwaysLate([]);
+        final answer = Completer<Object?>();
+        nb.driveGateForTest.question = (f) {
+          asked.add(f);
+          return samePath(f, binderPath) ? answer.future : Future.value();
+        };
+        revokedElsewhere(id);
+        for (var i = 0; i < 3; i++) {
+          expect(await nb.stewardView(binderPath), isNull);
+        }
+        expect(asked.where((f) => samePath(f, binderPath)), hasLength(1));
+        expect(shows(id), isFalse);
+        if (removed) await nb.removeBinder(binderPath);
+        answer.complete(null);
+        if (removed) {
+          await quiet(most: 1000);
+          expect(nb.stewardViewOf(binderPath), isNull);
+        } else {
+          await realIoUntil(() => shows(id), 'the view');
+        }
+      });
+    }
+
+    test('the answers stand for that one reading only, also when it reads nothing', () async {
+      final id = parseAiToken(await nb.connectBinderSteward(binderPath, 'Mine'))!.id;
+      await alwaysLate([binderPath]);
+      final good = binderFile().readAsStringSync();
+      binderFile().writeAsStringSync('not a binder');
+      expect(await nb.stewardView(binderPath), isNull);
+      await quiet(most: 3);
+      binderFile().writeAsStringSync(good);
+      final n = asked.length;
+      revokedElsewhere(id);
+      expect(await nb.stewardView(binderPath), isNull, reason: 'asked again');
+      expect(asked.length, greaterThan(n));
+      await realIoUntil(() => shows(id), 'the view');
+      await quiet(most: n + 3);
+    });
+  });
 
   group('migration', () {
     test('a steward box migrates into the binder file; a second run writes nothing; the box never changes', () async {
@@ -658,6 +924,26 @@ void main() {
       await nb.flush();
       final view = (await nb.stewardView(binderPath, settle: false))!;
       return (code, view.inbox!.data.entries.single.id, note.id);
+    }
+
+    for (final (what, act) in <(String, Future<void> Function(String entry, String note))>[
+      ('File', (entry, note) => nb.fileStewardEntry(binderPath, entry, page: nb.currentId, box: note)),
+      ('Route', (entry, note) => nb.routeStewardEntry(binderPath, entry, nb.currentId!)),
+      ('Create the inbox', (entry, note) => nb.createStewardInbox(binderPath)),
+      ('Delete on a request', (entry, note) => nb.deleteRequestedFromSettings(binderPath, entry, confirmBox: (_) async => true)),
+      ('Keep this one', (entry, note) => nb.keepStewardInbox(binderPath, nb.currentId!, boxOf(stewardInboxTypeId)!)),
+      ('Use its rules', (entry, note) => nb.useOlderStewardRules(binderPath)),
+    ]) {
+      test('$what on a drive that answers late: the binder can not be read now, and nothing changes (0316)', () async {
+        final (_, entry, note) = await withEntry();
+        await answersLate();
+        final page = nb.currentId!;
+        final before = [binderFile().readAsStringSync(), pageFile(page).readAsStringSync()];
+        await expectLater(act(entry, note), cantRead);
+        await answered();
+        await nb.flush();
+        expect([binderFile().readAsStringSync(), pageFile(page).readAsStringSync()], before);
+      });
     }
 
     int marked(String entry) {

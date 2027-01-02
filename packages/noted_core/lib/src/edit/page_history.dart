@@ -865,6 +865,13 @@ final class PageHistory {
     );
   }
 
+  /// Whether the step undo takes next is the addition of node [id] alone. Host
+  /// only.
+  bool lastAdded(String id) => switch (_undo.lastOrNull?.single) {
+    _Added(id: final x) => x == id,
+    _ => false,
+  };
+
   /// Takes box [id], which its editor left empty, off [page] and returns the
   /// result. A box a step emptied is recorded as removed with the latest
   /// content it held, also when other steps came after, so one undo brings it

@@ -25,6 +25,7 @@ import 'package:noted_canvas/noted_canvas.dart';
 import 'package:noted_core/noted_core.dart';
 import 'package:noted_core/src/storage/dataless.dart' show debugDatalessPaths, debugMarkDataless, debugUnmarkDataless;
 import 'package:noted_core/src/storage/exclusive_publish.dart' show debugPublishAsAndroid, nonLinkPublisher;
+import 'support/counting_io.dart';
 import 'support/alias_helpers.dart';
 import 'support/ended_app.dart';
 import 'support/lost_publish.dart';
@@ -414,6 +415,29 @@ void main() {
       expect(file.readAsStringSync(), '{ damaged', reason: 'the damaged file is left alone');
       file.writeAsStringSync(good);
       expect((await t.nb.handleAiLink(req('ba', t.code))).ok, isTrue);
+    });
+
+    test("a replace on the open page while its drive doesn't answer: busy, and nothing is written", () async {
+      final t = await withBox();
+      final c = t.nb.current!;
+      final revision = boxContentRevision((c.page.node('ba')! as BoxRecord).data!.decode());
+      Future<AiLinkResponse> replace() => t.nb.handleAiLink(
+        AiLinkWriteBox(code: t.code, session: 's1', app: 'Claude Code', box: 'ba', mode: AiLinkMode.replace, content: 'new', expectRevision: revision),
+      );
+      final answer = Completer<Object?>();
+      final looks = <String>[];
+      t.nb.driveGateForTest
+        ..limit = const Duration(milliseconds: 60)
+        ..question = (f) => answer.future;
+      t.nb.syncHook = (point, path) async {
+        if (point == 'check-start') looks.add(path);
+      };
+      expect(await replace(), isA<AiLinkError>().having((e) => e.code, 'code', AiLinkCode.busy));
+      expect(looks, isEmpty);
+      expect(dataOf(t.nb, 'ba')['text'], 'old');
+      answer.complete(null);
+      expect(await replace(), isA<AiLinkWritten>());
+      expect(dataOf(t.nb, 'ba')['text'], 'new');
     });
 
     test('a codes file another process holds locked answers busy', () async {
@@ -7264,6 +7288,26 @@ void main() {
       expect(r, isA<AiLinkError>());
       expect((r as AiLinkError).code, AiLinkCode.notWritable, reason: r.message);
       expect(_Codec.decodes, 0);
+      expect(fileOf(t.a).readAsBytesSync(), bytes);
+    });
+
+    // A folder whose drive is silent is never looked in (0316): the parent may be there.
+    test('closed page whose saved parent the app has not seen yet, beside a folder of pages on a silent drive: not writable, no call that blocks', () async {
+      final t = await page(true);
+      await t.nb.addStandaloneFolder(folder.path);
+      await t.nb.flush();
+      syncMeta(t.a, (m) => m.withParent('abcdef0123456789'));
+      final read = savedRevision(t.a);
+      final bytes = fileOf(t.a).readAsBytesSync();
+      t.nb.driveGateForTest
+        ..limit = const Duration(milliseconds: 60)
+        ..question = (f) => samePath(f, folder.path) ? Completer<Object?>().future : Future.value();
+      expect(await t.nb.driveGateForTest.answers(folder.path, hold: false), isFalse);
+      expect(t.nb.driveGateForTest.isSilent(folder.path), isTrue);
+      final io = IoLog();
+      final r = await countingIo(io, () => append(t.nb, t.code, expect: read));
+      expect(r, isA<AiLinkError>().having((e) => e.code, 'code', AiLinkCode.notWritable));
+      expect(io.blockingIn(folder.path), isEmpty);
       expect(fileOf(t.a).readAsBytesSync(), bytes);
     });
 

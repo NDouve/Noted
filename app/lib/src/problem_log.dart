@@ -81,6 +81,7 @@ const Set<String> knownErrorTypes = {
 /// one.
 const List<String> logPhrases = [
   "A binder's folder keeps its name: ",
+  'A look that waited for a folder failed: ',
   'A kept copy stays: ',
   'A kept entry of page ',
   'A kept entry stays: the entry that was to replace it is not there any more',
