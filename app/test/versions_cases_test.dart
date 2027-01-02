@@ -576,15 +576,6 @@ void main() {
       }
     });
 
-    keeps('an accepted merge is not asked about again when the page is left', (w) async {
-      await merged(w);
-      expect(await w.settle(0, _code, Choice.merge), isTrue);
-      await w.leave(0);
-      await w.wait(0, const Duration(minutes: 2));
-      await w.open(0, firstPage);
-      expect(w.devices[0].questionOf(_code), isNull);
-    });
-
     // What happens today. Redo brings the text back while the page is open.
     test('an Undo of an encrypted box takes what was typed in it since, which is counted apart', () async {
       final w = await VersionsWorld.start(const Plan(steps: []), devices.make, open: keys.open);

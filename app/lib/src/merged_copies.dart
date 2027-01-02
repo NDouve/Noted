@@ -250,10 +250,10 @@ OwnEdits ownEditsOf(NotedPage base, NotedPage mine) {
     for (final n in base.nodes)
       if (!kept.contains(n.id)) n.id,
   };
-  // Issues the user settled (0120), by whichever choice: a recorded version in
-  // base's box that mine neither records nor shows in any box, the version
-  // base showed when the other one was kept, and a landed marker base's box
-  // has and mine doesn't. Back in mine: no longer settled.
+  // Issues the user settled (0120): a recorded version in base's box and not
+  // in mine's, the version base showed when the other one was kept, and a
+  // landed marker base's box has and mine doesn't. Back in mine: no longer
+  // settled.
   final baseBoxes = {for (final n in base.nodes) if (n is BoxRecord) n.id: n};
   final settled = <String, List<BoxConflict>>{};
   final gaveWay = <String, BoxConflict>{};
@@ -263,9 +263,15 @@ OwnEdits ownEditsOf(NotedPage base, NotedPage mine) {
     final b = baseBoxes[n.id];
     if (b == null) continue;
     if (b.landed != null && n.landed == null) cleared.add(n.id);
-    // A version chosen, or placed in a box of its own, is still open there;
-    // one folded into an accepted merge is settled.
-    settled[n.id] = recordsSettledBetween(b, n, mineBoxes);
+    // Only a plain "keep mine" settles a record: the box is still base's
+    // version, which records the other one no more, at any depth, and no box
+    // of mine holds it (Place both, a merged result or Keep theirs carry it
+    // forward, so it stays required: after a revert it may be recorded
+    // again, but it is never lost).
+    if (sameBoxVersion(n, b)) {
+      settled[n.id] = recordsSettledBetween(b, n, mineBoxes);
+      continue;
+    }
     // Keep the other version: a record left the box, and the version it showed
     // is neither shown nor recorded.
     if (!b.conflicts.any((k) => recordsStillOpen([k], n, const []).isEmpty)) continue;
