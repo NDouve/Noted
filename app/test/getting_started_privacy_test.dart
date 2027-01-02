@@ -69,6 +69,10 @@ void main() {
           final m = pattern.allMatches(plain).firstOrNull;
           if (m != null) found.add('$where: $what: ${m[0]}');
         }
+        // Read before the backslashes are collapsed; twice as many in JSON.
+        if (RegExp(r'(?<![\\A-Za-z0-9])(?:\\\\){1,2}[A-Za-z0-9_.$-]{2,}\\').firstMatch(text) case final m?) {
+          found.add('$where: a network path: ${m[0]}');
+        }
         // A hash is only an attached file's own, and an id only a fixed one.
         for (final m in RegExp(r'(?<![0-9a-f])[0-9a-f]{64}(?![0-9a-f])').allMatches(text)) {
           if (!hashes.contains(m[0])) found.add('$where: a hash of nothing here: ${m[0]}');
