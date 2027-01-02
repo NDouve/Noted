@@ -60,7 +60,9 @@ import 'steward_history.dart';
 import 'storage_check.dart';
 import 'working_copies.dart';
 
+export 'consumed_copy.dart' show PendingCause, PendingKind, PendingReconcile, RetryOn;
 export 'cover_change.dart';
+export 'held_titles.dart' show TitleCause, TitleNotice;
 export 'inbox_texts.dart';
 export 'kept_edits_hold.dart' show KeptEditsHold;
 export 'kept_page.dart' hide removeKeptText;
@@ -184,158 +186,6 @@ class _OriginalUncertain implements Exception {
 
   @override
   String toString() => 'its original could not be read yet: $error';
-}
-
-/// What a conflict copy that is not merged yet is waiting for (A1). The kind
-/// is read from the exception's type where the failure is caught, never from
-/// the words of a message.
-enum PendingKind { transient, versionsPending, dataless, stillDownloading, duplicate, permanent }
-
-/// Why a permanent item is permanent.
-enum PendingCause { none, copyBad, dropsData, originalBad }
-
-/// What makes the app look at a pending copy again.
-enum RetryOn { originalChanged, folderCheck, copyChanged, duplicateResolved }
-
-/// A conflict copy (or an open page's own-file merge) that is not merged, with
-/// the durable content it owns (the copy file) and what retries it.
-class PendingReconcile {
-  PendingReconcile({
-    required this.kind,
-    required this.cause,
-    required this.reason,
-    required this.ownedCopy,
-    required this.triggers,
-    this.originalPath,
-    this.lastError = '',
-    this.attemptSeq = 0,
-    this.failedSeq = 0,
-    this.originalStamp,
-    this.attempts = 1,
-    this.retries = 1,
-    this.copyHash = 0,
-    this.own = false,
-    this.waitsForOriginalDownload = false,
-    this.pageId,
-  });
-
-  final PendingKind kind;
-  final PendingCause cause;
-
-  /// The text of the row (display only).
-  final String reason;
-
-  /// The copy file, whose bytes hold the content that is not merged yet.
-  final String ownedCopy;
-  final Set<RetryOn> triggers;
-  final String? originalPath;
-
-  /// The runtime type of the exception of the last attempt.
-  final String lastError;
-
-  /// The value of the merge-attempt counter when the last attempt began.
-  final int attemptSeq;
-
-  /// The value of the counter when this failure was recorded: a harness writer's
-  /// write noted with a value below it was made before the failure (it may be its
-  /// cause, not a reason to expect a later retry to differ).
-  final int failedSeq;
-
-  /// The original's size and time when the last attempt failed.
-  final String? originalStamp;
-
-  /// Failed attempts since the copy's or the original's bytes last changed.
-  final int attempts;
-
-  /// Every failed attempt of this copy, never reset.
-  final int retries;
-  final int copyHash;
-
-  /// The open page's own file is this copy: kept as the page's file, not listed.
-  final bool own;
-
-  /// The copy waits for its original to be downloaded (selected at the folder
-  /// check only once it is).
-  final bool waitsForOriginalDownload;
-
-  /// The page whose conflict copy this is, when its original is the page's file
-  /// and the copy is not merged into it yet (a sibling listed when a page was
-  /// given back to its original). A failed retry keeps it.
-  final String? pageId;
-
-  /// This item as the next attempt after [prev] (the same copy): [retries]
-  /// keeps counting; [attempts] starts again when the copy's or the original's
-  /// bytes are not those of the last attempt.
-  PendingReconcile after(PendingReconcile? prev, {required int failedSeq}) {
-
-    final same = prev != null && prev.copyHash == copyHash && prev.originalStamp == originalStamp;
-    return PendingReconcile(
-      kind: kind,
-      cause: cause,
-      reason: reason,
-      ownedCopy: ownedCopy,
-      triggers: triggers,
-      originalPath: originalPath,
-      lastError: lastError,
-      attemptSeq: attemptSeq,
-      failedSeq: failedSeq,
-      originalStamp: originalStamp,
-      attempts: same ? prev.attempts + 1 : 1,
-      retries: (prev?.retries ?? 0) + 1,
-      copyHash: copyHash,
-      own: own,
-      waitsForOriginalDownload: waitsForOriginalDownload,
-      pageId: pageId ?? prev?.pageId,
-    );
-  }
-
-  @override
-  String toString() => '$kind${cause == PendingCause.none ? '' : '/${cause.name}'} $ownedCopy ($reason) on ${triggers.map((t) => t.name).join('+')}, retries $retries, last $lastError';
-}
-
-/// How the page of a [TitleNotice] got the title it has.
-enum TitleCause {
-  /// From a newer version of the page.
-  elsewhere,
-
-  /// On this device: the user, or the AI, set it here.
-  here,
-
-  /// From edits that recovery had kept, over another title in the page's file.
-  /// Whose that one was is not known: the edits can be from before a restart.
-  keptEdits,
-}
-
-/// A title that gave way to another one ([Notebook.titleNotices]).
-class TitleNotice {
-  const TitleNotice({required this.pageId, required this.theirs, required this.ours, this.more, this.cause = TitleCause.elsewhere});
-
-  final String pageId;
-
-  /// The title the page has now, and the one that gave way (typed by the user, or
-  /// with [TitleCause.keptEdits] the one the page had), both whole.
-  final String theirs;
-  final String ours;
-  final TitleCause cause;
-
-  /// What else gave way, as a sentence.
-  final String? more;
-
-  /// Both titles cut to a line or two.
-  String get message {
-    final now = Notebook._shortTitle(theirs, 40), was = Notebook._shortTitle(ours, 80);
-    return [
-      switch (cause) {
-        TitleCause.elsewhere => 'The title of "$now" was changed elsewhere. Yours was "$was".',
-        TitleCause.here => 'The page has the title "$now" now. You had also typed "$was".',
-        TitleCause.keptEdits => 'The title is "$now" now. Before kept edits were saved, it was "$was".',
-      },
-      ?more,
-    ].join(' ');
-  }
-
-  /// The button that gives the page [ours].
-  String get action => cause == TitleCause.keptEdits ? 'Change back' : 'Use mine';
 }
 
 // How a compare-and-swap page write ended: whether it landed, the identity
@@ -781,6 +631,9 @@ class _AsideRecord {
   /// or of a path that may be the page.
   bool retryOnAnyCheck = true;
   String? blockedKey;
+
+  /// The last run did nothing, as a drive didn't answer: the next folder check runs it.
+  bool unanswered = false;
 
   /// `<id>.deleted-<12 hex>` for an in-place folder (N10).
   String? get stem {
@@ -1917,7 +1770,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       if (e.title == n.ours) return null;
       // The user's newest: an older title is not offered over it again.
       if (_titlesHere[n.pageId]?.lastOrNull == (title: e.title, typed: true)) {
-        return (said: 'You have since given the page the title "${_shortTitle(e.title, 80)}", so it was left as it is.', again: null);
+        return (said: 'You have since given the page the title "${shortTitle(e.title, 80)}", so it was left as it is.', again: null);
       }
       final cause = n.cause == TitleCause.keptEdits
           ? n.cause
@@ -5276,6 +5129,13 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     requestDownload: askDownload,
     findElsewhere: (name) => _fillFiles(loc, id, [name]),
     onStored: (name, bytes, {required atName}) => _holdStored(loc, id, name, bytes, atName),
+    driveAnswers: () async {
+      if (await _folderAnswers(_storeOrFolder(loc).directory.path)) return true;
+      if (!_disposed) _spawnOutside(() => unawaited(_assetsChanged())); // once it answers
+      return false;
+    },
+    driveSilent: () => _gate.isSilent(_storeOrFolder(loc).directory.path),
+    onKept: () => unawaited(_landOnAnswer(id)),
     clock: () => now(),
   );
 
@@ -8860,6 +8720,17 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     return _lockLimited(locDir, job, limit: left);
   }
 
+  // Whether every place an expiry of [rec] looks in answers in time; a quit waits no
+  // longer than its [deadline].
+  Future<bool> _expiryMayLook(_AsideRecord rec, DateTime? deadline) async {
+    final asked = Future.wait([
+      for (final dir in {for (final s in _strayLocs) _storeOrFolder(s).directory.path, rec.dir.parent.path}) _folderAnswers(dir),
+    ]).then((answers) => !answers.contains(false));
+    if (deadline == null) return asked;
+    final left = deadline.difference(now());
+    return left > Duration.zero && await asked.timeout(left, onTimeout: () => false);
+  }
+
   Future<_Expiry> _expireRecordNow(_AsideRecord rec, DateTime? deadline, {CoordinationCheck? expect}) async {
     final p = rec.pageId;
     if (_disposed) return _Expiry.kept;
@@ -8873,6 +8744,12 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     // A file holding the page's id is listed as its duplicate, or being promoted to the
     // page, now: the page is not gone, and the attachments are kept until it is listed.
     if (_promoting.contains(p) || (!_listedAnywhere(p) && _duplicateListed(p))) return _Expiry.busy;
+    // Every place is asked: [_stillRedundant] looks for the page in all of them right
+    // before each delete. One that doesn't answer uses up no kept run.
+    rec.unanswered = !await _expiryMayLook(rec, deadline);
+    if (_disposed) return _Expiry.kept;
+    if (rec.unanswered) return deadline == null ? _Expiry.busy : _Expiry.stopped;
+    if (_isBusy(p) || _promoting.contains(p) || (!_listedAnywhere(p) && _duplicateListed(p))) return _Expiry.busy;
     if (_listedAnywhere(p)) {
       // A quit has no time for a restore (its locks and copies have no limit).
       if (deadline != null) return _Expiry.kept;
@@ -9324,7 +9201,10 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
           final dir = d._assets[id];
           final target = _loc[id];
           if (dir == null || target == null || (loc != null && target != loc)) continue;
-          if (_openUnsaved(id) || _restoring.contains(id)) continue;
+          // Both the page's place and the folder's own: the next check tries again.
+          if (!await _folderAnswers(_storeOrFolder(target).directory.path) || !await _folderAnswers(dir.parent.path)) continue;
+          if (_disposed) return;
+          if (_openUnsaved(id) || _restoring.contains(id) || !d._assetsLeft.contains(id)) continue;
           final stuckKey = _key(dir.path);
           final stuck = _owedStuck[stuckKey];
           String? sigNow;
@@ -9466,16 +9346,18 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     if (!_deletedAssetsDir.existsSync()) return; // the usual case: nothing was ever set aside
     final folders = _asideFolders();
     if (folders == null) return;
+    String idOf(Directory dir) => _baseName(dir.path).substring(0, _baseName(dir.path).length - '.assets'.length);
+    final answering = await _placesThatAnswer([for (final dir in folders) ?_loc[idOf(dir)]]);
     const place = 'the folder of deleted pages';
     final back = <String>[];
     {
       for (final dir in folders) {
         if (_disposed) return;
-        final name = _baseName(dir.path);
-        final id = name.substring(0, name.length - '.assets'.length);
+        final id = idOf(dir);
         final target = _loc[id];
         if (target == null) continue; // not listed (yet): a change of the listed pages ends a pause
-        if (_openUnsaved(id) || _coveredByRecord(id)) {
+        // Its drive doesn't answer, or it is away: it may be back at the next check.
+        if (_openUnsaved(id) || _coveredByRecord(id) || !answering.contains(target)) {
           _scanRetry = true;
           continue;
         }
@@ -10073,18 +9955,25 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   // Runs O over every location: at load and in each folder check. Never throws.
   Future<void> _strayCheck() async {
     try {
+      final answering = await _placesThatAnswer(_strayLocs);
       for (final s in _strayLocs.toList()) {
         if (_disposed) return;
-        await _strayCheckLoc(s);
+        if (answering.contains(s)) await _strayCheckLoc(s, answering);
       }
-      // A stray folder that is gone takes its asked-for times with it.
-      _strayAsked.removeWhere((k, _) => !_strayWatch.containsKey(k) && !Directory(k).existsSync());
+      // A stray folder that is gone takes its asked-for times with it, one whose place
+      // left the lists too.
+      final places = {for (final s in _strayLocs) _key(_storeOrFolder(s).directory.path): s};
+      _strayAsked.removeWhere((k, _) {
+        final s = places[_key(Directory(k).parent.path)];
+        return !_strayWatch.containsKey(k) && (s == null || (answering.contains(s) && !Directory(k).existsSync()));
+      });
     } on Object catch (e) {
       debugPrint('Checking for stray attachments folders failed: $e');
     }
   }
 
-  Future<void> _strayCheckLoc(String s) async {
+  // [answering]: the places whose drive answered this check.
+  Future<void> _strayCheckLoc(String s, Set<String> answering) async {
     if (_isLocked(s)) return;
     final Directory sDir;
     final List<FileSystemEntity> entries;
@@ -10103,7 +9992,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       if (!name.endsWith('.assets') || name.contains('.deleted-')) continue;
       final p = name.substring(0, name.length - '.assets'.length);
       final d = _loc[p];
-      if (d == null || d == s) continue;
+      if (d == null || d == s || !answering.contains(d)) continue;
       await _strayOne(p, s, d, sDir, e, names);
     }
   }
@@ -10454,7 +10343,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
           debugPrint('Storing $n of page $id again failed: $e');
         }
       }
-      for (final places in [() async => _besideOthers(loc, id), () => _asideFor(id)]) {
+      for (final places in [() => _besideOthers(loc, id), () => _asideFor(id)]) {
         for (final d in await places()) {
           final f = File('${d.path}${Platform.pathSeparator}$n');
           try {
@@ -10512,8 +10401,8 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   }
 
   // The folders beside the other files of page [id], one of which is in [loc].
-  List<Directory> _besideOthers(String loc, String id) => [
-    for (final d in _placesToRead(except: loc)) Directory('${d.path}${Platform.pathSeparator}${assetsFolderName(id)}'),
+  Future<List<Directory>> _besideOthers(String loc, String id) async => [
+    for (final d in await _placesToRead(except: loc)) Directory('${d.path}${Platform.pathSeparator}${assetsFolderName(id)}'),
   ];
 
   // What deletes of page [id] set aside, here and in the listed places.
@@ -10523,7 +10412,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
         for (final d in _asideFolders() ?? const <Directory>[])
           if (_baseName(d.path) == assetsFolderName(id)) d,
     ];
-    for (final d in _placesToRead()) {
+    for (final d in await _placesToRead()) {
       try {
         for (final e in await d.list(followLinks: false).toList().timeout(_fillLimit)) {
           final n = _baseName(e.path);
@@ -10536,7 +10425,8 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     return out;
   }
 
-  List<Directory> _placesToRead({String? except}) {
+  // The listed places that may be read and answer in time.
+  Future<List<Directory>> _placesToRead({String? except}) async {
     final out = <Directory>[];
     for (final s in _strayLocs.toList()) {
       if (s == except || !_mayTouch(s)) continue;
@@ -10546,7 +10436,11 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
         continue; // away
       }
     }
-    return out;
+    final answers = await Future.wait([for (final d in out) _folderAnswers(d.path)]);
+    return [
+      for (final (i, d) in out.indexed)
+        if (answers[i]) d,
+    ];
   }
 
   // The names in each page file read by [_fillCheck], with the stamp they are of.
@@ -10582,7 +10476,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       // A page that another device wrote again while its delete here can be undone
       // isn't listed yet.
       if (_deletedAssetsDir.existsSync()) {
-        final places = _placesToRead();
+        final places = await _placesToRead();
         for (final aside in _asideFolders() ?? const <Directory>[]) {
           final name = _baseName(aside.path), id = name.substring(0, name.length - '.assets'.length);
           for (final d in places) {
@@ -10598,8 +10492,12 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
         if (_disposed) return;
         final loc = _locationOf(path);
         if (loc == null) continue; // away
-        final stamp = fileStamp(path);
         var known = was[_key(path)];
+        if (!await _folderAnswers(File(path).parent.path)) {
+          if (known != null) now[_key(path)] = known;
+          continue; // the next check looks again
+        }
+        final stamp = fileStamp(path);
         if (known == null || stamp == null || known.$1 != stamp) {
           final StoredRead r;
           try {
@@ -11192,6 +11090,8 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       try {
         fromDir = _storeOf(move.fromLoc).directory;
         toDir = _storeOf(move.toLoc).directory;
+        // Asked before the first original is looked at (0316).
+        if ((await Future.wait([_folderAnswers(fromDir.path), _folderAnswers(toDir.path)])).contains(false)) throw const _NoAnswer();
       } on NotebookException catch (e) {
         throw NotebookException('The originals were kept. ${e.message}', needsAction: true);
       }
@@ -11384,12 +11284,36 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
         '${why.length == 1 ? 'one image or file was' : '${why.length} images and files were'} kept.';
   }
 
+  // Asks the [folders] a move goes between before it touches them (0316). One that gives
+  // no answer in time refuses it, as a delete: nothing is moved then or later.
+  Future<void> _assertMoveAnswers(List<String> folders) async {
+    final answers = await Future.wait([for (final f in folders) _folderAnswers(f)]);
+    if (answers.contains(false)) {
+      throw const NotebookException("This page couldn't be moved now, so nothing was moved. Try again in a moment.");
+    }
+  }
+
+  // Looks again, after a wait of a move of [id], at what it was asked with: the page's
+  // place, and a parent still in [toLoc] that isn't under the page.
+  void _assertStillMoves(String id, String fromLoc, String toLoc, String? parentId) {
+    if (_loc[id] != fromLoc) throw const NotebookException('That page is not available, so nothing was moved.');
+    if (parentId == null) return;
+    if (_loc[parentId] != toLoc || const {_busyMoving, _busyDeleting}.contains(_busy[parentId])) {
+      throw const NotebookException('The page it was to go under was moved or deleted, so nothing was moved.');
+    }
+    if (_isStandaloneLoc(fromLoc) && _isStandaloneLoc(toLoc) && _tree.wouldCycle(id, parentId)) {
+      throw const NotebookException('The page it was to go under is now one of its own subpages, so nothing was moved.');
+    }
+  }
+
   /// Moves [id] and its subpages to another location: each page file is
   /// renamed (never replacing a file), page by page. Where it can't be renamed
   /// (another drive or cloud) the pages are copied and the originals kept, and
   /// the message offers [deleteOriginals]. A taken name stays, reported.
   Future<void> _moveAcross(String id, String toLoc, {String? parentId, int? index}) async {
     final fromLoc = _loc[id]!;
+    await _assertMoveAnswers([_storeOrFolder(fromLoc).directory.path, _storeOrFolder(toLoc).directory.path]);
+    _assertStillMoves(id, fromLoc, toLoc, parentId);
     _heldPlacement.remove(id); // a move of its own supersedes a held placement (N8)
     _assertWritable(fromLoc);
     _assertWritable(toLoc);
@@ -11453,6 +11377,8 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       if (FolderLocks.keyOf(fromStore.directory) == FolderLocks.keyOf(toStore.directory)) {
         throw const NotebookException('These are the same folder.');
       }
+      // Again: a question to the user, or a last save, can take any time.
+      await _assertMoveAnswers([fromStore.directory.path, toStore.directory.path]);
       // Step 0, 1: what is checked is memory and file metadata; no page file
       // is read (P).
       try {
@@ -11460,6 +11386,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       } on Object {
         // A failed landing is reported by its own retry.
       }
+      _assertStillMoves(id, fromLoc, toLoc, parentId);
       for (final p in ids) {
         final path = fromStore.pathFor(p);
         if (_pathId[_key(path)] != p || _loc[p] != fromLoc) {
@@ -11814,8 +11741,11 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   Future<bool> _moveToFolder(String id, String path) async {
     final from = _loc[id];
     if (from == null) return false;
+    await _assertMoveAnswers([_storeOrFolder(from).directory.path, _normalizePath(path)]); // before the folder is listed
+    _assertStillMoves(id, from, from, null);
     final to = await addStandaloneFolder(path);
     if (to == from) return false;
+    _assertStillMoves(id, from, to, null);
     await _moveAcross(id, to, parentId: null);
     return true;
   }
@@ -15672,6 +15602,10 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     FileStamp? stewardStamp;
     final binderFilePath = hit.inFile && hit.binderPath != null ? '${hit.binderPath}${Platform.pathSeparator}$binderFileName' : null;
     FileStamp? binderStamp;
+    // Asked before the job (0316), which takes stamps of both.
+    for (final path in [?stewardPath, ?binderFilePath]) {
+      if (!await _folderAnswers(File(path).parent.path)) return AiLinkResponse.error(AiLinkCode.busy, _stewardBusyText);
+    }
     AiLinkCode? authorize() {
       final r = recheck();
       if (r != null) return r;
@@ -16471,20 +16405,6 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     return legacy;
   }
 
-  // [v] as JSON with its keys in order, to compare two settings objects.
-  static String _canonJson(Object? v) {
-    Object? sort(Object? x) {
-      if (x is Map) {
-        final keys = [for (final k in x.keys) '$k']..sort();
-        return {for (final k in keys) k: sort(x[k])};
-      }
-      if (x is List) return [for (final e in x) sort(e)];
-      return x;
-    }
-
-    return jsonEncode(sort(v));
-  }
-
   // AI box [ask.box] on [p] as a request_writer_code needs it, or the
   // refusal: an AI box this code may organize (confirmed here), unconflicted,
   // of an allowed type with settings of a known version, and not asking before
@@ -16553,7 +16473,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
         boxName: live.box.snapshotText.split(RegExp(r'\r?\n')).where((l) => l.trim().isNotEmpty).firstOrNull ?? '',
         written: _boxWritten(live.box),
         writerIds: [...writers.document, ...writers.legacy]..sort(),
-        access: _canonJson(access?.json),
+        access: canonJson(access?.json),
       );
       // A stored Organize loosened on another computer and not confirmed here
       // (B8): the authority asks before the issue question.
@@ -16581,7 +16501,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   // It parses the box's data: only for a box this build may read (invariant 2).
   static String _boxWritten(BoxRecord b) {
     boxParsedForTest?.call(b);
-    return _canonJson(jsonDecode(b.noted.toRaw().text));
+    return canonJson(jsonDecode(b.noted.toRaw().text));
   }
 
   // Whether [shown], on page [p] as the screen holds it, is the AI box written
@@ -16696,7 +16616,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       final access = BoxSettings.read(live.settings)?.access;
       final writers = _liveWriters(access, ask.box);
       final now = [...writers.document, ...writers.legacy]..sort();
-      if (_boxWritten(live.box) != plan.written || now.join(',') != plan.writerIds.join(',') || _canonJson(access?.json) != plan.access) {
+      if (_boxWritten(live.box) != plan.written || now.join(',') != plan.writerIds.join(',') || canonJson(access?.json) != plan.access) {
         why = AiLinkError(AiLinkCode.conflict, stewardCodesChangedText);
         return null;
       }
@@ -22769,6 +22689,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   List<_Unfinished> _unfinishedSaves = const [];
   final Map<String, Future<void>> _unfinishedRuns = {}, _unfinishedWaiting = {};
   final Set<Future<void>> _unfinishedLooks = {};
+  final Set<String> _unfinishedSkipped = {}; // places to look at again: a drive didn't answer
   bool _keepingUnfinished = false;
 
   Future<void> _recoverPendingInner({String? onlyLoc}) async {
@@ -24240,15 +24161,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     return ' ($plain)';
   }
 
-  static String _titleOrUntitled(String title) => title.trim().isEmpty ? 'Untitled' : title.trim();
-
-  // A title for a notice: one line, at most [max] characters of it, and no marks
-  // that turn the text around it.
-  static String _shortTitle(String title, int max) {
-    final one = title.replaceAll(RegExp(r'[\u200e\u200f\u061c]'), '').replaceAll(RegExp(r'[\x00-\x1f\x7f-\x9f\u2028\u2029\u202a-\u202e\u2066-\u2069]+'), ' ');
-    final runes = _titleOrUntitled(one).runes;
-    return runes.length <= max ? String.fromCharCodes(runes) : '${String.fromCharCodes(runes.take(max))}…';
-  }
+  static String _titleOrUntitled(String title) => titleOrUntitled(title);
 
   static String _entryPath(RecoveryEntry e) {
     final p = e.file.path;
@@ -24661,7 +24574,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       );
       return;
     }
-    _notices.add('Kept edits were saved in "${_shortTitle(merged.meta.title, 40)}". $moved');
+    _notices.add('Kept edits were saved in "${shortTitle(merged.meta.title, 40)}". $moved');
   }
 
   // Tells the user which values of [mine] the newer version replaced in
@@ -24692,7 +24605,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       );
       return;
     }
-    final page = merged.id == currentId ? 'This page' : '"${_shortTitle(merged.meta.title, 40)}"';
+    final page = merged.id == currentId ? 'This page' : '"${shortTitle(merged.meta.title, 40)}"';
     _notices.add('$page was changed elsewhere while it was being saved. $moved');
   }
 
@@ -25133,6 +25046,15 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   /// The random part of a landing temp's name, instead of [newId]. For tests.
   @visibleForTesting
   static String Function()? landingIdForTest;
+
+  // Lands the files kept for page [id] once the folder it is listed in answers, if the
+  // page's own save or the next start doesn't before (0316).
+  Future<void> _landOnAnswer(String id) =>
+      _look('kept:$id', () => [_storeOrFolder(_loc[id] ?? _standalone).directory.path], (look) async {
+        if (!_gate.turn(look)) return false;
+        if (_recovery case final rec? when !_disposed) await _landKeptAssets(rec);
+        return true;
+      });
 
   /// Runs just before a page put back at its old place during a failed move
   /// is published. For tests.
@@ -25629,18 +25551,25 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     Future<NotedPage?> now() => _updateClosedPageNow(loc, id, change, authorize: authorize, adoptMeta: adoptMeta, onLastCheck: onLastCheck, stillRedundant: stillRedundant, onPublishedStamp: onPublishedStamp, inTime: inTime);
     if (authorize != null || inTime) return _track('change of page $id', now());
     final before = _changing[id]?.last, at = _loc[id];
-    final mine = _ClosedChange(what);
+    final mine = _ClosedChange(what), folder = _storeOrFolder(loc).directory.path;
     void tell() {
       mine.told = true;
       if (_notices.isClosed) return;
-      _notices.add('The change to "${_titleOrUntitled(_metas[id]?.title ?? '')}" is still being saved: the drive isn\'t responding.');
+      final page = '"${_titleOrUntitled(_metas[id]?.title ?? '')}"';
+      _notices.add(
+        _gate.isSilent(folder)
+            ? 'The change to $page is still being saved: the drive isn\'t responding.'
+            : "Noted hasn't been able to save the change to $page yet. It keeps trying.",
+      );
     }
 
-    // One that waits for another the user was told of, or for a silent drive, is told at once.
-    final slow = Timer((before?.told ?? false) || _gate.isSilent(_storeOrFolder(loc).directory.path) ? Duration.zero : _gate.limit, tell);
+    final silent = _gate.isSilent(folder);
     final run = before == null
         ? now()
         : before.done.then((_) => _loc[id] == at ? now() : throw const NotebookException(_pageElsewhere));
+    // One that waits for another the user was told of, or for a silent drive, is told at
+    // once. After [run] asked the drive, whose silence begins at the same limit.
+    final slow = Timer((before?.told ?? false) || silent ? Duration.zero : _gate.limit, tell);
     mine.done = run.then<void>((_) {}, onError: (Object _) {}).whenComplete(() {
       slow.cancel();
       final all = _changing[id]!..remove(mine);
@@ -31100,6 +31029,20 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   // Whether [folder] answers in time, for work that is under way: it waits for no look.
   Future<bool> _folderAnswers(String folder) => _gate.answers(folder, hold: false);
 
+  // The places of [locs] that answer in time, for what runs on its own: it leaves the
+  // others alone, and its next run asks them again. One that is away isn't asked.
+  Future<Set<String>> _placesThatAnswer(Iterable<String> locs) async {
+    final out = <String>{};
+    await Future.wait([
+      for (final loc in locs.toSet())
+        if (!_isLocked(loc))
+          _folderAnswers(_storeOrFolder(loc).directory.path).then((answers) {
+            if (answers) out.add(loc);
+          }),
+    ]);
+    return out;
+  }
+
   // [_checkFile] of [path] outside a look. When its folder gives no answer in time
   // the file is busy (true), and it is checked once the folder answers.
   Future<bool> _checkAsked(String path) async {
@@ -31521,6 +31464,9 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     if (!_disposed) await _fillCheck(); // F
     if (!_disposed) await _retryOwed(); // what an Undo could not put back (in this session)
     if (!_disposed) await _scanAside(); // kept attachments of listed pages
+    for (final r in _asidePending.where((r) => r.unanswered && !r.running).toList()) {
+      if (!_disposed) await _expireRecord(r); // a drive didn't answer the last time
+    }
     if (!_disposed) await _checkUnfinished();
   }
 
@@ -33661,7 +33607,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
         if (what.isNotEmpty && !asked.contains((id, what))) lost.add(what);
       }
     }
-    return lost.isEmpty || await _ask(UserQuestion.leaveAndLose, {...lost}.join(', '));
+    return lost.isEmpty || await _ask(UserQuestion.leaveAndLoseSettings, {...lost}.join(', '));
   }
 
   // At exit, pages a failed delete left only in memory ([_held]) are written

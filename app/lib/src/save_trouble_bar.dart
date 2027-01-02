@@ -279,6 +279,11 @@ Future<bool> showTroubleQuestion(
           'You can cancel and use Save a copy elsewhere or Copy page text first.',
       'Leave and lose the changes',
     ),
+    UserQuestion.leaveAndLoseSettings => (
+      'Your changes will be lost',
+      'Noted could not save "$title" or keep your changes in recovery. If you leave now they are lost.',
+      'Leave and lose the changes',
+    ),
     UserQuestion.deleteKept => (
       'Delete this page?',
       'This page has changes that couldn\'t be saved. Delete them too?',

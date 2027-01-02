@@ -140,3 +140,17 @@ bool _areSameLines(RawJson? made, RawJson? saved, Map<String, String> madeIds, S
   }
   return true;
 }
+
+/// [v] as JSON with its keys in order, to compare two settings objects.
+String canonJson(Object? v) {
+  Object? sort(Object? x) {
+    if (x is Map) {
+      final keys = [for (final k in x.keys) '$k']..sort();
+      return {for (final k in keys) k: sort(x[k])};
+    }
+    if (x is List) return [for (final e in x) sort(e)];
+    return x;
+  }
+
+  return jsonEncode(sort(v));
+}

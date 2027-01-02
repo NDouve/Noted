@@ -350,3 +350,59 @@ String quotedTitles(List<String> titles) {
   if (quoted.length < 2) return quoted.join();
   return '${quoted.sublist(0, quoted.length - 1).join(', ')} and ${quoted.last}';
 }
+
+/// How the page of a [TitleNotice] got the title it has.
+enum TitleCause {
+  /// From a newer version of the page.
+  elsewhere,
+
+  /// On this device: the user, or the AI, set it here.
+  here,
+
+  /// From edits that recovery had kept, over another title in the page's file.
+  /// Whose that one was is not known: the edits can be from before a restart.
+  keptEdits,
+}
+
+/// A title that gave way to another one ([Notebook.titleNotices]).
+class TitleNotice {
+  const TitleNotice({required this.pageId, required this.theirs, required this.ours, this.more, this.cause = TitleCause.elsewhere});
+
+  final String pageId;
+
+  /// The title the page has now, and the one that gave way (typed by the user, or
+  /// with [TitleCause.keptEdits] the one the page had), both whole.
+  final String theirs;
+  final String ours;
+  final TitleCause cause;
+
+  /// What else gave way, as a sentence.
+  final String? more;
+
+  /// Both titles cut to a line or two.
+  String get message {
+    final now = shortTitle(theirs, 40), was = shortTitle(ours, 80);
+    return [
+      switch (cause) {
+        TitleCause.elsewhere => 'The title of "$now" was changed elsewhere. Yours was "$was".',
+        TitleCause.here => 'The page has the title "$now" now. You had also typed "$was".',
+        TitleCause.keptEdits => 'The title is "$now" now. Before kept edits were saved, it was "$was".',
+      },
+      ?more,
+    ].join(' ');
+  }
+
+  /// The button that gives the page [ours].
+  String get action => cause == TitleCause.keptEdits ? 'Change back' : 'Use mine';
+}
+
+/// [title], or what an empty one is shown as.
+String titleOrUntitled(String title) => title.trim().isEmpty ? 'Untitled' : title.trim();
+
+/// A title for a notice: one line, at most [max] characters of it, and no marks
+/// that turn the text around it.
+String shortTitle(String title, int max) {
+  final one = title.replaceAll(RegExp(r'[\u200e\u200f\u061c]'), '').replaceAll(RegExp(r'[\x00-\x1f\x7f-\x9f\u2028\u2029\u202a-\u202e\u2066-\u2069]+'), ' ');
+  final runes = titleOrUntitled(one).runes;
+  return runes.length <= max ? String.fromCharCodes(runes) : '${String.fromCharCodes(runes.take(max))}…';
+}

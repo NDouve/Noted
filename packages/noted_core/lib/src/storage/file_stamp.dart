@@ -65,6 +65,10 @@ bool noFileStampsForTest = false;
 /// [noFileStampsForTest].
 bool stampDoubtForTest = false;
 
+/// A test seam: hears the path of each [fileStamp], a call that blocks the isolate
+/// and that no `IOOverrides` sees.
+void Function(String path)? fileStampSeenForTest;
+
 /// `publicationStamp` behind the test seams, for the core's own brackets: a
 /// stamp, [noStampsHere], or null for doubt.
 Object? publicationIdentity(String path) {
@@ -81,6 +85,7 @@ Object? publicationIdentity(String path) {
 /// example no file id on FAT, or 32-bit Linux): a null stamp only means "read
 /// it".
 FileStamp? fileStamp(String path) {
+  fileStampSeenForTest?.call(path);
   if (noFileStampsForTest || stampDoubtForTest) return null;
   try {
     return rawFileInfo(path)?.stamp;

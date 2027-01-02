@@ -196,9 +196,9 @@ extension NotebookUnfinishedSaves on Notebook {
                 await _findUnfinished(st, sweep: maySweep(), expect: expect);
               }),
             )
-            .then((_) {
+            .then((_) async {
+              await _dropPutBack();
               if (_disposed) return;
-              _dropPutBack();
               if (loc ?? _locOfFolder(st.directory.path) case final at?) {
                 _lookAtUnfinished(onlyLoc: at);
               }
@@ -211,15 +211,31 @@ extension NotebookUnfinishedSaves on Notebook {
   }
 
   // Takes the set-aside files of page temps that were put back since a scan
-  // listed them from the files that can't be opened.
-  void _dropPutBack() {
+  // listed them from the files that can't be opened. One in a folder that doesn't
+  // answer stays listed.
+  Future<void> _dropPutBack() async {
+    final back = <String>{};
+    for (final u in [
+      ..._unreadable,
+      for (final f in _folders.values) ...f.unreadable,
+      for (final b in _binders.values) ...b.unreadable,
+    ]) {
+      if (_disposed) return;
+      if (_isTempAside(u) &&
+          await _folderAnswers(File(u.path).parent.path) &&
+          await FileSystemEntity.type(u.path, followLinks: false) ==
+              FileSystemEntityType.notFound) {
+        back.add(u.path);
+      }
+    }
+    if (_disposed || back.isEmpty) return;
     var changed = false;
     List<UnreadablePage> left(List<UnreadablePage> all) {
-      if (!all.any(_tempWasPutBack)) return all;
+      if (!all.any((u) => back.contains(u.path))) return all;
       changed = true;
       return [
         for (final u in all)
-          if (!_tempWasPutBack(u)) u,
+          if (!back.contains(u.path)) u,
       ];
     }
 
@@ -308,9 +324,16 @@ extension NotebookUnfinishedSaves on Notebook {
   // Part of each folder check: a listed save whose file is gone leaves the list,
   // and one dated ahead of the clock is listed once it is known to be left over.
   Future<void> _checkUnfinished() async {
-    final again = <String>{};
+    final again = _unfinishedSkipped.toSet();
+    for (final loc in again) {
+      _noteSkipped(loc, skipped: false);
+    }
     for (final u in _unfinishedSaves.toList()) {
-      if (_mayTouch(u.loc) && !await File(u.path).exists()) again.add(u.loc);
+      if (_mayTouch(u.loc) &&
+          await _folderAnswers(File(u.path).parent.path) &&
+          !await File(u.path).exists()) {
+        again.add(u.loc);
+      }
       if (_disposed) return;
     }
     for (final MapEntry(key: path, value: temp)
@@ -318,6 +341,7 @@ extension NotebookUnfinishedSaves on Notebook {
       if (temp.leftOver) continue;
       final loc = _locOfFolder(File(path).parent.path);
       if (loc == null || !_mayTouch(loc)) continue;
+      if (!await _folderAnswers(File(path).parent.path)) continue;
       final there = await File(path).exists();
       if (_disposed) return;
       final stamp = fileStamp(path);
@@ -336,16 +360,12 @@ extension NotebookUnfinishedSaves on Notebook {
     }
   }
 
-  // Whether [e], listed by a scan as left over, is a page temp's set-aside file
-  // that was put back since.
-  bool _tempWasPutBack(PageEntry e) =>
-      e is UnreadablePage &&
-      _setAsideName.hasMatch(_nameOfFile(e.path)) &&
+  // Whether [u], listed by a scan as left over, is a page temp's set-aside file.
+  bool _isTempAside(UnreadablePage u) =>
+      _setAsideName.hasMatch(_nameOfFile(u.path)) &&
       _pageTempName.hasMatch(
-        _nameOfFile(e.path).replaceFirst(_setAsideName, ''),
-      ) &&
-      FileSystemEntity.typeSync(e.path, followLinks: false) ==
-          FileSystemEntityType.notFound;
+        _nameOfFile(u.path).replaceFirst(_setAsideName, ''),
+      );
 
   static String _nameOfFile(String path) => path.split(RegExp(r'[\\/]')).last;
 
@@ -358,14 +378,18 @@ extension NotebookUnfinishedSaves on Notebook {
       there ? _pageTemps.add(path) : _pageTemps.remove(path);
   void _noteAhead(String path, _AheadTemp? temp) =>
       temp == null ? _aheadTemps.remove(path) : _aheadTemps[path] = temp;
+  void _noteSkipped(String loc, {required bool skipped}) =>
+      skipped ? _unfinishedSkipped.add(loc) : _unfinishedSkipped.remove(loc);
   void _noteSeen(String path, _SeenPage? page) =>
       page == null ? _seenPages.remove(path) : _seenPages[path] = page;
 
   // The page file or page temp at [path], read only if it changed since the last
   // look, or when [fresh]. Without a stamp a page file is always read: a save may
-  // have changed it, which never happens to a temp.
+  // have changed it, which never happens to a temp. It can't be read now while its
+  // folder doesn't answer.
   Future<_SeenPage> _seePage(String path, {bool fresh = false}) async {
-    final stamp = fileStamp(path);
+    final answers = await _folderAnswers(File(path).parent.path);
+    final stamp = answers ? fileStamp(path) : null;
     final known = _seenPages[path];
     if (!fresh &&
         known != null &&
@@ -383,6 +407,7 @@ extension NotebookUnfinishedSaves on Notebook {
           text: page == null ? null : textHash(writePage(page)),
           parts: page == null ? null : partsOf(page),
         );
+    if (!answers) return seen(_Seen.notNow);
     try {
       await syncHook?.call('unfinished-read', path);
       switch (await _read(path)) {
@@ -492,8 +517,14 @@ extension NotebookUnfinishedSaves on Notebook {
 
   // One that holds what its page file holds is removed, one whose text the page,
   // a copy of it or recovery holds is not listed.
+  // What is known stays while a drive doesn't answer, and the next check looks again.
   Future<void> _refreshNow(String loc) async {
     final listed = <_Unfinished>[];
+    if (_mayTouch(loc) &&
+        !await _folderAnswers(_storeOrFolder(loc).directory.path)) {
+      _noteSkipped(loc, skipped: true);
+      return;
+    }
     for (final path in _pageTemps.toList()..sort()) {
       if (_disposed) return;
       if (_locOfFolder(File(path).parent.path) != loc || !_mayTouch(loc)) {
@@ -512,6 +543,15 @@ extension NotebookUnfinishedSaves on Notebook {
           ? _unfinishedSaves.where((u) => _samePath(u.path, path)).firstOrNull
           : _unfinishedOf(path, loc, seen);
       if (u == null) continue;
+      final home = _loc[u.pageId];
+      if (home != null &&
+          home != loc &&
+          !await _folderAnswers(_storeOrFolder(home).directory.path)) {
+        // Whether the page holds it can't be told.
+        _noteSkipped(loc, skipped: true);
+        if (_unfinishedSaves.any((x) => _samePath(x.path, path))) listed.add(u);
+        continue;
+      }
       try {
         if (await _isHeldElsewhere(u)) continue;
       } on Object catch (e) {

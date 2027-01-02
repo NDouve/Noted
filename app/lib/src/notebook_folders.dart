@@ -1337,7 +1337,10 @@ extension NotebookFolders on Notebook {
   Future<bool> _dropCarried(RecoveryStore rec, RecoveryEntry e) async {
     try {
       final listed = _loc[e.pageId];
-      if (listed == null || _isLocked(listed) || _locOfFolder(e.folder) != null || Directory(e.folder).existsSync()) return false;
+      if (listed == null || _isLocked(listed) || _locOfFolder(e.folder) != null) return false;
+      // One that doesn't answer may be there: the next replay looks again.
+      if (!await _folderAnswers(e.folder) || Directory(e.folder).existsSync()) return false;
+      if (_loc[e.pageId] != listed || _isLocked(listed) || _locOfFolder(e.folder) != null) return false;
       final of = _keptBinders.idOf(e), now = _binderIds[Notebook._key(listed)];
       if (_binders.containsKey(listed) && !_listSaved(listed, now)) return false; // see [_settleCarried]
       if (of != null && of != now) return false; // the other binder's copy is of its own page

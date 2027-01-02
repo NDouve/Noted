@@ -96,3 +96,110 @@ class ConsumedCopy {
     return withoutSettledRecords(b, r, disk, codec: codecs.codecFor(on is BoxRecord ? on.typeId : n.typeId), kept: settledOn[n.id]);
   }
 }
+
+/// What a conflict copy that is not merged yet is waiting for (A1). The kind
+/// is read from the exception's type where the failure is caught, never from
+/// the words of a message.
+enum PendingKind { transient, versionsPending, dataless, stillDownloading, duplicate, permanent }
+
+/// Why a permanent item is permanent.
+enum PendingCause { none, copyBad, dropsData, originalBad }
+
+/// What makes the app look at a pending copy again.
+enum RetryOn { originalChanged, folderCheck, copyChanged, duplicateResolved }
+
+/// A conflict copy (or an open page's own-file merge) that is not merged, with
+/// the durable content it owns (the copy file) and what retries it.
+class PendingReconcile {
+  PendingReconcile({
+    required this.kind,
+    required this.cause,
+    required this.reason,
+    required this.ownedCopy,
+    required this.triggers,
+    this.originalPath,
+    this.lastError = '',
+    this.attemptSeq = 0,
+    this.failedSeq = 0,
+    this.originalStamp,
+    this.attempts = 1,
+    this.retries = 1,
+    this.copyHash = 0,
+    this.own = false,
+    this.waitsForOriginalDownload = false,
+    this.pageId,
+  });
+
+  final PendingKind kind;
+  final PendingCause cause;
+
+  /// The text of the row (display only).
+  final String reason;
+
+  /// The copy file, whose bytes hold the content that is not merged yet.
+  final String ownedCopy;
+  final Set<RetryOn> triggers;
+  final String? originalPath;
+
+  /// The runtime type of the exception of the last attempt.
+  final String lastError;
+
+  /// The value of the merge-attempt counter when the last attempt began.
+  final int attemptSeq;
+
+  /// The value of the counter when this failure was recorded: a harness writer's
+  /// write noted with a value below it was made before the failure (it may be its
+  /// cause, not a reason to expect a later retry to differ).
+  final int failedSeq;
+
+  /// The original's size and time when the last attempt failed.
+  final String? originalStamp;
+
+  /// Failed attempts since the copy's or the original's bytes last changed.
+  final int attempts;
+
+  /// Every failed attempt of this copy, never reset.
+  final int retries;
+  final int copyHash;
+
+  /// The open page's own file is this copy: kept as the page's file, not listed.
+  final bool own;
+
+  /// The copy waits for its original to be downloaded (selected at the folder
+  /// check only once it is).
+  final bool waitsForOriginalDownload;
+
+  /// The page whose conflict copy this is, when its original is the page's file
+  /// and the copy is not merged into it yet (a sibling listed when a page was
+  /// given back to its original). A failed retry keeps it.
+  final String? pageId;
+
+  /// This item as the next attempt after [prev] (the same copy): [retries]
+  /// keeps counting; [attempts] starts again when the copy's or the original's
+  /// bytes are not those of the last attempt.
+  PendingReconcile after(PendingReconcile? prev, {required int failedSeq}) {
+
+    final same = prev != null && prev.copyHash == copyHash && prev.originalStamp == originalStamp;
+    return PendingReconcile(
+      kind: kind,
+      cause: cause,
+      reason: reason,
+      ownedCopy: ownedCopy,
+      triggers: triggers,
+      originalPath: originalPath,
+      lastError: lastError,
+      attemptSeq: attemptSeq,
+      failedSeq: failedSeq,
+      originalStamp: originalStamp,
+      attempts: same ? prev.attempts + 1 : 1,
+      retries: (prev?.retries ?? 0) + 1,
+      copyHash: copyHash,
+      own: own,
+      waitsForOriginalDownload: waitsForOriginalDownload,
+      pageId: pageId ?? prev?.pageId,
+    );
+  }
+
+  @override
+  String toString() => '$kind${cause == PendingCause.none ? '' : '/${cause.name}'} $ownedCopy ($reason) on ${triggers.map((t) => t.name).join('+')}, retries $retries, last $lastError';
+}
