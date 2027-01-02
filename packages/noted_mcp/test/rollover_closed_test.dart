@@ -1467,7 +1467,7 @@ void main() {
               live = File(pagePath(livePage)).readAsBytesSync();
             },
           );
-          expect(live, isNotNull, reason: 'the step was reached');
+          expect(live, isNotNull, reason: 'the step was not reached: ${out.text}');
           expect(out.isError, isTrue, reason: out.text);
           expect(File(pagePath(livePage)).readAsBytesSync(), live);
           expect(strays(livePage), isEmpty);
