@@ -23,6 +23,10 @@ final RegExp _read = RegExp(
 /// Unguarded calls that are not steward page reads: `file|name` -> (how many,
 /// why it is not a page read).
 const Map<String, (int, String)> _allowed = {
+  'app/lib/src/ai/access_log_trim.dart|readAsBytesSync': (
+    1,
+    'the receipts kept beside the MCP access log in the data folder, not a page file',
+  ),
   'app/lib/src/ai/ai_access_service.dart|readAsBytesSync': (
     2,
     'the AI-link and MCP log files in the data folder, not a page file',

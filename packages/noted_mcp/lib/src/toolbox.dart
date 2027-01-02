@@ -144,6 +144,12 @@ bool _uncertainWrite(AiLinkError e) => switch (e.code) {
   _ => false,
 };
 
+/// Whether [e] leaves open what became of the write: as [_uncertainWrite], but a
+/// `save_failed` in words of its own that don't say so gives the reason.
+bool _unsaidWrite(AiLinkError e) => e.code == AiLinkCode.saveFailed
+    ? {e.code.defaultMessage, aiReplaceUnsureText, aiEntryUnsureText, aiPublicationUnsureText}.contains(e.message)
+    : _uncertainWrite(e);
+
 /// The tools of the MCP server for one server process: each call reads the
 /// saved files afresh, and a call with a code asks the running app first
 /// ([AiLinkClient]).
@@ -432,8 +438,10 @@ final class NotedToolbox {
   }
 
   /// [pageId] narrows a read of an Open or granted page (box ids are only
-  /// unique per page); a box code ignores it. [range] is a part of a Sheet box.
+  /// unique per page); a box code ignores it. [range] is a part of a Sheet box;
+  /// one that can't be any asks for no grant, so none is logged.
   Future<ToolOutput> readBox(String boxId, {String? code, String? pageId, String? range}) async {
+    if (NotedTools.rangeRefusal(range) case final refusal?) return _error(refusal);
     final c = _clean(code);
     if (c == null) {
       final onPage = pageId == null || pageId.isEmpty ? null : pageId;
@@ -513,6 +521,9 @@ final class NotedToolbox {
     switch (tool) {
       case 'search':
         final refusal = NotedTools.parseSearch(text('query')).$2;
+        return refusal == null ? null : _error(refusal);
+      case 'read_box':
+        final refusal = NotedTools.rangeRefusal(optional('range'));
         return refusal == null ? null : _error(refusal);
       case 'write_box':
         return _writeRefused(text('box_id'), text('mode'), optional('expect_revision'), optional('entry_id'));
@@ -679,7 +690,7 @@ final class NotedToolbox {
     if (running == null && op == 'request_writer_code') return _error(stewardCodesNeedRunningText);
     // An edit with a label that goes to the app: the label first
     // ([_stewardCall]), so a refused label (no Organize, an older app) writes
-    // no content either.
+    // no content either. A replace is the other way round.
     var (:response, :viaApp, :labelRefused, :labelledFirst) = await _stewardCall(c, op, args, running);
     response = await _told(c, _unexpire(response), byApp: viaApp, stewardCodes: true);
     if (labelRefused) {
@@ -694,6 +705,11 @@ final class NotedToolbox {
       if (_uncertainWrite(e)) return _error('The label was set. The content may have been saved. Read the box before retrying.');
       final why = e.message != e.code.defaultMessage && e.code != AiLinkCode.notApproved ? e.message : linkErrorOutput(e).text;
       return _error('The label was set; the content wasn\'t written. $why');
+    }
+    // A replace went before its label, which is only sent once the content is known to be written.
+    final unlabelled = hasLabel && viaApp && !labelledFirst && op == 'edit_box' && response is! AiLinkStewardDone;
+    if (unlabelled && response is AiLinkError && _unsaidWrite(response)) {
+      return _error('The label wasn\'t set. The content may have been saved. Read the box before retrying.');
     }
     // A read the app granted: built from the saved files here (invariant 4).
     if (viaApp && response is AiLinkStewardDone && response.result['granted'] == true) {
@@ -737,7 +753,7 @@ final class NotedToolbox {
       };
       if (unplaced && await _boxIsHeld(args['page_id'], args['box_id'])) return _error(stewardPlaceOlderText);
     }
-    return switch (response) {
+    final out = switch (response) {
       AiLinkStewardDone(:final result) => (text: const JsonEncoder.withIndent('  ').convert(result), isError: false),
       // Only the answer to an op the app doesn't know means it is older.
       AiLinkError(code: AiLinkCode.badRequest) when viaApp && _isUnknownOp(response) => _error(
@@ -761,6 +777,7 @@ final class NotedToolbox {
       AiLinkError() => linkErrorOutput(response),
       _ => _error("Noted's answer wasn't understood."),
     };
+    return unlabelled ? _error('${out.text} The label wasn\'t set.') : out;
   }
 
   // `list_binder` without a code: the visible pages of the chosen binders.
@@ -805,7 +822,9 @@ final class NotedToolbox {
   // An edit with a label that goes to the app, whether Noted ran at the start
   // or turned up in the closed path's fallback, sends set_box_label first, so
   // a refused label writes no content: [labelRefused] says the response is
-  // that refusal, [labelledFirst] that the label was set before the edit.
+  // that refusal, [labelledFirst] that the label was set before the edit. A
+  // replace goes before its label: the app may refuse it for a revision that is
+  // missing, and then nothing is to be written (0340).
   Future<({AiLinkResponse response, bool viaApp, bool labelRefused, bool labelledFirst})> _stewardCall(
     String code,
     String op,
@@ -823,7 +842,7 @@ final class NotedToolbox {
       args: args,
     );
     final request = asked(op, appArgs);
-    final labelFirst = args['label'] != null && (op == 'edit_box' || op == 'edit_flow_box');
+    final labelFirst = args['label'] != null && (op == 'edit_box' && args['mode'] != 'replace' || op == 'edit_flow_box');
     Future<({AiLinkResponse response, bool viaApp, bool labelRefused, bool labelledFirst})> toApp(LockClass r) async {
       if (labelFirst) {
         final labelArgs = {'page_id': args['page_id'], 'box_id': args['box_id'], 'label': args['label']};
@@ -941,7 +960,8 @@ final class NotedToolbox {
     };
   }
 
-  /// What [code] grants, from the app: kind (box, page or binder), id, role
+  /// What [code] grants, from the app: kind (box, page or binder), id, role (also
+  /// `organize`)
   /// and expiry, as JSON.
   Future<ToolOutput> describeCode(String? code) async {
     final c = _clean(code);

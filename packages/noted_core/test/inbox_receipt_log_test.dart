@@ -66,6 +66,68 @@ void main() {
     expect(inboxReceiptLinesToKeep(lines, at.add(const Duration(days: 91))), {0});
   });
 
+  group('the log and the file of its receipts:', () {
+    const key = (localConnectionId, 'e1');
+    final started = row('e1', AiEntryState.started).encode();
+    final landed = row('e1', AiEntryState.landed, time: at.add(const Duration(seconds: 1))).encode();
+    final voided = row('e1', AiEntryState.voided).encode();
+
+    AiEntryState? stateOf(List<String> log, [List<String> beside = const []]) =>
+        parseInboxReceipts(log.join('\n'), beside: beside.join('\n')).rows[key]?.state;
+
+    test('in one file the last row counts, also when the clock was set back', () {
+      final late = at.add(const Duration(hours: 1));
+      for (final (first, then) in [(AiEntryState.started, AiEntryState.landed), (AiEntryState.voided, AiEntryState.started)]) {
+        final lines = [row('e1', first, time: late).encode(), row('e1', then).encode()];
+        expect(stateOf(lines), then);
+        expect(stateOf([], lines), then);
+        expect(inboxReceiptLinesToKeep(lines, late), {1});
+        final merged = mergeInboxReceiptLines([], lines, late);
+        expect(merged.beside, {1});
+      }
+    });
+
+    test('between the files the newer by its time counts', () {
+      expect(stateOf([started], [landed]), AiEntryState.landed);
+      expect(stateOf([landed], [started]), AiEntryState.landed);
+      expect(stateOf([], [landed]), AiEntryState.landed);
+    });
+
+    test('of one time in both, the one in the log', () {
+      expect(stateOf([started, voided]), AiEntryState.voided);
+      expect(stateOf([voided, started]), AiEntryState.started);
+      expect(stateOf([started], [voided]), AiEntryState.started);
+      expect(stateOf([], [started, voided]), AiEntryState.voided);
+    });
+
+    test('what counts is named by its line, and beside the log only what is missing from it', () {
+      final other = row('e2', AiEntryState.started).encode();
+      ({Set<int> log, Set<int> beside}) merged(List<String> log, List<String> beside, [int days = 0]) =>
+          mergeInboxReceiptLines(log, beside, at.add(Duration(days: days)));
+      void check(({Set<int> log, Set<int> beside}) got, Set<int> log, Set<int> beside) {
+        expect(got.log, log);
+        expect(got.beside, beside);
+      }
+
+      check(merged(['{"other":1}', other], [other, landed]), {1}, {1});
+      check(merged([other, landed], [other, landed]), {0, 1}, {});
+      check(merged([started], [landed]), {}, {0});
+      // Finished long ago: the older row that says less doesn't come back.
+      check(merged([started], [landed], 92), {}, {});
+      // The side file cut short: the log wasn't touched yet.
+      check(merged([other, landed], [other, landed.substring(0, 40)]), {0, 1}, {});
+    });
+
+    test('one this build can\'t read counts from either, once', () {
+      final newer = jsonEncode({...jsonDecode(started) as Map<String, Object?>, 'state': 'new'});
+      expect(parseInboxReceipts('', beside: newer).unreadable, {key});
+      final both = mergeInboxReceiptLines([newer], [newer], at), one = mergeInboxReceiptLines([], [newer], at);
+      expect(both.log, {0});
+      expect(both.beside, isEmpty);
+      expect(one.beside, {0});
+    });
+  });
+
   test('a Noted that doesn\'t know receipts keeps them as long when it trims', () {
     // Its rule for the lines before the last 1000.
     bool kept(InboxReceiptRow r, int days) => parseAiEntryRow(r.encode())?.inWindow(at.add(Duration(days: days))) ?? false;

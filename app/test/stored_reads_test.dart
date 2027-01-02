@@ -129,6 +129,8 @@ const Map<String, _Allowed> _allowed = {
   'app/lib/src/attachment_platform.dart::readClipboardFiles::readAsBytes': (count: 1, reason: _picked),
   'app/lib/src/open_files.dart::openExistingFile::readAsBytes': (count: 1, reason: _picked),
 
+  // Its receipts beside it, while Noted shortens it.
+  'app/lib/src/ai/access_log_trim.dart::AccessLogTrim._trim::readAsBytesSync': (count: 1, reason: _appState),
   // Local cache.
   'packages/boxes/attachments/lib/src/image_module.dart::loadDisplayCopyChecked::readAsBytes': (count: 1, reason: _cache),
 
@@ -149,10 +151,13 @@ const Map<String, _Allowed> _allowed = {
   // Each behind isDataless: the binder files, the list and the codes; the inbox.
   'packages/noted_mcp/lib/src/local_view.dart::bytesNow::readAsBytesSync': (count: 1, reason: _mcp),
   'packages/noted_mcp/lib/src/local_filing.dart::_LocalPlace.look::readAsBytes': (count: 1, reason: _mcp),
-  // The server's own access log, when its lock can't be had.
+  // The server's own access log, when its lock can't be had, and the receipts beside it.
   'packages/noted_mcp/lib/src/local_filing.dart::LocalFiling._unheld::readAsBytes': (count: 1, reason: _appState),
+  'packages/noted_mcp/lib/src/local_filing.dart::LocalFiling._beside::readAsBytes': (count: 1, reason: _appState),
   'packages/noted_core/lib/src/storage/archive_holds.dart::archiveHoldsSync::readAsBytesSync': (count: 1, reason: _failClosed),
   'packages/noted_mcp/lib/src/closed_writer.dart::ClosedWriter.archiveHoldsFileSync::readAsBytesSync': (count: 1, reason: _failClosed),
+  'packages/noted_core/lib/src/storage/archive_holds.dart::typeAllowedAboveSync::readAsBytesSync': (count: 1, reason: _failClosed),
+  'packages/noted_mcp/lib/src/closed_writer.dart::ClosedWriter.typeAllowedAboveFileSync::readAsBytesSync': (count: 1, reason: _failClosed),
   'app/lib/src/notebook.dart::Notebook._stewardRollover::readAsBytes': (count: 1, reason: _failClosed),
   'packages/noted_mcp/lib/src/closed_writer.dart::ClosedWriter._replace::readAsBytesSync': (count: 1, reason: _mcp),
   // Its own temporary file, made and read again in the same call.
@@ -179,7 +184,7 @@ const Map<String, _Allowed> _allowed = {
   'app/lib/src/binder_zip/zip_extract.dart::createNewFile::openSync': (count: 1, reason: _writeOnly),
   'app/lib/src/export/export_write.dart::ExportWriter._copyTo::open': (count: 1, reason: _writeOnly),
   'app/lib/src/ai/ai_access_service.dart::AiAccessService._lockedMcpLog::openSync': (count: 1, reason: _writeOnly),
-  'app/lib/src/ai/ai_access_service.dart::AiAccessService.trimMcpLog::openSync': (count: 1, reason: _writeOnly),
+  'app/lib/src/ai/access_log_trim.dart::AccessLogTrim.run::openSync': (count: 1, reason: _writeOnly),
   'app/lib/src/ai/ai_entry_log.dart::AiEntryLog._write::openSync': (count: 1, reason: _appState),
   'app/lib/src/ai/ai_running_lock.dart::AiRunningLock._tryOnce::openSync': (count: 1, reason: _writeOnly),
   'app/lib/src/install_id.dart::InstallId.load::openSync': (count: 1, reason: _writeOnly),

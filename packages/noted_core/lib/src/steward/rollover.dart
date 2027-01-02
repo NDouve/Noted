@@ -7,6 +7,7 @@ import 'dart:convert';
 import '../ai/ai_box.dart' show aiBlockText, aiBoxTypeId;
 import '../ai/ai_access_read.dart' show AiWriterPermission;
 import '../ai/box_settings.dart';
+import '../binder/binder.dart' show Binder;
 import '../format/flow/flow_steward.dart' show stewardLevelRefusal, stewardLevelsFor;
 import '../format/note_markdown.dart' show noteToMarkdown;
 import '../format/note_snapshot.dart' show noteSnapshotText;
@@ -14,7 +15,7 @@ import '../format/page_format.dart' show decodePageBytes, readPage;
 import '../json/raw_json.dart';
 import '../model/bounds.dart';
 import '../model/box_seal.dart';
-import '../model/box_types.dart' show isEncryptedBox;
+import '../model/box_types.dart' show BinderBoxTypes, PageBoxTypes, isEncryptedBox;
 import '../model/page.dart';
 import 'steward_write.dart' show stewardDocumentHash;
 
@@ -384,15 +385,30 @@ ArchiveCopy? buildArchiveCopy({
 // ---------------------------------------------------------------------------
 // Verify
 
+/// A test seam: called with the box id right before a copy on an archive page is
+/// decoded. Null in production.
+void Function(String boxId)? archiveDecodeHookForTest;
+
 /// Whether [page] holds the archive copy: a sealed record [boxId] of type [typeId] whose
 /// top-level blocks deep-equal [blocks] and whose `seal.rollover` is
-/// [rollover].
-bool archiveHolds(NotedPage page, {required String boxId, required String typeId, required List<Object?> blocks, required String rollover}) {
+/// [rollover]. False without decoding it when the page's own header doesn't
+/// allow the type, or [allowedAbove], asked with that header, says that what
+/// stands above the page doesn't ([typeAllowedAbove]).
+bool archiveHolds(
+  NotedPage page, {
+  required String boxId,
+  required String typeId,
+  required List<Object?> blocks,
+  required String rollover,
+  required bool Function(PageMeta header) allowedAbove,
+}) {
   final n = page.node(boxId);
   if (n is! BoxRecord || !n.isSealed) return false;
   // The type first: a box of another or unsupported type is never read (invariant 2).
   if (n.typeId != typeId || !_typeOk(n)) return false;
-  if (n.seal?.rollover != rollover) return false;
+  if (page.meta.boxTypeChoice(typeId) == false) return false;
+  if (n.seal?.rollover != rollover || !allowedAbove(page.meta)) return false;
+  archiveDecodeHookForTest?.call(n.id);
   final held = rolloverBlocksOf(n.data);
   return held != null && _blocksEqual(held, blocks);
 }
@@ -406,10 +422,42 @@ bool archiveHoldsBytes(
   required String typeId,
   required List<Object?> blocks,
   required String rollover,
+  required bool Function(PageMeta header) allowedAbove,
 }) {
   try {
     final page = readPage(decodePageBytes(bytes));
-    return page.id == pageId && archiveHolds(page, boxId: boxId, typeId: typeId, blocks: blocks, rollover: rollover);
+    return page.id == pageId && archiveHolds(page, boxId: boxId, typeId: typeId, blocks: blocks, rollover: rollover, allowedAbove: allowedAbove);
+  } on Object {
+    return false;
+  }
+}
+
+/// Whether nothing above [page], a header just read, turns [typeId] off, by the
+/// files as they are now: each parent's page file, by the parent id in the
+/// header just read, then [binderFile] (null: the page is in no binder). The
+/// page's own choice is the caller's to ask.
+///
+/// [filesOf]: every file the caller knows to hold a page. [read]: a file's
+/// bytes now. False when a page has no file or several, when a file is missing,
+/// can't be read or holds another page, and when the parents loop: it fails
+/// closed. Synchronous, so it can run inside a publish's last check.
+bool typeAllowedAbove(
+  PageMeta page,
+  String typeId, {
+  required Iterable<String> Function(String id) filesOf,
+  required String? binderFile,
+  required List<int> Function(String path) read,
+}) {
+  try {
+    final seen = {page.id};
+    for (var id = page.parentId; id != null;) {
+      if (!seen.add(id)) return false;
+      // No file, or several, throws.
+      final above = readPage(decodePageBytes(read(filesOf(id).toSet().single))).meta;
+      if (above.id != id || above.boxTypeChoice(typeId) == false) return false;
+      id = above.parentId;
+    }
+    return binderFile == null || Binder.parse(utf8.decode(read(binderFile))).boxTypeChoice(typeId) != false;
   } on Object {
     return false;
   }
@@ -433,6 +481,7 @@ BoxRecord? unfinishedArchiveCopy(
     if (n.typeId != typeId || !_typeOk(n)) continue;
     final s = n.seal;
     if (s == null || s.rollover == null || s.source?.box != sourceBox || s.after != after) continue;
+    archiveDecodeHookForTest?.call(n.id);
     final blocks = rolloverBlocksOf(n.data);
     if (blocks == null || !rolloverStartsWith(live, blocks)) continue;
     if (best == null) {

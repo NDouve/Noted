@@ -145,9 +145,10 @@ class BreakableAccess extends AiAccessService {
     required AiCodeRole role,
     required String label,
     DateTime? expires,
+    Map<String, Object?> extra = const {},
   }) async {
     if (failIssue) throw const AiAccessException('issue failed');
-    final code = await super.issue(target, role: role, label: label, expires: expires);
+    final code = await super.issue(target, role: role, label: label, expires: expires, extra: extra);
     onIssued?.call(parseAiToken(code)!.id);
     return code;
   }
@@ -166,7 +167,13 @@ class BreakableAliases extends AiAliasStore {
 
   bool fail = false;
 
+  /// The text of the last code saved.
+  String? lastCode;
+
   @override
-  AiAliasSave save(String name, String code, {String? replacesCodeId}) =>
-      fail ? AiAliasSave.busy : super.save(name, code, replacesCodeId: replacesCodeId);
+  AiAliasSave save(String name, String code, {String? replacesCodeId}) {
+    if (fail) return AiAliasSave.busy;
+    lastCode = code;
+    return super.save(name, code, replacesCodeId: replacesCodeId);
+  }
 }

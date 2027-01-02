@@ -193,6 +193,18 @@ BoxRecord box(String id, String type, Object? data, Bounds at, {String snapshot 
 
 /// A page; [ai] is the stored `ai` value exactly as written (legacy and
 /// unknown values included).
+/// [b] with a version of it recorded that [key] marks encrypted (null: no mark),
+/// inside [depth] - 1 others.
+BoxRecord withMarkedVersion(BoxRecord b, String? key, {int depth = 1}) {
+  final plain = b.fields.toRaw();
+  final fields = key == null ? b.fields : b.fields.set('noted', b.noted.set(key, RawJson.encode(true)).toRaw());
+  var version = fields.toRaw();
+  for (var i = 1; i < depth; i++) {
+    version = BoxRecord.tryRead(b.fields, plain)!.withConflicts([BoxConflict.other(node: version, at: 1)]).toRaw();
+  }
+  return b.withConflicts([BoxConflict.other(node: version, at: 1)]);
+}
+
 NotedPage page(String id, String title, {String? parent, String? ai, List<CanvasNode> nodes = const []}) {
   var meta = PageMeta.create(id: id, title: title, order: 0, parentId: parent);
   if (ai != null) meta = PageMeta.tryRead(meta.fields.set(aiAccessKey, RawJson.encode(ai)))!;
@@ -380,6 +392,15 @@ final List<(String query, String text)> refusedSearches = [
   ('okapi'.padRight(1001), 'A search takes at most 32 words and phrases, and 1,000 characters.'),
   (' "" ', 'Give one or more words to search for.'),
 ];
+
+/// Ranges refused for their form, whatever the box.
+const List<String> refusedRanges = [
+  'A0', 'B2:', 'Budget', 'Budget!A1,B2', 'Budget!', '1:2', 'XFE1', 'A1048577', //
+  '!A1', "''!A1", 'First:!A1', ':Last!A1', 'First:Middle:Last!A1',
+];
+
+/// The answer to each of them.
+const String refusedRangeText = "Give the range as 'Sheet name'!A1:F40 or 'Sheet name'!B2.";
 
 extension SearchEntries on NotedTools {
   /// The results of a search for [query], or null when it is refused.

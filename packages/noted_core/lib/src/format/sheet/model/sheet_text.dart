@@ -152,8 +152,9 @@ final class SheetSearchTexts {
   /// It is made while it is read, so a search can stop early.
   late final Iterable<SheetSearchRow> rows = _rows();
 
-  /// How many formulas read so far have no result, for want of work. All are
-  /// counted once [rows] has been read to its end.
+  /// How many formulas read so far have no result, for want of work, one that
+  /// shows its imported value too. All are counted once [rows] has been read to
+  /// its end.
   int get unfinished => _unfinished;
   int _unfinished = 0;
 
@@ -202,7 +203,7 @@ final class SheetSearchTexts {
           cells.add(
             SheetSearchCell._(
               place,
-              pending ? '' : _cells.oneLine(value),
+              pending && !imported ? '' : _cells.oneLine(value),
               formula == null ? null : _cells.oneLine(formula),
               imported: imported,
             ),
@@ -237,7 +238,8 @@ final class SheetSearchCell {
   /// Such as `Budget!B17`.
   final String place;
 
-  /// What the cell shows, on one line; empty for a formula without a result.
+  /// What the cell shows, on one line; empty for a formula without a result or an
+  /// imported value.
   final String value;
 
   /// The formula's source, on one line; null for any other cell.
@@ -331,34 +333,59 @@ final RegExp _cellRange = RegExp(r'^\$?([A-Za-z]{1,3})\$?(\d{1,7})(?::\$?([A-Za-
 /// The cells asked for, on the sheets from [CellRange.sheet] to `lastSheet`.
 typedef _Asked = ({CellRange range, int lastSheet});
 
+/// The sheet names [range], without space around it, gives before its cells:
+/// none, one or two. Null when they have another form.
+List<String>? _sheetPart(String range) {
+  // A cell never holds a `!`; a sheet's name can.
+  final bang = range.lastIndexOf('!');
+  if (bang < 0) return const [];
+  final written = range.substring(0, bang).trim();
+  final quoted = written.length > 1 && written.startsWith("'") && written.endsWith("'");
+  final name = quoted ? written.substring(1, written.length - 1).replaceAll("''", "'") : written;
+  // A name is never empty and never holds a colon.
+  final names = name.split(':');
+  return names.length > 2 || names.any((n) => n.isEmpty) ? null : names;
+}
+
 /// Null when [text] isn't a range or names no sheet.
 _Asked? _readRange(String text, SheetData data, List<String> names) {
   final trimmed = text.trim();
-  // A cell never holds a `!`; a sheet's name can.
-  final bang = trimmed.lastIndexOf('!');
+  final sheets = _sheetPart(trimmed);
+  if (sheets == null) return null;
   var first = 0, last = 0;
-  if (bang >= 0) {
-    final written = trimmed.substring(0, bang).trim();
-    final quoted = written.length > 1 && written.startsWith("'") && written.endsWith("'");
-    final name = quoted ? written.substring(1, written.length - 1).replaceAll("''", "'") : written;
-    // A name never holds a colon.
-    final colon = name.indexOf(':');
-    final from = _sheetNamed(colon < 0 ? name : name.substring(0, colon), data, names);
-    final to = colon < 0 ? from : _sheetNamed(name.substring(colon + 1), data, names);
+  if (sheets.isNotEmpty) {
+    final from = _sheetNamed(sheets.first, data, names);
+    final to = sheets.length < 2 ? from : _sheetNamed(sheets.last, data, names);
     if (from < 0 || to < 0) return null;
     first = math.min(from, to);
     last = math.max(from, to);
   }
-  final match = _cellRange.firstMatch(trimmed.substring(bang + 1).trim());
+  final range = _readCells(trimmed, first);
+  return range == null ? null : (range: range, lastSheet: last);
+}
+
+/// The cells [text], a range without space around it, names behind its sheet, on
+/// the sheet [sheet]. Null when they have another form or aren't on any sheet.
+CellRange? _readCells(String text, int sheet) {
+  final match = _cellRange.firstMatch(text.substring(text.lastIndexOf('!') + 1).trim());
   if (match == null) return null;
   final (left, top) = (_columnOf(match[1]!), int.parse(match[2]!) - 1);
   final (right, bottom) = match[3] == null ? (left, top) : (_columnOf(match[3]!), int.parse(match[4]!) - 1);
   if (math.min(top, bottom) < 0 || math.max(top, bottom) >= maxRows || math.max(left, right) >= maxColumns) return null;
-  return (
-    range: CellRange(first, math.min(top, bottom), math.min(left, right), math.max(top, bottom), math.max(left, right)),
-    lastSheet: last,
-  );
+  return CellRange(sheet, math.min(top, bottom), math.min(left, right), math.max(top, bottom), math.max(left, right));
 }
+
+/// Whether [range] has the form [sheetAiText] takes. Whether a box has its sheet
+/// only the box's data can tell.
+bool isSheetRange(String range) {
+  final trimmed = range.trim();
+  return _sheetPart(trimmed) != null && _readCells(trimmed, 0) != null;
+}
+
+const String _rangeForm = "Give the range as 'Sheet name'!A1:F40 or 'Sheet name'!B2";
+
+/// The refusal of a range that isn't an [isSheetRange].
+const String sheetRangeFormText = '$_rangeForm.';
 
 int _columnOf(String letters) =>
     letters.toUpperCase().codeUnits.fold(0, (column, unit) => column * 26 + unit - 0x40) - 1;
@@ -375,7 +402,7 @@ String _refusal(List<String> names) {
   final listed = names.take(sheetTextSheetLines).map(_quoted).join(', ');
   final more = names.length > sheetTextSheetLines ? ' and ${names.length - sheetTextSheetLines} more' : '';
   final fence = codeFenceFor(listed);
-  return "Give the range as 'Sheet name'!A1:F40 or 'Sheet name'!B2, with one of these sheets: "
+  return '$_rangeForm, with one of these sheets: '
       '$fence $listed $fence$more.';
 }
 
@@ -427,7 +454,7 @@ final class _CellTexts {
 
   /// The whole text [cell] shows and its formula, filtered. `imported` is a
   /// value from the file the box was made of, and `pending` a formula without
-  /// a result.
+  /// a result, for want of work. One can be both.
   ({String value, String? formula, bool imported, bool pending}) read(SheetCell cell, CellAddress at) {
     if (cell.isOpaque) return (value: opaqueText, formula: null, imported: false, pending: false);
     final content = cell.content;
@@ -437,9 +464,10 @@ final class _CellTexts {
     }
     final formula = _filter(content.source);
     final result = _evaluator.valueOf(at);
-    // A file's value is kept for a formula Noted doesn't have.
+    // A file's value is kept for a formula Noted doesn't have, which gives an
+    // error, and shown for one that ran out of work, which is unfinished.
     if (cell.cachedText case final cached? when result == null || result is ErrorValue) {
-      return (value: _filter(cached), formula: formula, imported: true, pending: false);
+      return (value: _filter(cached), formula: formula, imported: true, pending: result == null);
     }
     return (
       value: result == null ? pendingText : _filter(formatValue(result, cell.style?.format)),
@@ -451,12 +479,12 @@ final class _CellTexts {
 
   /// [cell] as an answer shows it. [whole] is for the only cell of a range.
   /// [formula] gives the formula too.
-  ({String text, bool pending}) show(SheetCell cell, CellAddress at, {bool whole = false, bool formula = true}) {
+  ({String text, bool pending, bool imported}) show(SheetCell cell, CellAddress at, {bool whole = false, bool formula = true}) {
     final (:value, formula: source, :imported, :pending) = read(cell, at);
     final text = StringBuffer(_cut(value, whole: whole));
     if (imported) text.write(' $sheetImportedMark');
     if (formula && source != null) text.write(' ⟦${_cut(source, whole: whole)}⟧');
-    return (text: text.toString(), pending: pending);
+    return (text: text.toString(), pending: pending, imported: imported);
   }
 
   static String _cut(String text, {required bool whole}) {
@@ -466,8 +494,9 @@ final class _CellTexts {
   }
 }
 
-/// One row of an answer, up to and including the column `last`.
-typedef _Line = ({String text, int last, int pending});
+/// One row of an answer, up to and including the column `last`. `pending` formulas
+/// have no result, and `kept` of them show the imported file's value.
+typedef _Line = ({String text, int last, int pending, int kept});
 
 /// Builds an answer: takes the filled range of each sheet in tab order, shows
 /// its first rows and columns until [sheetTextBytes] are used, and lists the
@@ -490,11 +519,17 @@ final class _Answer {
       if (ended == _Shown.some) break;
     }
     if (_pending > 0) {
+      // An imported value looks finished, so it is named.
+      final shown = _kept == 0
+          ? pendingText
+          : _kept == _pending
+          ? 'the imported file\'s value'
+          : '$pendingText or the imported file\'s value';
       _lines.addAll([
         '',
         _pending == 1
-            ? '1 formula shows $pendingText: it takes more work than one read allows.'
-            : '$_pending formulas show $pendingText: they take more work than one read allows.',
+            ? '1 formula shows $shown: it takes more work than one read allows.'
+            : '$_pending formulas show $shown: they take more work than one read allows.',
       ]);
     }
     _listRest(parts.sublist(next));
@@ -510,7 +545,7 @@ final class _Answer {
   /// What the shown sheets have left.
   final List<CellRange> _rest = [];
   int _bytes = 0;
-  int _pending = 0;
+  int _pending = 0, _kept = 0;
 
   String get text {
     final whole = _lines.join('\n');
@@ -579,6 +614,7 @@ final class _Answer {
       right = math.min(right, line.last);
       rows.add(line.text);
       _pending += line.pending;
+      _kept += line.kept;
       bottom = row;
       return true;
     });
@@ -594,6 +630,7 @@ final class _Answer {
       final line = _line(sheet.rowAt(0)!, part.sheet, 0, part.left, right, header: true);
       _lines.add(line.text);
       _pending += line.pending;
+      _kept += line.kept;
     }
     _lines.addAll(rows);
     for (final left in [
@@ -624,12 +661,12 @@ final class _Answer {
   }) {
     final line = StringBuffer('${at + 1}');
     // A header is row 1. Another row has up to 7 digits and its line end.
-    var bytes = header ? 1 : 8, column = left - 1, pending = 0;
+    var bytes = header ? 1 : 8, column = left - 1, pending = 0, kept = 0;
     for (var i = row.firstAt(left); i < row.length && row.columnAt(i) <= right; i++) {
       final cell = row.cells[i];
       if (!cell.isFilled) continue;
       final address = CellAddress(sheet, at, row.columnAt(i));
-      _Line ended() => (text: line.toString(), last: address.column - 1, pending: pending);
+      _Line ended() => (text: line.toString(), last: address.column - 1, pending: pending, kept: kept);
       bytes += address.column - column;
       if (room != null && bytes > room) return ended();
       final shown = (header ? _headerTexts : _texts).show(cell, address, whole: whole, formula: !header);
@@ -640,8 +677,9 @@ final class _Answer {
         ..write(shown.text);
       column = address.column;
       if (shown.pending) pending++;
+      if (shown.pending && shown.imported) kept++;
     }
-    return (text: line.toString(), last: right, pending: pending);
+    return (text: line.toString(), last: right, pending: pending, kept: kept);
   }
 
   /// Lists what the shown sheets left and [sheets], the parts not begun. Those

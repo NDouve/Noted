@@ -6,15 +6,20 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:noted/main.dart';
 import 'package:noted/src/ai/ai_access_service.dart';
+import 'package:noted/src/ai/ai_approval_dialog.dart';
 import 'package:noted/src/ai/ai_link_authority.dart';
+import 'package:noted/src/app_settings.dart';
+import 'package:noted/src/home.dart';
 import 'package:noted/src/notebook.dart';
 import 'package:noted/src/previous_versions_dialog.dart';
 import 'package:noted/src/recovery_store.dart';
+import 'package:noted/src/replace_right.dart';
 import 'package:noted/src/steward_actions.dart';
 import 'package:noted/src/steward_history.dart';
 import 'package:noted_box_steward/noted_box_steward.dart';
@@ -52,7 +57,7 @@ void main() {
 
   Notebook makeNotebook() => Notebook(
     GateStore(Directory('${data.path}/pages')..createSync()),
-    buildModules(aiAccess: service),
+    buildModules(aiAccess: service, steward: NotebookStewardActions(() => nb)),
     saveDelay: saveDelay,
     aiTimings: timings,
     pickFolder: () async => '${root.path}/Elsewhere',
@@ -167,6 +172,10 @@ void main() {
     expect(all.remove('stewardReplaceConfirmed'), isNotNull);
     service.store.file.writeAsStringSync(jsonEncode(all));
   }
+
+  // The rights to replace text confirmed on this machine.
+  List<Object?> confirmedReplaces() =>
+      (jsonDecode(service.store.file.readAsStringSync()) as Map<String, Object?>)['stewardReplaceConfirmed'] as List<Object?>? ?? const [];
 
   group('the right', () {
     test('off: refused as today; on: replaced, kept first, and not marked as its own', () async {
@@ -450,6 +459,30 @@ void main() {
       expect(records(), hasLength(1));
     });
 
+    test("a closed page, and the correction's own read fails: busy, and the next try replaces (R-4)", () async {
+      await boot();
+      final box = await note();
+      final rev = revision(p1, box);
+      await openAnother();
+      final folder = File(nb.pageFileForTest(p1)!).absolute.parent.path;
+      final store = gates.lastWhere((g) => g.directory.absolute.path == folder);
+      var failed = 0;
+      Future<void> read() async {
+        if (!'${StackTrace.current}'.contains('_stewardCorrect')) {
+          store.beforeReadOnce = read;
+          return;
+        }
+        failed++;
+        throw const FileSystemException('held for a moment');
+      }
+
+      store.beforeReadOnce = read;
+      refused(await replace(p1, box, rev: rev), AiLinkCode.busy, p1, box);
+      expect(failed, 1);
+      expect((await replace(p1, box, rev: rev)).ok, isTrue);
+      expect(textOf(inFile(p1, box)), newText);
+    });
+
     for (final open in [true, false]) {
       test('the level is no longer confirmed when the job starts, page ${open ? 'open' : 'closed'}: busy, and the next try asks (R-23)', () async {
         await boot();
@@ -494,6 +527,79 @@ void main() {
       refused(await replace(p1, box), AiLinkCode.notApproved, p1, box);
       expect(asked.map((a) => a.replaceOthers), [false, false]);
     });
+
+    // The confirmation can't be removed while the file that holds it is damaged.
+    for (final (name, until) in [('once', true), ('twice', false)]) {
+      test('switched off, and the confirmation cannot be removed $name: the page is saved all the same (R-1)', () async {
+        await boot();
+        final box = await note();
+        final file = service.store.file;
+        final whole = file.readAsStringSync();
+        final off = nb.stewardReplaceChoices(box).singleWhere((c) => !c.allow);
+        final folder = File(nb.pageFileForTest(p1)!).absolute.parent.path;
+        final store = gates.lastWhere((g) => g.directory.absolute.path == folder);
+        store.beforeReplaceOnce = () async {
+          if (until) file.writeAsStringSync(whole);
+        };
+        file.writeAsStringSync('damaged');
+        if (until) {
+          await off.run();
+        } else {
+          await expectLater(off.run(), throwsA(isA<NotebookException>().having((e) => e.message, 'message', replaceRightKeptText)));
+          expect(file.readAsStringSync(), 'damaged');
+          file.writeAsStringSync(whole);
+        }
+        expect(store.beforeReplaceOnce, isNull, reason: 'the page was saved');
+        expect(jsonEncode(dataOf(inFile(p1, box))), isNot(contains('replaceOthers')));
+        expect(confirmedReplaces(), hasLength(until ? 0 : 1));
+      });
+    }
+
+    test('switched off, and neither the page nor the confirmation can be changed: the user is told of both (R-1)', () async {
+      await boot();
+      final box = await note();
+      final file = service.store.file;
+      final whole = file.readAsStringSync();
+      final off = nb.stewardReplaceChoices(box).singleWhere((c) => !c.allow);
+      for (final g in gates) {
+        g.failReplace = const FileSystemException('disk full');
+      }
+      file.writeAsStringSync('damaged');
+      await expectLater(off.run(), throwsA(isA<NotebookException>().having((e) => e.message, 'message', replaceRightNothingText)));
+      for (final g in gates) {
+        g.failReplace = null;
+      }
+      // As it says: on and off again clears it.
+      file.writeAsStringSync(whole);
+      expect(confirmedReplaces(), hasLength(1));
+      await nb.setStewardReplacesOthers(box, codeId, true);
+      await nb.setStewardReplacesOthers(box, codeId, false);
+      expect(confirmedReplaces(), isEmpty);
+    });
+
+    for (final open in [true, false]) {
+      test('switched off while the question is up, page ${open ? 'open' : 'closed'}: Allow confirms nothing (R-1)', () async {
+        await boot();
+        final box = await note();
+        final p2 = await nb.createPage(binderPath: nb.binderOfPage(p1)!);
+        await nb.open(open ? p1 : p2);
+        unconfirm(p1, box);
+        final shownNow = Completer<void>();
+        final answer = Completer<bool>();
+        decide = (_) {
+          shownNow.complete();
+          return answer.future;
+        };
+        final r = replace(p1, box);
+        await shownNow.future;
+        if (!open) await nb.open(p1);
+        await nb.setStewardReplacesOthers(box, codeId, false);
+        if (!open) await nb.open(p2);
+        answer.complete(true);
+        refused(await r, AiLinkCode.notPermitted, p1, box);
+        expect(confirmedReplaces(), isEmpty);
+      });
+    }
   });
 
   group('the revision and the box as it is', () {
@@ -1190,6 +1296,70 @@ void main() {
       expect(tester.getSemantics(find.byKey(const ValueKey('versions-note'))), isSemantics(isLiveRegion: true));
     });
 
+    testWidgets('a question that opened above the dialog while it restores stays: the dialog removes itself alone (R-5)', (tester) async {
+      final box = await versions(tester);
+      await until(tester, () => shows('line 59'));
+      // Made outside the fake zone, where the restore waits for it.
+      final held = (await tester.runAsync(() async => Completer<void>()))!;
+      var keeping = false;
+      historyHook = (step, _) async {
+        if (step != 'published') return;
+        keeping = true;
+        await held.future;
+      };
+      final restore = tester.widget<FilledButton>(find.byKey(const ValueKey('versions-restore')));
+      await tester.runAsync(() async {
+        restore.onPressed!();
+      });
+      await until(tester, () => keeping);
+      bool? answer;
+      final request = AiApprovalRequest(app: 'Test', write: true, label: 'Mine', perWrite: false, expired: Completer<void>().future);
+      unawaited(showDialog<bool>(context: previousVersionsContextOf!()!, builder: (_) => AiApprovalDialog(request: request)).then((a) => answer = a));
+      await tester.pumpAndSettle();
+      expect(find.byType(AiApprovalDialog), findsOneWidget);
+      await tester.runAsync(() async => held.complete());
+      await until(tester, () => find.byType(PreviousVersionsDialog).evaluate().isEmpty);
+      await tester.pumpAndSettle();
+      expect(textOf(shown(box)), contains('line 59'));
+      expect(find.byType(AiApprovalDialog), findsOneWidget);
+      expect(answer, isNull, reason: 'only the user answers');
+      await tester.tap(find.text('Allow'));
+      await tester.pumpAndSettle();
+      expect(answer, isTrue);
+    });
+
+    for (final (what, seal) in [('sealed', true), ('encrypted', false)]) {
+      testWidgets('a box $what while a version is being restored: its text and the list go at once, and stay gone (R-6)', (tester) async {
+        final box = await versions(tester);
+        await until(tester, () => shows('line 59'));
+        final held = (await tester.runAsync(() async => Completer<void>()))!;
+        var keeping = false;
+        historyHook = (step, _) async {
+          if (step != 'published') return;
+          keeping = true;
+          await held.future;
+        };
+        final restore = tester.widget<FilledButton>(find.byKey(const ValueKey('versions-restore')));
+        await tester.runAsync(() async {
+          restore.onPressed!();
+        });
+        await until(tester, () => keeping);
+        expect(shows('line 59'), isTrue);
+        await tester.runAsync(() async {
+          final c = nb.current!;
+          final b = shown(box);
+          c.applyExternal(c.page.replaceNode(seal ? b.withSeal(BoxSeal(rev: b.rev, at: 1, by: 'steward')) : _with(b, {'encrypted': true})));
+        });
+        await until(tester, () => !shows('line 59'));
+        expect(find.byType(ListTile), findsNothing);
+        await tester.runAsync(() async => held.complete());
+        await until(tester, () => shows('Nothing was restored.') || shows('This box'));
+        expect(find.byKey(const ValueKey('version-text')), findsNothing);
+        expect(find.byType(ListTile), findsNothing);
+        expect(find.byKey(const ValueKey('versions-restore')), findsNothing);
+      });
+    }
+
     testWidgets('the toolbar button asks which, where there is more than one choice', (tester) async {
       final box = await versions(tester);
       await until(tester, () => shows('line 59'));
@@ -1206,6 +1376,73 @@ void main() {
       await tester.tap(find.text('Stop Mine replacing text I wrote'));
       await until(tester, () => !jsonEncode(nb.current!.boxSettingsOf(box)).contains('replaceOthers'));
     });
+
+    // Switching off while the confirmations can't be written: the user is told.
+    for (final menu in [true, false]) {
+      testWidgets('a refusal of the choice picked ${menu ? "in the box's menu" : 'in the dialog of choices'} is shown (U-1)', (tester) async {
+        late String box;
+        // Closed at the end of the body: what the app started under the test's
+        // clock finishes only while frames are pumped, not in a tear-down.
+        addTearDown(
+          () => tester.runAsync(() async {
+            if (!booted) return;
+            booted = false;
+            await nb.flush();
+            nb.dispose();
+            service.dispose();
+            await deleteTestFolder(root);
+          }),
+        );
+        await tester.runAsync(() async {
+          await boot();
+          box = await note();
+          await nb.open(p1);
+          await nb.flush();
+        });
+        tester.view.physicalSize = const Size(1600, 1600);
+        tester.view.devicePixelRatio = 1;
+        addTearDown(tester.view.reset);
+        final BuildContext Function() at;
+        if (menu) {
+          await tester.pumpWidget(NotedApp(notebook: nb, settings: AppSettings(null)));
+          at = () => tester.element(find.byType(Home));
+        } else {
+          await tester.pumpWidget(const MaterialApp(home: Scaffold(body: SizedBox())));
+          at = () => tester.element(find.byType(Scaffold));
+        }
+        previousVersionsContextOf = at;
+        addTearDown(() => previousVersionsContextOf = null);
+        await tester.pump(const Duration(milliseconds: 300));
+        if (menu) {
+          await tester.runAsync(() => tester.tapAt(tester.getCenter(find.byKey(ValueKey('box-chrome-$box'))), buttons: kSecondaryButton, kind: PointerDeviceKind.mouse));
+        } else {
+          await tester.runAsync(() async => unawaited(showReplaceChoicesDialog(NotebookStewardActions(() => nb).replaceChoices(box))));
+        }
+        final stop = find.text('Stop Mine replacing text I wrote');
+        await until(tester, () => stop.evaluate().isNotEmpty);
+        await tester.pump(const Duration(milliseconds: 300));
+        // Only now: the choices' names are read from it.
+        service.store.file.writeAsStringSync('damaged');
+        await tester.runAsync(() => tester.tap(stop));
+        await until(tester, () => shows(replaceRightKeptText));
+        await tester.pump(const Duration(milliseconds: 300));
+        expect(tester.getSize(find.textContaining(replaceRightKeptText)).width, lessThanOrEqualTo(440));
+        await tester.sendKeyEvent(LogicalKeyboardKey.enter); // OK has the focus
+        await tester.pumpAndSettle();
+        expect(find.textContaining(replaceRightKeptText), findsNothing);
+        await tester.pumpWidget(const SizedBox());
+        await tester.pump(const Duration(seconds: 1));
+        var flushed = false;
+        await tester.runAsync(() async => unawaited(nb.flush().then((_) => flushed = true)));
+        await until(tester, () => flushed);
+        booted = false;
+        nb.dispose();
+        service.dispose();
+        var deleted = false;
+        await tester.runAsync(() async => unawaited(deleteTestFolder(root).then((_) => deleted = true)));
+        await until(tester, () => deleted);
+      });
+    }
 
     testWidgets('the dialog refuses once another page is open, also one with the box id', (tester) async {
       final box = await versions(tester);
@@ -1541,6 +1778,33 @@ void main() {
       await nb.recoverNowForTest();
       expect(BoxSettings.read(dataOf(inFile(p1, box))['settings'])!.replacesOthers(StewardRef.forCode(codeId)), isFalse);
     });
+
+    for (final how in ['the setting', "the box's menu"]) {
+      test('switched off by $how while the page cannot be saved: allowed again elsewhere, it is asked about (R-1)', () async {
+        await boot();
+        final box = await note();
+        final file = File(nb.pageFileForTest(p1)!);
+        final on = file.readAsStringSync();
+        final rev = revision(p1, box);
+        await leaveUnsaved(() async {
+          final off = how == 'the setting'
+              ? nb.setStewardReplacesOthers(box, codeId, false)
+              : nb.stewardReplaceChoices(box).singleWhere((c) => !c.allow).run();
+          await expectLater(off, throwsA(isA<NotebookException>()), reason: 'the save failed');
+        });
+        expect(confirmedReplaces(), isEmpty);
+        refused(await replace(p1, box, rev: rev), AiLinkCode.busy, p1, box);
+        expect(asked, isEmpty, reason: 'an Allow now would confirm what the user just took away');
+        await nb.recoverNowForTest();
+        expect(file.readAsStringSync(), isNot(contains('replaceOthers')));
+        expect(confirmedReplaces(), isEmpty);
+        // Another computer switches it on.
+        file.writeAsStringSync(on);
+        decide = (_) async => false;
+        refused(await replace(p1, box), AiLinkCode.notApproved, p1, box);
+        expect(asked.single.replaceOthers, isTrue);
+      });
+    }
   });
 
   group('what is kept goes when the box is sealed elsewhere', () {
@@ -1638,6 +1902,28 @@ void main() {
       expect(latin1.decode(f.readAsBytesSync()), isNot(contains('zinnia')), reason: f.path);
     }
   });
+
+  for (final open in [true, false]) {
+    test('the level question nobody answered is logged by the box, never its text, page ${open ? 'open' : 'closed'} (R-3)', () async {
+      timings = const AiLinkTimings(approval: Duration(milliseconds: 200));
+      await boot();
+      final box = await note();
+      if (!open) await nb.open(await nb.createPage(binderPath: nb.binderOfPage(p1)!));
+      unconfirm(p1, box);
+      final all = jsonDecode(service.store.file.readAsStringSync()) as Map<String, Object?>;
+      expect(all.remove('stewardLevelsConfirmed'), isNotNull);
+      service.store.file.writeAsStringSync(jsonEncode(all));
+      decide = (_) => Completer<bool>().future;
+      refused(await replace(p1, box), AiLinkCode.timeout, p1, box);
+      expect(asked.single.replaceOthers, isFalse);
+      expect(asked.single.autoCommitName, oldText, reason: 'the question itself names the box by its first line');
+      final missed = service.log.entries().where((e) => e.op == AiActivityOp.approvalMissed).toList();
+      expect(missed.single.extra['asked'], 'confirm settings for box $box');
+      for (final f in data.listSync(recursive: true).whereType<File>()) {
+        expect(latin1.decode(f.readAsBytesSync()), isNot(contains('zinnia')), reason: f.path);
+      }
+    });
+  }
 
   test('Save a copy elsewhere: the copy has no right to replace, and the page keeps its own', () async {
     await boot();

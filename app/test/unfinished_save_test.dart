@@ -816,6 +816,25 @@ void main() {
       expect(kept.meta.aiAccess, AiAccess.guarded);
     });
 
+    test('the page moved on disk under one that turns a type off: its box is copied as it is', () async {
+      const strict = '00000000000000d2';
+      // A tracker's review goes from a copy that decodes the box.
+      const tracker =
+          '{"id":"00000000000000f1","type":"text","x":300,"y":40,"width":200,"height":60,"text":"Plan",'
+          '"noted":{"type":"$flowTypeId","v":1,"data":{"items":[],"review":{"of":"May"}}}}';
+      page(strict).writeAsStringSync(_page([], id: strict).replaceFirst('"title"', '"boxTypes": {"$flowTypeId": false}, "title"'));
+      page().writeAsStringSync(_page([tracker]));
+      temp().writeAsStringSync(_page([tracker], title: 'Plan B'));
+      final nb = await start();
+      expect(nb.disallowedBoxTypesFor(strict), contains(flowTypeId));
+      final p = onDisk();
+      page().writeAsStringSync(writePage(p.withMeta(p.meta.withParent(strict))));
+      await nb.keepUnfinishedSave(temp().path);
+      final kept = readPage(beside().singleWhere((f) => _same(f.path) != _same(page(strict).path)).readAsStringSync());
+      expect(kept.meta.title, 'Plan B');
+      expect(kept.nodes.whereType<BoxRecord>().single.data!.text, contains('"review"'));
+    });
+
     test('without the page beside the original the save stays', () async {
       page().writeAsStringSync(_more);
       final saved = _more.replaceFirst('"Plan"', '"Plan B"');

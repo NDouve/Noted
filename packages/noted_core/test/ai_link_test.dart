@@ -342,6 +342,20 @@ void main() {
     const never = AiLinkResponse.described(kind: 'page', id: 'p', role: 'reader');
     expect(never.encode(), contains('"expires":null'));
     expect((AiLinkResponse.decode(never.encode()) as AiLinkDescribed).expires, isNull);
+    // A role an older build doesn't know is passed on as it is.
+    final organize = AiLinkDescribed.of(
+      AiCode(
+        id: 'c',
+        target: const AiCodeTarget.binder('b'),
+        roleName: 'organize',
+        label: 'L',
+        hash: 'h',
+        created: DateTime.utc(2026),
+        expires: DateTime.utc(2027),
+      ),
+    );
+    expect(organize.encode(), jsonEncode({'ok': true, 'kind': 'binder', 'id': 'b', 'role': 'organize', 'expires': '2027-01-01T00:00:00.000Z'}));
+    expect((AiLinkResponse.decode(organize.encode()) as AiLinkDescribed).role, 'organize');
   });
 
   test('malformed responses are null', () {

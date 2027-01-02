@@ -7248,6 +7248,25 @@ void main() {
       expect(fileOf(t.a).readAsBytesSync(), bytes);
     });
 
+    // The standalone folders share one tree: the parent may have come to another of them.
+    test('closed page whose saved parent is a file the app has not seen yet, in another folder of pages in no binder: not writable, nothing decoded, file untouched', () async {
+      final t = await page(true);
+      await t.nb.addStandaloneFolder(folder.path);
+      await t.nb.flush();
+      const parent = 'abcdef0123456789';
+      final off = PageMeta.create(id: parent, title: '', order: 9).withBoxType('test.ai', false);
+      File('${folder.path}/$parent.canvas').writeAsStringSync(writePage(NotedPage.create(off)));
+      syncMeta(t.a, (m) => m.withParent(parent));
+      final read = savedRevision(t.a);
+      final bytes = fileOf(t.a).readAsBytesSync();
+      _Codec.decodes = 0;
+      final r = await append(t.nb, t.code, expect: read);
+      expect(r, isA<AiLinkError>());
+      expect((r as AiLinkError).code, AiLinkCode.notWritable, reason: r.message);
+      expect(_Codec.decodes, 0);
+      expect(fileOf(t.a).readAsBytesSync(), bytes);
+    });
+
     // The parents are read again under the folder lock: that read must not wait
     // for the write that makes it (a reading gives way to a live write for 10 s).
     for (final open in [false, true]) {
