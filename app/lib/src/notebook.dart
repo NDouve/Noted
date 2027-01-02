@@ -8369,7 +8369,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       done.complete();
       // A consumed copy of a page written back is re-checked against it.
       final ids = {for (final p in deleted.pages) p.id};
-      for (final m in _marksOf(ids)) {
+      for (final m in _marksOf(ids, deleted._locationOfPage)) {
         m.since = now();
         m.decideNow = false;
         _armConsumed(m);
@@ -21568,12 +21568,13 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   }
 
   // Whether [e] is of another page than the one with its id in [loc], as far as the
-  // lists say: its own folder lists such a page too, or is not there to say.
+  // lists say: its own folder lists such a page too, or is not there or listed to say.
   // [_homeOf] asks the drive.
   bool _ofOtherPage(RecoveryEntry e, String loc) {
     if (_otherBinderOf(e) != null) return true;
     final own = _locOfFolder(e.folder);
-    if (own == null || own == loc) return false;
+    if (own == null) return !_isKeptAt(e, loc);
+    if (own == loc) return false;
     return _isLocked(own) || _duplicatesAt(own, e.pageId).isNotEmpty;
   }
 
@@ -23298,8 +23299,16 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   // the copy held (consumedCopyHeld). If a sync client put an older file back
   // meanwhile, the merge is done again from the entry.
 
-  // The marks of the pages [ids], without those in an entry of another binder.
-  List<ConsumedCopy> _marksOf(Set<String> ids) => [for (final m in _consumedCopies.values) if (ids.contains(m.pageId) && !(_recovery?.indexEntries.any((e) => e.key == m.gen && _ofAnother(e)) ?? false)) m];
+  // The marks of the pages [ids], each where it is listed, else where [was] says. A
+  // page with that id in another folder is another one, whose mark stays as it is.
+  List<ConsumedCopy> _marksOf(Set<String> ids, String? Function(String id) was) => [for (final m in _consumedCopies.values) if (ids.contains(m.pageId) && _markAt(m, _loc[m.pageId] ?? was(m.pageId))) m];
+  bool _markAt(ConsumedCopy m, String? loc) => loc != null && (_recovery?.indexEntries.any((e) => e.key == m.gen && _isKeptAt(e, loc) && !_ofAnother(e)) ?? false);
+
+  // Whether [e] is kept for the folder of [loc], or was until that got its name now ([_settleCarried]).
+  bool _isKeptAt(RecoveryEntry e, String loc) {
+    final at = _key(_normalizePath(_storeOrFolder(loc).directory.path));
+    return _key(e.folder) == at || _carriedKept.any((c) => c.key.old.key == e.key && _key(c.to) == at);
+  }
 
   // Ends the mark of [gen], if any, and its timer.
   void _dropConsumed(String gen) {
@@ -23719,7 +23728,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
         final codecs = _mergeCodecs(id, [of, e.page]);
         redo = NotedPage.fromParts(redo.top, redo.meta, [
           for (final n in redo.nodes)
-            ?((m.touched.contains(n.id) ? null : _settledOf(m, n, of, codecs)) ?? of.node(n.id)),
+            ?((m.touched.contains(n.id) ? null : m.settledOf(n, of, codecs)) ?? of.node(n.id)),
         ]);
       }
       if (m.headerTouched) {
@@ -23825,7 +23834,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     final key = _key(path);
     final found = <ConsumedCopy>[];
     for (final m in _consumedCopies.values) {
-      if (!m.parked || m.unparked) continue;
+      if (!m.parked || m.unparked || !_markAt(m, _loc[m.pageId])) continue;
       // The page's actual file (a chosen or renamed one too), in its folder.
       final at = _loc[m.pageId];
       if (at == null) continue;
@@ -23871,7 +23880,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   // to the copy's again is no longer the user's own change. A box it moved or
   // edited is still required: a revert brings it back in the copy's version.
   void _noteOwnEdits(String id, NotedPage? base, NotedPage mine) {
-    final marks = base == null ? const <ConsumedCopy>[] : _marksOf({id});
+    final marks = base == null ? const <ConsumedCopy>[] : _marksOf({id}, (_) => _orphanLoc);
     if (base == null || marks.isEmpty) return;
     final edits = _ownEditsOf(base, mine);
     for (final m in marks) {
@@ -23887,7 +23896,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   // that came from a file.
   void _noteOwnRevisions(String id, NotedPage? from, NotedPage to) {
     if (from == null || identical(from, to)) return;
-    for (final m in _marksOf({id})) {
+    for (final m in _marksOf({id}, (_) => _orphanLoc)) {
       for (final n in to.nodes) {
         if (n is! BoxRecord) continue;
         final was = from.node(n.id);
@@ -23966,26 +23975,12 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     }
   }
 
-  // The copy's node [n] as a consumed copy's re-check requires it of the page
-  // [disk], without what the user settled since the merge (0120): the landed
-  // marker they dismissed and the versions they resolved away, [n] itself
-  // perhaps ([withoutSettledRecords]), unless [disk]'s box lacks what those
-  // revoke. Null when nothing of it is still open.
-  static CanvasNode? _settledOf(ConsumedCopy m, CanvasNode n, NotedPage disk, CodecRegistry codecs) {
-    if (n is! BoxRecord) return n;
-    final b = m.dismissed.contains(n.id) && n.landed != null ? n.withoutLanded() : n;
-    final r = m.resolved[n.id];
-    if (r == null) return b;
-    final on = disk.node(n.id);
-    return withoutSettledRecords(b, r, disk, codec: codecs.codecFor(on is BoxRecord ? on.typeId : n.typeId), kept: m.settledOn[n.id]);
-  }
-
   // A delete holding page(s) [d] was let go: their marks are decided by the
   // re-check that follows, with a read of the file (no file retires them).
   void _letGoConsumed(DeletedPages d) {
     final ids = {for (final p in d.pages) p.id};
     var any = false;
-    for (final m in _marksOf(ids)) {
+    for (final m in _marksOf(ids, d._locationOfPage)) {
       m.decideNow = true;
       any = true;
     }
@@ -24000,15 +23995,16 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     final rec = _recovery;
     if (rec == null) return;
     final ids = {for (final p in d.pages) p.id};
-    for (final m in _marksOf(ids)) {
+    for (final m in _marksOf(ids, d._locationOfPage)) {
       if (_disposed) return;
       final e = rec.indexEntries.where((x) => x.key == m.gen).firstOrNull;
       if (e == null) continue;
       try {
-        final at = _loc[m.pageId] ?? d._location;
+        final at = _loc[m.pageId] ?? d._locationOfPage(m.pageId);
         // A held folder's entry is never retired by the hold: it waits.
         if (_heldAt(at)) continue;
         final st = _storeOf(at);
+        if (_key(_normalizePath(st.directory.path)) != _key(e.folder)) continue; // only its own folder tells
         final path = st.pathFor(m.pageId);
         // Gone only when the read finds no file and no stub, with the folder there.
         final gone = await _underFolderLock(
@@ -29360,7 +29356,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       // Another device's delete: a consumed copy of the page is retired by the
       // re-check's read when it finds no file (the confirmation alone doesn't).
       var marked = false;
-      for (final m in _marksOf({id})) {
+      for (final m in _marksOf({id}, (_) => File(path).parent.path)) {
         m.decideNow = true;
         marked = true;
       }

@@ -649,4 +649,36 @@ void main() {
       expect(File('${root.path}/app/binders.json').readAsStringSync(), isNot(contains('"Typed"')));
     });
   }
+
+  // The page of a copy of the folder holds the text that the first binder's entry waits
+  // to see in its own page; a save there is not one of that page.
+  for (final (what, other) in [('a save', false), ('another device\'s change', true)]) {
+    test('$what of the page in a copy of a removed binder\'s folder: what is known of the first one\'s kept edits stays', () async {
+      await nb.open(nb.tree.roots.firstWhere((p) => nb.binderOfPage(p.id) == null).id);
+      final store = nb.recoveryStoreForTest!, was = readPage(text), copy = '${root.path}/Copy';
+      await nb.removeBinder(nb.binders.single.path);
+      final e = await store.write(folder: work, page: was.withMeta(was.meta.withTitle('Undone')), baseText: text, time: DateTime.utc(2026), landed: RecoveryLanded.settle(out: text, superseded: true));
+      await nb.refreshRecoveryIndexForTest();
+      expect(nb.supersededCountForTest, 1, reason: 'set-up');
+      final left = e.file.readAsStringSync();
+      Directory(copy).createSync();
+      for (final f in Directory(work).listSync().whereType<File>()) {
+        f.copySync('$copy/${f.uri.pathSegments.last}');
+      }
+      if (other) File('$copy/$page.canvas').writeAsStringSync(writePage(was.withMeta(was.meta.withTitle('Elsewhere'))));
+      await nb.addBinder(copy);
+      await nb.open(page);
+      expect(nb.binderOfPage(page), nb.binders.single.path, reason: 'set-up');
+      nb.current!.createBoxAt(const Bounds(40, 40, 0, 0));
+      await nb.flush();
+      await nb.open(nb.tree.roots.firstWhere((p) => nb.binderOfPage(p.id) == null).id);
+      expect(File('$copy/$page.canvas').readAsStringSync(), isNot(text), reason: 'set-up');
+      expect(e.file.readAsStringSync(), left, reason: "the mark of the first binder's entry changed");
+      await nb.removeBinder(nb.binders.single.path);
+      await nb.addBinder(work);
+      await replay();
+      expect(File('$work/$page.canvas').readAsStringSync(), text, reason: 'an edit that was undone came back');
+      expect(entries(), isEmpty);
+    });
+  }
 }
