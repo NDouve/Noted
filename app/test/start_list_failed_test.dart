@@ -93,8 +93,9 @@ void main() {
   }
 
   // The page with 'word 99.' and a note, and [a] in recovery only; Noted has ended.
-  // [slow]: on a slow disk the first save was kept as well, and that entry goes first.
-  Future<String> killedWith(List<Edit> a, {bool slow = false}) async {
+  // On a slow disk the first save was kept as well: that entry goes first, or the
+  // edits are kept beside it.
+  Future<String> killedWith(List<Edit> a) async {
     final nb = await start();
     id = nb.currentId!;
     nb.current!.insertBox(box('word 99.', 9900));
@@ -102,7 +103,8 @@ void main() {
     await over(nb.flush());
     other = await over(nb.createPage());
     await over(nb.open(id));
-    if (slow) await settle(nb, Duration.zero);
+    await settle(nb, Duration.zero);
+    expect(w.recFiles(), isEmpty, reason: 'set-up');
     store.failWith = accessDenied();
     for (final e in a) {
       e(nb.current!);
@@ -331,11 +333,15 @@ void main() {
 
             expectPreview();
             // Another page can be typed in meanwhile, and is saved.
+            // Its save has ended as well: one under way would be kept on leaving, and
+            // recovery stands still.
             await over(nb.open(other));
             add('word 7.')(nb.current!);
             await until(
               nb,
-              () => w.pageFile(other).readAsStringSync().contains('word 7.'),
+              () =>
+                  w.pageFile(other).readAsStringSync().contains('word 7.') &&
+                  !(nb.inFlightForTest ?? '').contains('save of page'),
               'the other page to be saved',
             );
             await over(nb.open(id));
@@ -490,7 +496,7 @@ void main() {
     test(
       'the list hangs, ${saves ? 'and a save is tried again' : 'asked for by something else'}: no other list waits behind it',
       () => clock.run(() async {
-        await killedWith([add('word 0.')], slow: true);
+        await killedWith([add('word 0.')]);
         final nb = await begin(First.fails);
         nb.recoveryStoreForTest!.hook = neverHangs((p) async {
           if (p == 'list') throw accessDenied();
@@ -709,8 +715,8 @@ void main() {
   );
 
   // What is on the disk at each step of a replay, and what a start from there gives.
-  // [stays]: the entries that no start lands.
-  Future<void> expectAtAnyStep(
+  // [stays]: the entries that no start lands. Returns the last of those starts.
+  Future<Notebook> expectAtAnyStep(
     void Function(String at) expectIt, {
     List<String> stays = const [],
   }) async {
@@ -743,12 +749,22 @@ void main() {
       await untilLanded(nb, stays);
       expectIt('killed at $at');
       expect(entryTexts(), stays, reason: at);
+      // The page, and the temp of a save under way then: this process takes that for
+      // a running one of its own, and leaves it as it is.
+      final temps = {
+        for (final f in disk.entries)
+          if (f.key.contains('$id.canvas.') && f.key.endsWith('.tmp')) f.key: f.value,
+      };
       expect(
-        w.pages.listSync().where((f) => f.path.contains(id)),
-        hasLength(1),
+        [for (final f in w.pages.listSync()) if (f.path.contains(id)) f.path],
+        unorderedEquals([w.pageFile(id).path, ...temps.keys]),
         reason: at,
       );
+      for (final f in temps.entries) {
+        expect(File(f.key).readAsBytesSync(), f.value, reason: at);
+      }
     }
+    return nb;
   }
 
   // An AI write to the page that waits for its code; its entry.
@@ -1162,6 +1178,78 @@ void main() {
         expect(entryTexts().single, contains('from AI.'));
       }),
     );
+  });
+
+  // A limit of 0226: recovery stops answering before what it kept of a slow save is
+  // marked or gone, and later edits are saved. The next start merges the older page
+  // again. Which text it shows is left open here; what was typed later is never lost.
+  group('a slow save is kept, recovery hangs, later edits are saved and Noted is killed:', () {
+    for (final step in ['tmp-written', 'mark-landed', 'delete']) {
+      test(
+        'at $step: the next start has every later edit, shown or as another version',
+        () => clock.run(() async {
+          final nb = await start();
+          id = nb.currentId!;
+          final gate = Completer<void>();
+          addTearDown(() {
+            if (!gate.isCompleted) gate.complete();
+          });
+          nb.recoveryStoreForTest!.hook = (p) async {
+            if (p != step || gate.isCompleted) return;
+            recoveryStopped = true;
+            await gate.future;
+          };
+          nb.current!.insertBox(box('word 99.', 9900));
+          nb.current!.insertBox(note = box('note 0.', -100));
+          store.slow = const Duration(seconds: 4);
+          await over(nb.flush());
+          store.slow = Duration.zero;
+          other = await over(nb.createPage());
+          await over(nb.open(id));
+          expect(recoveryStopped, isTrue, reason: 'set-up: recovery hangs');
+          for (final e in [add('word 0.'), remove('word 99.'), rename('note 1.')]) {
+            e(nb.current!);
+          }
+          await forward(nb, const Duration(seconds: 6));
+          await realIoUntil(() => words(inFile()).contains('word 0.'), 'the save');
+          expect(words(inFile()), ['note 1.', 'word 0.'], reason: 'set-up');
+          expect(nb.trouble.kind, TroubleKind.saved, reason: 'set-up');
+          final old = [
+            for (final f in w.rec.listSync(recursive: true).whereType<File>())
+              if (f.readAsStringSync().contains('note 0.')) f.path,
+          ];
+          expect(old, isNotEmpty, reason: 'set-up: the older page is still kept');
+          await kill(nb, gate);
+          recoveryStopped = false;
+
+          BoxConflict? typedLater(BoxRecord b) => b.conflicts
+              .where((c) => c.node?.text.contains('note 1.') ?? false)
+              .firstOrNull;
+          final next = await expectAtAnyStep((at) {
+            final page = inFile();
+            expect(
+              words(page).where((n) => n != 'word 99.'),
+              [anyOf('note 0.', 'note 1.'), 'word 0.'],
+              reason: '$at: only the deleted box may come back',
+            );
+            for (final b in page.nodes.whereType<BoxRecord>()) {
+              expect(conflictsAllReadable(b), isTrue, reason: at);
+              if (b.id == note.id && nameOf(b) != 'note 1.') {
+                expect(typedLater(b), isNotNull, reason: '$at: the later text');
+              }
+            }
+          });
+          // The user can take the later text, and it is saved.
+          final shown = next.current!.page.node(note.id)! as BoxRecord;
+          if (nameOf(shown) == 'note 1.') return;
+          expect(next.current!.readOnly, isFalse);
+          next.current!.resolveKeepTheirs(note.id, conflict: typedLater(shown));
+          await untilLanded(next);
+          expect(words(inFile()), containsAll(['note 1.', 'word 0.']));
+          expect(words(inFile()), isNot(contains('note 0.')));
+        }),
+      );
+    }
   });
 }
 
