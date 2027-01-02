@@ -15,6 +15,7 @@ import 'package:noted_mcp/noted_mcp.dart';
 import 'ai_test.dart' show FakeNoted;
 import 'closed_test.dart' show DeniedFile, codeOf, idWriter, readLog, token, writeStore;
 import 'fixture.dart';
+import 'support/unreadable_file.dart';
 
 /// Whether this runs as root (a container), whom read-only files don't stop.
 final bool _root = !Platform.isWindows && '${Process.runSync('id', ['-u']).stdout}'.trim() == '0';
@@ -118,6 +119,43 @@ void main() {
     expect(copies(), 1);
   });
 
+  // The publish of the page lands and loses its answer (a network folder).
+  for (final readable in [true, false]) {
+    test('an append whose publish lands and then fails, the page ${readable ? 'readable' : 'held'}: written once, its row kept', () async {
+      addTearDown(() {
+        debugPublishAsAndroid = null;
+        nonLinkPublisher = null;
+      });
+      var landed = false;
+      debugPublishAsAndroid = true;
+      nonLinkPublisher = (from, to, hook, {bool retainLink = false}) {
+        hook?.call();
+        if (FileSystemEntity.typeSync(to) != FileSystemEntityType.notFound) return false;
+        File(from).renameSync(to);
+        if (!to.endsWith('${Ids.aiOpen}.canvas')) return true;
+        landed = true;
+        throw const FileSystemException('lost', null, OSError('', 64));
+      };
+      final first = await IOOverrides.runZoned(
+        append,
+        createFile: (p) {
+          final real = Zone.root.run(() => File(p));
+          return !readable && landed && p.endsWith('${Ids.aiOpen}.canvas') ? UnreadableFile(real) : real;
+        },
+      );
+      expect(landed, isTrue);
+      expect(first.text, contains('may have been saved'));
+      expect([for (final r in rows()) r.state], [AiEntryState.started]);
+      debugPublishAsAndroid = nonLinkPublisher = null;
+      // Noted's sweep takes the kept aside away.
+      for (final f in page().parent.listSync()) {
+        if (f is File && f.path.contains('-NOTED-MCP-')) f.deleteSync();
+      }
+      expect((await append()).text, startsWith('Already written.'));
+      expect(copies(), 1);
+    });
+  }
+
   test('a crash between the publish and the landed row: the retry is a duplicate, and the row is added', () async {
     await append();
     dropLanded();
@@ -125,6 +163,60 @@ void main() {
     expect(copies(), 1);
     expect(rows().last.state, AiEntryState.landed);
   });
+
+  // The same row as if the try had been for page [page]; null: as an older
+  // server wrote it.
+  void onPage(String? page) {
+    final lines = [
+      for (final line in serverLog().readAsLinesSync())
+        if (parseAiEntryRow(line) == null)
+          line
+        else
+          jsonEncode({...(jsonDecode(line) as Map).cast<String, Object?>()..remove('page'), 'page': ?page}),
+    ];
+    serverLog().writeAsStringSync('${lines.join('\n')}\n');
+  }
+
+  test('the rows of a try name its page', () async {
+    await append();
+    expect([for (final r in rows()) r.page], [Ids.aiOpen, Ids.aiOpen]);
+  });
+
+  test('a crash after the publish, and the page has another title since: still a duplicate', () async {
+    await append();
+    dropLanded();
+    final p = readPage(page().readAsStringSync());
+    page().writeAsStringSync(writePage(p.withMeta(p.meta.withTitle('Another title'))));
+    expect((await append()).text, startsWith('Already written.'));
+    expect(copies(), 1);
+  });
+
+  for (final published in [true, false]) {
+    test('a crash ${published ? 'after' : 'before'} the publish of a try for another page: it cannot be told, nothing is written', () async {
+      if (published) {
+        await append();
+        dropLanded();
+      } else {
+        await expectLater(append(beforeReplace: (_) => throw StateError('crash')), throwsStateError);
+      }
+      onPage('another');
+      final before = page().readAsStringSync();
+      expect((await append()).text, aiEntryUnsureText);
+      expect(page().readAsStringSync(), before);
+    });
+
+    test('a crash ${published ? 'after' : 'before'} the publish, its row without a page: settled by the box, as before', () async {
+      if (published) {
+        await append();
+        dropLanded();
+      } else {
+        await expectLater(append(beforeReplace: (_) => throw StateError('crash')), throwsStateError);
+      }
+      onPage(null);
+      expect((await append()).text, startsWith(published ? 'Already written.' : 'Written to box aiA.'));
+      expect(copies(), 1);
+    });
+  }
 
   test('a crash, then a user edit: the server cannot tell, says so and writes nothing', () async {
     await append();
@@ -208,7 +300,7 @@ void main() {
     await append();
     final text = serverLog().readAsStringSync();
     expect(text, isNot(contains('wombat')));
-    expect(rows().first.toJson().keys, {'t', 'code', 'box', 'entry', 'content', 'attempt', 'state', 'before', 'after'});
+    expect(rows().first.toJson().keys, {'t', 'code', 'box', 'entry', 'content', 'attempt', 'state', 'before', 'after', 'page'});
     expect([for (final e in readLog(data)) e.op], ['write_entry', 'write_entry', 'write_box']);
   });
 

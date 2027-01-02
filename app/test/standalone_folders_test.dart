@@ -14,6 +14,7 @@ import 'package:noted_core/noted_core.dart';
 import 'support/settle_saves.dart';
 import 'support/page_save.dart';
 import 'support/notebook_folder.dart';
+import 'support/user_move.dart';
 
 void main() {
   late Directory root;
@@ -179,7 +180,7 @@ void main() {
       await nb.flush();
       nb.dispose();
       opened.clear();
-      await extra.delete(recursive: true);
+      await userDelete(extra, recursive: true);
 
       nb = make();
       await nb.load();
@@ -346,7 +347,7 @@ void main() {
         await nb.flush();
         nb.dispose();
         opened.clear();
-        await extra.delete(recursive: true);
+        await userDelete(extra, recursive: true);
         nb = make(pick: () async => null);
         await nb.load();
       });

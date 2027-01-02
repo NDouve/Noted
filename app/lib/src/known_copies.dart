@@ -35,6 +35,9 @@ class KnownCopies {
   // The folders seen with the id of a listed binder whose own folder was there too.
   final List<_Copy> _copies = [];
 
+  // The copies listed since, as `<id> <path key>`.
+  final Set<String> _listedCopies = {};
+
   // The identity of each binder's own folder as seen in this session, by binder id.
   final Map<String, String?> _seen = {};
 
@@ -76,8 +79,16 @@ class KnownCopies {
   /// The binder [id] is listed in the folder [path], which is there: its own, not a copy.
   void own(String id, String path) {
     final identity = _seen[id] = identityOf(path);
-    _copies.removeWhere((c) => _key(c.path) == _key(path) || (c.id == id && identity != null && c.identity == identity));
+    _copies.removeWhere((c) {
+      final isIt = _key(c.path) == _key(path) || (c.id == id && identity != null && c.identity == identity);
+      if (isIt && c.id == id) _listedCopies.add('$id ${_key(path)}');
+      return isIt;
+    });
   }
+
+  /// Whether the folder [path] was a known copy of the binder [id] when it was
+  /// listed in this session: what was kept for another folder stays there.
+  bool listedCopy(String id, String path) => _listedCopies.contains('$id ${_key(path)}');
 
   /// [paths] hold the binder [id] too, while its own folder is there.
   void found(String id, Iterable<String> paths) {

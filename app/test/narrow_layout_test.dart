@@ -17,6 +17,7 @@ import 'package:noted/src/search_panel.dart';
 import 'package:noted_canvas/noted_canvas.dart';
 import 'package:noted_core/noted_core.dart';
 
+import 'support/real_io.dart';
 import 'support/settle_saves.dart';
 import 'support/notebook_folder.dart';
 
@@ -61,10 +62,12 @@ void main() {
   }
 
   Future<void> until(WidgetTester t, bool Function() done) async {
-    for (var i = 0; i < 100 && !done(); i++) {
+    final going = inRealTime();
+    while (!done() && going()) {
       await t.pump(const Duration(milliseconds: 50));
       await t.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 30)));
     }
+    if (!done()) fail('Gave up waiting for the condition.');
     await t.pumpAndSettle();
   }
 
@@ -105,7 +108,7 @@ void main() {
     await t.tap(find.byKey(const ValueKey('sidebar-menu')));
     await t.pumpAndSettle();
     await t.tap(find.text('Beta'));
-    await settleIo(t);
+    await until(t, () => nb.currentId == second);
     expect(nb.currentId, second);
     expect(find.byType(PageTreeView), findsNothing);
     await close(t);

@@ -19,6 +19,7 @@ void main() {
     String? before = 'b',
     String? saved,
     String? after = 'a',
+    String? page,
     Duration ago = Duration.zero,
   }) => AiEntryRow(
     time: now.subtract(ago),
@@ -31,6 +32,7 @@ void main() {
     before: before,
     saved: saved,
     after: after,
+    page: page,
   );
   AiEntryView standing(List<AiEntryRow> rows, {String? except}) =>
       aiEntryStanding(rows, code: 'code', box: 'box', entry: 'e1', content: 'hash', now: now, except: except);
@@ -96,14 +98,41 @@ void main() {
 
   test('an open try is settled by the box in the file, and never guessed', () {
     final open = [row('t1', AiEntryState.started), row('t2', AiEntryState.started, before: 'live', saved: 's2', after: 'a2')];
-    expect(settleAiEntry(open, 'a2', held: true).row!.attempt, 't2');
-    expect(settleAiEntry(open, 'a', held: false).outcome, AiEntryOutcome.landed);
+    expect(settleAiEntry(open, 'a2', page: 'p', held: true).row!.attempt, 't2');
+    expect(settleAiEntry(open, 'a', page: 'p', held: false).outcome, AiEntryOutcome.landed);
     for (final at in ['b', 'live', 's2']) {
-      expect(settleAiEntry(open, at, held: false).outcome, AiEntryOutcome.notLanded, reason: at);
-      expect(settleAiEntry(open, at, held: true).outcome, AiEntryOutcome.unknown, reason: '$at, recovery holds the page');
+      expect(settleAiEntry(open, at, page: 'p', held: false).outcome, AiEntryOutcome.notLanded, reason: at);
+      expect(settleAiEntry(open, at, page: 'p', held: true).outcome, AiEntryOutcome.unknown, reason: '$at, recovery holds the page');
     }
-    expect(settleAiEntry(open, 'else', held: false).outcome, AiEntryOutcome.unknown);
-    expect(settleAiEntry(open, null, held: false).outcome, AiEntryOutcome.unknown);
+    expect(settleAiEntry(open, 'else', page: 'p', held: false).outcome, AiEntryOutcome.unknown);
+    expect(settleAiEntry(open, null, page: 'p', held: false).outcome, AiEntryOutcome.unknown);
+  });
+
+  test('an open try is settled only on the page its row names, and one for another page is never written again', () {
+    final on = row('t1', AiEntryState.started, page: 'p');
+    final off = row('t2', AiEntryState.started, page: 'q', after: 'a2');
+    expect(settleAiEntry([on], 'a', page: 'p', held: false).outcome, AiEntryOutcome.landed);
+    expect(settleAiEntry([on], 'b', page: 'p', held: false).outcome, AiEntryOutcome.notLanded);
+    for (final at in ['a2', 'b']) {
+      expect(settleAiEntry([off], at, page: 'p', held: false).outcome, AiEntryOutcome.unknown, reason: at);
+    }
+    final both = settleAiEntry([off, on], 'a', page: 'p', held: false);
+    expect(both.outcome, AiEntryOutcome.landed);
+    expect(both.row!.attempt, 't1');
+    expect(settleAiEntry([off, on], 'b', page: 'p', held: false).outcome, AiEntryOutcome.unknown);
+    expect(settleAiEntry([off, row('t3', AiEntryState.started)], 'b', page: 'p', held: false).outcome, AiEntryOutcome.unknown);
+  });
+
+  test('the page of a row is optional: kept over its states, and none for a row without one or with another value', () {
+    final r = row('t1', AiEntryState.started, page: 'p');
+    expect(r.toJson()['page'], 'p');
+    expect(parseAiEntryRow(jsonEncode(r.to(AiEntryState.landed, now).toJson()))!.page, 'p');
+    final old = row('t1', AiEntryState.started).toJson();
+    expect(old.containsKey('page'), isFalse, reason: 'written as before');
+    for (final page in [null, '', 7, {'id': 'p'}]) {
+      expect(AiEntryRow.fromJson({...old, 'page': page})!.page, isNull, reason: '$page');
+    }
+    expect(AiEntryRow.fromJson({...old, 'later': 1}), isNotNull, reason: 'a key it does not know is no reason to drop the row');
   });
 
   test('entry_id on the link: sent for an append, refused in another form or with a replace', () {

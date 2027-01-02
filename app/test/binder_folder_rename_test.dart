@@ -25,7 +25,7 @@ import 'package:noted/src/settings_panel.dart';
 import 'package:noted_canvas/noted_canvas.dart' show NotedLinkResult;
 import 'package:noted_core/noted_core.dart';
 import 'package:noted_core/src/storage/dataless.dart' show debugMarkDataless, debugUnmarkDataless;
-import 'package:noted_core/src/storage/exclusive_move.dart' show debugNoReplaceErrno;
+import 'package:noted_core/src/storage/exclusive_move.dart' show debugMoveAnswer, debugNoReplaceErrno;
 import 'package:noted_core/src/storage/folder_walk.dart' show debugAppleMode;
 import 'package:noted_mcp/noted_mcp.dart' show NotedLibrary;
 
@@ -1115,6 +1115,34 @@ void main() {
         if (point == 'rename-claimed' && last(path) == 'Work') Directory(path).createSync();
       };
       expect(await title(nb, b.path, 'Work'), 'Work 2');
+      expect(Directory(at('Work')).listSync(), isEmpty);
+    });
+
+    test('no answer for the move, and another folder at the name since: it says so, and the binder is found by its id', () async {
+      final nb = await started();
+      Directory(at('Mine')).createSync(recursive: true);
+      File('${at('Mine')}$sep$binderFileName').writeAsStringSync(Binder.create(id: 'aaaaaaaaaaaaaaaa', title: 'Nought', color: 'blue').write());
+      await nb.addBinder(at('Mine'));
+      final page = await nb.createPage(binderPath: at('Mine'));
+      await nb.open(standalone(nb));
+      expect(await title(nb, at('Mine'), 'Work'), 'Mine');
+      addTearDown(() => debugMoveAnswer = null);
+      debugMoveAnswer = (code, from, to) {
+        if (last(to) != 'Work') return code;
+        Directory(to).renameSync(at('Elsewhere'));
+        Directory(to).createSync();
+        return 5;
+      };
+      await expectLater(
+        nb.renameBinderFolderToTitle(at('Mine')),
+        throwsA(isA<NotebookException>().having((e) => e.message, 'message', contains('may have been renamed'))),
+      );
+      debugMoveAnswer = null;
+      await nb.checkFolders();
+      await settled(nb);
+      expect(last(pathOf(nb, 'Work')), 'Elsewhere');
+      expect(nb.binderOfPage(page), at('Elsewhere'));
+      expect(folders(), ['Elsewhere', 'Work']);
       expect(Directory(at('Work')).listSync(), isEmpty);
     });
 

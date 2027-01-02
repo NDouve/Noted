@@ -17,6 +17,7 @@ import 'package:noted_canvas/noted_canvas.dart';
 import 'package:noted_core/noted_core.dart';
 
 import 'fake_store.dart';
+import 'image_page.dart' show realUntil, settleReal;
 
 void main() {
   late FakeStore store;
@@ -342,8 +343,13 @@ void main() {
           leftAt: 'moved.damaged-0123456789ab',
         );
         await readAttachment(pngRef(), vs);
-        expect(vs.notices.single, contains('could not be moved aside'));
-        expect(vs.notices.single, contains('moved.damaged-0123456789ab'));
+        // It left its name; what is at the new one may be another writer's.
+        expect(vs.notices.single, contains('may have been kept as "moved.damaged-0123456789ab"'));
+        expect(vs.notices.single, isNot(contains('it is at')));
+        vs.notices.clear();
+        vs.result = (name) => VerifiedAttachment(AttachmentState.damaged, leftAt: name);
+        await readAttachment(pngRef(), vs);
+        expect(vs.notices.single, contains('could not be moved aside; it is at "$pngHash.png"'));
       },
     );
 
@@ -443,12 +449,8 @@ void main() {
               ),
             ),
           );
-          for (var i = 0; i < 3; i++) {
-            await t.runAsync(
-              () => Future<void>.delayed(const Duration(milliseconds: 30)),
-            );
-            await t.pump();
-          }
+          await realUntil(t, () => vs.notices.isNotEmpty, 'the notice');
+          await settleReal(t);
         }
 
         await show();
@@ -502,12 +504,8 @@ void main() {
             ),
           ),
         );
-        for (var i = 0; i < 3; i++) {
-          await t.runAsync(
-            () => Future<void>.delayed(const Duration(milliseconds: 30)),
-          );
-          await t.pump();
-        }
+        await realUntil(t, () => vs.readCalls > 0, 'the check');
+        await settleReal(t);
         expect(vs.readCalls, 1);
         for (var i = 0; i < 3; i++) {
           controller.editBox('i', data.copyWith(alt: 'edit $i'));
@@ -520,13 +518,7 @@ void main() {
         expect(vs.readCalls, 1, reason: 'rebuilds do not check again');
         // The folder changing is what makes it look again.
         vs.arrive('$pngHash.png', png);
-        for (var i = 0; i < 3; i++) {
-          await t.runAsync(
-            () => Future<void>.delayed(const Duration(milliseconds: 30)),
-          );
-          await t.pump();
-        }
-        expect(vs.readCalls, greaterThan(1));
+        await realUntil(t, () => vs.readCalls > 1, 'the second check');
       },
     );
 
@@ -568,20 +560,13 @@ void main() {
           ),
         ),
       );
-      await t.runAsync(
-        () => Future<void>.delayed(const Duration(milliseconds: 50)),
-      );
-      await t.pump();
+      await realUntil(t, () => vs.readCalls > 0, 'the first check');
       expect(vs.readCalls, 1);
       vs.arrive('$pngHash.png', png);
       vs.gate = null;
       c.complete();
-      for (var i = 0; i < 5; i++) {
-        await t.runAsync(
-          () => Future<void>.delayed(const Duration(milliseconds: 30)),
-        );
-        await t.pump();
-      }
+      await realUntil(t, () => vs.readCalls > 1, 'the second check');
+      await settleReal(t);
       expect(
         vs.readCalls,
         2,

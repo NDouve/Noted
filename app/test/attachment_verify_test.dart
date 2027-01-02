@@ -90,7 +90,7 @@ void main() {
       final kept = names.where((n) => n.contains('.kept-')).single;
       expect(File('${pages.path}/p.assets/$kept').readAsBytesSync(), good);
       expect(File('${pages.path}/p.assets/${damagedName(name, badHash)}').readAsBytesSync(), bad, reason: 'it moved before the failure');
-      expect(notices.single, contains('could not be set aside'));
+      expect(notices.single, contains('may have been kept as'));
       expect(notices.single, contains(damagedName(name, badHash)), reason: 'says where it is');
     });
 

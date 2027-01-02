@@ -17,6 +17,7 @@ import 'support/page_save.dart';
 import 'support/notebook_folder.dart';
 import 'support/marked_file.dart';
 import 'support/raw_fields.dart';
+import 'support/user_move.dart';
 
 Map<String, Object?> doc(String text) => {
   'document': {
@@ -766,7 +767,7 @@ void main() {
       final text = File(pathOf(id)).readAsStringSync();
       final chosen = named(id, ' 2');
       final dupe = '${dir.path}${sep}dupe.canvas';
-      File(pathOf(id)).renameSync(dupe);
+      await userMove(File(pathOf(id)), dupe);
       await nb.checkFile(pathOf(id));
       await nb.checkFile(dupe);
       await busyRetry(() => File(chosen).writeAsString(text));
@@ -841,14 +842,14 @@ void main() {
       final text = File(pathOf(id)).readAsStringSync();
       final second = named(id, ' (1)'); // no <id>.canvas next to it
       final chosen = named(id, ' 2');
-      File(pathOf(id)).renameSync(second);
+      await userMove(File(pathOf(id)), second);
       await nb.checkFile(pathOf(id));
       await nb.checkFile(second);
       await busyRetry(() => File(chosen).writeAsString(text));
       await nb.checkFile(chosen);
       await nb.adoptUnlistedPageFile(chosen, id);
       expect(nb.unreadable.map((u) => u.path), contains(second));
-      File(chosen).deleteSync();
+      await userDelete(File(chosen));
       await nb.checkFile(chosen);
       await nb.checkFolders();
       expect(nb.tree[id], isNotNull);

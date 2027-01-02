@@ -85,6 +85,18 @@ ModuleRegistry _modules() {
   return modules;
 }
 
+// The picture box decodes its image outside the test's clock, and a busy
+// machine takes longer: until the picture is there.
+Future<void> _pictureShown(WidgetTester t) async {
+  final picture = find.byWidgetPredicate((w) => w is RawImage && w.image != null);
+  for (var i = 0; i < 500 && picture.evaluate().isEmpty; i++) {
+    // no-fixed-wait: a step of a bounded poll on the picture.
+    await t.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 20)));
+    await t.pump(const Duration(milliseconds: 100));
+  }
+  expect(picture, findsOneWidget);
+}
+
 void main() {
   final skip = !Platform.isLinux;
 
@@ -114,15 +126,7 @@ void main() {
             home: Scaffold(body: PageCanvas(controller: c)),
           ),
         );
-        // The picture box decodes its image outside the test's clock, and a busy
-        // machine takes longer: until the picture is there.
-        final picture = find.byWidgetPredicate((w) => w is RawImage && w.image != null);
-        for (var i = 0; i < 500 && picture.evaluate().isEmpty; i++) {
-          // no-fixed-wait: a step of a bounded poll on the picture.
-          await t.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 20)));
-          await t.pump(const Duration(milliseconds: 100));
-        }
-        expect(picture, findsOneWidget);
+        await _pictureShown(t);
         // The page opens with its conflict's dialog.
         await t.tap(find.text('Silence'));
         await t.pumpAndSettle();
@@ -142,6 +146,7 @@ void main() {
         w.settings.theme = brightness == Brightness.dark ? ThemeSetting.dark : ThemeSetting.light;
         w.nb.current!.insertBoxes(lookPage().nodes.whereType<BoxRecord>().toList());
         await w.settle(t);
+        await _pictureShown(t);
         // The change of theme is animated.
         await t.pump(const Duration(seconds: 1));
         _noError(t);

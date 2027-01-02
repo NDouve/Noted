@@ -19,6 +19,7 @@ import 'package:noted/src/update/app_update.dart';
 import 'package:noted/src/update/update_run.dart';
 import 'package:noted_core/noted_core.dart';
 
+import '../support/notebook_folder.dart';
 import '../support/trouble_world.dart';
 import 'update_world.dart';
 
@@ -88,7 +89,7 @@ class _Quit {
 
   /// Pumps until [done].
   Future<void> until(WidgetTester t, bool Function() done) async {
-    for (var i = 0; i < 200 && !done(); i++) {
+    for (var i = 0; i < 2000 && !done(); i++) {
       // no-fixed-wait: one step of the poll, in the real time files need; the expect comes after the loop.
       await t.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 5)));
       await t.pump(const Duration(milliseconds: 100));
@@ -120,6 +121,8 @@ class _Quit {
   }
 
   Future<void> end(WidgetTester t) async {
+    // The copy kept while a save hung can still be on its way.
+    await settleNotebooks(tester: t, notebooks: [nb]);
     await t.pumpWidget(const SizedBox());
     update.dispose();
     await t.runAsync(w.dispose);

@@ -121,6 +121,18 @@ const List<Site> writeSites = [
   ),
   (
     'app/lib/src/attachment_copy.dart',
+    'final o = await step(tmp.open(mode: FileMode.write).then((f) => out = f));',
+    1,
+    _ownTemp,
+  ),
+  (
+    'app/lib/src/attachment_copy.dart',
+    'await step(o.writeFrom(parts.current));',
+    1,
+    _ownTemp,
+  ),
+  (
+    'app/lib/src/attachment_copy.dart',
     'await out.writeFrom(chunk);',
     1,
     _ownTemp,
@@ -659,55 +671,37 @@ const List<Site> uncoordinatedCallers = [
   ),
   (
     'packages/noted_core/lib/src/storage/exclusive_publish.dart',
-    'final ok = await publishExclusiveUncoordinated(',
+    '() => publishForAnswerUncoordinated(tmp, target, beforeOsCall: _busyUnless(expect, target, beforeOsCall)),',
+    1,
+    'the body of publishForAnswer\'s coordinated call',
+  ),
+  (
+    'packages/noted_core/lib/src/storage/exclusive_publish.dart',
+    'final answer = await publishForAnswerUncoordinated(',
     1,
     'the body of publishExclusiveIf\'s coordinated call',
   ),
   (
     'packages/noted_core/lib/src/storage/replace_if_unchanged.dart',
-    'if (await publishExclusiveUncoordinated(file, path, beforeOsCall: _refuseUnless(allowed))) {',
+    'final answer = await publishForAnswerUncoordinated(file, target, beforeOsCall: hook);',
     1,
-    '_keepAsConflictCopy: $_inCoordinated',
+    '_publishKept, for _keepAsConflictCopy, _restore and _keepForDelete: $_inCoordinated; for _sweepNamed: the body of sweepAsideFiles\'s coordinated call, or the direct pass when the folder is under no registered root',
   ),
   (
     'packages/noted_core/lib/src/storage/replace_if_unchanged.dart',
-    '() => publishExclusiveUncoordinated(tmp, target, beforeOsCall: beforePublish, retainLink: retainLink),',
+    '() => publishForAnswerUncoordinated(tmp, target, beforeOsCall: beforePublish, retainLink: retainLink),',
+    2,
+    '_publishAllowed and _replaceIfUnchanged: $_inCoordinated',
+  ),
+  (
+    'packages/noted_core/lib/src/storage/replace_if_unchanged.dart',
+    '() => publishForAnswerUncoordinated(',
     1,
     '_publishAllowed: $_inCoordinated',
   ),
   (
     'packages/noted_core/lib/src/storage/replace_if_unchanged.dart',
-    '() => publishExclusiveUncoordinated(',
-    1,
-    '_publishAllowed: $_inCoordinated',
-  ),
-  (
-    'packages/noted_core/lib/src/storage/replace_if_unchanged.dart',
-    '? await publishExclusiveUncoordinated(tmp, target, beforeOsCall: beforePublish, retainLink: retainLink)',
-    1,
-    '_replaceIfUnchanged: $_inCoordinated',
-  ),
-  (
-    'packages/noted_core/lib/src/storage/replace_if_unchanged.dart',
-    "if (await publishExclusiveUncoordinated(f, '\$dir\$sep\$targetName', beforeOsCall: _refuseUnless(allowed))) {",
-    1,
-    '_sweepNamed: the body of sweepAsideFiles\'s coordinated call, or the direct pass when the folder is under no registered root',
-  ),
-  (
-    'packages/noted_core/lib/src/storage/replace_if_unchanged.dart',
-    '() => publishExclusiveUncoordinated(aside, target, beforeOsCall: hook),',
-    1,
-    '_restore: $_inCoordinated',
-  ),
-  (
-    'packages/noted_core/lib/src/storage/replace_if_unchanged.dart',
-    'if (await _retry(() => publishExclusiveUncoordinated(file, target, beforeOsCall: hook))) {',
-    1,
-    '_keepForDelete: $_inCoordinated',
-  ),
-  (
-    'packages/noted_core/lib/src/storage/replace_if_unchanged.dart',
-    '}) => dropVerified(',
+    'return dropVerified(',
     1,
     '_dropAside: $_inCoordinated',
   ),
@@ -735,6 +729,16 @@ const List<Primitive> primitives = [
     'packages/noted_core/lib/src/storage/exclusive_publish.dart',
     'publishExclusiveIf',
     'coordinated',
+  ),
+  (
+    'packages/noted_core/lib/src/storage/exclusive_publish.dart',
+    'publishForAnswer',
+    'coordinated',
+  ),
+  (
+    'packages/noted_core/lib/src/storage/exclusive_publish.dart',
+    'publishNew',
+    'publishForAnswer',
   ),
   (
     'packages/noted_core/lib/src/storage/exclusive_move.dart',
@@ -773,7 +777,7 @@ const List<Primitive> primitives = [
   ),
   ('app/lib/src/attachment_copy.dart', '_createExclusive', 'coordinated'),
   ('app/lib/src/attachment_copy.dart', 'publishAttachment', '_publishDetailed'),
-  ('app/lib/src/attachment_copy.dart', '_publishDetailed', 'publishExclusive'),
+  ('app/lib/src/attachment_copy.dart', '_publishDetailed', 'publishForAnswer'),
 ];
 
 final RegExp _coordinatedUse = RegExp(r'\bcoordinated\s*(<[^>]*>)?\(');
@@ -980,10 +984,10 @@ void main() {
       expectOnly(
         found(
           RegExp(
-            r'\b(publishExclusiveUncoordinated|moveExclusiveUncoordinated|dropVerified)\(',
+            r'\b(publishExclusiveUncoordinated|publishForAnswerUncoordinated|moveExclusiveUncoordinated|dropVerified)\(',
           ),
           skip: (t) => RegExp(
-            r'^(Future<[A-Za-z]+>|MoveOutcome)\s+(publishExclusiveUncoordinated|moveExclusiveUncoordinated|dropVerified)\(',
+            r'^(Future<[A-Za-z]+>|MoveOutcome)\s+(publishExclusiveUncoordinated|publishForAnswerUncoordinated|moveExclusiveUncoordinated|dropVerified)\(',
           ).hasMatch(t),
         ),
         uncoordinatedCallers,

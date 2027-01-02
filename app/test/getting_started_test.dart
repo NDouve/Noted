@@ -23,6 +23,7 @@ import 'package:noted_core/noted_core.dart';
 
 import 'support/getting_started_sample.dart';
 import 'support/notebook_folder.dart';
+import 'support/same_path.dart';
 import 'support/settle_saves.dart';
 
 final String _sep = Platform.pathSeparator;
@@ -82,7 +83,7 @@ base class _Unlisted extends IOOverrides {
   final String path;
 
   @override
-  Directory createDirectory(String path) => path == this.path ? _UnlistedFolder(path) : super.createDirectory(path);
+  Directory createDirectory(String path) => samePath(path, this.path) ? _UnlistedFolder(path) : super.createDirectory(path);
 }
 
 class _UnlistedFolder implements Directory {

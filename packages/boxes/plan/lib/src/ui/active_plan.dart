@@ -146,6 +146,9 @@ final class PlanTextEntry {
   String? get problem => _problem;
   String? _problem;
 
+  // What a notice has of it.
+  String? _offered;
+
   PlanTextTarget get target => _target;
   PlanTextTarget _target;
 
@@ -184,6 +187,7 @@ final class ActivePlan extends ChangeNotifier {
     PlanDetails? details,
     this._pencilOnly,
     this._onAnnounce,
+    this._onTextLost,
     this._choosePage,
     this._files,
     this.picture,
@@ -209,6 +213,10 @@ final class ActivePlan extends ChangeNotifier {
   final CanvasController _canvas;
   final ValueListenable<bool>? _pencilOnly;
   final void Function(String words)? _onAnnounce;
+
+  // Told of a name that can't be written, and why, when its field has the only copy
+  // and may go.
+  final void Function(String why, String typed)? _onTextLost;
   final Future<LinkablePage?> Function()? _choosePage;
 
   // Null where the page keeps no files.
@@ -1792,8 +1800,9 @@ final class ActivePlan extends ChangeNotifier {
     if (state != LiveState.blocked && isInFocus) {
       // It was said, but at the field. The panel closed, and the plan stays.
       if (why != null) refuse(why);
+      _offerTyped(entry, why);
     } else {
-      _keepTyped(entry.controller.text, isTakenAway: isTakenAway);
+      _keepTyped(entry, why, isTakenAway: isTakenAway);
     }
     _sync();
   }
@@ -1812,15 +1821,23 @@ final class ActivePlan extends ChangeNotifier {
   // version or at all, so [typed] goes in a new one below it, as the labels of
   // symbols; or it is kept until the plan is edited again, when the page takes no
   // box now or the user deleted this one.
-  void _keepTyped(String typed, {required bool isTakenAway}) {
+  //
+  // None beside a sealed box: its text stays with it, so a name it can take is
+  // its other version. A notice has what goes in no box, unless one can be made
+  // of it again.
+  void _keepTyped(PlanTextEntry entry, String? why, {required bool isTakenAway}) {
     const codec = PlanCodec();
-    final node = _canvas.page.node(boxId);
-    final isLost = node == null ? isTakenAway : _isUnwritable;
-    final data = isLost && _mayUse(codec.typeId) ? _planOf(typed) : null;
-    if (data == null) {
+    final typed = entry.controller.text;
+    void keep() {
       _kept = typed;
-      return;
+      _offerTyped(entry, why);
     }
+
+    final node = _canvas.page.node(boxId);
+    final isSealed = node is BoxRecord && node.isSealed;
+    final isLost = node == null ? isTakenAway : !isSealed && _isUnwritable;
+    final data = isLost && _mayUse(codec.typeId) ? _planOf(typed) : null;
+    if (data == null) return keep();
     final place = _place;
     final box = BoxRecord.create(
       id: newId(),
@@ -1839,11 +1856,16 @@ final class ActivePlan extends ChangeNotifier {
     );
     _canvas.insertBox(box);
     // The page may be closed.
-    if (_canvas.page.node(box.id) == null) {
-      _kept = typed;
-      return;
-    }
+    if (_canvas.page.node(box.id) == null) return keep();
     announce('This plan can\'t be changed now. What you typed is in a new box.');
+  }
+
+  // Has a notice offer what is typed in [entry], once for the same text.
+  void _offerTyped(PlanTextEntry entry, String? why) {
+    final typed = entry.controller.text;
+    if (entry.isNumber || !_isTyped(entry) || typed.trim().isEmpty || entry._offered == typed) return;
+    entry._offered = typed;
+    _onTextLost?.call('What you typed isn\'t saved. ${why ?? 'This plan can\'t be changed now.'}', typed);
   }
 
   // Where the box was last.
@@ -2101,7 +2123,11 @@ final class ActivePlan extends ChangeNotifier {
 
   // Registered after [_hostCommit] for no box (no id is empty), so it runs only
   // when the host asks for all that is open, as an undo by the user does.
-  void _hostAskedAll() => _isTakenAway = false;
+  // What was refused may go with the page or the app: a notice has it too.
+  void _hostAskedAll() {
+    _isTakenAway = false;
+    if (_text case final entry?) _offerTyped(entry, entry.problem ?? _notice?.text);
+  }
 
   /// Focus view is left, or the plan can't be edited any more. What is under
   /// way is dropped and a name is written.

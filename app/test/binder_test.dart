@@ -10,6 +10,7 @@ import 'package:noted/src/notebook.dart';
 import 'package:noted_core/noted_core.dart';
 import 'support/page_save.dart';
 import 'support/notebook_folder.dart';
+import 'support/user_move.dart';
 
 /// A binder page store whose [corruptAt]th write is damaged after it lands.
 class CorruptingStore extends PageStore {
@@ -213,7 +214,7 @@ void main() {
     await nb.load();
     final a = await nb.addBinder(folder.path);
     await nb.flush();
-    await folder.delete(recursive: true);
+    await userDelete(folder, recursive: true);
 
     final again = make();
     await again.load();
@@ -377,9 +378,9 @@ void main() {
       addTearDown(() => Notebook.forceCopyMoveForTest = false);
       nb.dispose();
       opened.clear();
-      await Directory(folder.path).delete(recursive: true);
+      await userDelete(Directory(folder.path), recursive: true);
       await folder.create();
-      settings.deleteSync();
+      await userDelete(settings);
       final bad = make(factory: (d) => CorruptingStore(d, corruptAt: 2));
       await bad.load();
       final target = await bad.addBinder(folder.path);

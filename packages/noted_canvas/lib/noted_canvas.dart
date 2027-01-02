@@ -8,6 +8,7 @@ library;
 
 export 'src/attachment_convert.dart';
 export 'src/attachment_store.dart';
+export 'src/box_field_history.dart';
 export 'src/box_host.dart'
     show
         BoxHost,
@@ -55,3 +56,4 @@ export 'src/read_only_banner.dart';
 export 'src/scroll_cue.dart';
 export 'src/toolbar_layout.dart';
 export 'src/toolbar_placeholders.dart';
+export 'src/typed_text_notice.dart';

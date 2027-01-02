@@ -19,6 +19,7 @@ import 'package:noted_sync/noted_sync.dart';
 
 import 'support/onedrive_world.dart';
 import 'support/notebook_folder.dart';
+import 'support/user_move.dart';
 
 RoundResult _round({List<String> paths = const [], Object? error}) {
   final r = RoundResult()..changedPaths.addAll(paths);
@@ -328,7 +329,7 @@ void main() {
       final q = GuardQuestion(['$oneDrivePageId.canvas']);
       w.runner.answerResult = _round(paths: [orig.path]);
       await t.runAsync(() async {
-        await orig.delete();
+        await userDelete(orig);
         await w.sync.answerGuard(q, remove: true);
       });
       await t.pump();
@@ -393,7 +394,7 @@ void main() {
         final journal = syncJournalFile(oneDriveStateDir(w.support, w.accountKey, oneDriveRootId));
         await journal.parent.create(recursive: true);
         await journal.writeAsString('{}');
-        await w.workingCopy.delete(recursive: true);
+        await userDelete(w.workingCopy, recursive: true);
         await w.nb.checkFolders();
       });
       expect(w.nb.standaloneFolders.single.available, isFalse);

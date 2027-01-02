@@ -1186,6 +1186,135 @@ void main() {
     List<String> keptFor() => [for (final f in entries()) last((jsonDecode(f.readAsStringSync()) as Map)['folder'] as String)]..sort();
     Future<String> titleNow(String page) async => readPage(await textWhenThere(File('${at('New')}$sep$page.canvas'))).meta.title;
 
+    for (final how in ['the folder is back as it was', 'the folder got another name', 'the page is moved in Noted']) {
+      test('two kept edits of one page keep their order and times: $how', () async {
+        final t = await started();
+        final id = how == 'the page is moved in Noted' ? t.sub : t.page;
+        final was = File('${at('Old')}$sep$id.canvas').readAsStringSync();
+        final read = readPage(was);
+        final box = BoxRecord.create(
+          id: 'typedthendeleted',
+          typeId: 'test.other',
+          dataVersion: 1,
+          bounds: const Bounds(300, 300, 100, 40),
+          data: RawJson.encode({'n': 1}),
+          snapshotText: 'x',
+          rev: 'r-x',
+        );
+        final added = writePage(NotedPage.fromParts(read.top, read.meta, [...read.nodes, box]));
+        final rec = t.nb.recoveryStoreForTest!;
+        final when = DateTime.now().subtract(const Duration(minutes: 1));
+        // The newer one (the box deleted again) holds the first slot, the older one (added) another.
+        final newer = await rec.write(folder: at('Old'), page: read, baseText: added, time: when.add(const Duration(seconds: 1)));
+        final older = await rec.write(folder: at('Old'), page: readPage(added), baseText: was, time: when, freshSlot: true);
+        await rec.list(); // the order a start lists them in
+        var folder = at('Old');
+        var times = [older.time, newer.time];
+        if (how == 'the folder got another name') {
+          folder = at('New');
+          times = const [];
+          t.nb.binderHook = (point, _) async {
+            if (point == 'find-kept-carried') times = [for (final e in rec.entriesFor(folder, id)) e.time]..sort();
+          };
+          renameOnDisk('Old', 'New');
+          await t.nb.checkFolders();
+        } else if (id == t.sub) {
+          folder = '${root.path}${sep}pages';
+          expect(await t.nb.moveToLocation(id, binderPath: null), isTrue);
+        }
+        await t.nb.recoverNowForTest();
+        await t.nb.recoverNowForTest();
+        final now = readPage(File('$folder$sep$id.canvas').readAsStringSync());
+        expect(now.node('typedthendeleted'), isNull, reason: 'the newer edit deleted it');
+        expect(times, [older.time, newer.time], reason: 'no edit gets newer by being moved');
+      });
+    }
+
+    // A copy of a page's older version, kept only because a box in it may hold a file: no edit.
+    Future<RecoveryEntry> keepCopy(({Notebook nb, String page, String sub, String id}) t) async {
+      final file = File('${at('Old')}$sep${t.page}.canvas');
+      final page = readPage(file.readAsStringSync());
+      NotedPage withBox(int n) => page.insertNode(
+        BoxRecord.create(
+          id: 'unknown',
+          typeId: 'test.other',
+          dataVersion: 1,
+          bounds: const Bounds(300, 300, 100, 40),
+          data: RawJson.encode({'n': n}),
+          snapshotText: 'x',
+          rev: 'r-$n',
+        ),
+      );
+      file.writeAsStringSync(writePage(withBox(2)));
+      final text = writePage(withBox(1));
+      final copy = await t.nb.recoveryStoreForTest!.write(
+        folder: at('Old'),
+        page: withBox(1),
+        baseText: text,
+        time: DateTime.now(),
+        freshSlot: true,
+        landed: RecoveryLanded.settle(out: text, superseded: true),
+      );
+      expect(t.nb.isKeptEdit(copy), isFalse, reason: 'set-up');
+      await t.nb.recoverNowForTest();
+      expect(entries(), hasLength(1), reason: 'set-up: it holds what nothing else does');
+      return copy;
+    }
+
+    Future<void> expectCopyIn(Notebook nb, String name, RecoveryEntry copy) async {
+      await nb.flush();
+      expect(keptFor(), [name]);
+      final e = nb.recoveryStoreForTest!.indexEntries.single;
+      expect((e.pageText, e.baseText, e.landed?.out, e.landed?.superseded, e.time), (copy.pageText, copy.baseText, copy.pageText, true, copy.time));
+      expect(nb.isKeptEdit(e), isFalse);
+      expect(nb.heldPagesFor(at(name)), 0);
+    }
+
+    for (final stopped in [false, true]) {
+      test('a copy kept only for its files goes along with a renamed folder, as it is${stopped ? ', after a try that was stopped' : ''}', () async {
+        final t = await started();
+        final copy = await keepCopy(t);
+        if (stopped) {
+          await t.nb.recoveryStoreForTest!.write(folder: at('New'), page: copy.page, baseText: copy.baseText, time: copy.time, freshSlot: true, landed: copy.landed);
+        }
+        renameOnDisk('Old', 'New');
+        await t.nb.checkFolders();
+        expect((last(byId(t.nb, t.id).path), byId(t.nb, t.id).available), ('New', true));
+        await expectCopyIn(t.nb, 'New', copy);
+        await t.nb.recoverNowForTest();
+        await expectCopyIn(t.nb, 'New', copy);
+        // The same after a start.
+        await close(t.nb);
+        final again = make();
+        await again.load();
+        await expectCopyIn(again, 'New', copy);
+      });
+    }
+
+    test('a copy kept only for its files does not stop "Rename folder to match title", and goes along', () async {
+      final t = await started();
+      final copy = await keepCopy(t);
+      await t.nb.updateBinder(at('Old'), title: 'Fresh');
+      await t.nb.renameBinderFolderToTitle(at('Old'));
+      expect((last(byId(t.nb, t.id).path), byId(t.nb, t.id).available), ('Fresh', true));
+      await expectCopyIn(t.nb, 'Fresh', copy);
+    });
+
+    test('an edit beside such a copy still stops that rename', () async {
+      final t = await started();
+      await keepCopy(t);
+      await t.nb.updateBinder(at('Old'), title: 'Fresh');
+      final rec = t.nb.recoveryStoreForTest!;
+      await rec.write(
+        folder: at('Old'),
+        page: NotedPage.create(PageMeta.create(id: 'eeeeeeeeeeeeeeee', title: 'Kept', order: 0)),
+        baseText: null,
+        time: DateTime.now(),
+      );
+      await expectLater(t.nb.renameBinderFolderToTitle(at('Old')), throwsA(isA<NotebookException>().having((e) => e.message, 'message', contains('has kept edits'))));
+      expect(Directory(at('Old')).existsSync(), isTrue);
+    });
+
     test('edits kept for pages that are in the folder it is in now go with it, and land there once', () async {
       final t = await started();
       await keep(t, t.page, 'Kept');
@@ -1200,6 +1329,25 @@ void main() {
       expect(last(byId(t.nb, t.id).path), 'New');
       expect((await titleNow(t.page), await titleNow(t.sub)), ('Kept', 'Kept below'));
       expect(entries(), isEmpty);
+    });
+
+    test('a copy that a stopped try left for the new folder goes only while the entry it is of is there', () async {
+      final t = await started();
+      final e = await keep(t, t.page, 'Kept');
+      final rec = t.nb.recoveryStoreForTest!;
+      await rec.write(folder: at('New'), page: e.page, baseText: e.baseText, time: e.time, freshSlot: true);
+      renameOnDisk('Old', 'New');
+      var ran = false;
+      final without = <String>[];
+      rec.hook = (p) async {
+        if (ran && !entries().any((f) => f.readAsStringSync().contains('Kept'))) without.add(p);
+        if (p != 'delete' || ran) return;
+        ran = true;
+        e.file.deleteSync(); // another program
+      };
+      await t.nb.checkFolders();
+      expect(ran, isTrue);
+      expect(without, isEmpty, reason: 'a stop there would lose the edit');
     });
 
     test('an edit kept while the only other folder is a copy that was there before: it is not put into the copy', () async {
@@ -1797,6 +1945,95 @@ void main() {
         });
       }
 
+      // The copy of the edit, for the folder it is in now, that waits: neither the page nor
+      // the list can be written.
+      Future<RecoveryEntry> waiting() async {
+        refused.add('${t.page}.canvas');
+        await t.nb.checkFolders();
+        expect(keptFor(), ['New', 'Old'], reason: 'set-up');
+        return t.nb.recoveryStoreForTest!.indexEntries.singleWhere((e) => last(e.folder) == 'New');
+      }
+
+      test('and the copy goes away from outside: its old entry stays, and lands when the folder is opened after a start', () async {
+        final copy = await waiting();
+        copy.file.deleteSync();
+        await t.nb.recoverNowForTest(); // lists recovery
+        await t.nb.checkFolders();
+        expect(keptFor(), ['Old'], reason: 'the only one with the edit');
+        await close(t.nb);
+        unregisterCoordinator(root.path);
+        final nb = make();
+        await nb.load();
+        await nb.checkFolders();
+        // Nothing saved says that it is the binder's own folder, so the user does.
+        stillAway(nb, t.id, 'no record');
+        expect(keptFor(), ['Old']);
+        nb.questioner = (_, _) async => true;
+        await nb.addBinderChecked(at('New'), create: false, expectId: t.id);
+        await nb.checkFolders();
+        expect(await titleNow(t.page), 'Kept');
+        expect(entries(), isEmpty);
+      });
+
+      test('and the copy goes away from outside, while another binder has a file of its key there: both entries stay', () async {
+        final copy = await waiting();
+        final theirs = File(copy.file.path.replaceFirst('.entry', '_dup2.entry'));
+        final text = jsonEncode({...jsonDecode(copy.file.readAsStringSync()) as Map<String, Object?>, 'binder': 'another'});
+        theirs.writeAsStringSync(text);
+        copy.file.deleteSync(); // another program
+        await t.nb.recoverNowForTest(); // lists recovery
+        for (var i = 0; i < 3; i++) {
+          await t.nb.checkFolders();
+          expect(keptFor(), ['New', 'Old'], reason: 'only the old one has the edit for its own binder');
+        }
+        expect(theirs.readAsStringSync(), text);
+      });
+
+      for (final by in ['a newer edit', 'an unfinished write of a newer edit']) {
+        test('and the copy is replaced by $by: the old entry goes, and only while that one is there', () async {
+          final copy = await waiting();
+          final rec = t.nb.recoveryStoreForTest!;
+          final page = copy.page.withMeta(copy.page.meta.withTitle('Newer')), time = copy.time.add(const Duration(minutes: 1));
+          if (by == 'a newer edit') {
+            await rec.write(folder: at('New'), page: page, baseText: copy.baseText, time: time);
+          } else {
+            final j = jsonDecode(copy.file.readAsStringSync()) as Map<String, Object?>;
+            File('${copy.file.path}.${DateTime.now().microsecondsSinceEpoch}-9.tmp')
+                .writeAsStringSync(jsonEncode({...j, 'time': time.toIso8601String(), 'page': writePage(page)}));
+            await rec.list();
+          }
+          expect(keptFor(), ['New', 'Old'], reason: 'set-up');
+          expect(copy.file.readAsStringSync(), contains('Newer'), reason: 'set-up');
+          final text = copy.file.readAsStringSync();
+          rec.hook = (p) async {
+            if (p != 'delete') return;
+            rec.hook = null;
+            copy.file.deleteSync(); // another program
+          };
+          await t.nb.checkFolders();
+          expect(rec.hook, isNull);
+          expect(keptFor(), ['Old'], reason: 'nothing else has the edit');
+          copy.file.writeAsStringSync(text);
+          await t.nb.checkFolders();
+          expect(keptFor(), ['New']);
+        });
+      }
+
+      test('and the copy lands and its file is gone by then: its old entry goes with it', () async {
+        final copy = await waiting();
+        refused.remove('${t.page}.canvas');
+        var ran = false;
+        t.nb.syncHook = (p, path) async {
+          if (p != 'recover-published' || ran) return;
+          ran = true;
+          copy.file.deleteSync(); // another program
+        };
+        await t.nb.recoverNowForTest();
+        expect((ran, await titleNow(t.page)), (true, 'Kept'));
+        await t.nb.checkFolders();
+        expect(entries(), isEmpty, reason: 'or it would hold the old name for ever');
+      });
+
       test('and the copy is discarded: its old entry goes with it', () async {
         refused.add('${t.page}.canvas');
         await t.nb.checkFolders();
@@ -2044,6 +2281,22 @@ void main() {
       await t.nb.checkFolders();
       await t.nb.undoDelete(d);
       expect(File('${at('Old')}$sep${t.page}.canvas').existsSync(), isTrue);
+    });
+
+    test('a delete that can still be undone keeps the old folder, and the binder is found again once it is let go', () async {
+      final t = await started();
+      final d = await t.nb.delete(t.page);
+      renameOnDisk('Old', 'New');
+      await t.nb.checkFolders();
+      stillAway(t.nb, t.id, 'Undo is offered');
+      await expectLater(t.nb.undoDelete(d), throwsA(isA<PagesNotRestoredException>()));
+      expect(t.nb.isHeldDelete(d), isTrue);
+      t.nb.discardDeleted(d);
+      for (var i = 0; i < 4 && last(byId(t.nb, t.id).path) != 'New'; i++) {
+        await t.nb.checkFolders();
+      }
+      expect(last(byId(t.nb, t.id).path), 'New');
+      expect(byId(t.nb, t.id).available, isTrue);
     });
   });
 

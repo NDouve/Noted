@@ -233,19 +233,20 @@ final class TextFileModule extends BoxModule<TextFileData> {
     ExportContext context,
   ) async {
     if (format.id != 'original') return null;
-    final draft = data.draft;
     final read = await readAttachment(data.file, context.attachments);
-    final fileBytes = read.bytes;
-    if (draft == null) {
-      return fileBytes == null ? null : ExportedFile(data.file.name, fileBytes);
-    }
+    final bytes = _currentBytes(data, read.bytes);
+    return bytes == null ? null : ExportedFile(data.file.name, bytes);
+  }
+
+  // [fileBytes], the file of [data], with a pending draft in it; null when there
+  // is neither.
+  static Uint8List? _currentBytes(TextFileData data, Uint8List? fileBytes) {
+    final draft = data.draft;
+    if (draft == null) return fileBytes;
     final decoded = fileBytes == null ? null : decodeTextFile(fileBytes);
-    return ExportedFile(
-      data.file.name,
-      decoded == null
-          ? encodeTextFile(draft, const TextFileFormat())
-          : encodeEditedTextFile(decoded, draft),
-    );
+    return decoded == null
+        ? encodeTextFile(draft, const TextFileFormat())
+        : encodeEditedTextFile(decoded, draft);
   }
 
   @override
@@ -630,7 +631,7 @@ class _TextFileBoxState extends State<_TextFileBox> {
     } else if (_canvas != null) {
       // [_isCurrent] has just run the live-record guard, with nothing awaited
       // since.
-      if (_canvas!.commit(widget.box.boxId, next) == null) return false;
+      if (_canvas!.commit(widget.box.boxId, next, isEdit: false) == null) return false;
     } else {
       widget.box.commit(next);
     }
@@ -643,8 +644,10 @@ class _TextFileBoxState extends State<_TextFileBox> {
     final ref = _data.file;
     if (store == null) return;
     final read = await readAttachment(ref, store);
-    final bytes = read.bytes;
-    if (bytes == null || !mounted) return;
+    if (!mounted) return;
+    // With the text that isn't saved yet, as an export has it.
+    final bytes = TextFileModule._currentBytes(_data, read.bytes);
+    if (bytes == null) return;
     // A file the system would run is opened only after the user says so.
     if (needsOpenConfirmation(displayName: ref.name, storedName: ref.file)) {
       if (!await confirmOpenRunnable(context, ref.name, storedName: ref.file)) {
@@ -750,6 +753,7 @@ class _TextFileBoxState extends State<_TextFileBox> {
     box: _live,
     codec: _codec,
     textOf: (d) => d.draft ?? _loaded?.text ?? '',
+    isTextHere: (d) => d.draft != null || d.file == _loadedRef,
     withText: (d, text) => TextFileData(
       file: d.file,
       preview: d.preview,

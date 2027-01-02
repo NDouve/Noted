@@ -168,6 +168,7 @@ void main() {
 
     Future<void> finish(WidgetTester t) async {
       await t.pumpWidget(const SizedBox());
+      await settleNotebooks(tester: t, under: w.top);
       w.sync.dispose();
       await t.runAsync(() async {
         w.nb.dispose();
@@ -194,6 +195,22 @@ void main() {
       expect(t.widget<Text>(find.byKey(const ValueKey('od-path'))).data, 'Documents/Notes');
       expect(t.widget<Text>(find.byKey(const ValueKey('od-status'))).data, 'Up to date, checked 14:05');
       expect(w.chosenFile.existsSync(), isTrue);
+      await finish(t);
+    });
+
+    testWidgets("the end of a test waits for what a scan left running in the test's zone", (t) async {
+      await build(t, chosen: false);
+      await t.tap(find.byKey(const ValueKey('od-choose')));
+      await t.pumpAndSettle();
+      await into(t, 'D');
+      await into(t, 'N');
+      await t.tap(find.byKey(const ValueKey('picker-use')));
+      bool looking() => w.nb.inFlightForTest?.contains('findUnfinished') ?? false;
+      for (var i = 0; i < 2000 && !looking(); i++) {
+        await t.pump();
+        await t.runAsync(() => Future<void>.delayed(Duration.zero));
+      }
+      expect(looking(), isTrue, reason: 'set-up: the look for unfinished saves is under way');
       await finish(t);
     });
 
@@ -285,7 +302,7 @@ void main() {
 
     Future<void> finish(WidgetTester t) async {
       await t.pumpWidget(const SizedBox());
-      await settleIdle(t, [w.nb], turns: 4);
+      await settleNotebooks(tester: t, under: w.top);
       w.sync.dispose();
       await t.runAsync(() async {
         w.nb.dispose();

@@ -39,6 +39,7 @@ void main() {
       await t.pump(const Duration(milliseconds: 10));
       await t.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 5)));
     }
+    await letWorkEnd(t, nb);
   }
 
   Future<void> start(WidgetTester t) async {

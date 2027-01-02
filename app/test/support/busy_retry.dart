@@ -7,6 +7,8 @@ import 'dart:io';
 
 import 'package:noted_core/noted_core.dart' show isSharingViolation;
 
+import 'io_trace.dart' show openFilesStay;
+
 /// Windows: "access denied" (5) and "in use" (32, or 33 for a locked part), met
 /// while the app still holds or replaces a file.
 const heldFileCodes = {5, 32, 33};
@@ -33,7 +35,7 @@ Future<T> retryWhileHeld<T>(
     try {
       return await op();
     } on FileSystemException catch (e, stack) {
-      if (!(windows ?? Platform.isWindows) || !codes.contains(e.osError?.errorCode)) rethrow;
+      if (!(windows ?? openFilesStay) || !codes.contains(e.osError?.errorCode)) rethrow;
       if (now().isAfter(end)) {
         Error.throwWithStackTrace(_gaveUp(e, path, '${e.message} (still held after $attempts attempts)'), stack);
       }
@@ -57,8 +59,8 @@ FileSystemException _gaveUp(FileSystemException e, String? path, String message)
 /// at the same moment (a rename or delete over a file being read is refused),
 /// or to a folder a finishing save is still writing into (145, "directory not
 /// empty"). Gives up after 20 seconds.
-Future<T> busyRetry<T>(Future<T> Function() op) =>
-    retryWhileHeld(op, codes: const {5, 32, 145}, limit: const Duration(seconds: 20));
+Future<T> busyRetry<T>(Future<T> Function() op, {bool? windows}) =>
+    retryWhileHeld(op, codes: const {5, 32, 145}, limit: const Duration(seconds: 20), windows: windows);
 
 /// The text of [file], read past a short hold on it.
 Future<String> readStringWhenFree(File file) => retryWhileHeld(file.readAsString, path: file.path);
@@ -110,6 +112,24 @@ String savedText(File file) {
     sleep(const Duration(milliseconds: 1));
   }
   return readInUse(file.readAsStringSync);
+}
+
+/// The text of [file], which was listed a moment ago, or null when it went since (errno 2 or
+/// 3). Synchronous, for a condition that is polled: it waits out a brief hold on Windows
+/// itself, for at most a second. Any other failure is thrown.
+///
+/// [windows] is for the helper's own tests.
+String? textIfThere(File file, {bool? windows}) {
+  for (var left = 40; ; left--) {
+    try {
+      return file.readAsStringSync();
+    } on FileSystemException catch (e) {
+      final code = e.osError?.errorCode;
+      if (code == 2 || code == 3) return null;
+      if (!(windows ?? openFilesStay) || !const {5, 32, 33}.contains(code) || left == 0) rethrow;
+      sleep(const Duration(milliseconds: 25));
+    }
+  }
 }
 
 /// What [read] gives for one look of a poll, or null while the file isn't there.

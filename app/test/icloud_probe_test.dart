@@ -19,6 +19,7 @@ import 'package:noted_core/noted_core.dart';
 import 'support/fake_cloud_folder_channel.dart';
 import 'support/icloud_world.dart' show waitFor;
 import 'support/notebook_folder.dart';
+import 'support/user_move.dart';
 
 void main() {
   late Directory root;
@@ -480,7 +481,7 @@ void main() {
       final pageAside = File('${bdir.path}/p1.canvas.cas-old')..writeAsStringSync('left over');
       final binderFile = File('${bdir.path}/noted-binder.json');
       final binderAside = File('${bdir.path}/noted-binder.json.cas-old')..writeAsStringSync(binderFile.readAsStringSync());
-      binderFile.deleteSync();
+      await userDelete(binderFile);
       recordEntry();
       channel.noAccess.add(record()['bookmark']! as String);
       final other = Directory('${drive.path}/Other')..createSync();

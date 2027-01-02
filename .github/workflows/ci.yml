@@ -28,7 +28,7 @@ env:
   # How many shards the app's test files and the other packages are split
   # into; the matrix below lists app-1 .. app-<APP_SHARDS> and packages-1 ..
   # packages-<PACKAGE_SHARDS> (checked by the shard check step).
-  APP_SHARDS: 5
+  APP_SHARDS: 6
   PACKAGE_SHARDS: 3
 
 jobs:
@@ -73,7 +73,7 @@ jobs:
     # Both Windows and Linux block a push, so Linux-only failures, such as
     # per-process file locks, stop it too.
     #
-    # Shards, on both OSes: the app's test files (app-1 .. app-5) and the other
+    # Shards, on both OSes: the app's test files (app-1 .. app-6) and the other
     # packages (packages-1 .. packages-3), dealt out by measured time
     # (.github/scripts/shard_tests.dart and shard_times.dart). packages-1 also
     # runs analyze and the script tests, which need running once.
@@ -81,7 +81,7 @@ jobs:
       fail-fast: false
       matrix:
         os: [windows-latest, ubuntu-latest]
-        shard: [app-1, app-2, app-3, app-4, app-5, packages-1, packages-2, packages-3]
+        shard: [app-1, app-2, app-3, app-4, app-5, app-6, packages-1, packages-2, packages-3]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
     steps:

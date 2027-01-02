@@ -5,6 +5,7 @@
 import 'dart:async';
 import 'dart:io';
 
+import 'package:flutter/foundation.dart' show debugPrint;
 import 'package:noted/src/ai/ai_access_service.dart';
 import 'package:noted_core/noted_core.dart';
 
@@ -35,10 +36,32 @@ List<Map<String, Object?>> withCodes(
   ];
 }
 
+/// A store for tests that are not about who may read its file: the real one starts a
+/// process for that (`chmod`, `icacls`) at each check and each save, and a machine
+/// that is busy or short of memory may not start it. [restricts] answers in its
+/// place. A save that fails is named in the log.
+class InProcessAliasStore extends AiAliasStore {
+  InProcessAliasStore(super.dir, {bool Function()? restricts})
+    : super(
+        restrict: (_) => restricts?.call() ?? true,
+        restrictFolder: (dir) {
+          dir.createSync(recursive: true);
+          return true;
+        },
+      );
+
+  @override
+  AiAliasSave save(String name, String code, {String? replacesCodeId}) {
+    final r = super.save(name, code, replacesCodeId: replacesCodeId);
+    if (r != AiAliasSave.saved) debugPrint('Saving an alias answered ${r.name}');
+    return r;
+  }
+}
+
 /// A store that checks fine and then cannot save (the name was taken meanwhile,
 /// or the folder went away); [onSave] runs first, so a test can break something
 /// else at that moment.
-class FailingSaveAliasStore extends AiAliasStore {
+class FailingSaveAliasStore extends InProcessAliasStore {
   FailingSaveAliasStore(super.dir, {this.onSave});
 
   final void Function()? onSave;

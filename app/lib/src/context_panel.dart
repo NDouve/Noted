@@ -70,6 +70,7 @@ class _ContextPanelState extends State<ContextPanel> {
   String? get _binderPath => widget.notebook.binderOfPage(widget.controller.page.id);
 
   String? get _binderName {
+    if (widget.notebook.keptPlace case final place?) return place;
     final path = _binderPath;
     if (path == null) return null;
     for (final b in widget.notebook.binders) {

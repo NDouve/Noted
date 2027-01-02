@@ -152,13 +152,16 @@ void main() {
       await t.pump(const Duration(milliseconds: 100));
       await t.runAsync(() => realIoPause(30));
     }
+    await letWorkEnd(t, nb);
   }
 
   Future<void> until(WidgetTester t, bool Function() done) async {
-    for (var i = 0; i < 100 && !done(); i++) {
+    final going = inRealTime();
+    while (!done() && going()) {
       await t.pump(const Duration(milliseconds: 50));
       await t.runAsync(() => realIoPause(30));
     }
+    if (!done()) fail('Gave up waiting for the condition.');
     await settle(t);
   }
 

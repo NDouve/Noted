@@ -17,6 +17,7 @@ import 'package:noted_core/noted_core.dart';
 import 'support/notebook_folder.dart';
 import 'support/real_io.dart';
 import 'support/settle_saves.dart';
+import 'support/user_move.dart';
 
 // The Inbox page as the user sees it (design 2026-12-17-01-t4-inbox-part1).
 void main() {
@@ -393,7 +394,7 @@ void main() {
     await show(t);
     expect(find.byKey(ValueKey('inbox-entry-${idOf(entry('2026-12-15T09:00:00Z', 'A', 'followed text'))}')), findsOneWidget);
     await io(t, () async {
-      old.renameSync(moved);
+      await userMove(old, moved);
       await nb.discoverBinders();
       await nb.discoveryIdle;
     });
@@ -438,7 +439,7 @@ void main() {
     await untilShown(t, 'steward-entry-$stewardId');
     expect(find.byKey(ValueKey('steward-entry-$stewardId')), findsOneWidget);
     await io(t, () async {
-      old.renameSync(moved);
+      await userMove(old, moved);
       await nb.discoverBinders();
       await nb.discoveryIdle;
     });

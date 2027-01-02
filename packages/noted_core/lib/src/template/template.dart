@@ -586,10 +586,12 @@ final class TemplateStore {
   static int _tmpCounter = 0;
 
   /// Writes [template] to a unique temporary file and publishes it with
-  /// [publishExclusive], so it never replaces anything. Throws
+  /// [publishNew], so it never replaces anything. Throws
   /// [FileSystemException] if a file for its id already exists (it is left as
   /// it is), and [StorageBusy] when the folder's coordination refuses (nothing
-  /// is written). [expect] is the caller's check; no longer valid is a refusal.
+  /// is written), and [PublicationUnconfirmed] when it may have been published
+  /// and another file is there now. [expect] is the caller's check; no longer
+  /// valid is a refusal.
   Future<File> save(NotedTemplate template, {CoordinationCheck? expect}) async {
     final file = fileFor(template.id);
     if (await file.exists() || isDataless(file.path)) {
@@ -607,7 +609,7 @@ final class TemplateStore {
     final tmp = File('${file.path}.${DateTime.now().microsecondsSinceEpoch}-${_tmpCounter++}.tmp');
     try {
       await tmp.writeAsString(template.write(), flush: true);
-      if (!await publishExclusive(tmp, file.path, expect: expect)) {
+      if (!await publishNew(tmp, file.path, expect: expect)) {
         throw FileSystemException('template file already exists', file.path);
       }
     } finally {

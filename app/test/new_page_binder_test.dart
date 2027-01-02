@@ -15,6 +15,7 @@ import 'package:noted/src/notebook.dart';
 import 'package:noted_core/noted_core.dart';
 import 'support/settle_saves.dart';
 import 'support/notebook_folder.dart';
+import 'support/user_move.dart';
 
 /// A store whose writes always fail, to test that a failed move keeps the
 /// sources.
@@ -337,7 +338,7 @@ void main() {
       expect(norm(s.path), norm('${mine.path}/New binder'));
       expect(binderRoot().existsSync(), isFalse);
 
-      mine.deleteSync(recursive: true);
+      await userDelete(mine, recursive: true);
       await expectLater(nb.createBinder(), throwsA(isA<NotebookException>()));
       expect(mine.existsSync(), isFalse);
     });
@@ -483,7 +484,7 @@ void main() {
     ) async {
       await start(tester);
       await tester.runAsync(() => tester.tap(find.byTooltip('New binder')));
-      await until(tester, () => nb.binders.isNotEmpty);
+      await until(tester, () => find.text('Binder cover').evaluate().isNotEmpty);
       await settleLong(tester, [nb]);
       expect(find.byType(AlertDialog), findsNothing);
       expect(picks, 0);

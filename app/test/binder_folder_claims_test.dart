@@ -164,25 +164,64 @@ void main() {
         expect(again.binders.map((b) => last(b.path)), ['Other']);
       });
 
-      test('$how: an edit kept right before the binder file is written stops it', () async {
+      test('$how: an edit kept for the folder right before the binder file is written stops it', () async {
         final nb = make();
         await nb.load();
+        final rec = nb.recoveryStoreForTest!;
         final dir = Directory('${root.path}${sep}Late')..createSync();
+        await rec.write(folder: dir.path, page: stray(), baseText: null, time: DateTime.now());
+        final entry = rec.directory.listSync().whereType<File>().singleWhere((f) => f.path.endsWith('.entry'));
+        final bytes = entry.readAsBytesSync();
+        await rec.transaction((tx) async => entry.deleteSync());
+        await rec.list();
         final coordinator = _Swapping(dir.path);
         registerCoordinator(coordinator.root, coordinator);
         addTearDown(() => unregisterCoordinator(coordinator.root));
         coordinator.beforeBody = () {
           if (dir.listSync().isEmpty) return false; // not yet: the temporary file is written first
-          File('${nb.recoveryStoreForTest!.directory.path}${sep}late.json')
-            ..parent.createSync(recursive: true)
-            ..writeAsStringSync('{}');
+          entry.writeAsBytesSync(bytes);
           return true;
         };
-        await expectLater(fill(nb, dir.path), throwsA(isA<NotebookException>().having((e) => e.message, 'message', startsWith("Kept edits can't be checked right now"))));
+        await expectLater(fill(nb, dir.path), throwsA(isA<NotebookException>().having((e) => e.message, 'message', contains('keeps unsaved edits for that folder'))));
         expect(coordinator.beforeBody, isNull, reason: 'the last moment was reached');
         expect(dir.listSync(), isEmpty);
         expect(nb.binders, isEmpty);
       });
+
+      // As when a page is saved after its edits were kept: Noted marks the entry, then deletes it.
+      for (final (what, changes) in [('lets go of an entry of another folder', 2), ('never stops changing', 1000)]) {
+        test('$how: recovery $what while the binder is made', () async {
+          final nb = make();
+          await nb.load();
+          final rec = nb.recoveryStoreForTest!;
+          final t = how == 'a template' ? await template(nb) : null;
+          final dir = Directory('${root.path}${sep}Late')..createSync();
+          pickAnswer = dir.path;
+          await rec.write(folder: '${root.path}${sep}Other', page: stray(), baseText: null, time: DateTime.now());
+          final entry = rec.directory.listSync().whereType<File>().singleWhere((f) => f.path.endsWith('.entry'));
+          var left = changes;
+          final coordinator = _Swapping(dir.path);
+          registerCoordinator(coordinator.root, coordinator);
+          addTearDown(() => unregisterCoordinator(coordinator.root));
+          coordinator.beforeBody = () {
+            if (dir.listSync().isEmpty || left == 0) return false;
+            left--;
+            left == 0 ? entry.deleteSync() : entry.writeAsStringSync('${entry.readAsStringSync()} ');
+            return false;
+          };
+          final made = t == null ? nb.newBinderInFolder() : nb.createBinderFromTemplate(t, dir.path);
+          if (changes == 2) {
+            expect((await made)!.available, isTrue);
+            expect(left, 0, reason: 'set-up');
+            expect(dir.listSync().map((f) => last(f.path)), contains(binderFileName));
+          } else {
+            await expectLater(made, throwsA(isA<NotebookException>().having((e) => e.message, 'message', startsWith("Kept edits can't be checked right now"))));
+            expect(dir.listSync(), isEmpty);
+            expect(nb.binders, isEmpty);
+          }
+          expect(nb.claimsForTest, 0);
+        });
+      }
     }
 
     test('a folder with a binder is opened with its own kept edits, which land in it', () async {

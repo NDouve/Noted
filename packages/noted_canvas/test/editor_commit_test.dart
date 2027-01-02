@@ -8,6 +8,13 @@ import 'package:noted_core/noted_core.dart';
 
 import 'context_menu_world.dart' show TModule, tbox, tpage;
 
+final class _SetText implements BoxEdit {
+  const _SetText(this.before);
+  final String before;
+  @override
+  (Object?, BoxEdit) apply(Object? data) => (before, _SetText(data! as String));
+}
+
 // The canvas-level "commit open editors" hook: a module registers a commit
 // while it holds a draft; the host calls it before it saves and closes a page.
 void main() {
@@ -47,6 +54,26 @@ void main() {
     c.addEditorCommit(good);
     expect(c.commitOpenEditors, returnsNormally);
     expect(after, 1);
+  });
+
+  test('a commit registered while they run, as by the note a dialog writes to, runs too', () {
+    final c = make();
+    addTearDown(c.dispose);
+    final ran = <String>[];
+    void session() {
+      ran.add('session');
+      c.removeEditorCommit(session);
+    }
+
+    void dialog() {
+      ran.add('dialog');
+      c.removeEditorCommit(dialog);
+      c.addEditorCommit(session, boxId: 'n');
+    }
+
+    c.addEditorCommit(dialog, boxId: 'n');
+    c.commitOpenEditors();
+    expect((ran.join(' '), c.hasOpenEditorCommits), ('dialog session', false));
   });
 
   test(
@@ -92,7 +119,7 @@ void main() {
     String? textOf(String id) => (c.page.node(id) as BoxRecord?)?.data!.decode() as String?;
 
     /// The boxes `a` and `b`, and `o` of another type, each with a draft open.
-    void open({String? Function(String id)? boxId, bool drafts = true}) {
+    void open({String? Function(String id)? boxId, String Function(String id)? draft, bool drafts = true}) {
       saved = [];
       c = CanvasController(
         tpage([
@@ -108,7 +135,7 @@ void main() {
       addTearDown(c.dispose);
       if (!drafts) return;
       for (final id in ['a', 'b', 'o']) {
-        c.addEditorCommit(() => c.commit(id, 'draft $id'), boxId: boxId == null ? id : boxId(id));
+        c.addEditorCommit(() => c.commit(id, draft == null ? 'draft $id' : draft(id)), boxId: boxId == null ? id : boxId(id));
       }
     }
 
@@ -134,6 +161,81 @@ void main() {
       open();
       c.applyExternal(c.page.removeNode('a').removeNode('o'), save: false);
       expect((textOf('a'), textOf('o')), ('draft a', 'draft o'));
+    });
+
+    group('is made when an outside change shuts the box to its editor:', () {
+      BoxRecord box(String id) => c.page.node(id)! as BoxRecord;
+      String? textIn(RawJson? raw) => (readNode(raw!, fallbackId: 'a') as BoxRecord).data!.decode() as String?;
+
+      BoxRecord newer(String id) => BoxRecord.create(
+        id: id,
+        typeId: type,
+        dataVersion: 9,
+        bounds: const Bounds(0, 0, 100, 40),
+        data: RawJson.encode('from v9'),
+        snapshotText: '',
+        rev: 'r9',
+      );
+
+      test('sealed, it stays as certified with the draft recorded', () {
+        open();
+        final sealed = box('a').withSeal(BoxSeal(rev: box('a').rev, at: 5, by: 'steward'));
+        c.applyExternal(c.page.replaceNode(sealed), save: false);
+        expect((box('a').isCertifiedSeal, textOf('a')), (true, 'alpha'));
+        expect(textIn(box('a').conflicts.single.node), 'draft a');
+        expect((textOf('b'), textOf('o')), ('bravo', 'oscar'), reason: 'their editors go on');
+        expect(saved.last.node('a')!.toRaw(), box('a').toRaw(), reason: 'a save is asked for');
+      });
+
+      test('at a newer data version, which is recorded as it is', () {
+        open();
+        final v9 = newer('a');
+        c.applyExternal(c.page.replaceNode(v9), save: false);
+        expect(textOf('a'), 'draft a');
+        expect(box('a').conflicts.single.node, v9.toRaw());
+        expect(saved.last.node('a')!.toRaw(), box('a').toRaw());
+      });
+
+      test('the box is told when that is a newer version, and what its commit adds beside it is kept', () {
+        open();
+        final told = <bool>[];
+        void beside(String id) {
+          told.add(c.isBeingOutdated(id));
+          if (told.last) c.insertBox(tbox('n', type, const Bounds(0, 400, 100, 40), 'refused'));
+        }
+
+        c.addEditorCommit(() => beside('a'), boxId: 'a');
+        c.addEditorCommit(() => beside('b'), boxId: 'b');
+        final v9 = newer('a'), sealed = box('b').withSeal(BoxSeal(rev: box('b').rev, at: 5, by: 'steward'));
+        c.applyExternal(c.page.replaceNode(v9).replaceNode(sealed), save: false);
+        expect(told, [true, false], reason: 'b came sealed');
+        expect(c.isBeingOutdated('a'), isFalse);
+        expect((textOf('n'), box('a').conflicts.single.node), ('refused', v9.toRaw()));
+        expect(saved.last.node('n')!.toRaw(), c.page.node('n')!.toRaw());
+      });
+
+      test('while another box is deleted: both drafts are kept', () {
+        open();
+        final sealed = box('a').withSeal(BoxSeal(rev: box('a').rev, at: 5, by: 'steward'));
+        c.applyExternal(c.page.replaceNode(sealed).removeNode('b'), save: false);
+        expect((box('a').isCertifiedSeal, textIn(box('a').conflicts.single.node)), (true, 'draft a'));
+        expect((textOf('b'), box('b').conflicts.single.deleted), ('draft b', true));
+      });
+
+      test('it is no undo step, which could never be undone', () {
+        open();
+        c.addEditorCommit(() => c.editBox('b', 'typed', undo: _SetText('bravo')), boxId: 'b');
+        c.applyExternal(c.page.replaceNode(box('b').withSeal(BoxSeal(rev: box('b').rev, at: 5, by: 'steward'))), save: false);
+        expect((textIn(box('b').conflicts.single.node), c.canUndo), ('typed', false));
+      });
+
+      test('a draft that changed nothing records nothing', () {
+        open(draft: (id) => id == 'a' ? 'alpha' : 'draft $id');
+        final sealed = box('a').withSeal(BoxSeal(rev: box('a').rev, at: 5, by: 'steward'));
+        c.applyExternal(c.page.replaceNode(sealed), save: false);
+        expect((textOf('a'), box('a').hasRecordedConflicts, box('a').isCertifiedSeal), ('alpha', false, true));
+        expect(saved, isEmpty);
+      });
     });
 
     test('one that didn\'t say its box lets the box go, as before', () {
@@ -428,6 +530,21 @@ void main() {
       c.commit('a', 'text');
       await t.pump();
       expect(c.page.node('a'), isNotNull, reason: 'it has a text');
+    });
+
+    testWidgets('stays when another device emptied it, not the draft', (t) async {
+      c = CanvasController(
+        tpage([tbox('a', type, const Bounds(0, 0, 100, 40), 'text')]),
+        ModuleRegistry()..register(const TModule(type), isDefault: true),
+      );
+      addTearDown(c.dispose);
+      c.addEditorCommit(a = () {}, boxId: 'a');
+      c.setEditing('a', true);
+      c.setEditing('a', false);
+      c.applyExternal(c.page.replaceNode(tbox('a', type, const Bounds(0, 0, 100, 40), '')), save: false);
+      c.removeEditorCommit(a);
+      await t.pump();
+      expect(c.page.node('a'), isNotNull);
     });
 
     testWidgets('goes at once when the only draft is in another box', (t) async {

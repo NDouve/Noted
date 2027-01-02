@@ -50,7 +50,6 @@ import 'package:noted/src/app_settings.dart';
 import 'package:noted/src/attachment_copy.dart' show attachmentBeforePublishHook;
 import 'package:noted/src/icloud_folders.dart';
 import 'package:noted/src/notebook.dart';
-import 'package:noted/src/recovery_store.dart';
 import 'package:noted_core/noted_core.dart';
 import 'package:noted_core/src/storage/dataless.dart' show debugDatalessKey, debugDatalessPaths, debugMarkDataless, debugUnmarkDataless;
 import 'package:noted_core/src/storage/folder_walk.dart' show debugAppleMode;
@@ -62,10 +61,12 @@ import '../../packages/noted_mcp/lib/src/closed_writer.dart';
 
 import 'support/busy_retry.dart';
 import 'support/icloud_world.dart';
-import 'support/io_trace.dart' show IoTrace, TracingIoOverrides, listOrderForTest;
+import 'support/io_trace.dart' show IoTrace, TracingIoOverrides, listOrderForTest, openFilesStay;
 import 'support/pending_excuse.dart';
 import 'support/notebook_folder.dart' show deleteTestFolder, inFlightOf;
 import 'support/preservation.dart';
+import 'support/real_io.dart';
+import 'support/same_path.dart';
 import 'support/trouble_log.dart';
 
 const int _extraSeeds = int.fromEnvironment('ICLOUD_SEEDS', defaultValue: 0);
@@ -792,7 +793,11 @@ class _Sim {
         final live = Directory('${w.root.path}/$name');
         if (live.existsSync()) {
           for (final e in live.listSync(followLinks: false)) {
-            await busyRetry(() => e.delete(recursive: true));
+            try {
+              await busyRetry(() => e.delete(recursive: true));
+            } on PathNotFoundException {
+              // The killed app's own last unlink, already under way, ended first.
+            }
           }
         }
         final saved = Directory('${s.dir.path}/$name');
@@ -1166,7 +1171,7 @@ class _Sim {
       } on FileSystemException catch (e) {
         final code = e.osError?.errorCode;
         final busy =
-            Platform.isWindows &&
+            openFilesStay &&
             (code == 5 || code == 32 || code == 33 || code == 145);
         if (!busy || i > 400) rethrow;
         sleep(const Duration(milliseconds: 5));
@@ -2576,7 +2581,7 @@ class _Sim {
       // stub's event nor a folder check (it does not rescan the pages) makes the
       // app list the page or a "Still downloading" row: that waits for the next
       // scan. Reported with the t3a review; the scenario is about the entry.
-      if (evictMode == 'stub' && p == consumedPath) continue;
+      if (evictMode == 'stub' && consumedPath != null && samePath(p, consumedPath!)) continue;
       if (listed.contains(id) || unreadable.contains(_norm(_base(p)))) continue;
       violations.add(
         '${_base(p)} is only a stub, and the app lists neither the page nor the file',
@@ -2832,7 +2837,7 @@ class _Sim {
       if (round >= 4) {
         throw StateError('seed $seed: the re-check of consumed copies still skipped busy marks after 5 rounds: $left');
       }
-      final end = DateTime.now().add(const Duration(seconds: 10));
+      final end = DateTime.now().add(const Duration(seconds: 10) * realIoScale);
       bool busy() => nb.consumedCopiesForTest.keys.any(left!.contains) &&
           [for (final e in nb.recoveryStoreForTest!.indexEntries) if (left.contains(e.gen)) e.pageId].any(nb.isBusy);
       while (busy()) {
@@ -3885,19 +3890,14 @@ void main() {
             final page = s.pageFiles().first;
             final id = page.path.split(RegExp(r'[\\/]')).last.split('.').first;
             await s.nb.open(id);
-            final disk = readPage(s.readText(page)!); // without either edit
             final saved = s.marker(), unsaved = s.marker();
             s.nb.current!.insertBox(s.box(saved));
             await s.nb.flush();
             s.claim(saved, 'an app edit of $id');
-            // An entry this window did not write makes the keep refuse.
-            await RecoveryStore(Directory('${s.w.root.path}/app/recovery')).write(
-              folder: s.drivePath,
-              page: disk,
-              baseText: writePage(disk),
-              time: DateTime.now(),
-            );
-            await s.nb.refreshRecoveryIndexForTest();
+            // The recovery folder takes nothing, so the keep is refused.
+            s.nb.recoveryStoreForTest!.hook = (point) async {
+              if (point == 'write') throw const FileSystemException('injected keep fault');
+            };
             s.saveFault = true;
             s.nb.current!.insertBox(s.box(unsaved));
             s.claim(unsaved, 'an app edit of $id');
@@ -3909,7 +3909,7 @@ void main() {
             if (holder == 'is gone') s.exempt(() => page.writeAsBytesSync(bytes));
             s.saveFault = false;
             expect(s.log.last, 'exit refused, only on screen: $unsaved');
-            expect(s.troubleNote(), contains('last refused keep: the recovery folder holds changes'));
+            expect(s.troubleNote(), contains('injected keep fault'));
             expect(s.durable, contains(saved));
             expect(s.durable, isNot(contains(unsaved)));
             await s.launch();

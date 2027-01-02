@@ -2,6 +2,7 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -11,6 +12,7 @@ import 'package:noted_core/noted_core.dart' show PageStore, binderFileName;
 
 import 'device_storage.dart';
 import 'notebook.dart' show defaultPagesDirectory;
+import 'save_trouble.dart' show describeError;
 import 'sidebar_geometry.dart';
 
 /// The settings file format version this build reads and writes.
@@ -85,6 +87,28 @@ class AppSettings extends ChangeNotifier {
   }
 
   final File? file;
+
+  /// Told once, in words for the user, when a setting they changed can't be
+  /// saved. The write is tried again every [retryAfter]; until it lands nothing
+  /// more is said.
+  void Function(String message)? onUnsaved;
+
+  @visibleForTesting
+  static Duration retryAfter = const Duration(seconds: 30);
+  Timer? _retry;
+  bool _unsaved = false;
+
+  /// Tries again now, if a setting is not saved.
+  void retryUnsaved() {
+    if (_unsaved) _write();
+  }
+
+  @override
+  void dispose() {
+    _retry?.cancel();
+    super.dispose();
+  }
+
   File? _profileMarker;
   Directory? _profileData;
   Directory? _profileBinders;
@@ -186,7 +210,7 @@ class AppSettings extends ChangeNotifier {
     if (value == null || value == notStartedUpdateBuild) return;
     _raw = {..._raw, 'notStartedUpdateBuild': value};
     notifyListeners();
-    if (_readFailed || !_write()) throw const SettingsSaveException('Noted may offer it again.');
+    if (_readFailed || _writeFile() != null) throw const SettingsSaveException('Noted may offer it again.');
   }
 
   /// Whether the old copies of Noted were asked about (`"oldCopiesAsked"`):
@@ -232,7 +256,7 @@ class AppSettings extends ChangeNotifier {
   bool _keep(Map<String, Object?> next) {
     final before = _raw;
     _raw = next;
-    if (!_write()) {
+    if (_writeFile() != null) {
       _raw = before;
       return false;
     }
@@ -269,7 +293,7 @@ class AppSettings extends ChangeNotifier {
     if (aiAccessNoteShown == value || _readFailed) return;
     _raw = {..._raw, 'aiAccessNoteShown': value};
     notifyListeners();
-    _write();
+    _writeFile();
   }
 
   /// How long encrypted boxes stay unlocked without use
@@ -313,7 +337,7 @@ class AppSettings extends ChangeNotifier {
     if (keychainCleaned) return true;
     final before = _raw;
     _raw = {..._raw, 'keychainCleaned': true};
-    if (_write()) return true;
+    if (_writeFile() == null) return true;
     _raw = before;
     return false;
   }
@@ -385,7 +409,7 @@ class AppSettings extends ChangeNotifier {
         if (marker != null && !marker.existsSync() && !_profileHasData()) {
           _theme = ThemeSetting.light;
           _raw = {'gettingStartedOffer': true};
-          _write();
+          _writeFile();
         } else {
           _theme = ThemeSetting.system;
         }
@@ -410,6 +434,21 @@ class AppSettings extends ChangeNotifier {
     }
   }
 
+  // Saves what the user changed; a failure is said once and tried again.
+  void _write() {
+    _retry?.cancel();
+    _retry = null;
+    final error = _writeFile();
+    final said = _unsaved;
+    _unsaved = error != null;
+    if (error == null) return;
+    _retry = Timer(retryAfter, _write);
+    if (said) return;
+    onUnsaved?.call(
+      "Noted can't save its settings: ${describeError(error)}. What you changed is lost when Noted closes, unless it can be saved before that. Noted keeps trying.",
+    );
+  }
+
   void _take(Map<String, Object?> json) {
     _raw = json;
     _theme = ThemeSetting.parse(json['theme']) ?? ThemeSetting.system;
@@ -421,17 +460,15 @@ class AppSettings extends ChangeNotifier {
   }
 
   // What a file that couldn't be read holds now, to save the changes made since
-  // on top of; null if it still can't be read, and nothing may be saved over it.
-  // A damaged or missing one has nothing to keep, but it may have had the
+  // on top of; throws if it still can't be read, and nothing may be saved over
+  // it. A damaged or missing one has nothing to keep, but it may have had the
   // automatic check off, so that stays off until it is switched on.
-  static Map<String, Object?>? _readAgain(File f) {
+  static Map<String, Object?> _readAgain(File f) {
     final List<int> bytes;
     try {
       bytes = f.readAsBytesSync();
     } on PathNotFoundException {
       return {'checkForUpdates': false};
-    } on FileSystemException {
-      return null;
     }
     try {
       if (jsonDecode(utf8.decode(bytes)) case final Map<String, dynamic> json) return json;
@@ -441,17 +478,19 @@ class AppSettings extends ChangeNotifier {
     return {'checkForUpdates': false};
   }
 
-  // Returns false if the file couldn't be written. Fields this build doesn't
+  // Returns why the file couldn't be written, or null. Fields this build doesn't
   // use are written back as they were read, except the old "aiConnections",
   // which nothing reads any more and which is dropped on a save.
-  bool _write() {
+  Object? _writeFile() {
     final f = file;
-    if (f == null) return true;
+    if (f == null) return null;
     final unread = _readFailed;
-    final kept = unread ? _readAgain(f) : const <String, Object?>{};
-    if (kept == null) {
-      debugPrint('Noted: could not save settings: the file still cannot be read');
-      return false;
+    final Map<String, Object?> kept;
+    try {
+      kept = unread ? _readAgain(f) : const {};
+    } on FileSystemException catch (e) {
+      debugPrint('Noted: could not save settings: the file still cannot be read: $e');
+      return e;
     }
     final next = {...kept, ..._raw};
     final format = next['format'];
@@ -471,16 +510,16 @@ class AppSettings extends ChangeNotifier {
       tmp.renameSync(f.path);
     } on Object catch (e) {
       debugPrint('Noted: could not save settings: $e');
-      return false;
+      return e;
     }
     if (!unread) {
       _raw = next;
-      return true;
+      return null;
     }
     _readFailed = false;
     _take(next);
     notifyListeners();
-    return true;
+    return null;
   }
 }
 

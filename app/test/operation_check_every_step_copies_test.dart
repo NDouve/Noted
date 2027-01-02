@@ -425,6 +425,8 @@ void main() {
       () => everyStep(
         Operation(
           'exit copy beside a file',
+          // Kept in recovery when the copy could not be made; the file there is no page.
+          mayWait: const {_parent},
           setUp: (w) async {
             await tree(w);
             final deleted = await w.nb.delete(_parent);

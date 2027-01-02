@@ -68,6 +68,7 @@ final class AiEntryRow {
     this.before,
     this.saved,
     this.after,
+    this.page,
   });
 
   final DateTime time;
@@ -94,6 +95,10 @@ final class AiEntryRow {
   /// `landed` row that of the content the write made.
   final String? after;
 
+  /// The id of the page the box was on, which a rename or a move of the page
+  /// keeps. Null in a row written before rows had it.
+  final String? page;
+
   /// This try in another state, at [time].
   AiEntryRow to(AiEntryState state, DateTime time, {String? after}) => AiEntryRow(
     time: time,
@@ -106,6 +111,7 @@ final class AiEntryRow {
     before: before,
     saved: saved,
     after: after ?? this.after,
+    page: page,
   );
 
   /// Whether this row still counts at [now].
@@ -120,6 +126,7 @@ final class AiEntryRow {
     final names = [for (final k in const ['code', 'box', 'entry', 'content', 'attempt']) json[k]];
     if (names.any((v) => v is! String || v.isEmpty)) return null;
     String? revision(String key) => json[key] is String ? json[key] as String : null;
+    final page = revision('page');
     return AiEntryRow(
       time: time.toUtc(),
       code: names[0]! as String,
@@ -131,6 +138,7 @@ final class AiEntryRow {
       before: revision('before'),
       saved: revision('saved'),
       after: revision('after'),
+      page: page == null || page.isEmpty ? null : page,
     );
   }
 
@@ -145,6 +153,7 @@ final class AiEntryRow {
     if (before != null) 'before': before,
     if (saved != null) 'saved': saved,
     if (after != null) 'after': after,
+    if (page != null) 'page': page,
   };
 }
 
@@ -223,18 +232,22 @@ AiEntryView aiEntryStanding(
 enum AiEntryOutcome { landed, notLanded, unknown }
 
 /// Settles the [unfinished] tries by [onFile], the content revision of the box as the
-/// page file holds it: at the `after` of one it landed ([row]); at the `before`
-/// of one, with nothing of the page [held] in recovery, it did not; anything
-/// else can't be told, and is never guessed.
+/// file of page [page] holds it: at the `after` of one it landed ([row]); at the
+/// `before` of one, with nothing of the page [held] in recovery, it did not;
+/// anything else can't be told, and is never guessed. A try for another page is
+/// not settled here, and while there is one nothing counts as not landed: that
+/// page may hold it. A row that names no page counts for any.
 ({AiEntryOutcome outcome, AiEntryRow? row}) settleAiEntry(
   List<AiEntryRow> unfinished,
   String? onFile, {
+  required String page,
   required bool held,
 }) {
   if (onFile == null) return (outcome: AiEntryOutcome.unknown, row: null);
   for (final r in unfinished) {
-    if (r.after == onFile) return (outcome: AiEntryOutcome.landed, row: r);
+    if (r.after == onFile && (r.page ?? page) == page) return (outcome: AiEntryOutcome.landed, row: r);
   }
+  final here = unfinished.every((r) => (r.page ?? page) == page);
   final at = unfinished.any((r) => r.before == onFile || r.saved == onFile);
-  return (outcome: at && !held ? AiEntryOutcome.notLanded : AiEntryOutcome.unknown, row: null);
+  return (outcome: here && at && !held ? AiEntryOutcome.notLanded : AiEntryOutcome.unknown, row: null);
 }

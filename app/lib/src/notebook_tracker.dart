@@ -364,7 +364,7 @@ extension NotebookTracker on Notebook {
     if (codec == null) throw const NotebookException("This box can't be changed.");
     final failures = _saveFailures[pageId] ?? 0;
     final next = codec.decode(r.data.toJson(), codec.dataVersion);
-    if (c.replaceBoxData({boxId: next}) == 0) throw const NotebookException("Noted couldn't change the box, so nothing was changed.");
+    if (c.replaceBoxData({boxId: next}, keepStored: true) == 0) throw const NotebookException("Noted couldn't change the box, so nothing was changed.");
     await _flushSaves();
     if ((_saveFailures[pageId] ?? 0) != failures) {
       throw const NotebookException("Noted couldn't save the page. The change is on screen; Undo takes it back.");
@@ -559,13 +559,15 @@ extension NotebookTracker on Notebook {
       final cleaned = cleanTrackerProposals(merged.entries, now: at, appliedAt: have.appliedAt);
       if (_sameRaws(cleaned, fileEntries)) return;
       final files = Object.hashAll([binder.write(), for (final l in copyEntries) for (final e in l) e.raw]);
-      if (!force && _trackerLandRefused[binderPath] == files) return;
-      final landed = await _trackerLandMerge(s, binderPath, copyEntries, boxes, have.appliedAt);
-      if (landed == true) {
+      final records = _trackerOwedMark(cleaned, fileEntries);
+      final refused = _trackerLandRefused[binderPath];
+      if (!force && (refused == files || refused == records)) return;
+      final end = await _trackerLandMerge(s, binderPath, copyEntries, boxes, have.appliedAt);
+      if (end.landed == true) {
         _trackerLandRefused.remove(binderPath);
         await _trackerRefreshNow(binderPath);
-      } else if (landed == false) {
-        _trackerLandRefused[binderPath] = files;
+      } else if (end.landed == false) {
+        _trackerLandRefused[binderPath] = end.unsure ? records : files;
       }
       return;
     }
@@ -605,12 +607,14 @@ extension NotebookTracker on Notebook {
       // Refused for these very files: not tried again until one changes (F-2),
       // unless the user reads again.
       final files = Object.hashAll([binder.write(), for (final l in copyEntries) for (final e in l) e.raw]);
-      if (force || _trackerLandRefused[binderPath] != files) {
-        final landed = await _trackerLandMerge(s, binderPath, copyEntries, boxes, appliedAt);
-        if (landed == false) {
-          _trackerLandRefused[binderPath] = files;
-        } else if (landed == true) {
+      final records = _trackerOwedMark(cleaned, fileEntries);
+      final refused = _trackerLandRefused[binderPath];
+      if (force || (refused != files && refused != records)) {
+        final end = await _trackerLandMerge(s, binderPath, copyEntries, boxes, appliedAt);
+        if (end.landed == true) {
           _trackerLandRefused.remove(binderPath);
+        } else if (end.landed == false) {
+          _trackerLandRefused[binderPath] = end.unsure ? records : files;
         }
       }
     }
@@ -702,12 +706,14 @@ extension NotebookTracker on Notebook {
   // from [boxes] now, and again before the publish from the boxes of the ids
   // dropped. A record only a copy holds is not added when the dates [seen] by the
   // derivation drop it (N-5); one in the file is dropped by the saved dates only.
-  // True when written; false when the store refused it; null when nothing was
-  // written for another reason (nothing to do, or Noted may not write here),
-  // which is not remembered. The ids of the copies' records are passed as held by
-  // their copy (which stays), so a refused landing leaves no temp (F-2).
-  Future<bool?> _trackerLandMerge(BinderSection s, String binderPath, List<List<TrackerProposalEntry>> copies, Set<String> boxes, Map<String, int> seen) async {
-    if (!_trackerMayWrite(s, binderPath)) return null;
+  // Landed: true when written; false when the store refused it, unsure when it was
+  // published and couldn't be confirmed; null when nothing was written for another
+  // reason (nothing to do, or Noted may not write here), which is not remembered.
+  // The ids of the copies' records are passed as held by their copy (which stays),
+  // so a refused landing leaves no temp (F-2).
+  Future<({bool? landed, bool unsure})> _trackerLandMerge(BinderSection s, String binderPath, List<List<TrackerProposalEntry>> copies, Set<String> boxes, Map<String, int> seen) async {
+    const nothing = (landed: null, unsure: false);
+    if (!_trackerMayWrite(s, binderPath)) return nothing;
     final ids = <String>{
       for (final l in copies)
         for (final e in l)
@@ -746,14 +752,27 @@ extension NotebookTracker on Notebook {
           return dropped.every((id) => again[id] == applied[id]);
         },
       );
-      if (res is BinderUpdated) return res.wrote ? true : null;
+      if (res is BinderUpdated) return res.wrote ? (landed: true, unsure: false) : nothing;
       final kind = (res as BinderRefused).kind;
-      if (kind == BinderRefusal.denied || kind == BinderRefusal.readOnly || !_trackerMayWrite(s, binderPath)) return null;
-      return false;
+      if (kind == BinderRefusal.unconfirmed) return (landed: false, unsure: true);
+      if (kind == BinderRefusal.denied || kind == BinderRefusal.readOnly || !_trackerMayWrite(s, binderPath)) return nothing;
+      return (landed: false, unsure: false);
     } on Object catch (e) {
       debugPrint('Merging the tracker proposals of $binderPath failed: $e');
-      return false;
+      return (landed: false, unsure: false);
     }
+  }
+
+  // The records a merge owes the file, whatever else the files hold: a merge
+  // published in doubt is remembered by these, since it leaves a new copy beside
+  // the file each time and would otherwise be tried again for it.
+  static int _trackerOwedMark(List<TrackerProposalEntry> cleaned, List<TrackerProposalEntry> file) {
+    final held = {for (final e in file) e.raw};
+    return Object.hashAll([
+      BinderRefusal.unconfirmed,
+      for (final e in cleaned)
+        if (!held.contains(e.raw)) e.raw,
+    ]);
   }
 
   static bool _sameRaws(List<TrackerProposalEntry> a, List<TrackerProposalEntry> b) {
@@ -1053,6 +1072,10 @@ extension NotebookTracker on Notebook {
         return true;
       },
     );
+    // Published by an earlier try: never told as not done.
+    if (res is BinderRefused && res.kind == BinderRefusal.unconfirmed || staleAuth != null && res is BinderUpdated && res.wrote) {
+      return AiLinkResponse.error(AiLinkCode.saveFailed, '$binderUnconfirmedText.');
+    }
     if (staleAuth != null) return AiLinkResponse.error(staleAuth!, 'The steward is no longer allowed to do this.');
     if (res is BinderRefused) {
       if (res.kind == BinderRefusal.denied) return AiLinkResponse.error(denied ?? AiLinkCode.busy, 'The steward is no longer allowed to do this.');

@@ -66,6 +66,9 @@ class PlanBoxViewState extends State<PlanBoxView> {
   final PlanImageLoader _image = PlanImageLoader();
 
   CanvasController? _canvas;
+
+  // A name can be lost after the view is gone.
+  ScaffoldMessengerState? _messenger;
   bool _inFocusView = false;
 
   /// There while the plan is edited.
@@ -123,6 +126,7 @@ class PlanBoxViewState extends State<PlanBoxView> {
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
+    _messenger = ScaffoldMessenger.maybeOf(context);
     // None in a preview.
     final canvas = context.findAncestorStateOfType<PageCanvasState>()?.controller;
     if (!identical(canvas, _canvas)) {
@@ -297,6 +301,7 @@ class PlanBoxViewState extends State<PlanBoxView> {
       details: module.details,
       pencilOnly: module.pencilOnly,
       onAnnounce: _announce,
+      onTextLost: _textLost,
       choosePage: module.pickPage == null ? null : _choosePage,
       files: () => mounted ? widget.box.attachments : null,
       picture: _image,
@@ -306,6 +311,16 @@ class PlanBoxViewState extends State<PlanBoxView> {
       if (plan.notice case final notice?) _announce(notice.text);
       module.active.enter(plan);
     });
+  }
+
+  void _textLost(String why, String typed) {
+    void show() => showTypedTextNotice(_messenger, message: why, text: typed);
+    // An outside change arrives while the tree is built.
+    if (SchedulerBinding.instance.schedulerPhase == SchedulerPhase.persistentCallbacks) {
+      SchedulerBinding.instance.addPostFrameCallback((_) => show());
+    } else {
+      show();
+    }
   }
 
   void _endPlan([PlanModule? module]) {

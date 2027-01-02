@@ -226,6 +226,25 @@ void main() {
     b.dispose();
   });
 
+  testWidgets('a page closed while a file is made, its canvas still on screen, gets no box and says so', (t) async {
+    final c = controller('a');
+    final s = await pump(t, c);
+    final target = s.captureImportTarget(null)!;
+    final wait = Completer<void>();
+    gate = () => wait.future;
+    final run = s.insertImportInto(target, [_f('a.x')], module: 'test.note');
+    await t.idle();
+    expect(target.holds, isTrue);
+    c.dispose();
+    expect(target.holds, isFalse);
+    wait.complete();
+    final r = await run;
+    expect((r.added, r.stopped), (0, true));
+    expect(boxes(c), isEmpty);
+    expect(store.notices, [importStoppedNotice]);
+    await t.pumpWidget(const SizedBox());
+  });
+
   testWidgets('a page that changes after the first box keeps that box and gets no more', (t) async {
     final a = controller('a');
     final b = controller('b');

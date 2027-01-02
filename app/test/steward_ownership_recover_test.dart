@@ -25,6 +25,7 @@ import 'support/gate_store.dart';
 import 'support/notebook_folder.dart';
 import 'support/raw_fields.dart';
 import 'support/real_io.dart';
+import 'support/user_move.dart';
 
 // Replace, the end of a steward, and reassign (task 4b): what keeps and what
 // recovers the boxes a steward made.
@@ -233,7 +234,7 @@ void main() {
       result(await tool(b, 'edit_box', {'page_id': p2, 'box_id': boxes.note, 'content': 'x', 'mode': 'append'}));
       // The explicit level makes another machine confirm it before using it:
       // here, with no confirmation, move_box asks.
-      File('${data.path}/ai-access.json').deleteSync();
+      await userDelete(File('${data.path}/ai-access.json'));
       await reload();
       result(await tool(b, 'steward_info'));
       asked.clear();
@@ -367,6 +368,46 @@ void main() {
       await nb.revokeBinderSteward(binderPath, parseAiToken(a)!.id);
       final b = await connect('B');
       return (b, boxes);
+    }
+
+    // The user sets Read while the page is being published.
+    for (final apply in [false, true]) {
+      for (final lowered in [true, false]) {
+        test('${apply ? 'Apply to existing boxes' : 'reassign'}: ${lowered ? 'Read set while it is published stays the level confirmed here' : 'the level is confirmed here'}', () async {
+          final String box, code;
+          if (apply) {
+            code = await connect('A');
+            final note = createBox(nb.modules.codecs.codecFor('noted.note')!, const Bounds(40, 600, 300, 40));
+            nb.current!.insertBox(note);
+            box = note.id;
+            await nb.setStewardDefaultLevel(binderPath, StewardLevel.write);
+          } else {
+            final (b, boxes) = await orphaned();
+            (code, box) = (b, boxes.flow);
+          }
+          await nb.flush();
+          final id = parseAiToken(code)!.id;
+          final hit = (await nb.aiFindStewardCode(id))!;
+          final ref = StewardRef(id: hit.boundId, held: {id}, live: {id});
+          StewardLevel confirmed() => service.store.confirmedStewardLevel(ref, binderId: hit.binderId, page: p1, box: box);
+
+          final publishing = Completer<void>(), go = Completer<void>();
+          gates.singleWhere((g) => g.pathFor(p1).startsWith(binderPath)).beforeReplaceOnce = () {
+            publishing.complete();
+            return go.future;
+          };
+          final Future<int> done = apply
+              ? nb.applyStewardDefaultLevel(binderPath)
+              : nb.reassignStewardOrphans(binderPath, page: p1, box: box).then((r) => r.assigned);
+          await Future.any([publishing.future, done.then((n) => fail('nothing was published ($n)'))]);
+          final set = lowered ? nb.setStewardLevel(box, id, StewardLevel.read) : Future<void>.value();
+          expect(confirmed(), StewardLevel.read, reason: 'not published yet');
+          go.complete();
+          expect(await done, 1);
+          await set;
+          expect(confirmed(), lowered ? StewardLevel.read : apply ? StewardLevel.write : StewardLevel.organize);
+        });
+      }
     }
 
     test('it skips conflicted, unknown-version and busy boxes with their reasons and a rerun picks them up', () async {
@@ -574,10 +615,9 @@ void main() {
       await pump(t);
       await t.runAsync(() async {
         await t.tap(find.byKey(ValueKey('steward-revoke-$aId')));
-        await realIoPause(300);
       });
+      await waitFor(t, find.text('This code owns 5 boxes. Revoking leaves them with no steward.'));
       await t.pumpAndSettle();
-      expect(find.text('This code owns 5 boxes. Revoking leaves them with no steward.'), findsOneWidget);
       expect(find.byKey(const ValueKey('steward-revoke-replace')), findsOneWidget);
       await t.tap(find.byKey(const ValueKey('steward-revoke-confirm')));
       await t.pump();
@@ -645,8 +685,7 @@ void main() {
       });
       await t.pump(const Duration(milliseconds: 100));
       await waitFor(t, find.byKey(const ValueKey('steward-assign-result')));
-      await waitFor(t, find.byKey(const ValueKey('steward-orphans-state')));
-      expect(find.text('No boxes without a steward'), findsOneWidget);
+      await waitFor(t, find.text('No boxes without a steward'));
       expect(find.byKey(const ValueKey('steward-orphans-again')), findsOneWidget);
       await drain(t);
     });
@@ -672,8 +711,8 @@ void main() {
       await pump(t);
       await t.runAsync(() async {
         await t.tap(find.byKey(ValueKey('steward-revoke-${parseAiToken(a)!.id}')));
-        await realIoPause(300);
       });
+      await waitFor(t, find.byKey(const ValueKey('steward-revoke-confirm')));
       await t.pumpAndSettle();
       expect(find.byKey(const ValueKey('steward-revoke-warning')), findsNothing);
       expect(find.byKey(const ValueKey('steward-revoke-replace')), findsNothing);

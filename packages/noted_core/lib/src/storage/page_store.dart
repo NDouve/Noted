@@ -52,7 +52,11 @@ final class ConflictCopyPage extends PageEntry {
 
 /// A file that couldn't be read. The store never overwrites it.
 final class UnreadablePage extends PageEntry {
-  const UnreadablePage(super.path, this.reason, {this.refused});
+  const UnreadablePage(super.path, this.reason, {this.refused, this.duplicateOf});
+
+  /// A readable file that holds the page id [id] of another file.
+  const UnreadablePage.duplicate(String path, String id, {String? reason})
+    : this(path, reason ?? 'duplicate page id $id', duplicateOf: id);
 
   final String reason;
 
@@ -60,6 +64,10 @@ final class UnreadablePage extends PageEntry {
   /// ([DuplicatePageFieldException.headers], maybe none); null for a file that
   /// can't be read for another reason. The pages under it are held by them.
   final List<PageMeta>? refused;
+
+  /// The page id that the file shares with another one, if that is why it is
+  /// listed. What a row is follows from this, never from the words of [reason].
+  final String? duplicateOf;
 }
 
 /// Page files in one local folder, one `<pageId>.canvas` file per page.
@@ -77,6 +85,10 @@ class PageStore {
   final Map<String, String> _adopted = {};
   // Adopted files the last scan read as a valid page with another id.
   Map<String, String> _released = const {};
+  // Where [adopt] and [place] last put a page, and the how-manieth call that was: a
+  // scan that was reading then may not have seen the file.
+  final Map<String, ({int turn, String path})> _put = {};
+  int _turn = 0;
   static int _tmpCounter = 0;
 
   /// The adopted files (page id to path) that the last [scan] read as a valid
@@ -121,6 +133,8 @@ class PageStore {
     CoordinationCheck? expect,
     bool Function()? stillAllowed,
   }) async {
+    // Before the first await: what is put from here on is newer than [registered].
+    final since = _turn;
     // The caller's coordination (see [withCoordination]): the folder create and
     // the sweep ask it again, so a root released since the caller decided
     // sweeps and creates nothing.
@@ -145,7 +159,6 @@ class PageStore {
         stillAllowed: stillAllowed,
       );
     }
-    _paths.clear();
     _released = const {};
     final entries = <PageEntry>[];
     final read = <String, (String, NotedPage)>{}; // by file name
@@ -204,6 +217,15 @@ class PageStore {
         entries.add(UnreadablePage(f.path, e.message));
       }
     }
+    // Only now, with nothing awaited from here on: while the folder is read,
+    // [pathFor] still gives the file each page has (an open does not wait for a
+    // scan), and never `<id>.canvas` in its place, which may be another file.
+    _paths.clear();
+    // What was put since this scan was asked for is newer than [registered].
+    final put = {
+      for (final p in _put.entries)
+        if (p.value.turn > since) p.key: p.value.path,
+    };
     // Files chosen with [adopt] are listed first, so they are the ones kept.
     bool chosen(MapEntry<String, (String, NotedPage)> e) {
       final a = _adopted[e.value.$2.id];
@@ -258,7 +280,7 @@ class PageStore {
     // Then the file the caller has the page registered at, so a session never
     // switches the page to another file.
     bool regd(MapEntry<String, (String, NotedPage)> e) {
-      final r = registered[e.value.$2.id];
+      final r = put[e.value.$2.id] ?? registered[e.value.$2.id];
       return !chosen(e) && r != null && sameName(_name(r), e.key) && _pathKey(File(r).parent.path) == _pathKey(directory.path);
     }
 
@@ -292,11 +314,22 @@ class PageStore {
         continue;
       }
       if (_paths.containsKey(page.id)) {
-        entries.add(UnreadablePage(path, 'duplicate page id ${page.id}'));
+        entries.add(UnreadablePage.duplicate(path, page.id));
         continue;
       }
       _paths[page.id] = path;
       entries.add(ReadablePage(path, page.meta, conflicted: hasConflicts(page), stamp: stamped[path]));
+    }
+    // A page put while the folder was read is in its chosen file, else in the last one
+    // it was put in, which may not have been listed yet: if that is still there, and
+    // was not read as another page.
+    for (final p in put.entries) {
+      for (final path in [?_adopted[p.key], p.value]) {
+        if (read.entries.any((e) => sameName(e.key, _name(path)) && e.value.$2.id != p.key)) continue;
+        if (!_isThere(path)) continue;
+        _paths[p.key] = path;
+        break;
+      }
     }
     return entries;
   }
@@ -462,6 +495,10 @@ class PageStore {
   /// authority withdrawn meanwhile, 0229, 0239): false
   /// publishes nothing and returns false, as a taken name does; the caller asks
   /// it again to tell the two apart.
+  ///
+  /// Throws [PublicationUnconfirmed] when the page may have been published and
+  /// another file is there now: not to be written again, under this name or
+  /// another.
   Future<bool> saveNew(
     NotedPage page, {
     Future<void> Function()? beforePublish,
@@ -503,8 +540,12 @@ class PageStore {
       // The guard is asked inside the coordinated body, right before the OS
       // call, so a coordination wait can't outlive the authority.
       published = stillAllowed == null
-          ? await publishExclusive(tmp, path, expect: expect)
-          : await publishExclusiveIf(tmp, path, stillAllowed: stillAllowed, expect: expect) == ExclusivePublish.published;
+          ? await publishNew(tmp, path, expect: expect)
+          : switch (await publishExclusiveIf(tmp, path, stillAllowed: stillAllowed, expect: expect)) {
+              ExclusivePublish.published => true,
+              ExclusivePublish.exists || ExclusivePublish.refused => false,
+              ExclusivePublish.unknown => throw PublicationUnconfirmed(path),
+            };
     } catch (e) {
       if (await tmp.exists()) await tmp.delete();
       if (e is FileSystemException && definitelyRefused(e) && FileSystemEntity.typeSync(path, followLinks: false) == FileSystemEntityType.notFound) {
@@ -710,7 +751,8 @@ class PageStore {
   /// Moves the page's file to [to]'s folder under the same file name, with
   /// [moveExclusive]: it never replaces a file and never deletes one, and it
   /// never reads the file. The source's path and adoption are dropped on
-  /// [MoveOutcome.moved], and [to] then reads and writes the page at the new
+  /// [MoveOutcome.moved] and [MoveOutcome.unknown] (the page is not at the
+  /// source any more), and [to] then reads and writes the page at the new
   /// path; an adoption [to] holds for this page that names another file is
   /// dropped (the moved file is not adopted there, a scan ranks it). Other
   /// outcomes change nothing. Throws as [moveExclusive] does, and a
@@ -722,7 +764,7 @@ class PageStore {
     final from = _pathFor(pageId);
     final target = '${to.directory.path}${Platform.pathSeparator}${_name(from)}';
     final outcome = await moveExclusive(from, target, beforeOsCall: beforeOsCall, expect: expect);
-    if (outcome == MoveOutcome.moved) {
+    if (outcome == MoveOutcome.moved || outcome == MoveOutcome.unknown) {
       _paths.remove(pageId);
       _adopted.remove(pageId);
       to._paths[pageId] = target;
@@ -750,10 +792,27 @@ class PageStore {
   void adopt(String pageId, String path) {
     _paths[pageId] = path;
     _adopted[pageId] = path;
+    _put[pageId] = (turn: ++_turn, path: path);
   }
 
+  /// Tells the store that page [pageId] is in the file [path] of this folder now.
+  /// Not a choice: one that was made ([adoptionOf]) stays, and while its file is there
+  /// it is the page's.
+  void place(String pageId, String path) {
+    final chosen = _adopted[pageId];
+    if (chosen != null && _isThere(chosen)) return;
+    _paths[pageId] = path;
+    _put[pageId] = (turn: ++_turn, path: path);
+  }
+
+  // Also as a stub, whose file is not downloaded.
+  static bool _isThere(String path) =>
+      hasStub(path) || FileSystemEntity.typeSync(path, followLinks: false) != FileSystemEntityType.notFound;
+
   /// Forgets the choice made with [adopt] for [pageId].
-  void unadopt(String pageId) => _adopted.remove(pageId);
+  void unadopt(String pageId) {
+    if (_adopted.remove(pageId) case final path? when _put[pageId]?.path == path) _put.remove(pageId);
+  }
 
   /// The path of the file holding (or that will hold) page [pageId].
   String pathFor(String pageId) => _pathFor(pageId);

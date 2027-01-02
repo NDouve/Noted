@@ -113,6 +113,7 @@ void main() {
       expect(r(() => c.editBox(_id, 'x', undo: const _SetText('sealed text'))), isNull);
       expect(r(() => c.replaceBoxData({_id: 'x'})), 0);
       expect(r(() => c.putBoxRecord(_read('"type":"test.note","v":1,"rev":"s2","data":"x"'))), isFalse);
+      expect(r(() => c.putRepairedBoxes([_read('"type":"test.note","v":1,"rev":"s2","data":"x"')])), isFalse);
       expect(r(() => c.commitBoxSettings(_id, {'v': 1})), isNull);
       expect(writePage(c.page), before);
       expect(c.canUndo, isFalse);
@@ -140,6 +141,56 @@ void main() {
         });
       }
     }
+
+    test('repaired boxes are shown at once, are no undo step and leave the steps valid', () {
+      final c = controller([_read('"type":"test.note","v":1,"rev":"r1","data":"first"')]);
+      expect(c.editBox(_id, 'second', undo: const _SetText('first')), isNotNull);
+      final now = c.page.node(_id)! as BoxRecord;
+      var told = 0;
+      c.addListener(() => told++);
+      final repaired = commitBox(now, const _Codec(), 'second');
+      expect(c.putRepairedBoxes([repaired]), isTrue);
+      expect(told, 1);
+      expect((c.page.node(_id)! as BoxRecord).rev, repaired.rev);
+      c.undo();
+      expect((c.page.node(_id)! as BoxRecord).data, RawJson.encode('first'));
+      expect(c.canUndo, isFalse, reason: 'the repair is no step of its own');
+      c.redo();
+      expect((c.page.node(_id)! as BoxRecord).data, RawJson.encode('second'));
+      // A conversion's step expects the box's content as it left it.
+      expect(c.replaceBoxData({_id: 'moved'}), 1);
+      c.putRepairedBoxes([commitBox(c.page.node(_id)! as BoxRecord, const _Codec(), 'embedded again')]);
+      c.undo();
+      expect((c.page.node(_id)! as BoxRecord).data, RawJson.encode('second'));
+      c.readOnly = true;
+      expect(c.putRepairedBoxes([repaired]), isFalse);
+      c.dispose();
+    });
+
+    for (final sealed in [true, false]) {
+      test('settings taken back from a deleted ${sealed ? 'sealed box: it comes back as sealed' : 'box: it comes back without them'}', () {
+        final c = controller([sealed ? _sealed() : _plain()]);
+        final before = c.page.node(_id)!.toRaw().text;
+        c.delete(_id);
+        c.changeRemovedBoxSettings(_id, (_) => null);
+        c.undo();
+        final back = c.page.node(_id)! as BoxRecord;
+        expect(back.data!.decode(), sealed ? 'sealed text' : 'plain text+settings');
+        if (sealed) expect(back.toRaw().text, before);
+        expect(c.canUndo, isFalse);
+        expect(c.canRedo, isTrue);
+      });
+    }
+
+    test('settings taken back from a deleted box of a type the page disallows: it is not decoded, and comes back as it was', () {
+      final c = controller([_plain()]);
+      final before = c.page.node(_id)!.toRaw().text;
+      c.delete(_id);
+      c.disallowedTypes = {'test.note'};
+      c.changeRemovedBoxSettings(_id, (_) => fail('the settings were read'));
+      c.undo();
+      expect(c.page.node(_id)!.toRaw().text, before);
+    });
 
     test('merged content is refused, also at acceptance after a synced change sealed the box', () {
       final other = _read('"type":"test.note","v":1,"rev":"o1","data":"other"').toRaw();
@@ -234,6 +285,120 @@ void main() {
       expect(c.setLabel(_id, BoxLabel.source), isTrue);
       expect((c.page.node(_id)! as BoxRecord).data!.text, '"plain text"');
       c.dispose();
+    });
+  });
+
+  // What a passphrase change asks of the controller (0009).
+  group('a commit that ends the content history of its box', () {
+    BoxRecord other(String id, {String data = 'other'}) => BoxRecord.create(
+      id: id,
+      typeId: 'test.note',
+      dataVersion: 1,
+      bounds: const Bounds(400, 50, 200, 60),
+      data: RawJson.encode(data),
+      snapshotText: data,
+      rev: 'o1',
+    );
+    Object? data(CanvasController c, String id) => (c.page.node(id)! as BoxRecord).data!.decode();
+    double? x(CanvasController c) => c.page.node(_id)?.bounds?.x;
+    void move(CanvasController c) => c
+      ..beginGesture(_id)
+      ..updateGesture(_id, const Bounds(70, 50, 200, 60), setsHeight: false)
+      ..endGesture(_id);
+
+    for (final undone in [false, true]) {
+      test('its data steps go${undone ? ', undone ones too' : ''}; its move and the other box\'s part of one step stay', () {
+        final c = controller([_plain(), other('b')]);
+        move(c);
+        c.replaceBoxData({_id: 'replaced', 'b': 'replaced'});
+        if (undone) {
+          c.undo();
+          c.undo();
+        }
+        expect(c.commit(_id, 'wrapped', endContentHistory: true), isNotNull);
+        expect((c.takeEndedContentHistory(_id), c.takeEndedContentHistory(_id)), (true, false), reason: 'told once');
+        final step = undone ? c.redo : c.undo;
+        step();
+        step();
+        expect((c.canUndo, c.canRedo), (undone, !undone));
+        expect((data(c, _id), data(c, 'b')), ('wrapped', undone ? 'replaced' : 'other'));
+        expect(x(c), undone ? 70 : 50);
+        c.dispose();
+      });
+    }
+
+    for (final both in [false, true]) {
+      test('the step of ${both ? 'Place both' : 'a kept version'} goes whole, and what was placed stays', () {
+        final c = controller([
+          _plain().withConflict(
+            BoxConflict.other(node: _read('"type":"test.note","v":1,"rev":"o1","data":"theirs"', text: 'theirs').toRaw(), at: 1),
+          ),
+        ]);
+        both ? c.resolveKeepBoth(_id) : c.resolveKeepTheirs(_id);
+        expect(c.canUndo, isTrue);
+        c.commit(_id, 'wrapped', endContentHistory: true);
+        expect((c.takeEndedContentHistory(_id), c.canUndo, c.canRedo), (true, false, false));
+        expect(c.page.nodes, hasLength(both ? 2 : 1));
+        expect(data(c, _id), 'wrapped');
+        // Later steps are ordinary ones.
+        c.replaceBoxData({_id: 'later'});
+        c.undo();
+        expect(data(c, _id), 'wrapped');
+        c.dispose();
+      });
+    }
+
+    test('Redo that "it was no edit" would give back goes with the rest', () {
+      for (final ended in [false, true]) {
+        final c = controller([_plain()]);
+        c.replaceBoxData({_id: 'replaced'});
+        c.undo();
+        c.commit(_id, 'wrapped', endContentHistory: ended);
+        expect(c.canRedo, isFalse);
+        c.committedView(_id);
+        expect(c.canRedo, !ended);
+        c.dispose();
+      }
+    });
+
+    test('its deletion is still undone and redone, with the data it had', () {
+      final c = controller([_plain()]);
+      c.replaceBoxData({_id: 'replaced'});
+      c.commit(_id, 'wrapped', endContentHistory: true);
+      c.delete(_id);
+      c.undo();
+      expect((data(c, _id), c.canUndo), ('wrapped', false));
+      c.commit(_id, 'again', endContentHistory: true);
+      expect(c.takeEndedContentHistory(_id), isFalse, reason: 'nothing was lost');
+      c.redo();
+      expect(c.page.node(_id), isNull);
+      c.undo();
+      expect((data(c, _id), c.canUndo), ('again', false));
+      c.dispose();
+    });
+
+    test('refused, on a read-only page, a sealed box or a disallowed type: every step stays', () {
+      for (final why in ['read-only', 'sealed', 'disallowed']) {
+        final c = controller([why == 'sealed' ? _sealed() : _plain(), other('b')]);
+        move(c);
+        if (why != 'sealed') c.replaceBoxData({_id: 'replaced'});
+        final before = writePage(c.page);
+        if (why == 'read-only') c.readOnly = true;
+        if (why == 'disallowed') c.disallowedTypes = {'test.note'};
+        expect(c.commit(_id, 'wrapped', endContentHistory: true), isNull);
+        expect(c.takeEndedContentHistory(_id), isFalse);
+        c
+          ..readOnly = false
+          ..disallowedTypes = const {};
+        expect(writePage(c.page), before);
+        if (why != 'sealed') {
+          c.undo();
+          expect(data(c, _id), 'plain text', reason: why);
+        }
+        c.undo();
+        expect((x(c), c.canUndo), (50, false), reason: why);
+        c.dispose();
+      }
     });
   });
 
