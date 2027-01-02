@@ -127,7 +127,7 @@ class PlanDetailValue extends StatelessWidget {
       child: PlanDetailRow(
         label: label,
         // The text says all of it already.
-        child: maxLines == null || value.isEmpty ? text : Tooltip(message: value, excludeFromSemantics: true, child: text),
+        child: maxLines == null || value.isEmpty ? text : NotedTooltip(message: value, excludeFromSemantics: true, ownNode: false, child: text),
       ),
     );
   }

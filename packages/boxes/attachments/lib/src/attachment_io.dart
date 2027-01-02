@@ -336,7 +336,7 @@ class StillSyncing extends StatelessWidget {
     );
     if (state == AttachmentDownload.failed && f != null) {
       final why = s?.downloadError(f);
-      if (why != null && why.isNotEmpty) text = Tooltip(message: why, child: text);
+      if (why != null && why.isNotEmpty) text = NotedTooltip(message: why, child: text);
     }
     return Semantics(
       label: '${label ?? 'Still syncing'}: $name',

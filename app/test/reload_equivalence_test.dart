@@ -413,6 +413,7 @@ import 'package:noted_canvas/noted_canvas.dart';
 import 'package:noted_core/noted_core.dart';
 import 'package:noted_sync/noted_sync.dart' show DavIdKind, PullEngine, RoundResult, WebDavClient, WebDavDriver;
 
+import '../../packages/noted_core/test/support/files_under.dart';
 import '../../packages/noted_sync/test/fake_webdav.dart';
 import '../../packages/boxes/encrypted/test/support.dart'
     show FakeEncryptedAccess, encryptedRecord, fakeDerive, noteInner, pageOf, sealBodyFor, sealedData, storedData;
@@ -426,6 +427,7 @@ import 'support/page_save.dart';
 import 'support/notebook_folder.dart';
 import 'support/page_reads.dart';
 import 'support/preservation.dart' show recoveryEntryIsFor;
+import 'support/trouble_log.dart';
 import 'support/user_move.dart';
 
 // ---------------------------------------------------------------------------
@@ -1091,6 +1093,8 @@ class _Run {
   /// that made it, until the notebook's backoff retires it.
   final Set<String> _keptPages = {};
 
+  final TroubleLog _troubles = TroubleLog();
+
   Notebook _make() {
     for (final s in _stores.values) {
       s.forgetChoices();
@@ -1118,6 +1122,7 @@ class _Run {
     readOnlyRoots: pullOnly ? [root.path] : const [],
     );
     n.keptNotices.listen((k) => _keptPages.add(k.pageId));
+    _troubles.watch(n);
     return n;
   }
 
@@ -1210,7 +1215,7 @@ class _Run {
   }
 
   /// What an error that is not a failed expectation leaves for the reader: the
-  /// trace and where the model has each page.
+  /// trace, where the model has each page and what the saves said.
   String _failureNote() {
     final pages = [
       for (final e in model.entries) '${_short(e.key)} ${e.value.loc} parent ${e.value.parent == null ? '-' : _short(e.value.parent!)}',
@@ -1226,7 +1231,7 @@ class _Run {
       return '${t.kind.name}${t.reason.isEmpty ? '' : ' (${t.reason})'}, last refused keep: ${why ?? 'none'}';
     }
 
-    return '--- save trouble ---\n${[for (final n in {nb, ..._spare}) of(n)].join('\n')}';
+    return '${_troubles.describe()}\n--- each notebook ---\n${[for (final n in {nb, ..._spare}) of(n)].join('\n')}';
   }
 
   Future<void> _step(int n) async {
@@ -6985,7 +6990,7 @@ extension _XSteps on _Run {
 
   /// The files of page [id] kept in its set-aside, in place or in the trash.
   int _xKept(String id, String loc, {required bool inPlace}) => inPlace
-      ? _xAside(id, loc).expand((d) => d.listSync(recursive: true)).whereType<File>().length
+      ? _xAside(id, loc).expand(filesUnder).length
       : _xTrash(id).length;
 
   void _xExpectBack(String id) {
@@ -8232,6 +8237,27 @@ void main() {
       );
     }
     expect(found.length, greaterThanOrEqualTo(registered.length + allowed.length), reason: 'an allowlisted name was not found; remove it');
+  });
+
+  test('a check that fails says why the edits were not kept', () async {
+    final run = _Run(917);
+    try {
+      await run.start();
+      final id = run.model.keys.first;
+      await run._openEdit(id);
+      if (run.rec.existsSync()) run.rec.deleteSync(recursive: true);
+      File(run.rec.path).writeAsStringSync('in the way');
+      run.storeOf(run.model[id]!.loc).publishFailures = 5000;
+      await expectLater(
+        run.verify('with nowhere to save'),
+        throwsA(isA<TestFailure>().having((e) => e.message, 'message', allOf(contains('--- save trouble ---'), contains('recoveryFailing, page $id, ')))),
+      );
+      File(run.rec.path).deleteSync();
+      run.storeOf(run.model[id]!.loc).publishFailures = 0;
+      await run.nb.retrySave();
+    } finally {
+      await run.stop();
+    }
   });
 
   test('_resetTried clears every registered counter', () {

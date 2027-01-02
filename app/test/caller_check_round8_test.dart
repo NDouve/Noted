@@ -424,7 +424,15 @@ void main() {
     }
     debugSweepExists = null;
     expect(File('${pages.path}/$a.assets/x.txt').existsSync(), isFalse, reason: 'the folder was moved with no coordination');
-    expect(nb.assetsOwedAtExit, hasLength(1), reason: 'the refused put-back is owed');
+    expect(File('${pages.path}/$a.canvas').existsSync(), isFalse, reason: 'the page was written with no coordination');
+    expect(nb.isHeldDelete(deleted), isTrue, reason: 'the refused Undo keeps the whole delete held');
+    final aside = [for (final e in pages.listSync()) if (e is Directory && e.path.contains('$a.deleted-')) e].single;
+    expect(File('${aside.path}/x.txt').existsSync(), isTrue, reason: 'the set-aside is still there');
+    registerCoordinator(real, _PassThrough());
+    await nb.undoDelete(deleted);
+    expect(nb.isHeldDelete(deleted), isFalse);
+    expect(File('${pages.path}/$a.canvas').existsSync(), isTrue, reason: 'a second Undo restores the page');
+    expect(File('${pages.path}/$a.assets/x.txt').readAsStringSync(), 'attachment');
   });
 
   test('R-2: a parent deleted, the root released at the child: the hand-off of the parent\'s attachments is owed and returns after the replay', () async {

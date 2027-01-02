@@ -409,6 +409,10 @@ class _BoxHostState extends State<BoxHost> {
     final lit = !focused && (selected || editing || member);
     final showGrip = editable && (_hover || selected || editing);
     final top = boxGripHeight + band;
+    // The chip and the label tag grow with their text, as far as they stay within
+    // the grip strip above the frame.
+    final chipScaler = MediaQuery.textScalerOf(context).clamp(maxScaleFactor: 2);
+    final chipHeight = math.max(_badgeHeight, chipScaler.scale(type.small.fontSize!) + 4);
 
     return Positioned(
       left: b.x - widget.childOrigin.dx - m,
@@ -427,8 +431,9 @@ class _BoxHostState extends State<BoxHost> {
         child: Stack(
           clipBehavior: Clip.none,
           children: [
-            // The frame's fill, and the selection ring (shadow-selected).
-            // A frameless box (drawing) has neither.
+            // The frame's fill, its shadow (shadow-box) and the selection ring
+            // (shadow-selected). A frameless box (drawing) has none of them,
+            // nor has Focus view a shadow.
             if (!frameless)
               Positioned(
                 left: m,
@@ -441,7 +446,11 @@ class _BoxHostState extends State<BoxHost> {
                     decoration: BoxDecoration(
                       color: scheme.surface,
                       borderRadius: fill == null ? metrics.borderLg : null,
-                      boxShadow: lit ? metrics.shadowSelected : null,
+                      boxShadow: focused
+                          ? null
+                          // A later shadow is painted over an earlier one: the ring is
+                          // last, or the shadow darkens it.
+                          : [...metrics.shadowBox, if (lit) ...metrics.shadowSelected],
                     ),
                   ),
                 ),
@@ -649,8 +658,8 @@ class _BoxHostState extends State<BoxHost> {
             if (labelText case final text?)
               Positioned(
                 left: m + metrics.space2,
-                top: tagTop,
-                height: _badgeHeight,
+                top: tagTop + (_badgeHeight - chipHeight) / 2,
+                height: chipHeight,
                 child: IgnorePointer(
                   child: Semantics(
                     label: sealed ? '$text, sealed, can only be read' : 'Label $text',
@@ -668,6 +677,7 @@ class _BoxHostState extends State<BoxHost> {
                             widthFactor: 1,
                             child: Text(
                               text,
+                              textScaler: chipScaler,
                               style: type.small.copyWith(
                                 height: 1,
                                 fontWeight: FontWeight.w600,
@@ -689,8 +699,8 @@ class _BoxHostState extends State<BoxHost> {
                 // icon.
                 right: m + metrics.space2 + (fill == null ? 0 : _fillBand),
                 // Centered on the top edge of the frame.
-                top: tagTop,
-                height: _badgeHeight,
+                top: tagTop + (_badgeHeight - chipHeight) / 2,
+                height: chipHeight,
                 child: IssueTapTarget(
                   key: ValueKey('issue-chip-${node.id}'),
                   label: conflicted
@@ -712,6 +722,7 @@ class _BoxHostState extends State<BoxHost> {
                               // missing in a release build).
                               Text(
                                 conflicted ? '! Conflict' : '! Landed',
+                                textScaler: chipScaler,
                                 style: type.small.copyWith(
                                   height: 1,
                                   fontWeight: FontWeight.w600,

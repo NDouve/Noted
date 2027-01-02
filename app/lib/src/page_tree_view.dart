@@ -776,7 +776,7 @@ class PageTreeViewState extends State<PageTreeView> implements PageTreeActions {
     Key? menuKey,
     String? status,
   }) {
-    return Tooltip(
+    return NotedTooltip(
       message: reason,
       child: SidebarGroupHeader(
         key: key,
@@ -803,7 +803,7 @@ class PageTreeViewState extends State<PageTreeView> implements PageTreeActions {
     final text = b.reason ?? 'This folder now holds another binder';
     final m = NotedMetrics.of(context);
     // The full text first, the button below it, so the title is never cut off.
-    return Tooltip(
+    return NotedTooltip(
       message: text,
       child: Padding(
         key: ValueKey('binder-other-${b.path}'),
@@ -898,7 +898,7 @@ class PageTreeViewState extends State<PageTreeView> implements PageTreeActions {
     final issue = _nb.cloudVersionIssues.where((i) => i.path == u.path && i.text == u.reason).firstOrNull;
     final keptTitle = issue == null ? _nb.keptTitle(u.path) : null;
     final kept = keptTitle != null;
-    final row = Tooltip(
+    final row = NotedTooltip(
       message: plainPageReason(u.reason),
       excludeFromSemantics: kept, // the row says it
       child: SidebarRow(
@@ -938,7 +938,7 @@ class PageTreeViewState extends State<PageTreeView> implements PageTreeActions {
   // complete copy can be put back while the binder file is missing; any copy can
   // be deleted, after asking.
   Widget _copyRow(BuildContext context, BinderSection b, BinderCopyRow r) {
-    return Tooltip(
+    return NotedTooltip(
       message: '${r.label}. ${r.name}',
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -998,7 +998,7 @@ class PageTreeViewState extends State<PageTreeView> implements PageTreeActions {
   // An AI write kept in recovery that is held back (0229, amended): it is added
   // to the page by the user, or deleted after asking.
   Widget _heldAiRow(BuildContext context, HeldAiWrite h) {
-    return Tooltip(
+    return NotedTooltip(
       message: h.tooltip,
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -1054,7 +1054,7 @@ class PageTreeViewState extends State<PageTreeView> implements PageTreeActions {
           disabled: true,
           leading: Icon(Icons.block_rounded, size: m.icon, color: NotedColors.of(context).textDisabled),
         ),
-        Tooltip(
+        NotedTooltip(
           message: h.path,
           child: Padding(
             padding: pad,
@@ -1098,7 +1098,7 @@ class PageTreeViewState extends State<PageTreeView> implements PageTreeActions {
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         // Above the text, or over it where there is no room: the buttons are under it.
-        Tooltip(
+        NotedTooltip(
           message: u.tooltip,
           positionDelegate: (at) => positionDependentBox(
             size: Size(at.overlaySize.width, at.target.dy + at.targetSize.height / 2),
@@ -1151,7 +1151,7 @@ class PageTreeViewState extends State<PageTreeView> implements PageTreeActions {
   Widget _binderHeader(BuildContext context, BinderSection b, _Entry? e, _TreeLook look) {
     if (!b.available) {
       final unreadable = b.status == BinderStatus.unreadable;
-      return Tooltip(
+      return NotedTooltip(
         message: [
           b.reason ?? '',
           if (_nb.binderMovedTo(b.path).isNotEmpty) 'This binder is now in ${_nb.binderMovedTo(b.path).join(', ')}',

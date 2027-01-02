@@ -35,6 +35,7 @@ final class AiLinkClient {
     // The app may wait for the user to allow a new session (up to
     // [aiLinkApprovalTimeout]) before it answers.
     this.responseTimeout = const Duration(seconds: 55),
+    this.onProved,
   });
 
   /// The app's data folder, where `ai-link.json` is.
@@ -49,6 +50,10 @@ final class AiLinkClient {
   final Duration connectTimeout;
   final Duration greetingTimeout;
   final Duration responseTimeout;
+
+  /// Called when the app has proved itself: whether its handshake lacks a
+  /// feature this build has, which only an older app does.
+  final void Function(bool older)? onProved;
 
   /// The failure for an app that can't be reached.
   static AiLinkError get notRunning => AiLinkError(AiLinkCode.notRunning);
@@ -115,6 +120,7 @@ final class AiLinkClient {
     try {
       switch (await _handshake(socket, lines, link, features)) {
         case _Handshake.proved:
+          onProved?.call(!aiLinkFeatures.every(features.contains));
           break;
         case _Handshake.otherVersion:
           return otherVersion;

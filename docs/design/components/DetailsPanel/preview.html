@@ -1,0 +1,43 @@
+<!-- @dsCard group="Chrome" height=380 width=640 subtitle="Page, one box" -->
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&amp;display=swap" rel="stylesheet">
+<style>
+body{margin:0;padding:16px;background:var(--bg-canvas);font-family:var(--font-sans);color:var(--text);font-size:14px;line-height:22px;display:flex;gap:var(--space-6);align-items:flex-start;flex-wrap:wrap}
+aside{width:var(--details-width);height:340px;background:var(--surface-panel);border-left:1px solid var(--border)}
+header{display:flex;align-items:center;justify-content:space-between;height:var(--details-header-height);box-sizing:border-box;padding:0 var(--space-2) 0 var(--space-4);border-bottom:1px solid var(--border);font-size:16px;font-weight:600}
+.body{padding:var(--space-4)}
+h3{margin:var(--space-4) 0 var(--space-2);font-size:12px;line-height:16px;font-weight:600;text-transform:uppercase;color:var(--text-muted)}
+h3:first-child{margin-top:0}
+button{display:block;height:32px;margin:2px 0;padding:0 var(--space-3);border:1px solid var(--outline-control);border-radius:var(--radius-md);background:var(--surface);color:var(--text);font:inherit;font-weight:600;cursor:pointer}
+button:hover{background:var(--surface-hover)}
+button:focus-visible{outline:2px solid var(--accent);outline-offset:-2px}
+.x{width:36px;height:36px;padding:0;border:0;background:transparent;color:var(--text-muted)}
+.x:hover,.del:hover{background:var(--surface)}
+.drop{background:var(--accent-soft);color:var(--accent)}
+.title{font-size:16px;font-weight:600;margin-bottom:var(--space-2)}
+.two{display:grid;grid-template-columns:1fr 1fr;gap:0 var(--space-2)}
+.two button{padding:0 var(--space-2);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+hr{border:0;border-top:1px solid var(--border);margin:var(--space-2) 0}
+.del{border:0;background:transparent;color:var(--error)}
+</style>
+</head>
+<body>
+<aside aria-label="Details"><header>Page<button class="x" type="button" aria-label="Close">✕</button></header><div class="body">
+  <div class="title">Site survey</div>
+  <h3>Page background</h3>
+  <button class="drop" type="button">Plain ▾</button>
+  <div style="height:var(--space-2)"></div>
+  <button type="button">Page settings…</button>
+  <button type="button">Fit all</button>
+</div></aside>
+<aside aria-label="Details"><header>Note box<button class="x" type="button" aria-label="Close">✕</button></header><div class="body">
+  <h3>Arrange</h3>
+  <div class="two"><button type="button">Bring to front</button><button type="button">Bring forward</button><button type="button">Send to back</button><button type="button">Send backward</button></div>
+  <hr>
+  <button class="del" type="button">Delete box</button>
+</div></aside>
+</body>
+</html>

@@ -945,7 +945,7 @@ class RoadmapViewState extends State<RoadmapView> with DraftCommitHook<RoadmapVi
               children.add(
                 Positioned.fromRect(
                   rect: bar,
-                  child: Tooltip(message: text, child: const SizedBox.expand()),
+                  child: NotedTooltip(message: text, child: const SizedBox.expand()),
                 ),
               );
             }

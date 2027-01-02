@@ -145,6 +145,11 @@ void main() {
     }
   }
 
+  // Waits for the put-back of page [id] to end: a file is [there] before the
+  // rest have moved, and the page is busy until the last one has.
+  Future<void> putBack(Notebook nb, String id, bool Function() there, {String what = 'the put-back'}) =>
+      until(() => there() && !nb.isBusy(id), what: what);
+
   Future<void> quiet() => Future<void>.delayed(const Duration(milliseconds: 250));
 
   // Every move of a set-aside folder or its files is refused (busy) until
@@ -196,7 +201,7 @@ void main() {
         expect(nb.assetsOwedAtExit, hasLength(1));
         clear();
         await nb.checkFolders();
-        await until(() => live(a, 1).existsSync() && !nb.isBusy(a), what: 'the put-back');
+        await putBack(nb, a, () => live(a, 1).existsSync());
         expect(live(a, 1).readAsBytesSync(), bytesOf(1));
         expect(trashFiles(), isEmpty);
         expect(inPlace(a), isEmpty);
@@ -212,7 +217,7 @@ void main() {
         await undoFails(nb, deleted);
         clear();
         await nb.checkFile('${pages.path}/$a.canvas');
-        await until(() => live(a, 1).existsSync() && !nb.isBusy(a), what: 'the put-back');
+        await putBack(nb, a, () => live(a, 1).existsSync());
         expect(trashFiles(), isEmpty);
         expect(inPlace(a), isEmpty);
         expect(nb.assetsOwedAtExit, isEmpty);
@@ -315,7 +320,7 @@ void main() {
       opened.remove(nb);
       final again = make();
       await again.load();
-      await until(() => live(a, 1).existsSync() && live(a, 2).existsSync() && !again.isBusy(a), what: 'the scan');
+      await putBack(again, a, () => live(a, 1).existsSync() && live(a, 2).existsSync(), what: 'the scan');
       expect(trashFiles(), isEmpty);
     });
 
@@ -331,7 +336,7 @@ void main() {
       opened.remove(nb);
       final again = make();
       await again.load();
-      await until(() => live(a, 2).existsSync() && !again.isBusy(a), what: 'the scan');
+      await putBack(again, a, () => live(a, 2).existsSync(), what: 'the scan');
       expect(live(a, 1).readAsBytesSync(), bytesOf(1));
       expect(trashFiles(), isEmpty);
     });
@@ -345,7 +350,7 @@ void main() {
       opened.remove(nb);
       final again = make();
       await again.load();
-      await until(() => live(a, 1).existsSync() && !again.isBusy(a), what: 'the scan');
+      await putBack(again, a, () => live(a, 1).existsSync(), what: 'the scan');
       expect(trashFiles(), isEmpty);
     });
 
@@ -403,7 +408,7 @@ void main() {
       expect(trashFiles(), hasLength(1), reason: 'the location is away: untouched');
       await userMove(Directory('${root.path}/Elsewhere-away'), extra.path);
       await again.checkFolders();
-      await until(() => live(x, 1, extra).existsSync() && !again.isBusy(x), what: 'the put-back');
+      await putBack(again, x, () => live(x, 1, extra).existsSync());
       expect(trashFiles(), isEmpty);
     });
 
@@ -424,7 +429,7 @@ void main() {
       await nb.checkFolders();
       await userMove(Directory('${root.path}/Elsewhere-away'), extra.path);
       await nb.checkFolders();
-      await until(() => live(x, 1, extra).existsSync() && !nb.isBusy(x), what: 'the retry');
+      await putBack(nb, x, () => live(x, 1, extra).existsSync(), what: 'the retry');
       expect(inPlace(x, extra), isEmpty);
       expect(nb.assetsOwedAtExit, isEmpty);
     });
@@ -539,7 +544,7 @@ void main() {
       Notebook.placeholderMarksForTest = {}; // unlocked; no file changed
       Notebook.unhydratableForTest = {};
       await again.checkFolders();
-      await until(() => live(a, 1).existsSync() && !again.isBusy(a), what: 'the put-back');
+      await putBack(again, a, () => live(a, 1).existsSync());
       expect(live(a, 1).readAsBytesSync(), bytesOf(1));
       expect(trashFiles(), isEmpty);
     });
@@ -672,7 +677,7 @@ void main() {
       expect(nb.assetsOwedAtExit, hasLength(1));
       nb.setBusyForTest(a, false);
       await nb.checkFolders();
-      await until(() => live(a, 1).existsSync() && !nb.isBusy(a), what: 'the put-back after the busy ends');
+      await putBack(nb, a, () => live(a, 1).existsSync(), what: 'the put-back after the busy ends');
       expect(trashFiles(), isEmpty);
     });
 
@@ -815,7 +820,7 @@ void main() {
       };
       addTearDown(() => nb.syncHook = null);
       await nb.checkFile('${pages.path}/$a.canvas');
-      await until(() => live(a, 1).existsSync() && live(a, 2).existsSync() && !nb.isBusy(a), what: 'the put-back to end');
+      await putBack(nb, a, () => live(a, 1).existsSync() && live(a, 2).existsSync());
       expect(errors, hasLength(2));
       for (final e in errors) {
         expect(e, isA<NotebookException>().having((e) => e.message, 'message', contains('being put back')));
@@ -934,7 +939,7 @@ void main() {
       expect(attempts(), greaterThan(beforeFolder), reason: 'a folder check always tries');
       clear();
       await nb.checkFolders();
-      await until(() => live(a, 1).existsSync() && !nb.isBusy(a), what: 'the put-back');
+      await putBack(nb, a, () => live(a, 1).existsSync());
       expect(nb.assetsOwedAtExit, isEmpty);
     });
   });
@@ -979,7 +984,7 @@ void main() {
       Notebook.placeholderMarksForTest = {};
       Notebook.unhydratableForTest = {};
       await again.checkFolders(); // at once, not after the pause
-      await until(() => live(a, 1).existsSync(), what: 'the put-back at the next check');
+      await putBack(again, a, () => live(a, 1).existsSync(), what: 'the put-back at the next check');
     });
 
     test('a page whose location is away during a slow listing: back at the next check, it is put back', () async {
@@ -1001,7 +1006,7 @@ void main() {
       expect(Directory('${root.path}/Work-away/${assetsFolderName(b)}').existsSync(), isFalse);
       await userMove(Directory(awayFrom(folder.path)), folder.path);
       await again.checkFolders();
-      await until(() => live(b, 1, folder).existsSync(), what: 'the put-back once the location is back');
+      await putBack(again, b, () => live(b, 1, folder).existsSync(), what: 'the put-back once the location is back');
     });
 
     test('a listed page whose location goes away during a slow scan: back at the next check, it is put back', () async {
@@ -1019,7 +1024,7 @@ void main() {
       expect(File('${aside.path}/${hashName(3)}').existsSync(), isTrue, reason: 'nothing was put back');
       await userMove(Directory(awayFrom(folder.path)), folder.path);
       await nb.checkFolders();
-      await until(() => live(b, 3, folder).existsSync(), what: 'the put-back once the location is back');
+      await putBack(nb, b, () => live(b, 3, folder).existsSync(), what: 'the put-back once the location is back');
     });
   });
 

@@ -357,3 +357,15 @@ One line per entry of `decisions.md`: number, status, title. Generated from `dec
 - 0353 Active: Paste and clipboard: what is pasted, when Noted's own copy is used, and what a cut may delete
 - 0354 Active: Noted opens with the page last open
 - 0355 Active: What waits for a binder while its folder is away or renamed
+- 0356 Active: The Mac builds have their own workflow
+- 0357 Active: Golden pictures: one shared rule with local limits
+- 0358 Active: One check per operation over several files
+- 0359 Active: Professional Studio colours and quiet box depth
+- 0360 Active: The Windows installer
+- 0361 Active: Test releases
+- 0362 Active: Signed updates
+- 0363 Active: The Update button
+- 0364 Active: One Noted per PC
+- 0365 Active: An older Noted says so to the holder of a code
+- 0366 Active: Tooltips and menus in the accessibility tree
+- 0367 Active: Closing the window goes through Dart

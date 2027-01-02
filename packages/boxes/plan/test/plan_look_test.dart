@@ -17,6 +17,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:noted_box_plan/noted_box_plan.dart';
 import 'package:noted_box_plan/src/ui/plan_detail_controls.dart';
 import 'package:noted_box_plan/src/ui/plan_details.dart';
+import 'package:noted_box_plan/src/ui/plan_look.dart';
 import 'package:noted_box_plan/src/ui/plan_overlay.dart';
 import 'package:noted_canvas/noted_canvas.dart';
 
@@ -187,6 +188,16 @@ void main() {
         final over = most(corner.dy, corner.dx + 2, end.dx, paper);
         expect(over, inInclusiveRange(1, (look.grid.r - paper.r).abs() * 255 * 0.35));
       });
+    }
+  });
+
+  test('the grid shows on a box, and is the paper line on the canvas', () {
+    for (final brightness in Brightness.values) {
+      final theme = notedThemeData(brightness);
+      final box = PlanLook.from(theme, onCanvas: false, scaler: TextScaler.noScaling);
+      expect(contrastRatio(box.grid, box.background), greaterThanOrEqualTo(1.25), reason: brightness.name);
+      final canvas = PlanLook.from(theme, onCanvas: true, scaler: TextScaler.noScaling);
+      expect(canvas.grid, NotedColors.forBrightness(brightness).paperLine, reason: brightness.name);
     }
   });
 

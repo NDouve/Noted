@@ -36,28 +36,65 @@
   is removed. The zip is written to the usual path.
 .PARAMETER LocalAppData
   The %LOCALAPPDATA% whose Noted\mcp gets the copy (default: the environment's).
+.PARAMETER UpdateTest
+  The build the installer test updates from: NOTED_UPDATE_TEST
+  (<base64 public key>|http://127.0.0.1:<port>) is built in, the folder is staged
+  in app\build\package-test\Noted, and no zip or MCP copy is made. Never for a
+  build that is given to anyone; without this switch the script refuses to run
+  while NOTED_UPDATE_TEST is set, and to package a build that has the hook (one
+  this switch left in the build output, with -SkipBuild).
 .EXAMPLE
   powershell -ExecutionPolicy Bypass -File app\scripts\package-windows.ps1
 #>
 [CmdletBinding()]
 param(
   [switch]$SkipBuild,
-  [string]$LocalAppData = $env:LOCALAPPDATA
+  [string]$LocalAppData = $env:LOCALAPPDATA,
+  [switch]$UpdateTest
 )
 
 $ErrorActionPreference = 'Stop'
+
+# The test hook trusts another key and server, so it gets in only on request.
+if ($env:NOTED_UPDATE_TEST -and -not $UpdateTest) {
+  throw 'NOTED_UPDATE_TEST is set: a build that ships must not have it. Unset it, or pass -UpdateTest for a test build.'
+}
+if ($UpdateTest -and (-not $env:NOTED_UPDATE_TEST -or $SkipBuild)) {
+  throw '-UpdateTest needs NOTED_UPDATE_TEST and a build of its own (no -SkipBuild).'
+}
 
 . (Join-Path $PSScriptRoot 'mcp-install.ps1')
 
 $app = Resolve-Path (Join-Path $PSScriptRoot '..')
 $release = Join-Path $app 'build\windows\x64\runner\Release'
 $stage = Join-Path $app 'build\package\Noted'
+if ($UpdateTest) { $stage = Join-Path $app 'build\package-test\Noted' }
 $zip = Join-Path $app 'build\Noted-windows-x64.zip'
 
 # True while a process has the file open (a running exe): opening it for write
 # with no sharing fails then.
 function Test-FileHeld([string]$Path) {
   try { [IO.File]::Open($Path, 'Open', 'Write', 'None').Dispose(); return $false } catch { return $true }
+}
+
+# Throws unless the build in $Release is one that may ship. A -UpdateTest build
+# lands in the same folder, where -SkipBuild would find it. Its hook is known by
+# two strings only update_test_hook.dart has. The binder's file name is in every
+# build: an app.so without it was not read as it should be, and proves nothing.
+function Assert-NoUpdateTestHook([string]$Release) {
+  $so = Join-Path $Release 'data\app.so'
+  $again = 'Run package-windows.ps1 without -SkipBuild, which builds it again.'
+  # Latin-1: a character for each byte.
+  try { $text = [Text.Encoding]::GetEncoding(28591).GetString([IO.File]::ReadAllBytes($so)) }
+  catch { throw "$so can't be checked for the update test hook ($($_.Exception.GetBaseException().Message)). $again" }
+  foreach ($marker in 'NOTED_UPDATE_TEST_DIR', 'noted-update-test-hook') {
+    if ($text.IndexOf($marker, [StringComparison]::Ordinal) -ge 0) {
+      throw "The build in $Release holds the update test hook, which trusts a test key: it must not ship. $again"
+    }
+  }
+  if ($text.IndexOf('noted-binder.json', [StringComparison]::Ordinal) -lt 0) {
+    throw "$so can't be checked for the update test hook: it has none of the app's own strings. $again"
+  }
 }
 
 # The version the MCP server must report (V): the version: line of its
@@ -103,6 +140,21 @@ if (-not $SkipBuild) {
     # id is never committed); without it the build hides sign-in.
     $defines = @()
     if ($env:NOTED_MS_CLIENT_ID) { $defines += "--dart-define=NOTED_MS_CLIENT_ID=$env:NOTED_MS_CLIENT_ID" }
+    # The commit the build is made from: NOTED_COMMIT when it is set (CI names
+    # its clean checkout, before the tools touch a tracked file), else HEAD, with
+    # a "+" for uncommitted changes (the temporary worktree has none).
+    $builtFrom = "$env:NOTED_COMMIT".Trim()
+    if (-not $builtFrom) {
+      $builtFrom = "$(git -C $buildApp rev-parse --short=8 HEAD)".Trim()
+      if ($builtFrom -and (git -C $buildApp status --porcelain --untracked-files=no)) { $builtFrom += '+' }
+    }
+    if ($builtFrom) { $defines += "--dart-define=NOTED_COMMIT=$builtFrom" }
+    if ($UpdateTest) {
+      # From a file: flutter is a batch file, and cmd would read the | in it.
+      $defineFile = Join-Path ([IO.Path]::GetTempPath()) ('noted-define-' + [guid]::NewGuid().ToString('N') + '.json')
+      [IO.File]::WriteAllText($defineFile, (@{ NOTED_UPDATE_TEST = $env:NOTED_UPDATE_TEST } | ConvertTo-Json))
+      $defines += "--dart-define-from-file=$defineFile"
+    }
     flutter build windows --release @defines
     if ($LASTEXITCODE -ne 0) { throw "flutter build failed ($LASTEXITCODE)" }
     if ($tree) {
@@ -135,6 +187,7 @@ if (-not $SkipBuild) {
 if (-not (Test-Path (Join-Path $release 'noted.exe'))) {
   throw "No release build at $release"
 }
+if (-not $UpdateTest) { Assert-NoUpdateTestHook $release }
 
 # The MCP server (invariant 4): a separate executable next to
 # noted.exe, so a registration made from the release folder keeps working.
@@ -169,10 +222,12 @@ if ($mcpBuilt -ne $mcpRelease) { Copy-Item $mcpBuilt (Join-Path $stage 'noted_mc
 # The copy Claude sessions run, replaced even while sessions run it. Not
 # refreshing it is not a failure. The expected version is the one the server's
 # package declares, read from the tree the server was compiled in.
-try {
-  Install-McpServer (Join-Path $stage 'noted_mcp.exe') $LocalAppData $mcpVersion | Out-Null
-} catch {
-  Write-Host "MCP copy not refreshed: $($_.Exception.Message)"
+if (-not $UpdateTest) {
+  try {
+    Install-McpServer (Join-Path $stage 'noted_mcp.exe') $LocalAppData $mcpVersion | Out-Null
+  } catch {
+    Write-Host "MCP copy not refreshed: $($_.Exception.Message)"
+  }
 }
 
 # The exe and the plugin DLLs import these; a PC without the Visual C++
@@ -188,6 +243,8 @@ Copy-Item (Join-Path $PSScriptRoot 'install-shortcuts.ps1') $stage
 Copy-Item (Join-Path $PSScriptRoot 'register-mcp.ps1') $stage
 # register-mcp.ps1 dot-sources it and stops without it.
 Copy-Item (Join-Path $PSScriptRoot 'mcp-install.ps1') $stage
+# The installed app runs it (one Noted per PC); it dot-sources mcp-install.ps1.
+Copy-Item (Join-Path $PSScriptRoot 'old-copies.ps1') $stage
 
 if (-not $version) { $version = (Select-String -Path (Join-Path $app 'pubspec.yaml') -Pattern '^version:\s*(.+)$').Matches[0].Groups[1].Value }
 $commit = (git -C $app rev-parse --short HEAD) 2>$null
@@ -244,6 +301,10 @@ Data
   Nothing is copied from the machine that built this package.
 "@ | Set-Content -Encoding utf8 (Join-Path $stage 'README.txt')
 
+if ($UpdateTest) {
+  Write-Host "Staged the update test build in $stage"
+  return
+}
 if (Test-Path $zip) { Remove-Item $zip -Force }
 Compress-Archive -Path $stage -DestinationPath $zip
 Write-Host "Wrote $zip"

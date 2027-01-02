@@ -128,6 +128,10 @@ void main() {
       buildModules(),
       storeFactory: storeFactory ?? plain,
       saveDelay: const Duration(hours: 1),
+      // The tests run the replays themselves. A backoff tick (2 s after a read
+      // that failed) marks the page busy at any moment, and a move then refuses.
+      backoffFirst: const Duration(hours: 1),
+      backoffMax: const Duration(hours: 1),
       bindersFile: File('${root.path}/app/binders.json'),
       recoveryDirectory: rec,
       folderCheckInterval: Duration.zero,

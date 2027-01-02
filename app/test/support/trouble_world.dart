@@ -298,3 +298,18 @@ Future<void> quiet(Notebook nb, String id) async {
 
 /// The text of the only note box of [page], or the number of boxes.
 int boxCount(NotedPage page) => page.nodes.whereType<BoxRecord>().length;
+
+/// Presses Discard kept changes while the write keeps failing: a press while a
+/// retry holds the page is refused before the question, and pressed again.
+Future<void> discardBetweenRetries(Notebook nb, {void Function()? beforeEach}) async {
+  final end = DateTime.now().add(const Duration(seconds: 10) * realIoScale);
+  for (;;) {
+    beforeEach?.call();
+    try {
+      return await nb.discardKept();
+    } on NotebookException catch (e) {
+      if (!e.message.startsWith('Noted is still trying') || DateTime.now().isAfter(end)) rethrow;
+      await Future<void>.delayed(const Duration(milliseconds: 5));
+    }
+  }
+}

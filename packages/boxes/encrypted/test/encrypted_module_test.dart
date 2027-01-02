@@ -228,6 +228,14 @@ void main() {
       expect((c.page.node(id)! as BoxRecord).snapshotText, 'Encrypted box');
     });
 
+    testWidgets('the lock button\'s node has its tooltip and its tap', (t) async {
+      final handle = t.ensureSemantics();
+      final c = await pump(t, pageOf([]));
+      await create(t, c);
+      expect(t.getSemantics(k('enc-lock')), isSemantics(tooltip: 'Lock this box', isButton: true, hasTapAction: true));
+      handle.dispose();
+    });
+
     testWidgets('unlocking and mounting never re-encrypt', (t) async {
       final c = await pump(t, pageOf([]));
       final id = await create(t, c);

@@ -59,6 +59,10 @@ class FlutterWindow : public Win32Window {
       const flutter::MethodCall<flutter::EncodableValue>& call,
       std::unique_ptr<flutter::MethodResult<flutter::EncodableValue>> result);
   HWND view_hwnd_ = nullptr;
+  // Set by Dart ("takeClose"): WM_CLOSE goes to Dart, which saves and then
+  // quits. Flutter asks Dart itself only when it counts one top-level window
+  // in the process, and Windows leaves a hidden one after a file dialog.
+  bool dart_takes_close_ = false;
 
   // The "noted/document_render" channel: PDF pages as images.
   std::unique_ptr<PdfRender> pdf_render_;

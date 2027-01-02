@@ -26,7 +26,6 @@ import 'package:noted_canvas/noted_canvas.dart' show DesignColors, DesignMetrics
 import 'package:noted_core/noted_core.dart';
 
 import 'support/notebook_folder.dart';
-import 'support/real_io.dart';
 import 'support/settle_saves.dart';
 
 void main() {
@@ -34,17 +33,29 @@ void main() {
     test('the spec sample: Binder Sync Test in light and dark', () {
       const b = Color(0xFF67C6A1);
       final light = SidebarRoles.compute(SidebarPalette.light, b);
-      expect(light.band, const Color(0xFFEBF4F3));
-      expect(light.bandHover, const Color(0xFFE6F2EF));
-      expect(light.current, const Color(0xFFDDEFEA));
-      expect(light.accent, const Color(0xFF51937D));
-      expect(light.spine, const Color(0xFF7FAFA0));
+      expect(light.band, const Color(0xFFDFEBE6));
+      expect(light.bandHover, const Color(0xFFD9E9E3));
+      expect(light.current, const Color(0xFFD2E7DF));
+      expect(light.accent, const Color(0xFF498D76));
+      expect(light.spine, const Color(0xFF76A897));
       final dark = SidebarRoles.compute(SidebarPalette.dark, b);
-      expect(dark.band, const Color(0xFF243130));
-      expect(dark.bandHover, const Color(0xFF293B38));
-      expect(dark.current, const Color(0xFF2F4942));
-      expect(dark.accent, const Color(0xFF80CDB1));
-      expect(dark.spine, const Color(0xFF649C89));
+      expect(dark.band, const Color(0xFF293E40));
+      expect(dark.bandHover, const Color(0xFF2D4747));
+      expect(dark.current, const Color(0xFF325350));
+      expect(dark.accent, const Color(0xFF83CFB2));
+      expect(dark.spine, const Color(0xFF67A18E));
+    });
+
+    test('the neutrals are the tokens in both themes', () {
+      for (final (palette, c) in [
+        (SidebarPalette.light, DesignColors.light),
+        (SidebarPalette.dark, DesignColors.dark),
+      ]) {
+        expect(
+          [palette.surface, palette.ink, palette.muted, palette.separator, palette.guide, palette.hover, palette.focusRing],
+          [c.bgSidebar, c.text, c.textMuted, c.border, c.border, c.surfaceHover, c.accent],
+        );
+      }
     });
 
     test('mix is per-channel and opaque', () {
@@ -115,10 +126,7 @@ void main() {
     final chain = <String>[];
 
     Future<void> settle(WidgetTester t) async {
-      for (var i = 0; i < 6; i++) {
-        await t.pump(const Duration(milliseconds: 100));
-        await t.runAsync(() => realIoPause(30));
-      }
+      await settleIdle(t, [nb]);
       await t.pumpAndSettle();
     }
 
@@ -161,10 +169,7 @@ void main() {
 
     Future<void> finish(WidgetTester t) async {
       await t.pumpWidget(const SizedBox());
-      for (var i = 0; i < 6; i++) {
-        await t.pump(const Duration(milliseconds: 100));
-        await t.runAsync(() => realIoPause(30));
-      }
+      await settleIdle(t, [nb]);
       await settleSaves(t, nb);
       await t.runAsync(() async {
         nb.dispose();

@@ -125,15 +125,17 @@ class _CodeHeader extends StatelessWidget {
           if (onLanguage == null)
             label
           else
-            PopupMenuButton<String>(
-              tooltip: 'Language',
-              padding: EdgeInsets.zero,
-              initialValue: codeLanguageFor(language).id,
-              onSelected: onLanguage,
-              itemBuilder: (_) => [
-                for (final l in codeLanguages) PopupMenuItem<String>(value: l.id, child: Text(l.name)),
-              ],
-              child: SizedBox(height: m.control, child: Center(child: label)),
+            TooltipAnchor(
+              child: PopupMenuButton<String>(
+                tooltip: 'Language',
+                padding: EdgeInsets.zero,
+                initialValue: codeLanguageFor(language).id,
+                onSelected: onLanguage,
+                itemBuilder: (_) => [
+                  for (final l in codeLanguages) PopupMenuItem<String>(value: l.id, child: Text(l.name)),
+                ],
+                child: SizedBox(height: m.control, child: Center(child: label)),
+              ),
             ),
           const Spacer(),
           TextButton.icon(
