@@ -570,19 +570,12 @@ void main() {
     }
 
     await writes('New binder 7', 'before');
+    // A check of the codes, asked for by the writes, reads the page's file: Windows
+    // moves no folder with an open file in it.
+    await w.settleSweeps();
     expect(await w.nb.updateBinder(w.binderPath, title: 'Garden plans'), isTrue);
     await w.nb.open(standalone(w.nb));
     await settled(w.nb);
-    // Windows refuses the move while another program has one of its files open.
-    // Noted then says "Try again", and so does this test, for that reason only.
-    for (var tries = 0; tries < 100 && last(w.nb.binders.single.path) != 'Garden plans'; tries++) {
-      try {
-        await w.nb.renameBinderFolderToTitle(w.binderPath);
-      } on NotebookException catch (e) {
-        if (e.message != 'The folder is in use. Try again.') rethrow;
-        await realIoPause(10);
-      }
-    }
     expect(last(w.nb.binders.single.path), 'Garden plans');
     expect(Directory(w.binderPath).existsSync(), isFalse);
     await w.nb.open(w.p1);
