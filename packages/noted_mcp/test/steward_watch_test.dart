@@ -2,15 +2,18 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:noted_core/noted_core_read.dart';
+import 'package:noted_core/src/storage/dataless.dart' show debugDatalessPaths, debugMarkDataless;
+import 'package:noted_core/src/storage/exclusive_publish.dart' show debugFileIdError;
 import 'package:noted_mcp/noted_mcp.dart';
 import 'package:noted_mcp/src/steward_watch.dart';
 
-import 'closed_test.dart' show token;
+import 'closed_test.dart' show DeniedFile, token;
 import 'fixture.dart';
 import 'slow_compare.dart';
 
@@ -206,6 +209,20 @@ void main() {
         expect(pages(), after);
       });
 
+      test('a volume with no file stamps: a copy of the binder file already there withdraws closed writes: nothing is written', () async {
+        debugFileIdError = 1;
+        addTearDown(() => debugFileIdError = null);
+        writeSteward(boxData());
+        writeSteward(boxData(), to: copyPath());
+        final time = File(copyPath()).lastModifiedSync();
+        final (out, _, after) = await late(op, args, () {
+          writeSteward(boxData().withClosedWrites(false), to: copyPath());
+          File(copyPath()).setLastModifiedSync(time);
+        });
+        expect(out.text, stewardClosedOffText);
+        expect(pages(), after);
+      });
+
       test('the page above is turned off with the size and time of its file kept: nothing is written', () async {
         final file = File(pagePath(_top));
         final time = DateTime.utc(2026, 1, 1);
@@ -279,6 +296,94 @@ void main() {
         expect(pages().keys.where((p) => !p.endsWith('.canvas')), isEmpty, reason: 'nothing is left beside it');
       });
     }
+
+    // [edit], with [moved] once the page is moved aside.
+    Future<ToolOutput> editWhenMoved(void Function() moved) => call(
+      edit.$1,
+      edit.$2,
+      seam: (step, writer) async {
+        if (step != 'replace-writer') return;
+        writer.beforePublish = () async => moved();
+      },
+    );
+
+    // The files the move aside left beside the page.
+    List<String> asides() => [for (final p in pages().keys) if (p.contains('$_kid-NOTED-MCP-')) p];
+
+    test('another file comes to its path: that file stays, and the page as it was beside it', () async {
+      final before = File(pagePath(_kid)).readAsBytesSync();
+      var moved = 0;
+      final out = await editWhenMoved(() {
+        moved++;
+        File(pagePath(_kid)).writeAsStringSync('theirs, written by a sync client');
+      });
+      expect(moved, 1);
+      expect(out.text, aiPublicationUnsureText);
+      expect(File(pagePath(_kid)).readAsStringSync(), 'theirs, written by a sync client');
+      expect(File(asides().single).readAsBytesSync(), before);
+    });
+
+    test('closed writes are withdrawn and the page can\'t be put back: it stays beside its path, and the answer is unsure', () async {
+      final before = File(pagePath(_kid)).readAsBytesSync();
+      var moved = 0;
+      final out = await editWhenMoved(() {
+        moved++;
+        writeSteward(boxData().withClosedWrites(false));
+        Process.runSync('chmod', ['a-w', trips]);
+      });
+      Process.runSync('chmod', ['u+w', trips]);
+      expect(moved, 1, reason: 'no second round: the page is not as it was');
+      expect(out.text, aiPublicationUnsureText);
+      expect(File(pagePath(_kid)).existsSync(), isFalse);
+      expect(File(asides().single).readAsBytesSync(), before);
+    }, skip: Platform.isWindows);
+
+  });
+
+  group('a page another program holds as it is moved aside (a sharing violation), tried again:', () {
+    // [edit], whose first move of the page is refused, with [held] then.
+    Future<(ToolOutput, int)> editHeld(void Function() held) async {
+      var moves = 0, armed = false;
+      final out = await IOOverrides.runZoned(
+        () => call(
+          edit.$1,
+          edit.$2,
+          seam: (step, writer) async {
+            armed = moves == 0;
+            writer
+              ..sharingAsWindows = true
+              ..sharingRetryDelays = List.filled(4, Duration.zero);
+          },
+        ),
+        createFile: (p) {
+          final real = Zone.root.run(() => File(p));
+          return !armed || p != pagePath(_kid)
+              ? real
+              : _HeldFile(real, () {
+                  if (++moves > 1) return;
+                  armed = false;
+                  held();
+                  throw FileSystemException('held', p, const OSError('', 32));
+                });
+        },
+      );
+      return (out, moves);
+    }
+
+    test('nothing changes: written', () async {
+      final (out, moves) = await editHeld(() {});
+      expect(out.isError, isFalse, reason: out.text);
+      expect(moves, 2);
+      expect(File(pagePath(_kid)).readAsStringSync(), contains('must not land'));
+    });
+
+    test('closed writes are withdrawn meanwhile: nothing is written', () async {
+      final before = pages();
+      final (out, moves) = await editHeld(() => writeSteward(boxData().withClosedWrites(false)));
+      expect(out.text, stewardClosedOffText);
+      expect(moves, 1, reason: 'not moved again');
+      expect(pages(), before);
+    });
   });
 
   test('edit_box: the level is no longer confirmed between the plan and the last check: nothing is written', () async {
@@ -304,6 +409,41 @@ void main() {
       final library = await NotedLibrary.load(data);
       Process.runSync('chmod', ['000', pagePath(_top)]);
       final w = StewardWatch(data, library, binderId, folder: trips, op: edit.$1, args: edit.$2, target: pagePath(_kid));
+      expect(w.stands(library), isFalse);
+    });
+
+    test('the folder can\'t be listed, before and after: does not stand', () async {
+      final library = await NotedLibrary.load(data);
+      Process.runSync('chmod', ['u-r', trips]);
+      final w = StewardWatch(data, library, binderId, folder: trips, op: edit.$1, args: edit.$2, target: pagePath(_kid));
+      expect(w.stands(library), isFalse);
+    });
+
+    test('the page above is not downloaded, before and after: does not stand', () async {
+      final library = await NotedLibrary.load(data);
+      addTearDown(() => debugDatalessPaths = null);
+      debugMarkDataless(pagePath(_top));
+      final w = StewardWatch(data, library, binderId, folder: trips, op: edit.$1, args: edit.$2, target: pagePath(_kid));
+      expect(w.stands(library), isFalse);
+    });
+
+    test('a file is at the path of the page moved aside: does not stand', () async {
+      final (w, library) = await watch();
+      final aside = File(pagePath(_kid)).renameSync('$trips/$_kid-NOTED-MCP-x.canvas').path;
+      expect(w.stands(library, aside: aside), isTrue);
+      File(aside).copySync(pagePath(_kid));
+      expect(w.stands(library, aside: aside), isFalse);
+    });
+
+    test('a volume with no file stamps: a page the op does not rest on changes, its size and time kept: does not stand', () async {
+      debugFileIdError = 1;
+      addTearDown(() => debugFileIdError = null);
+      final file = File(pagePath(_dest));
+      final time = file.lastModifiedSync();
+      final (w, library) = await watch();
+      expect(w.stands(library), isTrue);
+      rename(_dest, 'Tsed');
+      file.setLastModifiedSync(time);
       expect(w.stands(library), isFalse);
     });
 
@@ -393,3 +533,17 @@ void main() {
 }
 
 Map<String, Object?> _item(String id) => {'op': 'addItem', 'id': id, 'title': 'Item $id'};
+
+// A file whose move calls [onMove] first, which may throw.
+final class _HeldFile extends DeniedFile {
+  _HeldFile(this._file, this._onMove) : super(_file, 32);
+
+  final File _file;
+  final void Function() _onMove;
+
+  @override
+  Future<File> rename(String newPath) async {
+    _onMove();
+    return _file.rename(newPath);
+  }
+}
