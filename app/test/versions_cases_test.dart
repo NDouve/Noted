@@ -488,9 +488,7 @@ void main() {
       }
 
       const plan = Plan(hasBinder: true, steps: []);
-      moves
-          ? loses('a code taken away on the box that was kept is still taken away after a move', body, plan: plan)
-          : keeps('a code taken away on the box that was kept is still taken away', body, plan: plan);
+      keeps('a code taken away on the box that was kept is still taken away${moves ? ' after a move' : ''}', body, plan: plan);
     }
   });
 
@@ -518,7 +516,7 @@ void main() {
   });
 
   group('(h) found by the random runs', () {
-    loses('a version kept from a conflict copy goes again when the page is left', (w) async {
+    keeps('a version kept from a conflict copy stays when the page is left', (w) async {
       await w.typeOver(0, _code);
       await w.move(1, _code);
       await w.deliver(1);
@@ -617,17 +615,18 @@ void main() {
       await w.block(0, isBlocked: false);
     });
 
-    test('a Redo that deletes an encrypted box again takes what was typed in it since, which is counted apart', () async {
+    // Typing in an editor with its own undo ends Redo (0368).
+    test('after an Undo and typing in an encrypted box, Redo does not delete it again', () async {
       for (final isOver in [false, true]) {
         final w = await VersionsWorld.start(const Plan(steps: []), devices.make, open: keys.open);
         addTearDown(w.end);
         final box = await w.insert(0, BoxKind.encrypted);
         await w.delete(0, box);
         await w.undo(0);
-        final word = await (isOver ? w.typeOver(0, box) : w.type(0, box));
+        await (isOver ? w.typeOver(0, box) : w.type(0, box));
         await w.redo(0);
         final r = await w.verdict(cameToRest: await w.finish());
-        expect([for (final f in r.findings) (f.finding.kind, f.finding.word)], [(Kind.goneWithBox, word)], reason: r.describe());
+        expect(r.findings, isEmpty, reason: r.describe());
       }
     });
 
