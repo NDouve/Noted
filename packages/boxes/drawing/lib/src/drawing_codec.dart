@@ -10,6 +10,8 @@ import 'dart:typed_data';
 
 import 'package:noted_core/noted_core.dart';
 
+import 'merge_notes.dart';
+
 /// The space the pen leaves between a stroke's edge and its box's, in page
 /// pixels.
 const double strokePadding = 2;
@@ -347,7 +349,7 @@ final class DrawingCodec extends BoxCodec<DrawingData> {
     // Two lists of erased ids are a union. A stored `erased` that isn't a list
     // can't be joined with anything.
     if (mine.storedErased == null && theirs.storedErased == null) {
-      return Merged(mine.copyWith(strokes: byId.values, erased: erased, kept: kept));
+      return _noted(base, mine, theirs, mine.copyWith(strokes: byId.values, erased: erased, kept: kept));
     }
     final DrawingData from;
     if (_sameErased(mine, theirs) || _sameErased(theirs, base)) {
@@ -358,7 +360,12 @@ final class DrawingCodec extends BoxCodec<DrawingData> {
       return const Conflicted();
     }
     if (from.storedErased case final stored?) kept['erased'] = stored.json;
-    return Merged(mine.copyWith(strokes: byId.values, erased: from.erased, kept: kept));
+    return _noted(base, mine, theirs, mine.copyWith(strokes: byId.values, erased: from.erased, kept: kept));
+  }
+
+  static Merged<DrawingData> _noted(DrawingData base, DrawingData mine, DrawingData theirs, DrawingData merged) {
+    MergeNotes.add((base: base, mine: mine, theirs: theirs, merged: merged));
+    return Merged(merged);
   }
 
   static bool _sameStroke(Stroke a, Stroke b) => identical(a, b) || _jsonEquals(_encodeStroke(a), _encodeStroke(b));

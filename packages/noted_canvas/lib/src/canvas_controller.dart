@@ -1406,7 +1406,7 @@ class CanvasController extends ChangeNotifier {
   /// undo step of independent parts (0204). A box that [canDelete] refuses stays.
   /// Only a tool session calls it, also one that the page turning read-only ends.
   /// The step is of the page as it is now: [undoTo] names no box changed from
-  /// outside since, and [also] only puts back what the session took.
+  /// outside since, and [also] only puts back what the session took, or refuses.
   void deleteBoxes(Map<String, BoxRecord> undoTo, {List<PageChange> also = const []}) {
     assert(undoTo.isEmpty || _toolMark != null, 'deleteBoxes is for a tool session');
     // The topmost first, so each box's place is the one it had among them all,
