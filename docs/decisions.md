@@ -4137,29 +4137,36 @@ A dated record of Noted's product and technical decisions. Each entry gives the 
 
 ## 0315 — Older versions of page content are kept on each device for 30 days
 - **Date:** 2026-12-26
-- **Status:** Active (the maintainer). The 30-day store is not built: a task of its own, which starts from `lane/bug-pass`'s design for S-2. Protection for the open page is built, in memory only, with limits (0348). The design proposes to amend 0120 and 0204 (a new revision when a conflict is settled or a box is undone).
+- **Status:** Active (the maintainer). The 30-day store is not built: a task of its own, which starts from the store built and reviewed on `lane/safeguards`, which isn't merged. Protection for the open page is built, in memory only, with limits (0348). The design proposes to amend 0120 and 0204 (a new revision when a conflict is settled or a box is undone); that waits with the store.
 - **Decision:** each device keeps older versions of page content for up to 30 days, so that an older file put back by sync doesn't replace newer text, also on a closed page or after a restart. They stay on the device. The design sets the limits.
 - **Rationale:** a sync client can put an older file back, and the newer text is then in no other place.
 - **Alternatives considered:** protecting only the page that is open, for as long as Noted runs (`lane/bug-pass`).
 
 ## 0316 — A drive is asked before a save
 - **Date:** 2026-12-26
-- **Status:** Active (the maintainer). Not built: a task of its own, which starts from `lane/bug-pass`'s design for C-4.
-- **Decision:** Noted asks a folder whether it answers before it saves there. After 3 seconds without an answer the text is kept in recovery. By the lane's design typing then goes on; a drive that stops after it has answered can still block the window.
+- **Status:** Active (the maintainer). Built (lane `safeguards`, batch 2)
+- **Decision:** Noted asks a folder whether it answers before it saves there. After 3 seconds without an answer the text is kept in recovery.
+- **As built** (the build team, 2027-01-02):
+  - The question doesn't block the window. It is asked before a save, a folder check, a watcher event, discovery, an open, a delete, an Undo that writes, and a change of a closed page (`app/test/drive_gate_notebook_test.dart`, "ten ticks on a silent drive: no call that blocks, one question; its answer runs one tick").
+  - Edits are kept in recovery and land once the drive answers; the bar says that the drive isn't responding (`app/test/drive_gate_save_test.dart`, "a silent drive: the bar says that it isn't responding").
+  - A delete is refused and nothing is deleted later (`app/test/drive_gate_actions_test.dart`, "a delete is refused, makes no call that blocks, and deletes nothing later").
+  - Known limits: a drive that stops after it answered can still block the window; moves, templates and some inbox reads don't ask yet; on a phone, a change of a closed page that waits for the drive is lost when the system ends Noted.
 - **Rationale:** a save makes file calls that block the window, and a drive that hangs blocks them for as long as it hangs.
 - **Alternatives considered:** only a message (it can't be drawn while the window is blocked).
 
 ## 0317 — Kept text can be read while its folder is away
 - **Date:** 2026-12-26
-- **Status:** Active (the maintainer). Not built: a small task of its own (C-6 of `lane/bug-pass`). The line that says edits are kept is built (0349).
+- **Status:** Active (the maintainer). Built (lane `safeguards`, batch 2). Extends 0349's line that says edits are kept
 - **Decision:** while a page's folder is missing, the edits kept in recovery can be opened to read.
+- **As built** (the build team, 2027-01-02): the line opens a read-only view of the page with its kept edits (`app/test/kept_page_view_test.dart`, "1 after a restart without the folder, the line opens the one page kept"). *Copy text* copies the selection or the whole page ("5 text is selected with a finger and copied with the button, or all of it"). An encrypted box shows only its saved snapshot and can't be unlocked there ("6 an encrypted box shows its saved snapshot, with no way to unlock it").
 - **Rationale:** after a restart without the folder, the text is on the device and can't be seen.
 - **Alternatives considered:** only a line that says edits are kept.
 
 ## 0318 — After a page is named with Enter, typing starts a note
 - **Date:** 2026-12-26
-- **Status:** Active (the maintainer). Not built. Extends 0084.
+- **Status:** Active (the maintainer). Built (lane `safeguards`, batch 2). Extends 0084
 - **Decision:** after Enter in a page's title field, typing starts a note on the page.
+- **As built** (the build team, 2027-01-02): the first character starts it (`app/test/title_then_type_test.dart`, "one character makes a note and goes into it"); with an input method, the committed text ("composed text makes the note when it is committed"). One Undo removes the note ("one undo takes the note away"). A page that doesn't allow the type takes no typing (`packages/noted_canvas/test/type_to_start_test.dart`, "a page that does not allow the type takes no typing"). Box API 0.36 has `BoxModule.dataForTypedText`; only the note gives it.
 - **Rationale:** the words typed there now go nowhere.
 - **Alternatives considered:** leaving it as it is.
 
@@ -4753,6 +4760,42 @@ A dated record of Noted's product and technical decisions. Each entry gives the 
   - Box API 0.34 has `BoxCodec.attachments` and `embedAttachment`.
 - **Rationale:** each case lost text, a file or another device's change without a word.
 - **Alternatives considered:** a longest autosave wait of 3 s (the lane's proposal; 0349's 5 s is what is built).
+
+## 0372 — A page above that is missing or can't be read counts as Guarded
+- **Date:** 2027-01-02
+- **Status:** Active (the build team: the PM, lane `ai-gaps`, batch 2). Extends 0109 to a page that loses its file while Noted runs.
+- **Decision:** when the file of a page above is gone or can't be read, that page counts as Guarded for AI access, so the pages under it do too. That ends only when its own file's header is the one in use: not while the file's version can't be merged into the open page (`app/test/parent_gone_test.dart`, "a file that can't be merged into the open page"). A page on screen over a file that was never there counts as Guarded as well ("over a file that was never there").
+- **Rationale:** the last header read may have said Open while the file that is there now, or was there last, says Guarded.
+- **Alternatives considered:** keeping the last header read until the file is back.
+
+## 0373 — A folder scan never undoes a newer check
+- **Date:** 2027-01-02
+- **Status:** Active (the build team: the PM, lane `ai-gaps`, batch 2). Extends 0372.
+- **Decision:** a scan that is listed after a newer check of the same file doesn't undo what that check found (`app/test/parent_gone_test.dart`, "a scan of the binder that lands after a newer check of a file Guarded"). Of two scans of one folder, only the one begun last can let a page go from being Guarded under 0372 ("the first is listed after a newer check, the second has begun").
+- **Rationale:** a scan reads files first and is listed later. What it read can be older than what Noted knows.
+- **Alternatives considered:** none recorded.
+
+## 0374 — Filing receipts are kept beside the access log while it is shortened
+- **Date:** 2027-01-02
+- **Status:** Active (the build team: the PM, lane `ai-gaps`, batch 2). Extends 0339.
+- **Decision:** before Noted shortens the access log it writes the receipts that count to a file beside it, and deletes that file afterwards. Stopped at any byte of the overwrite, each receipt still reads as it was (`app/test/access_log_trim_test.dart`, "stopped anywhere of the overwrite, every receipt that counts is still read as it was (lines of one length)"). Without that file the log isn't shortened ("no copy can be written: no trim"). In one file the last row of an entry counts, also when the clock was set back (the same test with "the clock set back"); between the two files, the time (no test cited).
+- **Rationale:** a lost receipt lets the same entry be filed twice.
+- **Alternatives considered:** going by the time everywhere; a clock set back would bring an older state back.
+- **Known limit:** a shortening that is cut off can still lose a row that isn't a filing receipt.
+
+## 0375 — Disconnect all finds the Readers that setup made by a mark
+- **Date:** 2027-01-02
+- **Status:** Active (the build team: the PM, lane `ai-gaps`, batch 2). Extends 0339.
+- **Decision:** a Reader code that the setup of a local AI app makes is marked in this device's saved codes. *Disconnect all* and the next save in the dialog go by the mark, so they also revoke a Reader whose saved name was removed and whose label was changed (`app/test/local_ai_service_test.dart`, "Disconnect all revokes a Reader whose saved name was removed and whose label was changed"). A Reader of an earlier Noted has no mark: without a saved name it isn't revoked, and *Disconnect all* names it ("a Reader of an earlier Noted without a saved name is kept and named by Disconnect all, not by a save").
+- **Rationale:** names and labels can be changed in the settings. A Reader found by them could stay after *Disconnect all*.
+- **Alternatives considered:** going by the saved name or the label.
+
+## 0376 — `describe_code` knows an Organize code
+- **Date:** 2027-01-02
+- **Status:** Active (the build team: the PM, lane `ai-gaps`, batch 2). Extends 0110.
+- **Decision:** while Noted runs, `describe_code` answers an approved Organize code with its binder and the role `organize`. A code that isn't approved yet, is wrong or is revoked reads as no code (`app/test/steward_app_test.dart`, "describe_code tells an approved Organize code as what it is, and any other as no code"). An expired one is told that it expired, approved or not ("an expired Organize code given directly is told it expired, approved or not; any other stays no code").
+- **Rationale:** it was answered as no code, though the steward tools accept it.
+- **Alternatives considered:** saying that a code waits for approval; that would tell whoever holds it that it exists.
 
 ## Open items
 - **Apple build path:** resolved: CI builds the macOS app and an unsigned `.ipa` on GitHub's macOS runners (0093, 0134).
