@@ -379,3 +379,4 @@ One line per entry of `decisions.md`: number, status, title. Generated from `dec
 - 0375 Active: Disconnect all finds the Readers that setup made by a mark
 - 0376 Active: `describe_code` knows an Organize code
 - 0377 Active: The first public build is unsigned; what is signed later
+- 0378 Active: The redesign is approved and in scope
