@@ -1318,7 +1318,7 @@ A dated record of Noted's product and technical decisions. Each entry gives the 
 
 ## 0097 — Two built-in toolbar layouts: Tabs and Contextual
 - **Date:** 2026-10-31
-- **Status:** Active (supersedes the layout part of 0068 and the far-right view controls of 0073); the Image and File placeholders replaced by 0098 and the Link placeholder by 0099
+- **Status:** Active (supersedes the layout part of 0068 and the far-right view controls of 0073); the Image and File placeholders replaced by 0098 and the Link placeholder by 0099; 0378 brings toolbars the user arranges into scope
 - **Decision:**
   - **Choice:** Settings (the gear menu) has a Toolbar section with Tabs and Contextual. The choice is saved per device in `settings.json` as `"toolbar":"tabs"|"contextual"` and applies at once, without a restart. A missing, unknown or damaged value means Tabs, the default.
   - **Tabs (OneNote-style):** a 40px row of tabs above the 52px bar. Undo and Redo sit left of the tabs and Search all pages at the right end of the row, always visible. The bar shows the chosen tab's commands; Home is chosen at start.
@@ -2282,7 +2282,7 @@ A dated record of Noted's product and technical decisions. Each entry gives the 
 
 ## 0161 — Baseline scope, 2026-11-14
 - **Date:** 2026-11-14
-- **Status:** Active (decided by the maintainer). Amends 0078's phase lists, as kept in `CLAUDE.md`; amends 0055's exclusion of table import and 0038's note that other storage locations come in later phases. Its out-of-scope list is amended by 0163 and 0269; its in-scope list is extended by 0269 and 0271. Import is built in 0191, except Word pages and slides as images.
+- **Status:** Active (decided by the maintainer). Amends 0078's phase lists, as kept in `CLAUDE.md`; amends 0055's exclusion of table import and 0038's note that other storage locations come in later phases. Its out-of-scope list is amended by 0163, 0269 and 0378; its in-scope list is extended by 0269 and 0271. Import is built in 0191, except Word pages and slides as images.
 - **Decision:**
   - **In scope, added:**
     - storage in iCloud Drive, Google Drive and WebDAV alongside OneDrive, for the iPad, Android and browser builds;
@@ -4802,6 +4802,13 @@ A dated record of Noted's product and technical decisions. Each entry gives the 
 - **Status:** Active (the maintainer, 2026-11-14 and 2026-12-30). Related: 0360 to 0363.
 - **Decision:** the first public Windows build is unsigned, and its page says what Windows shows. The application to the SignPath Foundation goes out right after it; once it is granted, later Windows builds are signed. Noted goes to the Microsoft Store only if it takes off. macOS and Linux builds stay unsigned. Android builds will be signed with one permanent key, before the first Android tester; until then CI's are debug-signed (0129). `docs/testing/signing.md` lists what Windows signing still needs. Signed update files (0362) are separate. No test covers this entry.
 - **Rationale:** the Foundation signs open-source projects for free, but only ones that are already released. An Android build with the permanent key can't be installed over a debug-signed one.
+- **Alternatives considered:** none recorded.
+
+## 0378 — The redesign is approved and in scope
+- **Date:** 2027-01-02
+- **Status:** Active (the maintainer, 2026-12-31 and 2027-01-01). Amends 0161: customizable toolbars leave its out-of-scope list. Amends 0097: toolbars the user arranges are no longer out of scope. Its first part is 0359.
+- **Decision:** the redesign is in scope, as designed (`runs/designs/2026-12-31-redesign/` in the build repository): the colours and depth (0359), the left navigation, the inspector and AI Workspace, toolbars with named presets the user builds, the context menu, box headers, settings by scope, Drafting mode, and phone and tablet layouts. The rules for stability, security and data stay as they are. All of it is needed before the first public Windows build, except Drafting, the Curator's levels and rules, and phone and tablet; the first two stay off until they are whole. The steward's tools for the title and header colour of an existing box are needed for that build. Toolbars that run scripts stay out of scope. Each part gets its own entry when it is built; only 0359 is built. No test covers this entry.
+- **Rationale:** the maintainer's sign-off of the redesign on 2026-12-31.
 - **Alternatives considered:** none recorded.
 
 ## Open items
