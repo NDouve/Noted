@@ -253,6 +253,15 @@ Map<String, List<PageMeta>> refusedPages(
   return out;
 }
 
+/// Whether every page of [chain] is the recorded parent of the one before it, and
+/// none of those above the first [holds].
+bool isWhole(List<PageMeta> chain, bool Function(String id) holds) {
+  for (var i = 1; i < chain.length; i++) {
+    if (chain[i - 1].parentId != chain[i].id || holds(chain[i].id)) return false;
+  }
+  return true;
+}
+
 /// [chain] of page [id], tightened when a page above it can't be read, or was
 /// [refused] (with its own file too) for a field that is there twice: every
 /// header that page can be read with counts, as Guarded, so its AI access and

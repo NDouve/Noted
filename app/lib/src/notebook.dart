@@ -5280,6 +5280,8 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   /// open page's header comes from its controller. [loc] is where a page that
   /// isn't listed would be. [header] stands for page [id]'s own, parent and all.
   List<PageMeta> _metaChain(String id, {String? loc, PageMeta? header}) {
+    // The tree doesn't have kept edits that stand apart: their own header says where they are.
+    if (header == null && _apartOnScreen(id) != null) return _metaChain(id, loc: _placeOf(id), header: _current!.page.meta);
     final place = loc ?? _loc[id] ?? _standalone, tree = _treeOf(header == null ? _loc[id] ?? _standalone : place);
     String? parentIn(PageTree tree, String at) => at == header?.id ? header!.parentId : tree.parentIdOf(at);
     final chain = <PageMeta>[];
@@ -5292,12 +5294,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       at = parentIn(tree, at);
     }
     final refused = _refusedPagesIn(place);
-    var whole = refused.isEmpty;
-    for (var i = 1; whole && i < chain.length; i++) {
-      final p = chain[i];
-      whole = p.id != _preview?.id && chain[i - 1].parentId == p.id && !_holdsUnder(p.id);
-    }
-    if (whole) return chain;
+    if (refused.isEmpty && isWhole(chain, (at) => at == _preview?.screenId || _holdsUnder(at))) return chain;
     List<PageMeta> headers(String at) => at == header?.id ? [header!] : _headersOf(at);
     return chainAsRead(id, chain, refused: refused, holds: _holdsUnder, headers: headers, parentOf: (at) => parentIn(_treeOf(place), at));
   }
@@ -5305,7 +5302,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   // The chains that [m], a page's header as just read, counts with ([chainsAsRead]);
   // [typeId]: the box type asked for; [at]: the folder it was read from, if not the listed one; [aboveRead]: the caller reads the pages above beside it too.
   List<List<PageMeta>> _chainsAsRead(PageMeta m, {String? typeId, String? at, bool aboveRead = false}) {
-    final to = m.parentId, loc = at ?? _loc[m.id] ?? _standalone;
+    final to = m.parentId, loc = at ?? _placeOf(m.id);
     final folders = _isStandaloneLoc(loc) ? {_standalone: store.directory.path, for (final f in _folders.values) f.path: f.available ? f.path : null} : {loc: loc};
     return chainsAsRead(
       [m, ..._metaChain(m.id).skip(1)], moved: to != _metas[m.id]?.parentId,
@@ -5324,7 +5321,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   // Whether [typeId] is allowed above the page of [m] by the files as they are
   // now, read synchronously: for the last checks of a write.
   bool _typeAllowedOnDisk(PageMeta m, String typeId) {
-    final loc = _loc[m.id] ?? _standalone;
+    final loc = _placeOf(m.id);
     return typeAllowedAboveSync(m, typeId, filesOf: _pathId.keysOf, binderFile: _isStandaloneLoc(loc) ? null : _binderStore(Directory(loc)).file.path);
   }
 
@@ -5334,7 +5331,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   // with its file's header too ([_headersOf]), so it needs one.
   bool _holdsUnder(String id) {
     if (!_pathId.containsValue(id)) return true;
-    if (_preview?.id == id) return _unread.blocked(id) || _fileHeaderOf(id) == null;
+    if (_preview?.screenId == id) return _unread.blocked(id) || _fileHeaderOf(id) == null;
     return _unread.has(id) && (_unread.blocked(id) || !_unread.settle(id, {..._headersOf(id), ?_metas[id]}, _fileHeaderOf(id)));
   }
 
@@ -5345,7 +5342,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   // preview's file's.
   List<PageMeta> _headersOf(String id) => [
     ?(id == currentId ? _current?.page.meta : null) ?? _metas[id],
-    if (_preview?.id == id) ?_fileHeaderOf(id),
+    if (_preview?.screenId == id) ?_fileHeaderOf(id),
   ];
 
   // The pages of the tree [loc] is in whose file was refused ([refusedPages]).
@@ -5354,7 +5351,11 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     return refusedPages(_refusedOpen, {for (final row in rows) row.path: ?row.refused}, listed: _metas.containsKey);
   }
 
-  Binder? _binderOf(String id) => _binders[_apartOnScreen(id)?.loc ?? _loc[id] ?? _standalone]?.binder;
+  // The place whose tree and binder count for page [id]: for kept edits that stand
+  // apart on the screen, that of their own page.
+  String _placeOf(String id) => _apartOnScreen(id)?.loc ?? _loc[id] ?? _standalone;
+
+  Binder? _binderOf(String id) => _binders[_placeOf(id)]?.binder;
 
   /// The AI access that applies to page [id], and where it comes from: the
   /// binder's (or, in no binder, the top page's) choice, tightened by each
@@ -5539,10 +5540,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     return b;
   }
 
-  Binder? _aiBinderOf(String id) {
-    final s = _binders[_loc[id] ?? _standalone];
-    return s == null ? null : _aiBinderFor(s);
-  }
+  Binder? _aiBinderOf(String id) => switch (_binders[_placeOf(id)]) { null => null, final s => _aiBinderFor(s) };
 
   Future<void> _queueSetting(
     BinderSection s,
@@ -31668,7 +31666,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   // Closes the page on screen without saving it.
   void _disposeCurrent() {
     // A preview counted with its kept edit: held until its file is read again.
-    if (_current case final c?) _preview == null ? _unread.left(c.page.id) : _unread.block(c.page.id);
+    if (_currentListed case final c?) _preview == null ? _unread.left(c.page.id) : _unread.block(c.page.id);
     _session?.ended = true;
     _session = null;
     _preview = null;
@@ -32296,7 +32294,8 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       _noteDiskText(st.pathFor(id), text);
       _known[_key(st.pathFor(id))] = text;
     }
-    text != null ? _unread.reads(id) : _unread.block(id);
+    // Edits that stand apart say nothing of the page that is listed with their id.
+    if (!apart) text != null ? _unread.reads(id) : _unread.block(id);
     _base = page;
     _baseMarked = _isMarked(text);
     if (!apart) _metas[id] = built.shown.meta;
