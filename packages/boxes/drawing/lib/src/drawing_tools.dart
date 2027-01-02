@@ -12,6 +12,7 @@ import 'package:noted_core/noted_core.dart';
 
 import 'drawing_codec.dart';
 import 'drawing_module.dart';
+import 'merge_notes.dart';
 import 'stroke_render.dart';
 
 /// A stroke that starts this close to a drawing box (page pixels) is added
@@ -298,24 +299,68 @@ class _EraserSession extends ToolSession {
   /// put it back as it was before the drag.
   final Set<String> _changed = {};
 
-  /// The strokes of each box that were erased before another device's drawing
-  /// merged into it and aren't in the merged one. That device may have erased
-  /// them too, which the page doesn't tell: Undo refuses them (0204).
+  /// The strokes of each box that were erased here and that another device erased
+  /// too, or may have: Undo refuses them. What only this drag erased comes back.
   final Map<String, Set<String>> _inDoubt = {};
 
-  /// Compares [box], whose content is [data] (null: it can't be read here), with
-  /// what the drag left.
-  void _noteChanged(BoxRecord box, DrawingData? data) {
+  /// Each touched box as [_look] last saw it or the drag last left it.
+  final Map<String, BoxRecord> _seen = {};
+
+  /// The merges of drawings during this drag.
+  final MergeNotes _merges = MergeNotes();
+
+  /// Looks at what came into the touched boxes since the last look: at every step
+  /// of the drag, as a later merge hides what an earlier one tells. (The session
+  /// is no listener of the controller, which takes one for a canvas.)
+  void _look() {
+    final c = context.controller;
+    DrawingData? read(BoxRecord box) {
+      if (c.disallowedTypes.contains(box.typeId)) return null;
+      final r = c.modules.codecs.resolve(box);
+      return r is LiveBox ? r.data! as DrawingData : null;
+    }
+
+    for (final MapEntry(key: id, value: seen) in _seen.entries.toList()) {
+      final box = c.page.node(id);
+      if (box is! BoxRecord || identical(box, seen)) continue;
+      _seen[id] = box;
+      // An edit of the content has its own revision, also when it erased the
+      // same strokes; a move keeps it.
+      if (seen.rev == box.rev && sameBoxContent(seen, box)) continue;
+      final erased = _erased[id]!.keys;
+      final inDoubt = _inDoubt[id] ??= {};
+      final was = read(seen), now = read(box);
+      if (was == null || now == null) {
+        inDoubt.addAll(erased);
+        continue;
+      }
+      final (:notes, :whole) = _merges.between(was, now);
+      // Taken whole from elsewhere: made from what was here, it lacks what this
+      // drag erased; otherwise what it lacks may have been erased there.
+      if (!whole && (box.baseRev == null || box.baseRev != seen.rev)) {
+        inDoubt.addAll(erased.where((s) => !_holds(now, s)));
+      }
+      for (final n in notes) {
+        for (final s in erased) {
+          if (_holds(n.theirs, s)) {
+            inDoubt.remove(s); // erased here only, or undone there
+          } else if (_holds(n.base, s) || n.base.erased.contains(s) || n.theirs.erased.contains(s)) {
+            // Erased there. When the base lacked it already, this drag's erase was
+            // saved or an earlier merge had theirs, and it can't be known.
+            inDoubt.add(s);
+          }
+        }
+      }
+      inDoubt.removeWhere((s) => _holds(now, s)); // it is there again
+    }
+  }
+
+  static bool _holds(DrawingData d, String id) => !d.erased.contains(id) && d.strokes.any((s) => s.id == id);
+
+  /// Notes whether something else changed [box] since the drag left it.
+  void _noteChanged(BoxRecord box) {
     final left = _left[box.id];
     if (left != null && left.toRaw() != box.toRaw() && !onlyReflowMoved(left, box)) _changed.add(box.id);
-    // An edit of the content has its own revision, also when it erased the same
-    // strokes; a move keeps it.
-    if (left is! BoxRecord || left.rev == box.rev && sameBoxContent(left, box)) return;
-    final there = {...?data?.strokes.map((s) => s.id)};
-    _inDoubt[box.id] = {
-      for (final id in _erased[box.id]!.keys)
-        if (!there.contains(id)) id,
-    };
   }
 
   /// Each touched box's [DrawingData.storedErased] before this drag.
@@ -333,6 +378,7 @@ class _EraserSession extends ToolSession {
   /// drag doesn't skip strokes between two samples.
   void _erase(Offset a, Offset b) {
     final c = context.controller;
+    _look();
     final r = eraserRadius / context.scale;
     final reach = Rect.fromPoints(a, b).inflate(r);
     for (final (box, data, frame) in _drawings(module, c).toList()) {
@@ -345,8 +391,7 @@ class _EraserSession extends ToolSession {
       ];
       if (hits.isEmpty) continue;
       final ids = {for (final s in hits) s.id};
-      _noteChanged(box, data);
-      _inDoubt[box.id]?.removeAll(ids);
+      _noteChanged(box);
       _before.putIfAbsent(box.id, () => box);
       _storedErased.putIfAbsent(box.id, () => data.storedErased);
       c.editBox(
@@ -359,13 +404,17 @@ class _EraserSession extends ToolSession {
           erased: {...data.erased, ...ids},
         ),
       );
-      _left[box.id] = c.page.node(box.id);
+      final left = c.page.node(box.id);
+      _left[box.id] = left;
+      if (left is BoxRecord) _seen[box.id] = left;
       (_erased[box.id] ??= {}).addAll({for (final s in hits) s.id: s});
     }
   }
 
   @override
   void end() {
+    _look();
+    _merges.close();
     final c = context.controller;
     // One step together, each box's part on its own (0204).
     final kept = <PageChange>[];
@@ -384,7 +433,7 @@ class _EraserSession extends ToolSession {
       // is allowed again.
       final off = c.disallowedTypes.contains(box.typeId);
       final r = off ? null : c.modules.codecs.resolve(box);
-      _noteChanged(box, r is LiveBox ? r.data! as DrawingData : null);
+      _noteChanged(box);
       // A box with a recorded other version is never removed (0020, 0120), nor
       // is one sealed during the drag.
       if (r is LiveBox && !_changed.contains(id) && !box.isSealed && !box.hasRecordedConflicts && r.codec.isEmpty(r.data) && c.canDelete(id)) {

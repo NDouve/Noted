@@ -96,7 +96,7 @@ void main() {
     return s;
   }
 
-  test('a box emptied after a merge into it stays, and Undo gives back what went after the merge', () {
+  test('a box emptied after a merge into it stays, and Undo gives back every stroke', () {
     setup([30]);
     final s = drag(250, 130); // erases s0, the box is empty for now
     expect(dataOf().strokes, isEmpty);
@@ -106,14 +106,12 @@ void main() {
     c.endToolSession();
     expect(dataOf().strokes, isEmpty, reason: 'emptied, but not deleted');
     c.undo();
-    expect(refused, [false], reason: 's0 may be erased there too');
-    c.undo();
-    expect(refused, [false]);
-    expect({for (final s in dataOf().strokes) s.id}, {'m'});
+    expect(refused, isEmpty);
+    expect({for (final s in dataOf().strokes) s.id}, {'s0', 'm'});
   });
 
   test(
-    'a drag that leaves strokes, after a merge into the box: Undo of what it took before is refused',
+    'a drag that leaves strokes, after a merge into the box: Undo gives back what it took',
     () {
       setup([30, 120]);
       final s = drag(250, 130);
@@ -121,9 +119,8 @@ void main() {
       s.end();
       c.endToolSession();
       c.undo();
-      expect(refused, [false]);
-      expect({for (final s in dataOf().strokes) s.id}, {'s1', 'm'});
-      expect(c.canUndo, isFalse);
+      expect(refused, isEmpty);
+      expect({for (final s in dataOf().strokes) s.id}, {'s0', 's1', 'm'});
     },
   );
 
