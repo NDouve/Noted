@@ -3427,11 +3427,11 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   final MovedPages _movedPages = MovedPages();
 
   // Shows each page that was moved from where the load listed it, if its own file at
-  // the other end is there too. The original stays, as its own row.
-  Future<void> _showMoved() async {
+  // the other end is there too. The original stays, as its own row. Not the page [but].
+  Future<void> _showMoved([String? but]) async {
     for (final (:id, :from, :to) in _movedPages.entries) {
-      final was = _locOfFolder(from), now = _locOfFolder(to);
-      if (was == null || now == null || was == now || _loc[id] != was) continue;
+      final now = _locOfFolder(to), was = _loc[id];
+      if (id == but || was == null || now == null || was == now || !from.any((f) => _locOfFolder(f) == was)) continue;
       final row = _duplicatesAt(now, id).where((u) => _baseName(u.path) == '$id${PageStore.extension}').firstOrNull;
       try {
         if (row != null) await adoptUnlistedPageFile(row.path, id);
@@ -31258,6 +31258,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     _syncWatchers();
     if (changed) await _saveSettings();
     await _promoteReleased();
+    await _showMoved(currentId);
     await _ownFilesFirst(tell: true);
     await _mergePendingCopies(inQueue: true);
     await _afterResume(await _resumeOpenPage(path, force: true));
@@ -32531,8 +32532,8 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     }
     final title = _trouble.title;
     final place = keptPlace;
-    if (!await (place == null ? _ask(UserQuestion.discardKept, title) : _ask(UserQuestion.discardWaiting, '"$title" in $place'))) return;
     final ofIts = {for (final e in p.entries) e.key: _keptBinders.stays(e)}; // the user can give them to another binder
+    if (!await (place == null ? _ask(UserQuestion.discardKept, title) : _ask(UserQuestion.discardWaiting, '"$title" in $place'))) return;
     // A replay may have started while the question was open.
     if (saving()) {
       throw const NotebookException('Noted is still trying to save this page. Try again in a moment.');

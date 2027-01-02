@@ -602,4 +602,60 @@ void main() {
       });
     });
   }
+
+  // Opens the page, deletes the copy's box, and closes it.
+  Future<void> deleteBox() async {
+    await nb.open(pageId);
+    nb.current!.delete(extra.id);
+    await nb.flush();
+    await nb.open(standalone);
+  }
+
+  for (final restarted in [false, true]) {
+    test('the page file is moved outside Noted to another listed folder while the merge is still to be checked: a box deleted there stays deleted${restarted ? ', also after a restart' : ''}', () async {
+      await start();
+      final at = (await Directory('${root.path}${sep}Elsewhere').create()).path;
+      await nb.addStandaloneFolder(at);
+      final file = File('$at$sep$pageId.canvas');
+      await userMove(pageFile(pageId), file.path);
+      await nb.filesChanged({pageFile(pageId).path, file.path});
+      expect(nb.folderOfPage(pageId), at, reason: 'set-up: the page is listed there');
+      expect((await entries()).single.folder, folder.path, reason: 'set-up: its entry is where it was');
+      await deleteBox();
+      expect((await entries()).single.consumed!.deleted, [extra.id]);
+      if (restarted) await restart();
+      for (var i = 0; i < 3; i++) {
+        await due();
+      }
+      expect(readPage(file.readAsStringSync()).node(extra.id), isNull, reason: 'the merge brought it back');
+      expect(await entries(), isEmpty);
+    });
+  }
+
+  for (final back in [false, true]) {
+    test('the binder folder is renamed twice${back ? ', back to its first name,' : ''} while the list can\'t be saved: a box deleted then stays deleted, and no entry is left', () async {
+      await start();
+      final block = Directory('${root.path}${sep}binders.json.tmp')..createSync();
+      final first = folder.path, mid = '${root.path}${sep}Middle', last = back ? first : '${root.path}${sep}Last';
+      for (final (from, to) in [(first, mid), (mid, last)]) {
+        await userMove(Directory(from), to);
+        await nb.checkFolders();
+        expect(nb.binderOfPage(pageId), to, reason: 'set-up: the folder was followed');
+      }
+      await deleteBox();
+      for (final e in await entries()) {
+        expect(e.consumed!.deleted, [extra.id], reason: 'not noted in the entry for ${e.folder.split(sep).last}');
+      }
+      await deleteTestFolder(block);
+      await nb.addBinder((await Directory('${root.path}${sep}Third').create()).path); // saves the list
+      await nb.checkFolders();
+      expect([for (final e in await entries()) e.folder], [last]);
+      await restart();
+      for (var i = 0; i < 3; i++) {
+        await due();
+      }
+      expect(readPage(File('$last$sep$pageId.canvas').readAsStringSync()).node(extra.id), isNull);
+      expect(await entries(), isEmpty);
+    });
+  }
 }

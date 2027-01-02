@@ -703,6 +703,8 @@ extension NotebookFolders on Notebook {
     if (_coverTypingPath == from) _coverTypingPath = to;
     if (_coverPending.remove(fromKey) case final waiting?) (_coverPending[toKey] ??= []).addAll(waiting);
     _carryOwed(from, to);
+    _movedPages.renamed((path) => Notebook._key(path) == fromKey, to);
+    _carriedKept.setAll(0, [for (final c in _carriedKept) c.to == from ? (key: c.key, file: c.file, to: to, id: c.id) : c]);
 
     _dropLandedIn(from);
     _asidePending.removeWhere((r) => r.loc == from); // they only wait to be deleted: the folder stays
@@ -1107,12 +1109,12 @@ extension NotebookFolders on Notebook {
       await _saveSettings();
       if (_recovery case final rec? when carried.isNotEmpty) {
         final files = {for (final e in rec.indexEntries) e.key: e.file.path};
-        _carriedKept.addAll([for (final k in carried) (key: k, file: files[k.freshGen]!, to: to, id: id)]);
-        for (final c in _carriedKept) {
         // Back in the folder it came from: an old entry that is the copy now stays.
         for (final c in [..._carriedKept]) {
           if (carried.any((k) => k.freshGen == c.key.old.key) && _carriedKept.remove(c)) rec.goesFirst.remove(c.file);
         }
+        _carriedKept.addAll([for (final k in carried) (key: k, file: files[k.freshGen]!, to: to, id: id)]);
+        for (final c in _carriedKept) {
           rec.goesFirst[c.file] = c.key.old;
         }
         await _settleCarried(rec);
