@@ -1543,7 +1543,9 @@ class RecoveryStore {
   // or superseding anything, and is left to [list] to report.
   Future<_Env?> _peek(File f) async {
     try {
-      return _envOfBytes(f, await f.readAsBytes());
+      final env = _parse(await f.readAsString(), path: f.path);
+      _checkIdentity(_stemOf(f.path), _rawName(env.folder, env.id), env.id, readPage(env.text), env.base);
+      return env;
     } on Object {
       return null;
     }
