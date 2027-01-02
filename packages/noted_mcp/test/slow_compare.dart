@@ -10,22 +10,26 @@ import 'package:noted_core/src/storage/dataless.dart' show debugDatalessPaths;
 
 /// Makes the next look at `binders.json` take [time] with nothing else running,
 /// as a comparison of many files does.
-void slowNextCompare(Duration time) {
+void slowNextCompare(Duration time) => onNextCompare(() => sleep(time));
+
+/// Calls [act] at the next look at `binders.json`: what another program does
+/// while the files are compared.
+void onNextCompare(void Function() act) {
   addTearDown(() => debugDatalessPaths = null);
-  debugDatalessPaths = _Slow(time);
+  debugDatalessPaths = _Watched(act);
 }
 
-class _Slow extends SetBase<String> {
-  _Slow(this._time);
+class _Watched extends SetBase<String> {
+  _Watched(this._act);
 
-  final Duration _time;
+  final void Function() _act;
   bool _done = false;
 
   @override
   bool contains(Object? element) {
     if (!_done && '$element'.endsWith('binders.json')) {
       _done = true;
-      sleep(_time);
+      _act();
     }
     return false;
   }

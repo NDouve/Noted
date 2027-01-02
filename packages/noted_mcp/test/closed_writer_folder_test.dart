@@ -61,6 +61,40 @@ void main() {
   Future<bool> Function(File, String) publishing(FutureOr<bool> Function(File tmp, String target) fake) =>
       (tmp, target) async => target.endsWith('.tmp') ? publishExclusive(tmp, target) : fake(tmp, target);
 
+  // The caller's last look takes time: another program may replace the
+  // writer's temporary file meanwhile (R-4).
+  group('its temporary file replaced while the caller is asked:', () {
+    var swaps = 0;
+    setUp(() => swaps = 0);
+    bool swapStaged() {
+      for (final f in folder.listSync().whereType<File>()) {
+        if (!f.path.endsWith('.tmp')) continue;
+        f.deleteSync();
+        File(f.path).writeAsStringSync('theirs');
+        swaps++;
+      }
+      return true;
+    }
+
+    for (final at in [1, 2]) {
+      test('Inbox.md replaced, asked the ${at == 1 ? 'first' : 'second'} time: the old one is there, and nothing beside it', () async {
+        final file = File('${folder.path}$_sep$inboxFileName')..writeAsStringSync('old');
+        var asked = 0;
+        expect(await w.replaceInbox(folder.path, expected: old, text: fresh, mayCommit: () => ++asked != at || swapStaged()), PageReplace.busy);
+        expect(asked, at);
+        expect(swaps, isPositive);
+        expect(file.readAsStringSync(), 'old');
+        expect(holds(folder.path).keys.where((n) => n.endsWith('.md')), [inboxFileName]);
+      });
+    }
+
+    test('Inbox.md created: it isn\'t', () async {
+      expect(await w.createInbox(folder.path, fresh, mayCommit: swapStaged), PageCreate.busy);
+      expect(swaps, 1);
+      expect(holds(folder.path).keys.where((n) => n.endsWith('.md')), isEmpty);
+    });
+  });
+
   for (final kind in ['page', 'inbox']) {
     group('a $kind:', () {
       late File file;

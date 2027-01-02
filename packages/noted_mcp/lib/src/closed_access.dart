@@ -1220,7 +1220,7 @@ final class ClosedAccess {
     final ids = <String>{for (final p in chain.pages) p.id, ?chain.endId, ..._restrictedBy(library, chain)};
     final own = <String>{for (final p in chain.pages) ?p.path};
     for (final e in s.listings.entries.toList()) {
-      final (state, names) = await _list(Directory(e.key));
+      final (state, names) = await NotedLibrary.listPages(Directory(e.key));
       if (expired()) return null;
       if (state != e.value.state) return false;
       if (state != FolderState.listed) continue;
@@ -1233,9 +1233,7 @@ final class ClosedAccess {
         final bytes = await NotedLibrary.readSource(identity, name);
         if (expired()) return null;
         // The lock file (or a link to it) is not a page file: it counts for nothing.
-        final now = bytes == null && await identity.isLockFile(name)
-            ? const FileIds({})
-            : fileIdsOf(name, bytes, parsedId: bytes == null ? null : NotedLibrary.pageIdOf(bytes));
+        final now = bytes == null && await identity.isLockFile(name) ? const FileIds({}) : NotedLibrary.idsOf(name, bytes);
         if (expired()) return null;
         // A file that can't be used and may be any page.
         if (now.unknown) return false;
@@ -1250,24 +1248,6 @@ final class ClosedAccess {
       }
     }
     return true;
-  }
-
-  // The `*.canvas` paths in [dir], as the library lists them, and the listing's
-  // state.
-  static Future<(FolderState, List<(String, String)>)> _list(Directory dir) async {
-    final names = <(String, String)>[];
-    try {
-      if (!await dir.exists()) return (FolderState.absent, names);
-      await for (final e in dir.list()) {
-        if (e is! File) continue;
-        // A page's stub is listed as the page, as the library lists it.
-        final path = e.path.endsWith('.canvas') ? e.path : NotedLibrary.stubbedPagePath(e.path);
-        if (path != null) names.add((path, await fileSignature(e.path)));
-      }
-    } on FileSystemException {
-      return (FolderState.failed, const <(String, String)>[]);
-    }
-    return (FolderState.listed, names);
   }
 
   // The page's chain for module availability: the page, then its parents in
@@ -1871,14 +1851,12 @@ final class ClosedAccess {
       }
       if (plan2.create) {
         if (beforeReplace != null) await beforeReplace!(attempt);
-        final bytes = plan2.build(const []);
-        if (bytes is! List<int>) return bytes;
         final files = watch = StewardWatch(dataDir, again, checked2.binder, folder: checked2.location.path, op: op, args: args);
         final last = await _stewardLastCheck(token, op, args, plan2, null);
-        if (last != null) return last;
+        if (last is! _Built) return last;
         await rolloverSeam?.call('create-writer', writer);
-        return switch (await writer.createPage(plan2.folder, plan2.newId!, bytes, alive: () => !expired, mayCommit: () => files.stands(plan2.library) && mayCommit(plan2.folder), abandonCommit: uncommit)) {
-          PageCreate.done => AiLinkStewardDone(plan2.result),
+        return switch (await writer.createPage(plan2.folder, plan2.newId!, last.bytes, alive: () => !expired, mayCommit: () => files.stands(plan2.library) && mayCommit(plan2.folder), abandonCommit: uncommit)) {
+          PageCreate.done => AiLinkStewardDone(last.result),
           PageCreate.taken => attempt == 0 ? null : AiLinkError(AiLinkCode.busy),
           PageCreate.busy => failed(AiLinkCode.busy),
           PageCreate.unconfirmed => AiLinkError(AiLinkCode.busy, aiPublicationUnsureText),
@@ -1894,19 +1872,18 @@ final class ClosedAccess {
       }
       if (bytes == null) return _error(AiLinkCode.noBox);
       if (expired) return _error(AiLinkCode.busy);
-      final next = plan2.build(bytes);
-      if (next is! List<int>) return next;
+      if (plan2.build(bytes) case final early when early is! List<int>) return early; // refused, or nothing to write
       // The last check before the replace (B2, B3): the steward page, the store, the target's
       // chain and (for a move) the destination, read once more; the code, its revocation, approval
-      // and the steward box's state again on them, and reach on the exact bytes about to be replaced.
+      // and the steward box's state again on them, and reach on the exact bytes about to be replaced. What it built is published (R-1).
       final files = watch = StewardWatch(dataDir, again, checked2.binder, folder: checked2.location.path, op: op, args: args, target: plan2.path);
       final last = await _stewardLastCheck(token, op, args, plan2, bytes);
-      if (last != null) return last;
+      if (last is! _Built) return last;
       if (beforeReplace != null) await beforeReplace!(attempt);
       await rolloverSeam?.call('replace-writer', writer);
       bool may([File? aside]) => files.stands(plan2.library, aside: aside?.path) && mayCommit(File(plan2.path).parent.path);
-      return switch (await writer.replacePage(plan2.path, expected: bytes, text: next, alive: () => !expired, mayCommit: may, mayPublish: may, abandonCommit: uncommit)) {
-        PageReplace.done => AiLinkStewardDone(plan2.result),
+      return switch (await writer.replacePage(plan2.path, expected: bytes, text: last.bytes, alive: () => !expired, mayCommit: may, mayPublish: may, abandonCommit: uncommit)) {
+        PageReplace.done => AiLinkStewardDone(last.result),
         PageReplace.changed => attempt == 0 ? null : _error(AiLinkCode.busy),
         PageReplace.busy || PageReplace.unconfirmed => failed(AiLinkCode.busy),
         PageReplace.refused => failed(AiLinkCode.saveFailed),
@@ -1931,8 +1908,9 @@ final class ClosedAccess {
   // spliced: a fresh load (the steward page, every chain, the binders) and the
   // store, every check of the code and the plan again, the same target, and
   // the target page still reached by the access its exact [bytes] hold with
-  // the chain as it is now. Null: publish.
-  Future<AiLinkError?> _stewardLastCheck(String token, String op, Map<String, Object?> args, _StewardPlan plan, List<int>? bytes) async {
+  // the chain as it is now. What to publish ([_Built]), or the answer with nothing
+  // to write. Null: a rollover goes on, with what it built itself.
+  Future<Object?> _stewardLastCheck(String token, String op, Map<String, Object?> args, _StewardPlan plan, List<int>? bytes) async {
     final library = plan.library = await NotedLibrary.load(dataDir);
     final c = await _stewardCheck(token, op, library);
     if (c is AiLinkResponse) return c is AiLinkError ? c : _error(AiLinkCode.busy);
@@ -1942,7 +1920,11 @@ final class ClosedAccess {
     final again = _stewardPlan(library, checked, op, args, newId: plan.newId);
     if (again is AiLinkError) return again;
     if ((again as _StewardPlan).path != plan.path) return _error(AiLinkCode.busy);
-    if (bytes == null) return null;
+    Object? built() => switch (again.build(bytes ?? const [])) {
+      final List<int> next => (bytes: next, result: again.result),
+      final answer => answer,
+    };
+    if (bytes == null) return plan.create ? built() : null;
     final text = _text(bytes);
     final parsed = text == null ? null : _parse(text);
     // The box as the exact bytes about to be replaced hold it: one sealed
@@ -1957,8 +1939,7 @@ final class ClosedAccess {
     final unreached = parsed == null || entry == null ? _error(AiLinkCode.noBox) : _reachRefusal(library, entry, parsed.meta);
     if (plan.checkReach && unreached != null || plan.rollover != null) return plan.checkReach ? unreached : null;
     // A level is asked where the new bytes are built; a rollover asks its own.
-    final next = again.build(bytes);
-    return next is AiLinkError ? next : null;
+    return built();
   }
 
   // The bytes of [text], keeping a leading byte order mark as it was.
@@ -3050,8 +3031,21 @@ final class ClosedAccess {
       final lastCopy = await _rolloverLastCheck(token, op, args, plan, null, checked, r, arch0.bytes, box0.typeId);
       if (lastCopy != null) return lastCopy;
       if (rolloverSeam != null) await rolloverSeam!('archive-writer', writer);
-      final copied = await writer.replacePage(archivePath, expected: arch0.bytes, text: utf8.encode(out), alive: alive, mayCommit: () => watch.stands(r.library) && mayCommit(File(archivePath).parent.path), abandonCommit: abandonCommit);
-      if (watch.changed) return attempt == 0 ? null : _error(AiLinkCode.busy);
+      var open = false; // the archive page may have changed
+      bool may([File? aside]) => watch.stands(r.library, aside: aside?.path) && mayCommit(File(archivePath).parent.path);
+      final copied = await writer.replacePage(
+        archivePath,
+        expected: arch0.bytes,
+        text: utf8.encode(out),
+        alive: alive,
+        mayCommit: () => open = may(),
+        mayPublish: may,
+        abandonCommit: () {
+          open = false;
+          abandonCommit();
+        },
+      );
+      if (watch.changed && !open) return attempt == 0 ? null : _error(AiLinkCode.busy);
       switch (copied) {
         case PageReplace.done:
           // A file has changed: from here the time limit no longer applies
@@ -3130,12 +3124,15 @@ final class ClosedAccess {
       if (rolloverSeam != null) await rolloverSeam!('live-writer', w);
       var held = true; // the archive held the copy when last asked
       var clearing = false; // the live page may have changed
+      bool may([File? aside]) => (held = archiveHoldsNow()) && r.allowedOnDisk(live.page.meta, box.typeId) && watch.stands(r.library, aside: aside?.path) && mayCommit(File(livePath).parent.path);
       final res = await w.replacePage(
         livePath,
         expected: live.bytes,
         text: utf8.encode(out),
         alive: alive,
-        mayCommit: () => clearing = (held = archiveHoldsNow()) && r.allowedOnDisk(live.page.meta, box.typeId) && watch.stands(r.library) && mayCommit(File(livePath).parent.path),
+        mayCommit: () => clearing = may(),
+        // The live page may be above the archive page: read where it is now.
+        mayPublish: (aside) => whileMoved(r, livePath, aside, () => may(aside)),
         abandonCommit: () {
           clearing = false;
           if (!archiveWritten) abandonCommit();
@@ -3152,9 +3149,9 @@ final class ClosedAccess {
           if (!archiveWritten) abandonCommit();
           continue;
         case PageReplace.busy || PageReplace.unconfirmed || PageReplace.refused:
-          if (!held) return unverified;
-          if (watch.changed) continue; // nothing moved: every check again, on the files as they are
           if (clearing) return AiLinkError(AiLinkCode.busy, aiPublicationUnsureText);
+          if (!held) return unverified;
+          if (watch.changed) continue; // the page is as it was: every check again, on the files as they are
           return _error(res == PageReplace.refused ? AiLinkCode.saveFailed : AiLinkCode.busy);
       }
     }
@@ -3176,7 +3173,7 @@ final class ClosedAccess {
     String typeId,
   ) async {
     final live = await _stewardLastCheck(token, op, args, plan, liveBytes);
-    if (live != null) return live;
+    if (live != null) return live as AiLinkError;
     if (liveBytes != null) {
       final typeOff = await _rolloverLiveTypeCheck(checked, r, liveBytes, typeId);
       if (typeOff != null) return typeOff;
@@ -3306,6 +3303,9 @@ class _StewardChecked {
   /// steward (its entry, else the lowest of its codes' rows).
   StewardLevel confirmedAt(String page, String box) => view.confirmedStewardLevel(ref, binderId: binder, page: page, box: box);
 }
+
+// What a steward write publishes, and its answer then.
+typedef _Built = ({List<int> bytes, Map<String, Object?> result});
 
 // A steward write's target file and how its new bytes are built.
 class _StewardPlan {

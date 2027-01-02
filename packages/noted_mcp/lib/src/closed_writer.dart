@@ -307,7 +307,8 @@ final class ClosedWriter {
   /// [PageReplace.unconfirmed] with nothing at the page's path. [abandonCommit] takes
   /// back [mayCommit]'s yes when the page is known to be as it was: nothing was
   /// moved aside, or the aside is back at the page's path because it could not be
-  /// read, [mayPublish] said no or the system refused the publish.
+  /// read, [mayPublish] said no, the temporary file is no longer the writer's or
+  /// the system refused the publish.
   ///
   /// [mayPublish] is asked with the aside right before the new text is published:
   /// false puts the page back ([PageReplace.busy]).
@@ -426,10 +427,10 @@ final class ClosedWriter {
             if (isDataless(path) || hasStub(path)) return PageReplace.busy;
             if (!_same(await file.readAsBytes(), expected)) return PageReplace.changed;
           }
-          if (!staged.isOwn()) return PageReplace.busy;
           // The last step before the page changes: the caller says whether the hold still stands.
           if (mayCommit != null && !mayCommit()) return PageReplace.busy;
-          if (!at.stands) {
+          // Asked after the caller, whose look at the files takes time (R-4).
+          if (!staged.stands) {
             // Nothing has moved: the commit is taken back.
             abandonCommit?.call();
             return PageReplace.busy;
@@ -485,13 +486,12 @@ final class ClosedWriter {
         return await _putBack(aside, file, at) ? PageReplace.changed : _notPutBack(path, inbox);
       }
       if (beforePublish != null) await beforePublish!();
-      // What is published is the text this writer wrote.
-      final own = staged.isOwn();
-      final withdrawn = own && mayPublish?.call(aside) == false;
+      final withdrawn = mayPublish?.call(aside) == false || inbox && !mayCommit!();
       away = null;
-      if (!own || withdrawn || inbox && !mayCommit!()) {
+      // What is published is the text this writer wrote: asked after the caller, whose look at the files takes time (R-4).
+      if (withdrawn || !staged.isOwn()) {
         if (!await _putBack(aside, file, at)) return _notPutBack(path, inbox);
-        if (withdrawn) abandonCommit?.call();
+        abandonCommit?.call();
         return PageReplace.busy;
       }
       // Another folder is there now: the aside stays where it was moved.
@@ -850,9 +850,10 @@ final class ClosedWriter {
       final staged = tmp = _Staged(File(_tempPath(dir.path, name)), home);
       if (!staged.make(text)) return PageCreate.busy;
       if (beforeCreate != null) await beforeCreate!();
-      if (!up() || !staged.isOwn()) return PageCreate.busy;
+      if (!up()) return PageCreate.busy;
       if (mayCommit != null && !mayCommit()) return PageCreate.busy;
-      if (!home.stands) {
+      // Asked after the caller, whose look at the files takes time (R-4).
+      if (!staged.stands) {
         abandonCommit?.call();
         return PageCreate.busy;
       }

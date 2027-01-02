@@ -197,6 +197,23 @@ final class NotedLibrary {
     return null;
   }
 
+  /// This library with the page file at [path] at [aside], where it was moved.
+  NotedLibrary withPageAt(String path, String aside) => NotedLibrary._(
+    [
+      for (final p in pages)
+        p.path != path
+            ? p
+            : LibraryPage(p.page, p.location, p.access, locked: p.locked, path: aside, disallowed: p.disallowed, restrictedBy: p.restrictedBy),
+    ],
+    folders,
+    standalone,
+    sources,
+    ambiguous,
+    allAmbiguous,
+    binders,
+    unusableBinders,
+  );
+
   /// This library without the folders at [paths] ([LibraryLocation.path]), as if
   /// they weren't listed; an id with a copy in one stays [ambiguous].
   NotedLibrary without(Set<String> paths) => paths.isEmpty
@@ -879,6 +896,45 @@ final class NotedLibrary {
     return FileSystemEntity.typeSync(real, followLinks: false) == FileSystemEntityType.notFound ? real : null;
   }
 
+  /// The page file that the listed file [path] stands for: itself, or for a
+  /// `.<name>.icloud` stub the page `<name>`, a file that is there and can't be
+  /// read (the page file itself, if it is there too, speaks for itself). Null
+  /// when it is none.
+  static String? pageFileOf(String path) =>
+      stubTargetName(path.split(RegExp(r'[\\/]')).last) != null ? stubbedPagePath(path) : (path.endsWith('.canvas') ? path : null);
+
+  /// The page files of the folder [path] as a load lists them ([pageFileOf]),
+  /// none when it isn't there. Throws when it can't be listed.
+  static List<String> pageFilesNow(String path) {
+    final folder = Directory(path);
+    return [
+      if (folder.existsSync())
+        for (final e in folder.listSync())
+          if (e is File) ?pageFileOf(e.path),
+    ];
+  }
+
+  /// The page files in [dir], as a load lists them ([pageFileOf]), each with its
+  /// [fileSignature], and the listing's state.
+  static Future<(FolderState, List<(String, String)>)> listPages(Directory dir) async {
+    final names = <(String, String)>[];
+    try {
+      if (!await dir.exists()) return (FolderState.absent, names);
+      await for (final e in dir.list()) {
+        if (e is! File) continue;
+        final path = pageFileOf(e.path);
+        if (path != null) names.add((path, await fileSignature(e.path)));
+      }
+    } on FileSystemException {
+      return (FolderState.failed, const <(String, String)>[]);
+    }
+    return (FolderState.listed, names);
+  }
+
+  /// The ids the page file [path] with [bytes] (null: can't be read) counts for
+  /// ([fileIdsOf]).
+  static FileIds idsOf(String path, List<int>? bytes) => fileIdsOf(path, bytes, parsedId: bytes == null ? null : pageIdOf(bytes));
+
   /// The `*.canvas` files in [path]: each that reads as a page, and the ids
   /// every file counts for.
   static Future<_FolderScan> _scanFolder(LockIdentity identity, String path, LibrarySources? kept) async {
@@ -894,21 +950,13 @@ final class NotedLibrary {
       }
       await for (final e in dir.list()) {
         if (e is! File) continue;
-        // A `.<name>.icloud` stub is listed as `<name>`: a file that is there
-        // and can't be read. (The file itself, if listed too, speaks for itself.)
-        if (stubTargetName(e.path.split(RegExp(r'[\\/]')).last) != null) {
-          final real = stubbedPagePath(e.path);
-          if (real == null) continue;
-          stats[real] = await fileSignature(e.path);
+        final real = pageFileOf(e.path);
+        if (real == null) continue;
+        stats[real] = await fileSignature(e.path);
+        // A stub, or a page that is not downloaded, is never read: it counts like
+        // an unreadable one (its name's ids, or any page without them).
+        if (real != e.path || isDataless(real)) {
           carried[real] = fileIdsOf(real, null);
-          continue;
-        }
-        if (!e.path.endsWith('.canvas')) continue;
-        stats[e.path] = await fileSignature(e.path);
-        // A page that is not downloaded is never read: it counts like an
-        // unreadable one (its name's ids, or any page without them).
-        if (isDataless(e.path)) {
-          carried[e.path] = fileIdsOf(e.path, null);
           continue;
         }
         final bytes = await identity.readBytes(e.path);

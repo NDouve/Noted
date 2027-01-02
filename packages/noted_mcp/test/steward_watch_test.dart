@@ -122,7 +122,7 @@ void main() {
     approve();
   });
   tearDown(() {
-    Process.runSync('chmod', ['-R', 'u+rwX', root.path]);
+    if (!Platform.isWindows) Process.runSync('chmod', ['-R', 'u+rwX', root.path]);
     root.deleteSync(recursive: true);
   });
 
@@ -131,6 +131,7 @@ void main() {
     Map<String, Object?> args, {
     Future<void> Function(String step, ClosedWriter writer)? seam,
     Future<void> Function(int attempt)? beforeRead,
+    Future<void> Function(int attempt)? beforeReplace,
     Duration? limit,
   }) => NotedToolbox(
     data,
@@ -139,6 +140,7 @@ void main() {
     greetingTimeout: const Duration(milliseconds: 500),
     responseTimeout: const Duration(seconds: 5),
     beforeClosedRead: beforeRead,
+    beforeClosedReplace: beforeReplace,
     closedHoldLimit: limit,
     closedRolloverSeam: seam,
   ).steward(op, code: token(_id), args: args);
@@ -391,6 +393,185 @@ void main() {
     final out = await call(edit.$1, edit.$2, beforeRead: (_) async => approve(level: false));
     expect(out.isError, isTrue, reason: out.text);
     expect(pages(), before);
+  });
+
+  // What the plan under the hold built is never what is published: the files
+  // it was built from may have changed before the last check (R-1).
+  group('what is published is what the last check built:', () {
+    for (final MapEntry(key: name, value: change) in <String, void Function()>{
+      'its level is no longer confirmed': () => approve(level: false),
+      'the page above turns its type off': () => write(read(_top).withMeta(read(_top).meta.withBoxType('noted.note', false))),
+    }.entries) {
+      test('set_page_layout, $name before the last check: the box stays where it is, and the answer says so', () async {
+        write(read(_kid).replaceNode(levelBox(StewardLevel.organize).withBounds(const Bounds(613, 7, 200, 80))));
+        final before = read(_kid).node('lvl')!.toRaw().text;
+        const args = {'page_id': _kid, 'layout': 'managed'};
+        final out = await call('set_page_layout', args, beforeRead: (_) async => change());
+        expect(out.isError, isFalse, reason: out.text);
+        expect(read(_kid).meta.isManaged, isTrue);
+        expect(read(_kid).node('lvl')!.toRaw().text, before);
+        // The same page without a change on the way: the same answer.
+        write(read(_kid).withMeta(read(_kid).meta.withManaged(false)));
+        expect(out.text, (await call('set_page_layout', args)).text);
+      });
+    }
+
+    NotedPage sibling(String parent) => NotedPage.create(PageMeta.create(id: 'd000000000000035', parentId: parent, title: 'Sibling', order: 50));
+
+    test('create_page, a page comes beside it before the last check: the new page goes after that one', () async {
+      final out = await call(create.$1, create.$2, beforeReplace: (_) async => write(sibling(_kid)));
+      expect(out.isError, isFalse, reason: out.text);
+      expect(read((jsonDecode(out.text) as Map)['page'] as String).meta.order, greaterThan(50));
+    });
+
+    test('move_page, a page comes to its new place before the last check: the page goes after that one', () async {
+      final out = await call('move_page', {'page_id': _kid, 'parent_id': _dest}, beforeRead: (_) async => write(sibling(_dest)));
+      expect(out.isError, isFalse, reason: out.text);
+      expect(read(_kid).meta.parentId, _dest);
+      expect(read(_kid).meta.order, greaterThan(50));
+    });
+  });
+
+  // A page with a second file in any listed folder is Guarded (0150, R-3).
+  group('another listed folder, after the last check:', () {
+    String taxes() => '${root.path}/Taxes';
+    void copyTo(String folder, String id, [String? name]) {
+      Directory(folder).createSync(recursive: true);
+      File(pagePath(id)).copySync('$folder/${name ?? '$id.canvas'}');
+    }
+
+    void unrelated(String folder) => File('$folder/d000000000000036.canvas')
+        .writeAsStringSync(writePage(NotedPage.create(PageMeta.create(id: 'd000000000000036', title: 'Else', order: 1))));
+
+    void setDefaultFolder(String folder) {
+      final file = File('${data.path}/settings.json');
+      final now = file.existsSync() ? jsonDecode(file.readAsStringSync()) as Map : <String, Object?>{};
+      file.writeAsStringSync(jsonEncode({...now, 'defaultPageFolder': folder}));
+    }
+
+    for (final (op, args) in [create, edit]) {
+      for (final MapEntry(key: name, value: change) in <String, void Function()>{
+        'a copy of the page comes to another binder': () => copyTo(taxes(), _kid),
+        'a copy of the page comes to another binder under another name': () => copyTo(taxes(), _kid, 'copied.canvas'),
+        'a copy of the page above comes to another binder': () => copyTo(taxes(), _top),
+        'a copy of the page comes to a standalone folder': () => copyTo('${data.path}/pages', _kid),
+        'a page of another binder becomes a copy of the page': () => copyTo(taxes(), _kid, '${Ids.privBinderPage}.canvas'),
+        'a damaged file with the page\'s id in its name comes to another binder': () => File('${taxes()}/$_kid-PC.canvas').writeAsStringSync('{'),
+        'the cloud stub of a copy comes to another binder': () => File('${taxes()}/.$_kid.canvas.icloud').createSync(),
+        'a folder with a copy of the page is listed': () {
+          copyTo('${root.path}/Loose', _kid);
+          setDefaultFolder('${root.path}/Loose');
+        },
+      }.entries) {
+        test('$op, $name: nothing is written', () async {
+          expect(File('${taxes()}/${Ids.privBinderPage}.canvas').existsSync(), isTrue);
+          final (out, _, after) = await late(op, args, change);
+          expect(out.isError, isTrue, reason: out.text);
+          expect(pages(), after);
+        });
+      }
+
+      for (final MapEntry(key: name, value: change) in <String, void Function()>{
+        'a file that may be any page comes to another binder': () {
+          File('${taxes()}/unknown.canvas').writeAsStringSync('{}');
+          Process.runSync('chmod', ['000', '${taxes()}/unknown.canvas']);
+        },
+        'another binder can\'t be listed any more': () => Process.runSync('chmod', ['u-r', taxes()]),
+      }.entries) {
+        test('$op, $name: nothing is written', () async {
+          final (out, _, after) = await late(op, args, change);
+          expect(out.isError, isTrue, reason: out.text);
+          expect(pages(), after);
+        }, skip: Platform.isWindows);
+      }
+
+      test('$op, other pages come, change and go in other folders: written in one round', () async {
+        Directory('${data.path}/pages').createSync(recursive: true);
+        unrelated(taxes());
+        final (out, times, after) = await late(op, args, () {
+          File('${taxes()}/d000000000000036.canvas').deleteSync();
+          unrelated('${data.path}/pages');
+          final other = File('${taxes()}/${Ids.privBinderPage}.canvas');
+          final p = readPage(other.readAsStringSync());
+          other.writeAsStringSync(writePage(p.withMeta(p.meta.withTitle('Synced'))));
+        });
+        expect(out.isError, isFalse, reason: out.text);
+        expect(times, 1);
+        expect(pages(), isNot(after));
+      });
+    }
+
+    test('edit_box, the page moved aside: the other folders are not listed again', () async {
+      var moved = 0;
+      final out = await call(
+        edit.$1,
+        edit.$2,
+        seam: (step, writer) async => writer.beforePublish = () async {
+          moved++;
+          Process.runSync('chmod', ['u-r', taxes()]);
+        },
+      );
+      expect(out.isError, isFalse, reason: out.text);
+      expect(moved, 1);
+    }, skip: Platform.isWindows);
+
+    test('edit_box, the page above moved under another one before the last check, a copy of that one after it: nothing is written', () async {
+      var late = false;
+      var after = <String, String>{};
+      final out = await call(
+        edit.$1,
+        edit.$2,
+        beforeRead: (n) async => n > 0 ? null : write(read(_top).withMeta(read(_top).meta.withParent(_dest))),
+        seam: (step, _) async {
+          if (late) return;
+          late = true;
+          copyTo(taxes(), _dest);
+          after = pages();
+        },
+      );
+      expect(late, isTrue);
+      expect(out.isError, isTrue, reason: out.text);
+      expect(pages(), after);
+    });
+  });
+
+  // The files are compared for some time: another program may replace the
+  // writer's own temporary file meanwhile (R-4).
+  group('its temporary file replaced during the comparison:', () {
+    var swapped = 0;
+    setUp(() => swapped = 0);
+    void swap() {
+      for (final f in Directory(trips).listSync().whereType<File>()) {
+        if (!f.path.endsWith('.tmp')) continue;
+        f.deleteSync();
+        File(f.path).writeAsStringSync('theirs');
+        swapped++;
+      }
+    }
+
+    Map<String, String> canvases() => {
+      for (final MapEntry(:key, :value) in pages().entries)
+        if (key.endsWith('.canvas')) key: value,
+    };
+    final busy = linkErrorOutput(AiLinkError(AiLinkCode.busy)).text;
+
+    for (final (op, args) in [create, edit]) {
+      test('$op: nothing is written, and the answer is busy', () async {
+        final before = canvases();
+        final (out, _, _) = await late(op, args, () => onNextCompare(swap));
+        expect(swapped, isPositive);
+        expect(out.text, busy);
+        expect(canvases(), before);
+      });
+    }
+
+    test('edit_box, once the page is moved aside: it is put back as it was, and the answer is busy', () async {
+      final before = canvases();
+      final out = await call(edit.$1, edit.$2, seam: (step, writer) async => writer.beforePublish = () async => onNextCompare(swap));
+      expect(swapped, isPositive);
+      expect(out.text, busy);
+      expect(canvases(), before);
+    });
   });
 
   group('the comparison:', () {
