@@ -8368,8 +8368,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       done.complete();
       // A consumed copy of a page written back is re-checked against it.
       final ids = {for (final p in deleted.pages) p.id};
-      for (final m in _consumedCopies.values) {
-        if (!ids.contains(m.pageId)) continue;
+      for (final m in _marksOf(ids)) {
         m.since = now();
         m.decideNow = false;
         _armConsumed(m);
@@ -22441,14 +22440,13 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   // or gone: a kept one (refused, a throw, no lock) waits for the next landed
   // save. With no lock the generations are therefore not marked landed, so a
   // page reopened before the lock returns opens as a preview and replays them.
-  // [only]: of two entries with one generation, those that go; never another
-  // binder's beside one that isn't. [byUser]: those the user agreed to lose.
+  // [only]: of one generation, those that go. [byUser]: those the user agreed to lose.
   Future<void> _deleteGens(RecoveryStore rec, Iterable<String> gens, SaveSession? session, {_PageCheck? pageHolds, bool Function(RecoveryEntry e)? only, bool Function(RecoveryEntry e)? byUser}) async {
     final justified = pageHolds != null;
     final entries = _byTime([
       for (final g in {...gens})
         for (final e in rec.indexEntries)
-          if (e.key == g && (only?.call(e) ?? true) && !(_ofAnother(e) && rec.indexEntries.any((x) => x.key == g && !_ofAnother(x)))) e,
+          if (e.key == g && (only?.call(e) ?? true)) e,
     ]);
     // An older one could not go: [e] stays, or a start would bring back what [e] removed.
     bool waits(RecoveryEntry e) {
@@ -23289,6 +23287,9 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   // the copy held (consumedCopyHeld). If a sync client put an older file back
   // meanwhile, the merge is done again from the entry.
 
+  // The marks of the pages [ids], without those in an entry of another binder.
+  List<ConsumedCopy> _marksOf(Set<String> ids) => [for (final m in _consumedCopies.values) if (ids.contains(m.pageId) && !(_recovery?.indexEntries.any((e) => e.key == m.gen && _ofAnother(e)) ?? false)) m];
+
   // Ends the mark of [gen], if any, and its timer.
   void _dropConsumed(String gen) {
     _consumedCopies.remove(gen)
@@ -23859,10 +23860,10 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   // to the copy's again is no longer the user's own change. A box it moved or
   // edited is still required: a revert brings it back in the copy's version.
   void _noteOwnEdits(String id, NotedPage? base, NotedPage mine) {
-    if (base == null || !_consumedCopies.values.any((m) => m.pageId == id)) return;
+    final marks = base == null ? const <ConsumedCopy>[] : _marksOf({id});
+    if (base == null || marks.isEmpty) return;
     final edits = _ownEditsOf(base, mine);
-    for (final m in _consumedCopies.values) {
-      if (m.pageId != id) continue;
+    for (final m in marks) {
       final before = m.record;
       _applyOwnEdits(m, edits);
       // A change is written to the entry at once, apart from the caller (0183).
@@ -23875,8 +23876,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   // that came from a file.
   void _noteOwnRevisions(String id, NotedPage? from, NotedPage to) {
     if (from == null || identical(from, to)) return;
-    for (final m in _consumedCopies.values) {
-      if (m.pageId != id) continue;
+    for (final m in _marksOf({id})) {
       for (final n in to.nodes) {
         if (n is! BoxRecord) continue;
         final was = from.node(n.id);
@@ -23974,8 +23974,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   void _letGoConsumed(DeletedPages d) {
     final ids = {for (final p in d.pages) p.id};
     var any = false;
-    for (final m in _consumedCopies.values) {
-      if (!ids.contains(m.pageId)) continue;
+    for (final m in _marksOf(ids)) {
       m.decideNow = true;
       any = true;
     }
@@ -23990,8 +23989,8 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     final rec = _recovery;
     if (rec == null) return;
     final ids = {for (final p in d.pages) p.id};
-    for (final m in [..._consumedCopies.values]) {
-      if (!ids.contains(m.pageId) || _disposed) continue;
+    for (final m in _marksOf(ids)) {
+      if (_disposed) return;
       final e = rec.indexEntries.where((x) => x.key == m.gen).firstOrNull;
       if (e == null) continue;
       try {
@@ -29355,8 +29354,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       // Another device's delete: a consumed copy of the page is retired by the
       // re-check's read when it finds no file (the confirmation alone doesn't).
       var marked = false;
-      for (final m in _consumedCopies.values) {
-        if (m.pageId != id) continue;
+      for (final m in _marksOf({id})) {
         m.decideNow = true;
         marked = true;
       }

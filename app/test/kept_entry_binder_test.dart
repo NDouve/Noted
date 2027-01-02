@@ -221,6 +221,18 @@ void main() {
     expect(entries().map(read).singleWhere((e) => e['pageId'] == loose), isNot(contains('binder')));
   });
 
+  test('an entry whose file holds the same edits of another binder by then is neither marked nor deleted', () async {
+    await keptBox();
+    final store = nb.recoveryStoreForTest!, e = (await store.list()).entries.single;
+    final theirs = jsonEncode({...read(e.file), 'binder': 'another'});
+    e.file.writeAsStringSync(theirs);
+    await store.writeLandedMark(e, const RecoveryLanded.settle(out: 'x', superseded: true));
+    expect(e.file.readAsStringSync(), theirs);
+    await store.delete(e);
+    expect(e.file.existsSync(), isTrue);
+    expect(e.file.readAsStringSync(), theirs);
+  });
+
   // Another binder whose folder was [name], taken out of the list in this session.
   // [kept]: an edit that is kept for its page of the same id.
   Future<void> removedFrom(String name, {NotedPage? kept}) async {
@@ -272,6 +284,57 @@ void main() {
     expect(theirs.existsSync(), isTrue);
     expect(theirs.readAsStringSync(), left);
   });
+
+  test('the folder a binder is in now has the same edit, kept for a removed one in a file that names no binder: that stays', () async {
+    await nb.open(nb.tree.roots.firstWhere((p) => nb.binderOfPage(p.id) == null).id);
+    final was = readPage(text), kept = was.withMeta(was.meta.withTitle('Kept')), store = nb.recoveryStoreForTest!;
+    await store.write(folder: nb.binders.single.path, page: kept, baseText: text, time: DateTime.utc(2026));
+    await removedFrom('Beside');
+    final theirs = await store.write(folder: '${root.path}/Beside', page: kept, baseText: text, time: DateTime.utc(2025));
+    final left = jsonEncode(read(theirs.file)..remove('binder'));
+    theirs.file.writeAsStringSync(left); // as an earlier Noted left it
+    await store.list();
+    await userMove(Directory(work), '${root.path}/Beside');
+    await nb.checkFolders();
+    await replay();
+    expect(theirs.file.existsSync(), isTrue);
+    expect(theirs.file.readAsStringSync(), left);
+  });
+
+  for (final restarted in [false, true]) {
+    test("two files of one key, and the binder's own edit lands while its file can't be deleted: the other one's stays as it was${restarted ? ', also over a restart' : ''}", () async {
+      await nb.open(nb.tree.roots.firstWhere((p) => nb.binderOfPage(p.id) == null).id);
+      final was = readPage(text), edit = was.withMeta(was.meta.withTitle('Own')), folder = nb.binders.single.path, store = nb.recoveryStoreForTest!;
+      final theirs = await store.write(folder: folder, page: edit, baseText: text, time: DateTime.utc(2026));
+      final left = theirs.file.readAsStringSync();
+      await nb.removeBinder(folder);
+      await swap();
+      await nb.addBinder(work);
+      final own = await store.write(folder: folder, page: edit, baseText: text, time: DateTime.utc(2026), freshSlot: true);
+      expect(own.file.path, isNot(theirs.file.path), reason: 'set-up');
+      store.hook = (point) async {
+        if (point == 'delete') throw const FileSystemException('busy');
+      };
+      await replay();
+      store.hook = null;
+      expect(readPage(File('$work/$page.canvas').readAsStringSync()).meta.title, 'Own', reason: 'set-up');
+      expect(theirs.file.readAsStringSync(), left, reason: "the mark is in the other binder's file");
+      expect(read(own.file)['landed'], isNotNull, reason: 'its own file says that it landed');
+      if (restarted) await restart();
+      for (var i = 0; i < 3; i++) {
+        await replay();
+        expect(theirs.file.existsSync(), isTrue, reason: 'gone after pass ${i + 1}');
+        expect(theirs.file.readAsStringSync(), left);
+      }
+      expect(own.file.existsSync(), isFalse);
+      // And its own binder gets the edit where it is now.
+      await nb.removeBinder(nb.binders.single.path);
+      await nb.addBinder(far);
+      await replay();
+      expect(readPage(File('$far/$page.canvas').readAsStringSync()).meta.title, 'Own');
+      expect(entries(), isEmpty);
+    });
+  }
 
   for (final both in [false, true]) {
     test('kept edits follow their binder, when that is removed, to a folder that a removed one had${both ? ' and left edits of a page with the same id' : ''}: they stay its own', () async {
@@ -478,7 +541,7 @@ void main() {
     await nb.filesChanged({'$at/$loose.canvas', '$work/$loose.canvas'});
     await nb.checkFolders();
     final own = await store.write(folder: folder, page: edit, baseText: writePage(was), time: DateTime.utc(2026, 2), freshSlot: true);
-    expect((own.key, own.file.path == theirs.file.path), (theirs.key, false), reason: 'set-up');
+    expect((own.editHash, own.file.path == theirs.file.path), (theirs.editHash, false), reason: 'set-up');
     final old = await store.write(folder: at, page: edit, baseText: writePage(was), time: DateTime.utc(2026)), there = File('$work/$loose.canvas');
     final text = there.readAsStringSync();
     store.hook = (point) async {

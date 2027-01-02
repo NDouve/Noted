@@ -379,7 +379,7 @@ void main() {
       File(own).writeAsStringSync(jsonEncode({...json, 'binder': otherBinder.id}));
       final there = [for (final e in await entries()) if (e.folder.endsWith('Elsewhere')) e];
       expect([for (final e in there) e.file.path], unorderedEquals([first, own]), reason: 'set-up');
-      expect({for (final e in there) e.key}, hasLength(1), reason: 'set-up: one key');
+      expect({for (final e in there) (e.time, e.baseText, e.pageText)}, hasLength(1), reason: 'set-up: the same edit, kept at the same time');
       return (first: first, own: own, at: s.path);
     }
 
@@ -412,9 +412,46 @@ void main() {
       final two = await twoThere();
       final text = File(two.first).readAsStringSync(), own = (await entries()).firstWhere((e) => e.file.path == two.own);
       nb.recoveryStoreForTest!.markLanded(own.gen, own.ai); // as a save does whose entry could not be deleted
+      for (final pass in ['the first pass', 'the second', 'the third']) {
+        await due();
+        expect(File(two.own).existsSync(), isFalse, reason: 'landed');
+        expect(File(two.first).existsSync(), isTrue, reason: 'gone after $pass');
+        expect(File(two.first).readAsStringSync(), text);
+      }
+      await restart();
       await due();
-      expect(File(two.own).existsSync(), isFalse, reason: 'landed');
-      expect(File(two.first).existsSync(), isTrue);
+      await due();
+      expect(File(two.first).existsSync(), isTrue, reason: 'gone after a restart');
+      expect(File(two.first).readAsStringSync(), text);
+    });
+
+    test('two files of one key, and a box of the page\'s own is deleted: the mark goes into its own file, also for a restart', () async {
+      final two = await twoThere();
+      final text = File(two.first).readAsStringSync();
+      await nb.moveToLocation(pageId, binderPath: two.at);
+      await deleteExtra();
+      expect(File(two.first).readAsStringSync(), text, reason: 'the mark went into the other binder\'s file');
+      expect((await entries()).singleWhere((e) => e.file.path == two.own).consumed!.deleted, [extra.id]);
+      await restart();
+      for (var i = 0; i < 3; i++) {
+        await due();
+      }
+      expect(moved().node(extra.id), isNull, reason: 'the entry was never replayed');
+      expect([for (final e in await entries()) e.file.path], [two.first]);
+      expect(File(two.first).readAsStringSync(), text);
+    });
+
+    test('two files of one key, and the page is deleted, the app closed: the other binder\'s stays, also after the next start', () async {
+      final two = await twoThere();
+      final text = File(two.first).readAsStringSync();
+      await nb.moveToLocation(pageId, binderPath: two.at);
+      await nb.delete(pageId);
+      await nb.discardPendingDelete();
+      expect([for (final e in await entries()) e.file.path], [two.first], reason: 'the page\'s own went');
+      await restart();
+      await due();
+      await due();
+      expect([for (final e in await entries()) e.file.path], [two.first]);
       expect(File(two.first).readAsStringSync(), text);
     });
   });

@@ -1975,6 +1975,20 @@ void main() {
         expect(entries(), isEmpty);
       });
 
+      test('and the copy goes away from outside, while another binder has a file of its key there: both entries stay', () async {
+        final copy = await waiting();
+        final theirs = File(copy.file.path.replaceFirst('.entry', '_dup2.entry'));
+        final text = jsonEncode({...jsonDecode(copy.file.readAsStringSync()) as Map<String, Object?>, 'binder': 'another'});
+        theirs.writeAsStringSync(text);
+        copy.file.deleteSync(); // another program
+        await t.nb.recoverNowForTest(); // lists recovery
+        for (var i = 0; i < 3; i++) {
+          await t.nb.checkFolders();
+          expect(keptFor(), ['New', 'Old'], reason: 'only the old one has the edit for its own binder');
+        }
+        expect(theirs.readAsStringSync(), text);
+      });
+
       for (final by in ['a newer edit', 'an unfinished write of a newer edit']) {
         test('and the copy is replaced by $by: the old entry goes, and only while that one is there', () async {
           final copy = await waiting();

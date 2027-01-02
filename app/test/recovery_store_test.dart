@@ -2883,6 +2883,44 @@ void main() {
       expect(second.readAsStringSync(), contains('one'));
     });
 
+    test('a leftover copy of one binder neither marks nor goes for the same edit of another', () async {
+      final e = await (store()..binderOf = (_) => 'theirs').write(folder: '/n', page: _page('p1', 'one'), baseText: null, time: t);
+      final f = leftover(e, '00000001', change: {'binder': 'its', 'landed': const RecoveryLanded.done().toJson()});
+      final before = e.file.readAsStringSync(), left = f.readAsStringSync();
+      await store().list();
+      expect(e.file.readAsStringSync(), before);
+      expect(f.readAsStringSync(), left);
+    });
+
+    test('a leftover copy of one binder stays when its slot holds the same edit of another by then', () async {
+      final e = await (store()..binderOf = (_) => 'its').write(folder: '/n', page: _page('p1', 'one'), baseText: null, time: t);
+      final f = leftover(e, '00000001', change: {'consumed': mark.toJson()}), left = f.readAsStringSync();
+      final s = store(hook: (p) async {
+        if (p != 'leftover-carried') return;
+        e.file.writeAsStringSync(jsonEncode({...jsonDecode(e.file.readAsStringSync()) as Map, 'binder': 'theirs'}));
+      });
+      await s.list();
+      expect(f.existsSync(), isTrue);
+      expect(f.readAsStringSync(), left);
+    });
+
+    test('a leftover copy that names no binder marks the slot it was left beside, not the same edit of another binder', () async {
+      final e = await (store()..binderOf = (_) => 'theirs').write(folder: '/n', page: _page('p1', 'one'), baseText: null, time: t);
+      final beside = <File>[];
+      for (final k in [2, 3]) {
+        beside.add(File(e.file.path.replaceFirst('.entry', '_dup$k.entry'))..writeAsStringSync(jsonEncode({...jsonDecode(e.file.readAsStringSync()) as Map, 'binder': 'its$k'})));
+      }
+      final all = [e.file, ...beside], before = [for (final f in all) f.readAsStringSync()];
+      for (final (i, f) in all.indexed) {
+        final j = jsonDecode(before[i]) as Map<String, dynamic>..remove('binder');
+        final left = File(f.path.replaceFirst('.entry', '-conflict-0000000$i.entry'))..writeAsStringSync(jsonEncode({...j, 'landed': const RecoveryLanded.done().toJson()}));
+        await store().list();
+        expect([for (final (k, x) in all.indexed) if (x.readAsStringSync() != before[k]) k], [i]);
+        expect(left.existsSync(), isFalse);
+        f.writeAsStringSync(before[i]);
+      }
+    });
+
     // The slot is replaced by the same text once the copy's mark was carried to
     // it, without what the copy still has.
     for (final (name, carried, change) in [
