@@ -1524,6 +1524,21 @@ void main() {
       });
     }
 
+    for (final (where, folder) in [('another binder', () => '${root.path}/Taxes'), ('a standalone folder', () => '${data.path}/pages')]) {
+      test('a page with a steward box in $where, nothing changes: done in one round', () async {
+        const other = 'd000000000000036';
+        final page = NotedPage.create(PageMeta.create(id: other, title: 'Else', order: 1));
+        File('${folder()}/$other.canvas').writeAsStringSync(
+          writePage(page.insertNode(box('stw2', stewardBoxTypeId, StewardBoxData.empty().json, const Bounds(0, 0, 300, 100)))),
+        );
+        final steps = <String>[];
+        final out = await roll(seam: (s, _) async => steps.add(s));
+        expect(out.isError, isFalse, reason: out.text);
+        expect([for (final s in steps) if (s.endsWith('-writer')) s], ['archive-writer', 'live-writer']);
+        expect(texts(copies().single), ['one', 'two', 'three']);
+      });
+    }
+
     test('an old iCloud stub beside a copy of the binder file, nothing changes: done as usual', () async {
       stubbedCopy();
       final out = await roll();

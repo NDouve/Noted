@@ -102,10 +102,15 @@ final class StewardWatch {
     final was = _elsewhere, now = _pagesElsewhere();
     if (was == null || now == null) return true;
     final ids = _idsOf(library, _op, _args, _target);
+    final lock = _lockNow();
     bool counts(FileIds carried) => carried.unknown || carried.ids.any(ids.contains);
     for (final MapEntry(key: path, value: state) in now.entries) {
-      // One that was read then is asked again only when its name alone would count.
-      if (was[path] == state && library.pageFilesRead[path] == true && !counts(NotedLibrary.idsOf(path, null))) continue;
+      // Unchanged and read as at the load: the load counted it. One that was read
+      // then is asked only when its name alone would count.
+      if (was[path] == state) {
+        final read = library.pageFilesRead[path];
+        if (read == true && !counts(NotedLibrary.idsOf(path, null)) || read == _reads(path, lock)) continue;
+      }
       try {
         if (_isLock(File(path).resolveSymbolicLinksSync())) continue;
       } on FileSystemException {

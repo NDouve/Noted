@@ -148,7 +148,8 @@ void main() {
   // Every page of the binder as it lies on disk, and anything left beside them.
   Map<String, String> pages() => {
     for (final f in Directory(trips).listSync().whereType<File>())
-      if (!f.path.endsWith('.json') && !f.path.endsWith('.icloud')) f.path: base64Encode(f.readAsBytesSync()),
+      if (!f.path.endsWith('.json') && !f.path.endsWith('.icloud'))
+        if (bytesNow(f.path) case final bytes?) f.path: base64Encode(bytes),
   };
 
   // Runs [op]; [change] comes after the last check of the first round, or of
@@ -667,6 +668,115 @@ void main() {
       expect(pages(), after);
     });
   }, skip: Platform.isWindows);
+
+  // What the load counted and let through must not stop the write for ever.
+  group('nothing changes:', () {
+    const other = 'd000000000000036';
+    String taxes(String name) => '${root.path}/Taxes/$name';
+    String loose(String name) => '${data.path}/pages/$name';
+    String pageText(String id, {bool steward = false}) {
+      final p = NotedPage.create(PageMeta.create(id: id, title: 'Else', order: 1));
+      return writePage(steward ? p.insertNode(box('stw2', stewardBoxTypeId, StewardBoxData.empty().json, const Bounds(0, 0, 300, 100))) : p);
+    }
+
+    void put(String path, [String? text]) => File(path).writeAsStringSync(text ?? pageText(other));
+    void mode(String how, String path) => expect(Process.runSync('chmod', [how, path]).exitCode, 0);
+    void linked(String path) {
+      put('${root.path}/linked.txt');
+      Link(path).createSync('${root.path}/linked.txt');
+    }
+
+    void undownloaded(String path) {
+      put(path);
+      debugMarkDataless(path);
+      addTearDown(() => debugDatalessPaths = null);
+    }
+
+    void stubbed(String path) {
+      put(path);
+      File('${File(path).parent.path}/.${path.split('/').last}.icloud').createSync();
+    }
+
+    void lists(void Function(Map<String, Object?> json) change) {
+      final file = File('${data.path}/binders.json');
+      final json = (jsonDecode(file.readAsStringSync()) as Map).cast<String, Object?>();
+      change(json);
+      file.writeAsStringSync(jsonEncode(json));
+    }
+
+    void listed(List<String> Function(List<String> now) change) => lists((j) => j['binders'] = change((j['binders']! as List).cast<String>()));
+
+    final anywhere = <String, void Function()>{
+      'a page with a steward box in another binder': () => put(taxes('$other.canvas'), pageText(other, steward: true)),
+      'a page with a steward box in a standalone folder': () => put(loose('$other.canvas'), pageText(other, steward: true)),
+      'a page under the name of another one with a steward box, in another binder': () {
+        put(taxes('$other.canvas'), pageText(other, steward: true));
+        put(taxes('$other (1).canvas'), pageText('d000000000000037'));
+      },
+      'another binder listed as a standalone folder too': () => lists((j) => j['standaloneFolders'] = ['${root.path}/Taxes']),
+      'the folders listed twice': () => listed((now) => [...now, ...now]),
+      'the folders listed twice, first with a separator at the end': () => listed((now) => [for (final p in now) '$p/', ...now]),
+    };
+    final posix = <String, void Function()>{
+      'the folders listed first through a link': () {
+        Link('${root.path}/ViaTrips').createSync(trips);
+        Link('${root.path}/ViaTaxes').createSync('${root.path}/Taxes');
+        listed((now) => ['${root.path}/ViaTrips', '${root.path}/ViaTaxes', ...now]);
+      },
+      for (final (where, at) in [('the binder', pagePath), ('another binder', (String id) => taxes('$id.canvas'))]) ...{
+        'a damaged page in $where': () => put(at(other), '{'),
+        'an empty page file in $where': () => put(at(other), ''),
+        'a linked page in $where': () => linked(at(other)),
+        'a link to no file in $where': () => Link(at(other)).createSync('${root.path}/gone.txt'),
+        'a folder named like a page in $where': () => Directory(at(other)).createSync(),
+        'a page not downloaded in $where': () => undownloaded(at(other)),
+        'the cloud stub of a page in $where': () => File('${File(at(other)).parent.path}/.$other.canvas.icloud').createSync(),
+        'an old cloud stub beside a page in $where': () => stubbed(at(other)),
+        'a page that can\'t be read in $where': () {
+          put(at(other));
+          mode('u-r', at(other));
+        },
+        'a hard link to the running lock in $where': () =>
+            expect(Process.runSync('ln', [LockGate.lockPath(data), at(other)]).exitCode, 0),
+      },
+    };
+    for (final (op, args) in [create, edit]) {
+      for (final MapEntry(key: name, value: make) in {...anywhere, ...posix}.entries) {
+        test('$op, $name: written in one round', () async {
+          make();
+          final before = Directory(trips).listSync().length;
+          final (out, times, _) = await late(op, args, () {});
+          expect(out.isError, isFalse, reason: out.text);
+          expect(times, 1);
+          if (op == 'edit_box') {
+            expect(File(pagePath(_kid)).readAsStringSync(), contains('must not land'));
+          } else {
+            expect(Directory(trips).listSync(), hasLength(before + 1));
+          }
+        }, skip: Platform.isWindows && posix.containsKey(name));
+      }
+
+      // Refused before the last check, each with its own reason.
+      for (final (name, make, text) in [
+        ('a second page with a steward box in the binder', () => put(pagePath(other), pageText(other, steward: true)), 'two steward (or inbox) boxes'),
+        ('the binder listed as a standalone folder too', () => lists((j) => j['standaloneFolders'] = [trips]), 'this steward does not reach it'),
+      ]) {
+        test('$op, $name: refused, not busy', () async {
+          make();
+          final out = await call(op, args);
+          expect(out.isError, isTrue);
+          expect(out.text, contains(text));
+        });
+      }
+
+      test('$op, a page with a steward box in another binder can no longer be read after the last check: checked again', () async {
+        put(taxes('$other.canvas'), pageText(other, steward: true));
+        final (out, times, _) = await late(op, args, () => mode('u-r', taxes('$other.canvas')));
+        expect(out.isError, isFalse, reason: out.text);
+        expect(times, 2);
+      }, skip: Platform.isWindows);
+    }
+  });
 
   // The files are compared for some time: another program may replace the
   // writer's own temporary file meanwhile (R-4).
