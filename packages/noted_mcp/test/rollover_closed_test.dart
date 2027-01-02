@@ -171,6 +171,8 @@ void main() {
     'archive_page': archive ?? archivePage,
   };
 
+  // The hold's own limit (5 s) is what a slow machine crosses: only a test that
+  // gives [limit] is about it.
   Future<ToolOutput> roll({Map<String, Object?>? a, Future<void> Function(String, ClosedWriter)? seam, Duration? limit}) =>
       NotedToolbox(
         data,
@@ -178,7 +180,7 @@ void main() {
         app: 'Test App',
         greetingTimeout: const Duration(milliseconds: 500),
         responseTimeout: const Duration(seconds: 5),
-        closedHoldLimit: limit,
+        closedHoldLimit: limit ?? const Duration(seconds: 60),
         closedRolloverSeam: seam,
       ).steward('rollover_box', code: token(_id), args: a ?? args());
 
@@ -1467,7 +1469,7 @@ void main() {
               live = File(pagePath(livePage)).readAsBytesSync();
             },
           );
-          expect(live, isNotNull, reason: 'the step was reached');
+          expect(live, isNotNull, reason: 'the step was not reached: ${out.text}');
           expect(out.isError, isTrue, reason: out.text);
           expect(File(pagePath(livePage)).readAsBytesSync(), live);
           expect(strays(livePage), isEmpty);
@@ -1517,7 +1519,7 @@ void main() {
             live = File(pagePath(livePage)).readAsBytesSync();
           },
         );
-        expect(live, isNotNull, reason: 'the step was reached');
+        expect(live, isNotNull, reason: 'the step was not reached: ${out.text}');
         expect(out.isError, isTrue, reason: out.text);
         expect(File(pagePath(livePage)).readAsBytesSync(), live);
         if (step == 'archive-writer') expect(File(pagePath(archivePage)).readAsBytesSync(), archive, reason: 'no archive entry');
