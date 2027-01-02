@@ -35,6 +35,20 @@ function Get-Code([string]$Action, [string]$Path) {
   } catch { $c = Get-HoldErrorCode $_.Exception; if ($c -eq 0) { -2 } else { $c } }
 }
 
+# A rename through a hold, tried again while another handle keeps DELETE access
+# out (32), for up to $LimitMs. Any other code, and a holder that stays, come
+# back as they are. $OnBusy runs after each busy try.
+function Rename-WhenFree($Hold, [string]$NewName, [string]$Pattern, [int]$LimitMs = 10000, [scriptblock]$OnBusy) {
+  $clock = [Diagnostics.Stopwatch]::StartNew()
+  while ($true) {
+    $c = Rename-McpHold $Hold $NewName $Pattern
+    if ($c -ne 32 -or $clock.ElapsedMilliseconds -ge $LimitMs) { return $c }
+    Write-Host "     busy (32) after $($clock.ElapsedMilliseconds) ms, trying again"
+    if ($OnBusy) { [void]$OnBusy.Invoke() }
+    Start-Sleep -Milliseconds 100
+  }
+}
+
 # 'answered' only for a line that has serverInfo naming noted; a closed output
 # (null line), a timeout or any other answer is described.
 function Get-InitializeAnswer([Diagnostics.Process]$P) {
@@ -94,6 +108,21 @@ try {
     Expect ((Rename-McpHold $h '..\x.exe' $re) -ne 0) 'a name with a separator is refused'
     Expect ((Remove-McpHold $h) -eq 0) 'a delete through the hold works'
     Expect (-not (Test-Path -LiteralPath (Join-Path $root 'noted_mcp.exe'))) 'the name is gone at once'
+    # Another handle that shares no delete, as a scanner or a program reading its
+    # own file opens one: the rename waits for it, and reports one that stays.
+    $busy = 'noted_mcp.new-' + ('e' * 32) + '.exe'
+    $aside = 'noted_mcp.old-' + ('e' * 32) + '.exe'
+    [void][NotedHeldFile]::CreateBytes($f, $busy, $bytes)
+    $bh = [NotedHeldFile]::HoldToAct($f, $busy, $true)
+    try {
+      $other = [IO.File]::Open($bh.Path, 'Open', 'Read', 'ReadWrite')
+      try {
+        $code = Rename-WhenFree $bh $aside $re 300
+        Expect ($code -eq 32) "a holder that stays is reported (code $code)"
+        $code = Rename-WhenFree $bh $aside $re 10000 { $other.Dispose() }
+        Expect ($code -eq 0) "a rename waits for a holder that goes (code $code)"
+      } finally { $other.Dispose() }
+    } finally { $bh.Dispose() }
     if ($Server) {
       $name = 'noted_mcp.new-' + ('c' * 32) + '.exe'
       [IO.File]::Copy($Server, (Join-Path $root $name))
@@ -131,7 +160,9 @@ try {
         $rh = [NotedHeldFile]::HoldToAct($f, $run, $true)
         try {
           $aside = 'noted_mcp.old-' + ('d' * 32) + '.exe'
-          $code = Rename-McpHold $rh $aside $re
+          # The running image does not refuse a rename; a handle on the new file
+          # from outside (not told apart here) can, for a moment.
+          $code = Rename-WhenFree $rh $aside $re
         } finally { $rh.Dispose() }
         Expect ($code -eq 0) "a running server's copy is renamed aside through its hold (code $code)"
         Expect (-not $p.HasExited) 'the server keeps running after its file was renamed'

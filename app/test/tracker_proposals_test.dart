@@ -24,6 +24,7 @@ import 'support/marked_file.dart';
 import 'support/notebook_folder.dart';
 import 'support/scripted_coordinator.dart';
 import 'support/trouble_world.dart' show FailStore, until;
+import 'support/user_move.dart';
 
 const _idea = {'op': 'addItem', 'title': 'Idea', 'type': 'feature', 'priority': 'p2', 'parent': 'inbox'};
 
@@ -194,6 +195,24 @@ void main() {
 
   TrackerProposalStatus statusOf(String page, String box, String id) =>
       nb.trackerProposalsFor(page, box).firstWhere((v) => v.proposal.id == id).state.status;
+
+  // The setup's page saves ask for a steward reading 100 ms later (no seam
+  // shows that timer), and a reading always tells the notebook's listeners.
+  // Waits until every reading asked for has ended, so that what a listener
+  // hears next is the test's own.
+  Future<void> setupEnded() async {
+    final asked = NotebookSteward.refreshedForTest = [];
+    addTearDown(() => NotebookSteward.refreshedForTest = null);
+    bool idle() => !nb.trackerBusyForTest && nb.inFlightForTest == null;
+    int before;
+    do {
+      await until(idle, what: 'the work the setup started');
+      before = asked.length;
+      // no-fixed-wait: not a guess: timers fire in order, so one of the same length set now ends after any set before.
+      await Future<void>.delayed(const Duration(milliseconds: 100));
+      await until(idle, what: 'the readings the setup asked for');
+    } while (asked.length > before);
+  }
 
   group('approve and reject', () {
     late String code, page, box;
@@ -1155,15 +1174,62 @@ void main() {
       expect(tempsIn(binderPath), isEmpty);
     });
 
+    for (final what in ['proposal', 'steward revocation']) {
+      test('a copy\'s $what merged in doubt is not written again of its own accord', () async {
+        final a = idOf(await propose(code, page, box, [_idea]));
+        final token = await nb.connectBinderSteward(binderPath, 'In the file');
+        await nb.refreshTrackerProposals(binderPath);
+        await nb.flush();
+        final older = savedBinder();
+        final base = seams.updates;
+        final filesBefore = Directory(binderPath).listSync().length;
+        var publishes = 0;
+        seams.beforeFinalCheck = (path) async {
+          if (!path.contains('.cas-')) return;
+          publishes++;
+          File('$binderPath/$binderFileName').writeAsStringSync(older.write());
+        };
+        addTearDown(() => seams.beforeFinalCheck = null);
+        if (what == 'proposal') {
+          writeCopy([record('doubt001', page, box, ops('Only in a copy'))]);
+        } else {
+          final st = older.steward!;
+          File('$binderPath/noted-binder-conflict-1.json').writeAsStringSync(
+            older.withSteward(st.restricted(revoked: {parseAiToken(token)!.id}, closedOff: false).json).write(),
+          );
+        }
+        await nb.refreshBinderCopies(binderPath);
+        await until(() => publishes > 0);
+        // The readings that listing the copies starts have time to run.
+        for (var i = 0; i < 8; i++) {
+          // no-fixed-wait: a negative check, that nothing more is written
+          await Future<void>.delayed(const Duration(milliseconds: 200));
+          await nb.flush();
+        }
+        expect(seams.updates - base, 1, reason: '$publishes publishes');
+        expect(Directory(binderPath).listSync().length, lessThanOrEqualTo(filesBefore + 2), reason: 'the copy, and one kept file');
+        expect(savedBinder().trackerProposals.map((r) => r.id), [a]);
+        seams.beforeFinalCheck = null;
+        if (what == 'proposal') {
+          // The user reading again lands it.
+          await nb.refreshTrackerProposals(binderPath);
+          expect(savedBinder().trackerProposals.map((r) => r.id), unorderedEquals([a, 'doubt001']));
+        } else {
+          expect((await tool(token, 'steward_info')).ok, isFalse, reason: 'the copy\'s revocation counts meanwhile');
+        }
+      });
+    }
+
     test('N-1: a proposal that arrives with a synced binder file is read, and a reading that finds nothing new tells nobody', () async {
       final r = record('synced001', page, box, ops('Arrived with the file'));
       final b = savedBinder().withTrackerProposals([TrackerProposalEntry.of(r)]);
       File('$binderPath/$binderFileName').writeAsStringSync(b.write());
       await nb.checkBinderFile('$binderPath/$binderFileName', force: true);
-      await Future<void>.delayed(const Duration(milliseconds: 600));
+      await until(() => nb.trackerProposalsFor(page, box).isNotEmpty, what: 'the check to read the proposal');
       await nb.flush();
       expect(nb.trackerProposalsFor(page, box).map((v) => v.proposal.id), ['synced001'], reason: 'no refresh call: the check of the file did it');
       expect(nb.trackerPendingCount(binderPath), 1);
+      await setupEnded();
       var told = 0;
       void listener() => told++;
       nb.addListener(listener);
@@ -1177,6 +1243,7 @@ void main() {
     test('N-1: a member that is no array tells nobody however often it is read', () async {
       final text = savedBinder().write();
       File('$binderPath/$binderFileName').writeAsStringSync(text.replaceFirst(RegExp(r'\}\s*$'), ',"trackerProposals":"x"}\n'));
+      await setupEnded();
       var told = 0;
       void listener() => told++;
       nb.addListener(listener);
@@ -1604,9 +1671,9 @@ void main() {
 
     // R-1: a binder file that can't be read now can't say the proposal is still
     // open: nothing is approved, no draft is committed.
-    for (final (name, damage) in <(String, void Function(File))>[
+    for (final (name, damage) in <(String, FutureOr<void> Function(File))>[
       ('unreadable', (f) => f.writeAsStringSync('{ not a binder')),
-      ('missing', (f) => f.deleteSync()),
+      ('missing', userDelete),
       ('from a newer version', (f) {
         final j = jsonDecode(f.readAsStringSync()) as Map<String, Object?>;
         j['format'] = 999;
@@ -1629,7 +1696,7 @@ void main() {
         await until(() => !nb.trackerBusyForTest && nb.inFlightForTest == null, what: 'the readings of the proposals to end');
         await settleNotebooks(notebooks: [nb]);
         await until(() => !nb.trackerBusyForTest && nb.inFlightForTest == null, what: 'the readings of the proposals to end');
-        damage(File('$binderPath/$binderFileName'));
+        await damage(File('$binderPath/$binderFileName'));
         var committed = 0;
         await expectLater(
           nb.approveTrackerProposalOnPage(page, box, a, shown: shown, fromBoxView: true, commitDraft: (_) { committed++; return null; }),
@@ -1767,6 +1834,7 @@ void main() {
       final id = idOf(await propose(code, page, box, [_idea]));
       await nb.refreshTrackerProposals(binderPath);
       await nb.rejectTrackerProposal(binderPath, id);
+      await setupEnded();
       var told = 0;
       void listener() => told++;
       nb.addListener(listener);
@@ -1956,6 +2024,32 @@ void main() {
       expect(over.ok, isFalse, reason: '$over');
       expect(savedBinder().trackerProposals.length, trackerProposalMaxOpen);
     });
+
+    for (final withdrawn in [false, true]) {
+      test('a filing published in doubt${withdrawn ? ', the code gone from the file put back' : ''} is told as "may have been saved", never as not done', () async {
+        final code = await connected();
+        final (page, box) = await trackerBox(code);
+        final token = await nb.connectBinderSteward(binderPath, 'In the file');
+        await nb.flush();
+        final older = savedBinder();
+        final st = older.steward!;
+        final back = withdrawn
+            ? older.withSteward(st.restricted(revoked: {parseAiToken(token)!.id}, closedOff: false).json)
+            : older;
+        var publishes = 0;
+        seams.beforeFinalCheck = (path) async {
+          if (!path.contains('.cas-')) return;
+          publishes++;
+          File('$binderPath/$binderFileName').writeAsStringSync(back.write());
+        };
+        addTearDown(() => seams.beforeFinalCheck = null);
+        final r = await propose(token, page, box, [_idea]);
+        seams.beforeFinalCheck = null;
+        expect(publishes, greaterThan(0), reason: '$r');
+        expect(r, isA<AiLinkError>().having((e) => e.message, 'message', '$binderUnconfirmedText.'));
+        expect((r as AiLinkError).code, AiLinkCode.saveFailed);
+      });
+    }
 
     test('a code withdrawn while the write waits for the publish: refused, nothing stored, the temp removed', () async {
       final code = await connected();

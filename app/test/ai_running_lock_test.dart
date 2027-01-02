@@ -71,6 +71,7 @@ void main() {
     lock.addListener(() => told++);
     var done = false;
     final waiting = lock.waitHeld(every: const Duration(milliseconds: 20)).then((_) => done = true);
+    // no-fixed-wait: a negative check, still waiting after many tries.
     await Future<void>.delayed(const Duration(milliseconds: 400));
     expect(done, isFalse);
     expect(lock.held, isFalse);
@@ -90,6 +91,7 @@ void main() {
     addTearDown(lock.dispose);
     var done = false;
     final waiting = lock.waitHeld(every: const Duration(milliseconds: 20)).then((_) => done = true);
+    // no-fixed-wait: a negative check, still waiting after many tries.
     await Future<void>.delayed(const Duration(milliseconds: 300));
     expect(done, isFalse);
     expect(lock.lastTry, LockTry.unusable);
@@ -298,6 +300,7 @@ void main() {
       await Future<void>.delayed(const Duration(milliseconds: 400));
       appRunningLock!.dispose();
       final r = await started.timeout(const Duration(seconds: 5));
+      // no-fixed-wait: a negative check, the ended start still loads and links nothing.
       await Future<void>.delayed(const Duration(milliseconds: 200));
       expect(r.lock!.held, isFalse);
       expect(r.link, isNull);

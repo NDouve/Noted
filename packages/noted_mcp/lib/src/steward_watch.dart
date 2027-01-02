@@ -70,10 +70,9 @@ final class StewardWatch {
   // Null: the steward's binder file or a folder of its binder can't be read.
   Map<String, Object>? _take() {
     try {
-      final sep = Platform.pathSeparator;
       if (bytesNow(_binderFile) == null) return null;
       return {
-        for (final name in const ['binders.json', aiAccessFileName]) name: _state('${_data.path}$sep$name'),
+        for (final name in const ['binders.json', aiAccessFileName]) name: _state(File.fromUri(_data.uri.resolve(name)).path),
         for (final MapEntry(key: folder, value: own) in _folders.entries) ...{
           NotedLibrary.binderFilePath(folder): _state(NotedLibrary.binderFilePath(folder), whole: own),
           if (own)

@@ -18,11 +18,16 @@ import 'package:noted/src/save_trouble.dart';
 import 'package:noted_canvas/noted_canvas.dart';
 import 'package:noted_core/noted_core.dart';
 import 'package:noted_core/src/storage/dataless.dart' show debugDatalessPaths, debugMarkDataless, debugUnmarkDataless;
+import 'support/ended_app.dart';
 import 'support/page_save.dart';
+import 'support/same_path.dart';
 import 'support/scripted_coordinator.dart';
 import 'support/notebook_folder.dart';
 import 'support/marked_file.dart';
 import 'support/raw_fields.dart';
+import 'support/real_io.dart';
+import 'support/settle_saves.dart';
+import 'support/user_move.dart';
 
 /// A store whose saves lose the page's boxes: a recovery that goes through it
 /// can't pass the check.
@@ -150,6 +155,25 @@ class _FlakyFile implements File {
   @override
   dynamic noSuchMethod(Invocation invocation) =>
       throw UnimplementedError('${invocation.memberName}');
+}
+
+// Its [load] ends with the replay of the kept edits, however slow the disk is.
+class _WholeStart extends Notebook {
+  _WholeStart(
+    super.store,
+    super.modules, {
+    super.storeFactory,
+    super.saveDelay,
+    super.bindersFile,
+    super.recoveryDirectory,
+    super.folderCheckInterval,
+  });
+
+  @override
+  Future<void> load() async {
+    await super.load();
+    await replayEnded(this);
+  }
 }
 
 // Another program puts [arriving] at a new page's place just before it is published.
@@ -373,7 +397,7 @@ void main() {
   });
 
   Notebook make({PageStore? store, PageStore Function(Directory)? storeFactory}) {
-    final nb = Notebook(
+    final nb = _WholeStart(
       store ?? PageStore(pages),
       buildModules(),
       storeFactory: storeFactory ?? PageStore.new,
@@ -410,12 +434,12 @@ void main() {
   }
 
   Future<void> vanish(Notebook nb) async {
-    await extra.rename(away.path);
+    await userMove(extra, away.path);
     await nb.checkFolders();
   }
 
   Future<void> restore() async {
-    await away.rename(extra.path);
+    await userMove(away, extra.path);
   }
 
   test('a pending edit is kept when the folder vanishes; nothing is written to the folder', () async {
@@ -1127,7 +1151,7 @@ void main() {
       await restore();
       final store = _RacingStore(extra, (call) => onPublish(call, pageFile(extra, x), original));
       return (
-        make(storeFactory: (d) => d.path == extra.path ? store : PageStore(d)),
+        make(storeFactory: (d) => samePath(d.path, extra.path) ? store : PageStore(d)),
         x,
         original,
         store,
@@ -1174,7 +1198,7 @@ void main() {
         expect(back, isNotNull);
         expect(recFiles(), isNotEmpty, reason: 'the entry stays');
         expect(reads, isEmpty, reason: 'nothing was read');
-        expect(asked.map((p) => p.replaceAll(r'\', '/')), contains(pageFile(extra, x).path.replaceAll(r'\', '/')));
+        expect(asked, contains(isPath(pageFile(extra, x).path)));
         back!();
         await again.recoverNowForTest();
         expect(recFiles(), isEmpty);
@@ -1243,7 +1267,7 @@ void main() {
       await restore();
       var failing = true;
       final again = make(
-        storeFactory: (d) => d.path == extra.path ? _FlakyReadStore(d, () => failing) : PageStore(d),
+        storeFactory: (d) => samePath(d.path, extra.path) ? _FlakyReadStore(d, () => failing) : PageStore(d),
       );
       await again.load();
       expect(readPage(pageFile(extra, x).readAsStringSync()).nodes, hasLength(1));
@@ -1264,7 +1288,7 @@ void main() {
       quit(nb);
       await restore();
       final again = make(
-        storeFactory: (d) => d.path == extra.path ? _FlakyReadStore(d, () => failures-- > 0) : PageStore(d),
+        storeFactory: (d) => samePath(d.path, extra.path) ? _FlakyReadStore(d, () => failures-- > 0) : PageStore(d),
       );
       await again.load();
       expect(failures, lessThan(0), reason: 'the read-back threw once');
@@ -1307,7 +1331,7 @@ void main() {
         );
         unawaited(again.checkFile(stray));
       };
-      again = make(storeFactory: (d) => d.path == extra.path ? store : PageStore(d));
+      again = make(storeFactory: (d) => samePath(d.path, extra.path) ? store : PageStore(d));
       await again.load();
       await again.checkFolders(); // the queued check is done
       expect(store.scans, greaterThan(1), reason: 'the watcher check did scan');
@@ -1382,8 +1406,10 @@ void main() {
       return (again, x, base);
     }
 
+    // Data a note can be read from: a version with data nothing here can read is
+    // kept while that is nowhere else, as it may hold a file.
     BoxRecord edited(BoxRecord b, String tag) => b.withContent(
-      data: RawJson.encode({'tag': tag}),
+      data: RawJson.encode({'document': {'type': 'page', 'children': <Object?>[]}, 'tag': tag}),
       dataVersion: b.dataVersion,
       snapshotText: tag,
       newRev: 'r-$tag',
@@ -1835,12 +1861,13 @@ void main() {
         final copy = extra.listSync().whereType<File>().firstWhere((f) => f.path.contains('$x-undo-'));
         final copyText = copy.readAsStringSync();
         quit(nb);
+        await endedWork(nb);
 
         // The entry is back (the delete never happened). The original is still
         // unreadable and the copy is not found: the entry stays, listed.
         entryFile.writeAsBytesSync(entryBytes);
         final hidden = File('${copy.path}.hidden');
-        copy.renameSync(hidden.path);
+        await userMove(copy, hidden.path);
         final again = make();
         await again.load();
         expect(recFiles().where((p) => p.endsWith('.entry')), isNotEmpty);
@@ -1848,7 +1875,7 @@ void main() {
 
         // A scan adopts the lone copy as the page: the entry merges into it and goes.
         quit(again);
-        hidden.renameSync(copy.path);
+        await userMove(hidden, copy.path);
         final third = make();
         await third.load();
         expect(recFiles().where((p) => p.endsWith('.entry')), isEmpty);
@@ -1891,7 +1918,7 @@ void main() {
           hook: (point, path) async {
             if (point == 'recover-published') toggle.failWrite = true;
           },
-          storeFactory: (d) => d.path == extra.path ? toggle : PageStore(d),
+          storeFactory: (d) => samePath(d.path, extra.path) ? toggle : PageStore(d),
         );
         await nb.load();
         expect(recFiles(), isNotEmpty);
@@ -1908,7 +1935,7 @@ void main() {
           hook: (point, path) async {
             if (point == 'recover-before-publish') publishes++;
           },
-          storeFactory: (d) => d.path == extra.path ? _FlakyReadStore(d, () => failing) : PageStore(d),
+          storeFactory: (d) => samePath(d.path, extra.path) ? _FlakyReadStore(d, () => failing) : PageStore(d),
         );
         await nb.load();
         expect(recFiles(), isNotEmpty);
@@ -1935,7 +1962,7 @@ void main() {
             if (point == 'recover-before-publish') publishes++;
             if (point == 'recover-published') toggle.failWrite = true;
           },
-          storeFactory: (d) => d.path == extra.path ? toggle : PageStore(d),
+          storeFactory: (d) => samePath(d.path, extra.path) ? toggle : PageStore(d),
         );
         await nb.load();
         expect(recFiles(), isNotEmpty);
@@ -1965,7 +1992,7 @@ void main() {
         final (n, x, _) = await parkedEntry(
           onPublished,
           mineOf: mineOf ?? (b) => b.replaceNode(edited(b.nodes.first as BoxRecord, 'mine')),
-          storeFactory: store == null ? null : (d) => d.path == extra.path ? store : PageStore(d),
+          storeFactory: store == null ? null : (d) => samePath(d.path, extra.path) ? store : PageStore(d),
           hook: (point, path) async {
             if (point == 'recover-published') {
               var ended = false;
@@ -2071,7 +2098,7 @@ void main() {
         expect(marked, contains('"landed"'));
         const y = 'ypage'; // another page of the same folder
         pageFile(extra, y).writeAsStringSync(writePage(NotedPage.create(PageMeta.create(id: y, title: 'y', order: 5))));
-        final again = make(storeFactory: (d) => d.path == extra.path ? toggle : PageStore(d));
+        final again = make(storeFactory: (d) => samePath(d.path, extra.path) ? toggle : PageStore(d));
         again.recoveryStoreForTest!.hook = (p) async {
           if (p == 'delete') throw const FileSystemException('the delete fails'); // the entry stays
         };
@@ -2153,7 +2180,7 @@ void main() {
         expect(entryText(), contains('"landed"'));
         final src = pageFile(extra, x);
         pageFile(pages, x).writeAsStringSync(src.readAsStringSync());
-        src.deleteSync();
+        await userDelete(src);
         return x;
       }
 
@@ -2684,7 +2711,7 @@ void main() {
         await nb.open(b);
         final f = pageFile(pages, a);
         final text = f.readAsStringSync();
-        f.deleteSync();
+        await userDelete(f);
         await nb.checkFile(f.path); // gone: the page leaves the tree
         expect(nb.tree[a], isNull);
         expect(nb.recoveryProblems, hasLength(1));
@@ -2968,7 +2995,8 @@ void main() {
     await restore();
     await nb.checkFolders();
     expect(readPage(pageFile(extra, x).readAsStringSync()).nodes, hasLength(1));
-    expect(recFiles(), isEmpty);
+    // Noted waits half a second for it: longer while another process has the entry open.
+    await realIoUntil(() => recFiles().isEmpty, 'the entry to go');
     expect(nb.current!.readOnly, isFalse);
   });
 
@@ -3018,7 +3046,7 @@ void main() {
     final a = nb.currentId!;
     nb.current!.createBoxAt(const Bounds(40, 40, 0, 0));
     final moved = Directory('${root.path}/pages-away');
-    await pages.rename(moved.path);
+    await userMove(pages, moved.path);
     await nb.checkFolders();
     expect((await nb.pendingRecovery()).entries, hasLength(1));
     quit(nb);
@@ -3053,7 +3081,7 @@ void main() {
     await nb.flush(); // lands in the folder, no entry
     expect(recFiles(), isEmpty);
     nb.current!.createBoxAt(const Bounds(80, 80, 0, 0));
-    await extra.rename(away.path); // vanishes before the next look
+    await userMove(extra, away.path); // vanishes before the next look
     await nb.flush();
     expect((await nb.pendingRecovery()).entries.single.page.nodes, hasLength(2));
     nb.current!.createBoxAt(const Bounds(120, 120, 0, 0)); // still looks writable
@@ -3077,6 +3105,32 @@ void main() {
       verifyRecoveredPage(base: base, mine: mine, theirs: base, result: base),
       isNotNull,
     );
+  });
+
+  test('verifyRecoveredPage: a box that got only a new revision has no edit to lose', () {
+    final empty = NotedPage.create(PageMeta.create(id: 'p', title: 'p', order: 0));
+    BoxRecord box(String text, String rev) => BoxRecord.create(
+      id: 'x',
+      typeId: 'test.other',
+      dataVersion: 1,
+      bounds: const Bounds(0, 0, 100, 50),
+      data: RawJson.encode({'text': text}),
+      snapshotText: text,
+      rev: rev,
+    );
+    String? verify(BoxRecord base, BoxRecord mine, BoxRecord theirs) {
+      final page = empty.insertNode(theirs);
+      return verifyRecoveredPage(base: empty.insertNode(base), mine: empty.insertNode(mine), theirs: page, result: page);
+    }
+
+    expect(verify(box('a', '1'), box('a', '2'), box('b', '3')), isNull, reason: 'changed there only');
+    expect(verify(box('a', '1'), box('b', '2'), box('b', '3')), isNull, reason: 'the same change on both sides');
+    expect(verify(box('a', '1'), box('c', '2'), box('b', '3')), 'the edit of box x was lost');
+    final moved = box('a', '2').withBounds(const Bounds(9, 0, 100, 50));
+    expect(verify(box('a', '1'), moved, box('a', '3')), 'the edit of box x was lost');
+    final sealed = box('a', '1').withSeal(BoxSeal(rev: '1', at: 1, by: 'steward'));
+    expect(verify(box('a', '1'), box('a', '1').withLabel(BoxLabel.digest), sealed), isNull, reason: 'a sealed box keeps its label');
+    expect(verify(box('a', '1'), box('c', '2').withLabel(BoxLabel.digest), sealed), 'the edit of box x was lost');
   });
 
   // Task 6, Codex run-diff R-1: a conflicted result that dropped mine's label
@@ -3167,7 +3221,7 @@ void main() {
         await nb.checkFolders();
         expect(nb.current!.readOnly, isTrue, reason: 'not editable while its file is not there to merge');
         expect(nb.readOnlyReason, 'This page is read-only while its file downloads. Your edits are kept in recovery.');
-        expect(asked.map((p) => p.replaceAll(r'\', '/')), contains(file.path.replaceAll(r'\', '/')));
+        expect(asked, contains(isPath(file.path)));
         if (stub) {
           expect(file.existsSync(), isFalse, reason: 'nothing was written over the stub');
         } else {
@@ -3218,7 +3272,7 @@ void main() {
     // the app quit. Returns the page id.
     Future<String> keptFile() async {
       final (nb, x, _) = await pendingEdit();
-      await extra.rename(away.path);
+      await userMove(extra, away.path);
       await nb.attachments!.put(bytes, extension: 'txt');
       await nb.checkFolders();
       expect(Directory('${rec.path}/$x.assets').existsSync(), isTrue);
@@ -3274,10 +3328,10 @@ void main() {
 
     BoxRecord box(String rev, int n) => BoxRecord.create(
       id: 'abox',
-      typeId: 'test.other',
+      typeId: 'noted.note',
       dataVersion: 1,
       bounds: const Bounds(10, 10, 100, 40),
-      data: RawJson.encode({'n': n}),
+      data: RawJson.encode({'document': {'type': 'page', 'children': <Object?>[]}, 'n': n}),
       snapshotText: 's$n',
       rev: rev,
     );
@@ -3562,7 +3616,7 @@ void main() {
       expect(copy.readAsBytesSync(), bytes, reason: 'the page folder holds the verified bytes');
       expect(kept.readAsBytesSync(), other, reason: 'the kept file is still in recovery');
       final problem = nb.recoveryProblems.singleWhere((p) => p.contains('both are kept'));
-      expect(problem.replaceAll(r'\', '/'), contains('the copy is in ${copy.parent.path.replaceAll(r'\', '/')}'));
+      expect(pathKey(problem), contains(pathKey('the copy is in ${copy.parent.path}')));
       expect(problem, isNot(contains('can be deleted')), reason: 'the copy may be the only good one');
     });
 
@@ -3796,7 +3850,7 @@ void main() {
       await nb.load();
       expect(File('${keptDir().path}/$keptName').readAsBytesSync(), bytes);
       expect(nb.recoveryDamaged, isEmpty);
-      expect(asked.map((p) => p.replaceAll('\\', '/')), contains(tPath().replaceAll('\\', '/')));
+      expect(asked, contains(isPath(tPath())));
 
       nb.keptLandedHook = null;
       Notebook.placeholderMarksForTest = {};
@@ -4143,7 +4197,7 @@ void main() {
 
     test('the open page\'s kept files land while it stays open, and a failure is retried without a restart', () async {
       final (nb, x, _) = await pendingEdit();
-      await extra.rename(away.path);
+      await userMove(extra, away.path);
       await nb.attachments!.put(bytes, extension: 'txt');
       await nb.checkFolders();
       expect(Directory('${rec.path}/$x.assets').existsSync(), isTrue);
@@ -4173,7 +4227,7 @@ void main() {
       await nb.load();
       nb.current!.createBoxAt(const Bounds(40, 40, 0, 0));
       final moved = Directory('${root.path}/pages-away');
-      await pages.rename(moved.path);
+      await userMove(pages, moved.path);
       await nb.checkFolders();
       expect((await nb.pendingRecovery()).entries, hasLength(1));
       // The page is closed, as replay (R-1 v5) only works on pages that are not open.
@@ -4202,7 +4256,7 @@ void main() {
       expect(nb.recoveryDamaged.single.reason, contains('could not be saved into the page file'));
       expect(nb.recoveryDamaged.single.reason, isNot(contains('injected')));
 
-      await pages.rename(moved.path);
+      await userMove(pages, moved.path);
       await nb.checkFolders();
       st.failWrite = false;
       await moved.rename(pages.path);
@@ -4216,7 +4270,7 @@ void main() {
       await nb.load();
       nb.current!.createBoxAt(const Bounds(40, 40, 0, 0));
       final moved = Directory('${root.path}/pages-away');
-      await pages.rename(moved.path);
+      await userMove(pages, moved.path);
       await nb.checkFolders();
       quit(nb);
       await moved.rename(pages.path);
@@ -4373,7 +4427,7 @@ void main() {
       await restore();
       final before = pageFile(extra, x).readAsBytesSync();
       final store = _ToggleStore(extra)..failWrite = true;
-      final again = make(storeFactory: (d) => d.path == extra.path ? store : PageStore(d));
+      final again = make(storeFactory: (d) => samePath(d.path, extra.path) ? store : PageStore(d));
       await again.load();
       expect(pageFile(extra, x).readAsBytesSync(), before);
       expect(recFiles().where((p) => p.endsWith('.entry')), isNotEmpty);
@@ -4389,7 +4443,7 @@ void main() {
       quit(nb);
       await restore();
       var failing = true;
-      final again = make(storeFactory: (d) => d.path == extra.path ? _FlakyReadStore(d, () => failing) : PageStore(d));
+      final again = make(storeFactory: (d) => samePath(d.path, extra.path) ? _FlakyReadStore(d, () => failing) : PageStore(d));
       await again.load();
       expect(recFiles().where((p) => p.endsWith('.entry')), isNotEmpty);
       failing = false;
@@ -4436,7 +4490,7 @@ void main() {
       await restore();
       await nb.checkFolders();
       expect(readMarkedPage(pageFile(extra, x)).nodes, hasLength(1));
-      expect(recFiles().where((p) => p.endsWith('.entry')), isEmpty);
+      await realIoUntil(() => recFiles().where((p) => p.endsWith('.entry')).isEmpty, 'the entry to go');
       expect(nb.current!.readOnly, isFalse);
       nb.current!.createBoxAt(const Bounds(400, 40, 0, 0));
       await nb.flush();
@@ -4446,7 +4500,7 @@ void main() {
 
     test('a file that arrives as the open page is written again with its mark is merged, not written over', () async {
       final store = _ArrivingStore(extra);
-      final (nb, x) = await markedEdit(storeFactory: (d) => d.path == extra.path ? store : PageStore(d));
+      final (nb, x) = await markedEdit(storeFactory: (d) => samePath(d.path, extra.path) ? store : PageStore(d));
       final original = readMarkedPage(pageFile(extra, x));
       await vanish(nb);
       pageFile(away, x).deleteSync();

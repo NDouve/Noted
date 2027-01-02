@@ -90,7 +90,7 @@ void main() {
       final kept = names.where((n) => n.contains('.kept-')).single;
       expect(File('${pages.path}/p.assets/$kept').readAsBytesSync(), good);
       expect(File('${pages.path}/p.assets/${damagedName(name, badHash)}').readAsBytesSync(), bad, reason: 'it moved before the failure');
-      expect(notices.single, contains('could not be set aside'));
+      expect(notices.single, contains('may have been kept as'));
       expect(notices.single, contains(damagedName(name, badHash)), reason: 'says where it is');
     });
 
@@ -680,7 +680,7 @@ void main() {
       // The other writer's file is not deleted and stays at the name; the good
       // bytes go to a .kept- copy beside it.
       expect(asset(name).readAsBytesSync(), bad);
-      final kept = Directory('${pages.path}/p.assets').listSync().map((e) => e.path.split(RegExp(r'[\/]')).last).where((n) => n.contains('.kept-'));
+      final kept = Directory('${pages.path}/p.assets').listSync().map((e) => e.path.split(RegExp(r'[\\/]')).last).where((n) => n.contains('.kept-'));
       expect(kept, isNotEmpty);
     });
   });

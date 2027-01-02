@@ -40,6 +40,8 @@ final class NoteEditorOptions {
     this.copyHandler,
     this.lockSignal,
     this.flushSignal,
+    this.clearHistorySignal,
+    this.stepsForgotten,
     this.privateInput = false,
     this.documentCurrent,
     this.cutRefused,
@@ -82,6 +84,14 @@ final class NoteEditorOptions {
   /// signal returns. Never during a build. Null: it is applied in its own time.
   final Listenable? flushSignal;
 
+  /// Fires when what was typed before must not come back by Undo or Redo (an
+  /// encrypted box's passphrase changed): the editor forgets its steps, and keeps its
+  /// text, caret and generation. It may fire in a build. Null: never.
+  final Listenable? clearHistorySignal;
+
+  /// Called when the editor forgets steps it had, to undo or redo. Never their text.
+  final VoidCallback? stepsForgotten;
+
   /// Whether the host's record still holds what this editor shows. A Cut
   /// deletes only while it returns true (a sync may have replaced the record
   /// while the Cut waited for its copy). Null: always.
@@ -108,6 +118,28 @@ final class NoteEditorOptions {
   /// document in the clear for as long as the page is open. Null (the default):
   /// none is recorded, as an encrypted box must have it (invariant 3).
   final NotePageUndo? pageUndo;
+}
+
+/// Binding an editor to the signals of its host.
+extension NoteEditorSignals on NoteEditorOptions {
+  /// Empties the Undo and Redo of [editor], telling [stepsForgotten] if it had steps.
+  void forgetSteps(EditorState? editor) {
+    final steps = editor?.undoManager;
+    if (steps == null) return;
+    if (steps.undoStack.isNonEmpty || steps.redoStack.isNonEmpty) stepsForgotten?.call();
+    steps.undoStack.clear();
+    steps.redoStack.clear();
+  }
+
+  void listen({required VoidCallback flush, required VoidCallback clearHistory}) {
+    flushSignal?.addListener(flush);
+    clearHistorySignal?.addListener(clearHistory);
+  }
+
+  void stopListening({required VoidCallback flush, required VoidCallback clearHistory}) {
+    flushSignal?.removeListener(flush);
+    clearHistorySignal?.removeListener(clearHistory);
+  }
 }
 
 /// Wraps [child], a top-level block, with the mark of [mark] while it is

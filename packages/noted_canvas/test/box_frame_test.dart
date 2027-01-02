@@ -7,6 +7,7 @@
 // the design tokens.
 
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:noted_canvas/noted_canvas.dart';
 import 'package:noted_core/noted_core.dart';
@@ -54,6 +55,23 @@ class _Frameless extends _Module {
   BoxFrameStyle get frameStyle => BoxFrameStyle.framelessUntilSelected;
 }
 
+/// The colours on the screen.
+Future<Color Function(Offset)> _pixelsOf(WidgetTester t) async {
+  final view = t.binding.renderViews.single;
+  final layer = view.debugLayer! as OffsetLayer;
+  final size = view.size;
+  final data = (await t.runAsync(() async {
+    final image = await layer.toImage(Offset.zero & size);
+    final bytes = await image.toByteData();
+    image.dispose();
+    return bytes!;
+  }))!;
+  return (Offset at) {
+    final i = (at.dy.floor() * size.width.toInt() + at.dx.floor()) * 4;
+    return Color.fromARGB(data.getUint8(i + 3), data.getUint8(i), data.getUint8(i + 1), data.getUint8(i + 2));
+  };
+}
+
 BoxRecord _box(String id, String type, {Bounds? at}) => BoxRecord.create(
   id: id,
   typeId: type,
@@ -77,6 +95,9 @@ void main() {
       final colors = NotedColors.forBrightness(brightness);
       final metrics = NotedMetrics.forBrightness(brightness);
       final type = NotedTypography.withColor(scheme.onSurface);
+      final shadowBox = brightness == Brightness.dark
+          ? DesignShadows.shadowBoxDark
+          : DesignShadows.shadowBoxLight;
 
       late ModuleRegistry modules;
 
@@ -124,6 +145,174 @@ void main() {
       Border borderOf(WidgetTester t, String key) =>
           decorationOf(t, key).border! as Border;
 
+      BoxRecord conflictedBox(String id) => _box(id, 'test.text').withConflict(
+        BoxConflict.other(node: _box(id, 'test.text').toRaw(), at: 5),
+      );
+
+      BoxRecord landedBox(String id) => _box(id, 'test.text').withLanded(BoxLanded(at: 5, device: 'Laptop'));
+
+      Finder ofBox(String id, String key) => find.descendant(
+        of: find.byWidgetPredicate((w) => w is BoxHost && w.node.id == id),
+        matching: find.byKey(ValueKey(key)),
+      );
+
+      List<BoxShadow>? shadowOf(WidgetTester t, String id) =>
+          (t.widget<DecoratedBox>(ofBox(id, 'box-frame-fill')).decoration as BoxDecoration).boxShadow;
+
+      testWidgets('selecting a box and typing in it keep its shadow, under the ring', (t) async {
+        final c = await pump(t, _box('a', 'test.text'));
+        expect(shadowOf(t, 'a'), shadowBox);
+        final lifted = [...shadowBox, ...metrics.shadowSelected];
+        c.select('a');
+        await t.pump();
+        expect(shadowOf(t, 'a'), lifted, reason: 'selected');
+        c.select(null);
+        c.setEditing('a', true);
+        await t.pump();
+        expect(shadowOf(t, 'a'), lifted, reason: 'editing');
+      });
+
+      testWidgets("the ring is its token's colour all round, not darkened by the shadow", (t) async {
+        final c = await pump(t, _box('a', 'test.text'), select: true);
+        expect(c.selectedId, 'a');
+        final frame = t.getRect(ofBox('a', 'box-frame-fill'));
+        final pixels = await _pixelsOf(t);
+        // 2px outside each edge: in the 3px ring, clear of the handles.
+        for (final (side, at) in [
+          ('left', Offset(frame.left - 2, frame.top + 20)),
+          ('right', Offset(frame.right + 1, frame.top + 20)),
+          ('bottom', Offset(frame.left + 40, frame.bottom + 1)),
+        ]) {
+          expect(pixels(at), metrics.shadowSelected.single.color, reason: side);
+        }
+      });
+
+      testWidgets('each box of a multi-selection has the ring over its shadow', (t) async {
+        final c = await pump(t, _box('a', 'test.text'));
+        c.insertBox(_box('b', 'test.text', at: const Bounds(400, 100, 200, 80)));
+        await t.pump();
+        c.select('a');
+        expect(c.toggleMulti('b'), isTrue);
+        await t.pump();
+        expect(c.multiSelection, ['a', 'b']);
+        for (final id in c.multiSelection) {
+          expect(shadowOf(t, id), [...shadowBox, ...metrics.shadowSelected], reason: id);
+        }
+      });
+
+      for (final (name, box, key, width) in [
+        ('a conflicted', conflictedBox('a'), 'conflict-frame', 2.0),
+        ('a landed', landedBox('a'), 'landed-frame', 3.0),
+      ]) {
+        testWidgets('$name box keeps its shadow and its border, idle and selected', (t) async {
+          final c = await pump(t, box);
+          expect(shadowOf(t, 'a'), shadowBox);
+          expect(borderOf(t, key).top.width, width);
+          c.select('a');
+          await t.pump();
+          expect(shadowOf(t, 'a'), [...shadowBox, ...metrics.shadowSelected]);
+          expect(borderOf(t, key).top.width, width);
+        });
+      }
+
+      testWidgets('a frameless box has no shadow, idle or selected', (t) async {
+        Iterable<BoxShadow> shadows() => [
+          for (final d in t.widgetList<DecoratedBox>(
+            find.descendant(of: find.byType(BoxHost), matching: find.byType(DecoratedBox)),
+          ))
+            ...?(d.decoration as BoxDecoration).boxShadow,
+        ];
+        final c = await pump(t, _box('a', 'test.ink'));
+        expect(shadows(), isEmpty);
+        c.select('a');
+        await t.pump();
+        expect(shadows(), isEmpty);
+      });
+
+      testWidgets('Focus view shows the box without a shadow', (t) async {
+        final c = await pump(t, _box('a', 'test.text'), select: true);
+        expect(c.enterFocusView('a'), isTrue);
+        await t.pump();
+        expect(shadowOf(t, 'a'), isNull);
+      });
+
+      testWidgets('a selected box under another keeps its ring and shadow', (t) async {
+        final c = await pump(t, _box('a', 'test.text'));
+        c.insertBox(_box('b', 'test.text', at: const Bounds(150, 120, 200, 80)));
+        await t.pump();
+        c.select('a');
+        await t.pump();
+        expect(shadowOf(t, 'a'), [...shadowBox, ...metrics.shadowSelected]);
+        expect(shadowOf(t, 'b'), shadowBox);
+        expect((t.widget<DecoratedBox>(ofBox('a', 'box-frame-border')).decoration as BoxDecoration).border!.top.width, 2);
+      });
+
+      testWidgets('idle, selected, conflicted and landed boxes are told apart', (t) async {
+        final seen = <String, (double, Color, bool)>{};
+        for (final (name, box, key, select) in [
+          ('idle', _box('a', 'test.text'), 'box-frame-border', false),
+          ('selected', _box('a', 'test.text'), 'box-frame-border', true),
+          ('conflicted', conflictedBox('a'), 'conflict-frame', false),
+          ('conflicted and selected', conflictedBox('a'), 'conflict-frame', true),
+          ('landed', landedBox('a'), 'landed-frame', false),
+        ]) {
+          await t.pumpWidget(const SizedBox());
+          await pump(t, box, select: select);
+          final side = borderOf(t, key).top;
+          final ring = shadowOf(t, 'a')!.contains(metrics.shadowSelected.single);
+          seen[name] = (side.width, side.color, ring);
+        }
+        expect(seen.values.toSet(), hasLength(seen.length), reason: '$seen');
+      });
+
+      // VIS-02.
+      for (final scale in [1.0, 1.5, 2.0]) {
+        for (final (name, box) in [('Conflict', conflictedBox('a')), ('Landed', landedBox('a'))]) {
+          testWidgets('the ! $name chip holds its text at $scale', (t) async {
+            t.platformDispatcher.textScaleFactorTestValue = scale;
+            addTearDown(t.platformDispatcher.clearTextScaleFactorTestValue);
+            await pump(t, box);
+            final chip = find.byKey(const ValueKey('issue-chip'));
+            final text = t.renderObject<RenderParagraph>(
+              find.descendant(of: find.text('! $name'), matching: find.byType(RichText)),
+            );
+            final need = text.getMaxIntrinsicHeight(double.infinity);
+            expect(need, moreOrLessEquals(type.small.fontSize! * scale, epsilon: 0.5));
+            expect(t.getSize(chip).height, greaterThanOrEqualTo(need));
+            expect(text.size.height, greaterThanOrEqualTo(need - 0.5));
+            // Centred on the frame's top edge, and no higher than the grip strip.
+            final rect = t.getRect(chip);
+            final frame = t.getRect(find.byKey(const ValueKey('box-frame-fill')));
+            expect(rect.center.dy, frame.top);
+            expect(rect.top, greaterThanOrEqualTo(frame.top - boxGripHeight));
+            if (scale == 1) expect(rect.height, 20);
+            expect(t.takeException(), isNull);
+          });
+        }
+      }
+
+      // VIS-02.
+      for (final scale in [1.0, 1.5, 2.0]) {
+        testWidgets('the label tag holds its text at $scale, on the line of the chip', (t) async {
+          t.platformDispatcher.textScaleFactorTestValue = scale;
+          addTearDown(t.platformDispatcher.clearTextScaleFactorTestValue);
+          await pump(t, conflictedBox('a').withLabel(BoxLabel.digest));
+          final tag = find.byKey(const ValueKey('box-label-a'));
+          final text = t.renderObject<RenderParagraph>(
+            find.descendant(of: tag, matching: find.byType(RichText)),
+          );
+          final need = text.getMaxIntrinsicHeight(double.infinity);
+          expect(need, moreOrLessEquals(type.small.fontSize! * scale, epsilon: 0.5));
+          expect(text.size.height, greaterThanOrEqualTo(need - 0.5));
+          final rect = t.getRect(tag);
+          final chip = t.getRect(find.byKey(const ValueKey('issue-chip')));
+          expect(rect.height, chip.height);
+          expect(rect.center.dy, chip.center.dy);
+          if (scale == 1) expect(rect.height, 20);
+          expect(t.takeException(), isNull);
+        });
+      }
+
       List<String> handles() => [
         'left',
         'right',
@@ -132,14 +321,14 @@ void main() {
         'bottomRight',
       ];
 
-      testWidgets('idle: surface fill, 1px border-box, radius-lg, no shadow', (
+      testWidgets('idle: surface fill, 1px border-box, radius-lg, shadow-box', (
         t,
       ) async {
         await pump(t, _box('a', 'test.text'));
         final fill = decorationOf(t, 'box-frame-fill');
         expect(fill.color, scheme.surface);
         expect(fill.borderRadius, BorderRadius.circular(metrics.radiusLg));
-        expect(fill.boxShadow, isNull, reason: 'boxes have no drop shadow');
+        expect(fill.boxShadow, shadowBox);
         final border = decorationOf(t, 'box-frame-border');
         final side = (border.border! as Border).top;
         expect(side.color, scheme.outlineVariant);
@@ -167,7 +356,7 @@ void main() {
         expect(side.width, 2);
         expect(
           decorationOf(t, 'box-frame-fill').boxShadow,
-          metrics.shadowSelected,
+          [...shadowBox, ...metrics.shadowSelected],
         );
         expect(metrics.shadowSelected.single.spreadRadius, 3);
         for (final h in handles()) {

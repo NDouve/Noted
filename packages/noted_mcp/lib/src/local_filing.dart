@@ -616,7 +616,8 @@ final class _LocalPlace implements InboxPlace {
   @override
   Future<String?> make(Uint8List header) async => switch (await _writer.createInbox(_to.path, header, mayCommit: mayGo)) {
     // Taken or withdrawn: the next try looks.
-    PageCreate.done || PageCreate.taken || PageCreate.busy => null,
+    // Not confirmed: the next try sees whether it is there.
+    PageCreate.done || PageCreate.taken || PageCreate.busy || PageCreate.unconfirmed => null,
     PageCreate.refused => LocalFiling.cantWrite,
   };
 

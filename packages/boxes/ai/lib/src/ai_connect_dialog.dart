@@ -9,6 +9,7 @@ import 'package:noted_core/noted_core.dart';
 import 'ai_alias_offer.dart';
 import 'ai_box_access.dart';
 import 'ai_code_dialog.dart';
+import 'ai_dialog_body.dart';
 import 'ai_focus_ring.dart';
 
 /// Box header → Connect a chat: choose Writer or Reader, name the connection
@@ -31,11 +32,18 @@ String _expiryLabel(int days) => switch (days) {
   _ => '$days days',
 };
 
+/// What came of a code that was asked for: the code, or why there is none.
+typedef _Result = ({AiCodeRole role, String label, String? code, String? error, List<String> names});
+
 class AiConnectDialog extends StatefulWidget {
-  const AiConnectDialog({super.key, required this.access, required this.boxId});
+  const AiConnectDialog({super.key, required this.access, required this.boxId}) : _result = null;
+
+  // Tells what came of a code whose dialog was closed before.
+  const AiConnectDialog._told(this.access, this.boxId, this._result);
 
   final AiBoxAccess access;
   final String boxId;
+  final _Result? _result;
 
   @override
   State<AiConnectDialog> createState() => _AiConnectDialogState();
@@ -49,12 +57,26 @@ class _AiConnectDialogState extends State<AiConnectDialog> {
   bool _busy = false;
   String? _error;
 
+  // While a code is made: its label, and the Writer it is to replace.
+  String _asked = '';
+  AiCode? _replaces;
+
   // The code, only while it is on screen; Noted keeps just its hash.
   String? _code;
   String _codeLabel = '';
   AiAliasOffer? _offer;
   String? _prefill;
   List<String> _alsoRemoved = const [];
+
+  @override
+  void initState() {
+    super.initState();
+    if (widget._result case final r?) {
+      _role = r.role;
+      _label.text = r.label;
+      _show(r);
+    }
+  }
 
   @override
   void dispose() {
@@ -71,43 +93,60 @@ class _AiConnectDialogState extends State<AiConnectDialog> {
   Future<void> _create() async {
     final label = _label.text.trim();
     if (label.isEmpty || _busy) return;
-    setState(() {
-      _busy = true;
-      _error = null;
-    });
     // The names of the Writer this code retires, read before it is issued: issuing
     // retires the old Writer, and Noted removes its aliases then.
     final retiring = _role == AiCodeRole.writer ? _currentWriter() : null;
+    setState(() {
+      _busy = true;
+      _error = null;
+      _asked = label;
+      _replaces = retiring;
+    });
     final names = retiring == null ? const <String>[] : widget.access.aliasNames(retiring.id);
-    final prefill = names.firstOrNull;
-    final String code;
+    final role = _role;
+    final navigator = Navigator.of(context);
+    final route = ModalRoute.of(context);
+    String? code, error;
     try {
       code = await widget.access.connect(
         widget.boxId,
-        role: _role,
+        role: role,
         label: label,
         expires: _days == 0 ? null : DateTime.now().add(Duration(days: _days)),
       );
     } catch (e) {
-      // Nothing was issued, so there is no code to show.
-      if (mounted) {
-        setState(() {
-          _busy = false;
-          _error = e is StateError ? e.message : 'Could not create the code.';
-        });
-      }
+      // The code wasn't saved, or that isn't known: none is shown.
+      error = switch (e) {
+        StateError(:final message) || AiBoxAccessException(:final message) => message,
+        _ => 'Could not create the code.',
+      };
+    }
+    final result = (role: role, label: label, code: code, error: error, names: names);
+    if (mounted && (route?.isActive ?? true)) {
+      setState(() => _show(result));
+    } else if (navigator.mounted) {
+      // Closed meanwhile: what came of it is told all the same.
+      await showDialog<void>(
+        context: navigator.context,
+        builder: (context) => AiConnectDialog._told(widget.access, widget.boxId, result),
+      );
+    }
+  }
+
+  void _show(_Result r) {
+    _busy = false;
+    _error = r.error;
+    final code = r.code;
+    if (code == null) {
+      _stage = _Stage.details;
       return;
     }
-    if (!mounted) return;
-    setState(() {
-      _busy = false;
-      _code = code;
-      _prefill = prefill;
-      _alsoRemoved = names.skip(1).toList();
-      _offer = widget.access.aliasOffer(code);
-      _codeLabel = label;
-      _stage = _Stage.code;
-    });
+    _code = code;
+    _prefill = r.names.firstOrNull;
+    _alsoRemoved = r.names.skip(1).toList();
+    _offer = widget.access.aliasOffer(code);
+    _codeLabel = r.label;
+    _stage = _Stage.code;
   }
 
   void _done() {
@@ -117,9 +156,11 @@ class _AiConnectDialogState extends State<AiConnectDialog> {
     Navigator.pop(context);
   }
 
+  // Not a code that waits for its save: it isn't connected yet.
   AiCode? _currentWriter() {
+    final waits = widget.access.unsaved(widget.boxId).codes;
     for (final c in widget.access.connections(widget.boxId)) {
-      if (c.role == AiCodeRole.writer && !c.isRevoked) return c;
+      if (c.role == AiCodeRole.writer && !c.isRevoked && !waits.contains(c.id)) return c;
     }
     return null;
   }
@@ -128,10 +169,10 @@ class _AiConnectDialogState extends State<AiConnectDialog> {
   Widget build(BuildContext context) {
     // The code is shown once: a click outside or Escape must not close it.
     return PopScope(
-      canPop: _stage != _Stage.code && !_busy,
+      canPop: _stage != _Stage.code,
       child: switch (_stage) {
         _Stage.role => _roleStage(context),
-        _Stage.details => _detailsStage(context),
+        _Stage.details => ListenableBuilder(listenable: widget.access, builder: (context, _) => _detailsStage(context)),
         _Stage.code => _codeStage(context),
       },
     );
@@ -201,14 +242,29 @@ class _AiConnectDialogState extends State<AiConnectDialog> {
     final m = NotedMetrics.of(context);
     final scheme = Theme.of(context).colorScheme;
     final text = Theme.of(context).textTheme;
-    final writer = _role == AiCodeRole.writer ? _currentWriter() : null;
     final isWriter = _role == AiCodeRole.writer;
+    final writer = !isWriter ? null : _busy ? _replaces : _currentWriter();
+    final named = writer == null || writer.label.isEmpty ? '' : ' (${writer.label})';
     final problem = widget.access.problem;
+    final waiting = widget.access.waiting(widget.boxId);
+    // The present Writer is refused from the start, and comes back when the page
+    // can't be saved.
+    final waitsText = !_busy || waiting == null
+        ? null
+        : '"$_asked" isn\'t connected yet.'
+              '${writer == null ? '' : ' The present Writer$named can\'t use this box meanwhile, and stays the Writer if the page can\'t be saved.'}';
     return AlertDialog(
       title: Text(isWriter ? 'Connect a Writer' : 'Connect a Reader'),
       content: SizedBox(
         width: 440,
-        child: SingleChildScrollView(
+        child: AiDialogBody(
+          cueKey: const ValueKey('ai-connect-cue'),
+          messages: [
+            if (problem != null) (key: 'ai-problem', about: null, text: problem, isError: true),
+            if (_error != null) (key: 'ai-error', about: null, text: _error!, isError: true),
+            if (waiting != null) (key: 'ai-waiting', about: null, text: waiting, isError: false),
+            if (waitsText != null) (key: 'ai-not-connected', about: null, text: waitsText, isError: false),
+          ],
           child: Column(
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -240,7 +296,7 @@ class _AiConnectDialogState extends State<AiConnectDialog> {
                     ),
                 ],
               ),
-              if (writer != null) ...[
+              if (writer != null && waitsText == null) ...[
                 SizedBox(height: m.space4),
                 Row(
                   crossAxisAlignment: CrossAxisAlignment.start,
@@ -249,30 +305,13 @@ class _AiConnectDialogState extends State<AiConnectDialog> {
                     SizedBox(width: m.space2),
                     Expanded(
                       child: Text(
-                        'This box already has a Writer'
-                        '${writer.label.isEmpty ? '' : ' (${writer.label})'}. '
+                        'This box already has a Writer$named. '
                         'It stops working when you connect this one.',
                         key: const ValueKey('ai-writer-warning'),
                         style: text.bodySmall,
                       ),
                     ),
                   ],
-                ),
-              ],
-              if (problem != null) ...[
-                SizedBox(height: m.space2),
-                Text(
-                  problem,
-                  key: const ValueKey('ai-problem'),
-                  style: TextStyle(color: scheme.error),
-                ),
-              ],
-              if (_error != null) ...[
-                SizedBox(height: m.space2),
-                Text(
-                  _error!,
-                  key: const ValueKey('ai-error'),
-                  style: TextStyle(color: scheme.error),
                 ),
               ],
             ],
@@ -282,12 +321,12 @@ class _AiConnectDialogState extends State<AiConnectDialog> {
       actions: [
         TextButton(
           key: const ValueKey('ai-connect-back'),
-          onPressed: _busy ? null : () => setState(() => _stage = _Stage.role),
-          child: const Text('Back'),
+          onPressed: _busy ? () => Navigator.pop(context) : () => setState(() => _stage = _Stage.role),
+          child: Text(_busy ? 'Close' : 'Back'),
         ),
         FilledButton(
           key: const ValueKey('ai-connect-create'),
-          onPressed: _label.text.trim().isEmpty || _busy || problem != null ? null : _create,
+          onPressed: _label.text.trim().isEmpty || _busy || problem != null || waiting != null ? null : _create,
           child: const Text('Create code'),
         ),
       ],

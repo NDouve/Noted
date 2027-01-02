@@ -9,6 +9,7 @@ import 'commands.dart';
 import 'design_tokens.g.dart';
 import 'noted_menu.dart';
 import 'noted_theme.dart';
+import 'noted_tooltip.dart';
 import 'toolbar_layout.dart';
 import 'toolbar_overflow.dart';
 
@@ -186,7 +187,7 @@ class _CommandToolbarState extends State<CommandToolbar> {
     final m = NotedMetrics.of(context);
     final scheme = Theme.of(context).colorScheme;
     return [
-      Tooltip(
+      NotedTooltip(
         message: '${tool.label} is on. Click to go back to Select and type (Esc)',
         child: TextButton.icon(
           key: CommandToolbar.activeToolKey,
@@ -646,7 +647,7 @@ class ToolbarEntry extends StatelessWidget {
     final text = c.text?.call();
 
     if (c.readout) {
-      return Tooltip(
+      return NotedTooltip(
         message: c.tooltip,
         child: Semantics(
           label: c.tooltip,
@@ -667,7 +668,7 @@ class ToolbarEntry extends StatelessWidget {
       // icon button, but not given a toggled semantics flag: with that flag
       // changing as the caret moved, the Windows app exited without an error
       // during the integration suite (3 of 4 runs; 0 of 3 without it).
-      return Tooltip(
+      return NotedTooltip(
         message: c.tooltip,
         child: TextButton(
           onPressed: onPressed,
@@ -685,7 +686,7 @@ class ToolbarEntry extends StatelessWidget {
 
     final custom = c.iconBuilder?.call(context, checked);
     if (custom is ToolbarSwatch) {
-      return Tooltip(
+      return NotedTooltip(
         message: c.tooltip,
         child: Semantics(
           button: true,

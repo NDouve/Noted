@@ -228,6 +228,14 @@ void main() {
       expect((c.page.node(id)! as BoxRecord).snapshotText, 'Encrypted box');
     });
 
+    testWidgets('the lock button\'s node has its tooltip and its tap', (t) async {
+      final handle = t.ensureSemantics();
+      final c = await pump(t, pageOf([]));
+      await create(t, c);
+      expect(t.getSemantics(k('enc-lock')), isSemantics(tooltip: 'Lock this box', isButton: true, hasTapAction: true));
+      handle.dispose();
+    });
+
     testWidgets('unlocking and mounting never re-encrypt', (t) async {
       final c = await pump(t, pageOf([]));
       final id = await create(t, c);
@@ -643,6 +651,66 @@ void main() {
       }
       final kek = await fakeKek(_p1, here.kdf);
       expect(openBody(unwrapDataKey(kek, after), after.body!, after.kid)['type'], 'noted.note');
+    });
+  });
+
+  group('Redo of the page\'s steps on the box', () {
+    Future<CanvasController> undone(WidgetTester t, String id, EncryptedBoxData data, NotedPage page) async {
+      final c = await pump(t, page);
+      c.replaceBoxData({id: data});
+      c.undo();
+      await t.pumpAndSettle();
+      expect(c.canRedo, isTrue);
+      return c;
+    }
+
+    testWidgets('stays after a measurement of the note, not after typing', (t) async {
+      final (data, _) = await sealedData(passphrase: _p1, inner: noteInner('mine'));
+      final c = await undone(t, 'e', data, pageOf([encryptedRecord('e', data)]));
+      await unlock(t, passphrase: _p1);
+      final editor = await edit(t);
+      final raw = rawOf(c, 'e');
+      await editor.apply(
+        editor.transaction..updateNode(editor.getNodeAtPath([0])!, {'measured': 1}),
+        options: const ApplyOptions(source: TransactionSource.none),
+      );
+      expect(rawOf(c, 'e'), isNot(raw));
+      expect(c.canRedo, isTrue);
+      editor.selection = Selection.collapsed(Position(path: [0], offset: 0));
+      await type(t, editor, 'x');
+      expect(c.canRedo, isFalse);
+    });
+
+    testWidgets('a passphrase change ends Undo and Redo of it: a settled conflict\'s old passphrase can\'t come back', (t) async {
+      access.labels['binder:b1'] = 'Work';
+      const work = 'work passphrase';
+      final (here, _) = await sealedData(passphrase: _p1, inner: noteInner('here'));
+      final (moved, dataKey) = await sealedData(passphrase: work, scope: 'binder:b1', inner: noteInner('moved'));
+      final theirs = encryptedRecord('m', moved.withBody(sealBodyFor(dataKey, moved, 'theirs')), y: 400, rev: 'r-theirs');
+      final c = await pump(
+        t,
+        pageOf([
+          encryptedRecord('h', here),
+          encryptedRecord('m', moved, y: 400).withConflict(BoxConflict.other(node: theirs.toRaw(), at: 5, device: 'Laptop')),
+        ]),
+      );
+      c.resolveKeepTheirs('m');
+      c.undo();
+      await t.pumpAndSettle();
+      expect(c.canRedo, isTrue);
+      await unlock(t, passphrase: _p1);
+      await unlock(t, passphrase: work);
+      await t.tap(k('enc-rewrap'));
+      await t.pumpAndSettle();
+      for (final step in [c.redo, c.undo]) {
+        step();
+        await t.pumpAndSettle();
+        final now = storedData(c.page, 'm');
+        expect(now.scope, appScope);
+        expect(() async => unwrapDataKey(await fakeKek(work, now.kdf), now), throwsA(isA<SealException>()));
+        expect(openBody(unwrapDataKey(await fakeKek(_p1, now.kdf), now), now.body!, now.kid)['type'], 'noted.note');
+      }
+      expect((c.canUndo, c.canRedo), (false, false));
     });
   });
 
@@ -1812,7 +1880,7 @@ void main() {
       expect(module.keepBlocker(null), isNotNull);
       access.openAvailable = true;
       expect(module.keepBlocker(null), 'That version can’t be unlocked here.');
-      expect(await module.unlockToKeep(conflicted, null, keepTheirs: true), isFalse);
+      expect(await module.unlockToKeep(conflicted, null, keepTheirs: true), ConflictUnlockResult.refused);
     });
 
     testWidgets('a kept side of a newer data version, or of another type, is not read: no unlock', (t) async {
@@ -1829,7 +1897,7 @@ void main() {
       final newer = at(conflicted.typeId, 2);
       expect(module.keepBlocker(at(conflicted.typeId, 1)), isNull, reason: 'the same data at a readable version can be tried');
       expect(module.keepBlocker(newer), 'That version can’t be unlocked here.');
-      expect(await module.unlockToKeep(newer, theirs, keepTheirs: false), isFalse);
+      expect(await module.unlockToKeep(newer, theirs, keepTheirs: false), ConflictUnlockResult.refused);
       final other = at('noted.other', 1);
       expect(module.keepBlocker(other), 'That version can’t be unlocked here.');
     });

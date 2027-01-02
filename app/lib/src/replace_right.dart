@@ -19,9 +19,10 @@ const String replaceRightNothingText =
 /// or off: [savePage] puts it in the page, and [store] confirms it on this
 /// device (0340).
 ///
-/// On, the page is saved first. Off, the confirmation goes first, so the right
-/// has ended here also when the page can't be saved and recovery saves the
-/// change later. The page is saved whether or not the confirmation could be
+/// [savePage] gets what it runs once the page is saved, if the right was not
+/// taken back meanwhile. On, that confirms it: the page is saved first. Off, the
+/// confirmation goes first, so the right has ended here also when the page can't
+/// be saved and recovery saves the change later. The page is saved whether or not the confirmation could be
 /// removed, and the removal is then tried again. Null, or what to tell the user when
 /// it is still there; throws what [savePage] throws when it is not.
 Future<String?> switchReplaceRight(
@@ -31,12 +32,11 @@ Future<String?> switchReplaceRight(
   required String page,
   required String box,
   required bool on,
-  required Future<void> Function() savePage,
+  required Future<void> Function(void Function()? inForce) savePage,
 }) async {
   void confirm() => store?.confirmStewardReplaceFor(binder: binder, steward: steward, page: page, box: box, on: on);
   if (on) {
-    await savePage();
-    confirm();
+    await savePage(confirm);
     return null;
   }
   bool ended() {
@@ -50,7 +50,7 @@ Future<String?> switchReplaceRight(
 
   var gone = ended();
   try {
-    await savePage();
+    await savePage(null);
   } on Object {
     if (gone || ended()) rethrow;
     return replaceRightNothingText;

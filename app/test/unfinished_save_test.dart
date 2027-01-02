@@ -75,6 +75,22 @@ class _HeldElsewhere extends RecoveryLock {
   RecoveryLockResult tryOnce() => RecoveryLockResult.heldByOther;
 }
 
+// Runs each call, and fails the first one after whose body [when] holds.
+class _FailsOnce implements StorageCoordinator {
+  _FailsOnce(this.when);
+
+  final bool Function() when;
+  bool _failed = false;
+
+  @override
+  Future<T> coordinate<T>(CoordinatedWrite write, Future<T> Function() body) async {
+    final r = await body();
+    if (_failed || !when()) return r;
+    _failed = true;
+    throw const FileSystemException('the coordinator failed');
+  }
+}
+
 void main() {
   late TroubleWorld w;
   setUp(() async {
@@ -699,7 +715,9 @@ void main() {
       };
       await nb.keepUnfinishedSave(temp().path);
       expect(page().readAsStringSync(), 'not a page', reason: 'control');
-      expect(w.recFiles(), isEmpty, reason: 'control');
+      // No box type is registered here: a box that can't be read may hold a file, so the
+      // entry stays while the page can't be read.
+      expect(w.recFiles(), hasLength(1), reason: 'control');
       expect([for (final f in beside()) readPage(f.readAsStringSync()).meta.title], contains('Plan B'));
     });
 
@@ -835,6 +853,27 @@ void main() {
       expect(page().readAsStringSync(), _more);
       expect(w.recFiles(), isEmpty);
       expect(beside(), isEmpty);
+    });
+
+    // Codex discovery (folder-access) R-1: a coordinator that fails after it ran
+    // the publish leaves the page there, so the files it shows stay with it.
+    test('a page beside the original whose write fails after it was published keeps its files', () async {
+      page().writeAsStringSync(_more);
+      temp().writeAsStringSync(_more.replaceFirst('"Plan"', '"Plan B"'));
+      final bytes = List.generate(30, (i) => i);
+      final name = attachmentFileName(contentHash(bytes), 'bin');
+      File('${w.pages.path}/$_id.assets/$name')
+        ..createSync(recursive: true)
+        ..writeAsBytesSync(bytes);
+      final nb = await start();
+      final real = w.pages.resolveSymbolicLinksSync();
+      registerCoordinator(real, _FailsOnce(() => beside().isNotEmpty));
+      addTearDown(() => debugResetCoordination([w.pages.path]));
+      await expectLater(nb.keepUnfinishedSave(temp().path), throwsA(isA<NotebookException>()));
+      final kept = readPage(beside().single.readAsStringSync());
+      expect(kept.meta.title, 'Plan B', reason: 'control: the page was published');
+      expect(File('${w.pages.path}/${kept.id}.assets/$name').existsSync(), isTrue, reason: 'the page lost its file');
+      expect(temp().existsSync(), isTrue, reason: 'the save stays');
     });
 
     test('a save with only another box makes no second page', () async {

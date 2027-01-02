@@ -849,7 +849,8 @@ void main() {
       test('and refuses, ${s.name}: refused, and nothing is written', () async {
         final w = _World(s);
         w._choose(rightOf(s, Act.list));
-        await w.b.run((_) => AiLinkResponse.error(AiLinkCode.badCode).encode());
+        // As new as the server: an older Noted gets other words (older_than_binder_test.dart).
+        await w.b.run((_) => AiLinkResponse.error(AiLinkCode.badCode).encode(), features: aiLinkFeatures);
         w.locked = true;
         for (final a in Act.values) {
           if (!allowed.contains((s, a))) continue;

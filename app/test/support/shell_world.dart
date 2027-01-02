@@ -13,12 +13,15 @@ import 'package:noted/src/menu_bar.dart';
 import 'package:noted/src/microsoft_account.dart';
 import 'package:noted/src/notebook.dart';
 import 'package:noted/src/page_attachments.dart' show FilePicker;
+import 'package:noted/src/update/app_update.dart';
 import 'package:noted/src/window_channel.dart';
 import 'package:noted_canvas/noted_canvas.dart';
 import 'package:noted_box_note/noted_box_note.dart';
 import 'package:noted_core/noted_core.dart';
 
 import 'notebook_folder.dart';
+import 'real_io.dart';
+import 'settle_saves.dart';
 import 'test_watchdog.dart';
 
 /// The app window over a real notebook in a temp folder, for the menu bar,
@@ -45,8 +48,11 @@ class ShellWorld {
     WindowChannel? window,
     MicrosoftAccount? microsoft,
     FilePicker? picker,
+    AppUpdate? Function(Notebook nb, AppSettings settings)? update,
     Duration saveDelay = Duration.zero,
     ModuleRegistry Function()? modules,
+    Future<String?> Function()? pickFolder,
+    Duration longestSaveWait = const Duration(seconds: 5),
   }) async {
     t.view.physicalSize = size * dpr;
     t.view.devicePixelRatio = dpr;
@@ -61,11 +67,13 @@ class ShellWorld {
         PageStore(Directory('${dir.path}/pages')..createSync()),
         (modules ?? buildModules)(),
         saveDelay: saveDelay,
+        longestSaveWait: longestSaveWait,
         // The frames' clock runs faster than the disk: with the app's 5 s, a slow save
         // on leaving a page brings up the question about unsaved changes.
         leaveSaveLimit: const Duration(minutes: 10),
         bindersFile: picker == null ? null : File('${dir.path}/app/binders.json'),
         attachmentPicker: picker,
+        pickFolder: pickFolder,
       );
       if (checked) {
         await nb.loadChecked();
@@ -81,20 +89,32 @@ class ShellWorld {
     final settings = AppSettings(
       File('${dir.path}/settings.json'),
       profileMarker: File('${dir.path}/binders.json'),
-    )..toolbar = toolbar;
+    )
+      // Someone with pages: no first-start offer over the canvas.
+      ..answerGettingStartedOffer()
+      ..toolbar = toolbar;
     final world = ShellWorld._(dir, nb, settings, first, second);
-    await t.pumpWidget(NotedApp(notebook: nb, settings: settings, window: window, microsoft: microsoft));
+    final updater = update?.call(nb, settings);
+    await t.pumpWidget(
+      NotedApp(notebook: nb, settings: settings, window: window, microsoft: microsoft, update: updater),
+    );
     await world.settle(t);
     return world;
+  }
+
+  /// Some frames (and real IO time), whatever is under way: for a save the test holds.
+  Future<void> frames(WidgetTester t) async {
+    for (var i = 0; i < 4; i++) {
+      await t.pump(const Duration(milliseconds: 50));
+      await t.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 20)));
+    }
   }
 
   /// Pumps frames (and real IO time) until the window is quiet.
   Future<void> settle(WidgetTester t) async {
     stepForTest('ShellWorld.settle: pumping frames');
-    for (var i = 0; i < 4; i++) {
-      await t.pump(const Duration(milliseconds: 50));
-      await t.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 20)));
-    }
+    await frames(t);
+    await letWorkEnd(t, nb);
     await t.pump(const Duration(milliseconds: 100));
   }
 
@@ -205,7 +225,7 @@ extension ShellWorldOpen on ShellWorld {
     // after 80 rounds (4 s), so a slow disk doesn't spend a limit of the app's on
     // it (Notebook.leaveSaveLimit, 5 s).
     final waited = Stopwatch()..start();
-    for (var i = 0; !done && waited.elapsed < const Duration(seconds: 30); i++) {
+    for (var i = 0; !done && waited.elapsed < const Duration(seconds: 30) * realIoScale; i++) {
       await t.pump(Duration(milliseconds: i < 80 ? 50 : 0));
       await t.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 20)));
     }
@@ -216,6 +236,23 @@ extension ShellWorldOpen on ShellWorld {
 
   /// Opens page [id] like a click in the tree.
   Future<void> openPage(WidgetTester t, String id) => run(t, () => nb.open(id));
+
+  /// Real time until page [id], whose opening has begun, is open; then settles.
+  /// The page left is saved first, and that save's limit (`leaveSaveLimit`, 5 s)
+  /// runs on the test clock: rounds of [settle] use it up in under 2 s of real
+  /// time, and on a slow disk the user is then asked whether to lose the
+  /// changes. So the test clock moves 1 ms a round here.
+  Future<void> untilOpen(WidgetTester t, String id) async {
+    stepForTest('ShellWorld.untilOpen: waiting for the page to open');
+    final end = DateTime.now().add(const Duration(seconds: 20) * realIoScale);
+    while (nb.currentId != id) {
+      if (DateTime.now().isAfter(end)) {
+        fail('timed out waiting for page $id to open; in flight: ${nb.inFlightForTest ?? 'nothing'}');
+      }
+      await pumpIoRound(t);
+    }
+    await settle(t);
+  }
 }
 
 /// The note editor (appflowy's `AppFlowyEditor`), found by its name: the app

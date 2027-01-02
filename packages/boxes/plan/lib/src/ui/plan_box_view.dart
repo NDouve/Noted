@@ -66,6 +66,9 @@ class PlanBoxViewState extends State<PlanBoxView> {
   final PlanImageLoader _image = PlanImageLoader();
 
   CanvasController? _canvas;
+
+  // A name can be lost after the view is gone.
+  ScaffoldMessengerState? _messenger;
   bool _inFocusView = false;
 
   /// There while the plan is edited.
@@ -123,6 +126,7 @@ class PlanBoxViewState extends State<PlanBoxView> {
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
+    _messenger = ScaffoldMessenger.maybeOf(context);
     // None in a preview.
     final canvas = context.findAncestorStateOfType<PageCanvasState>()?.controller;
     if (!identical(canvas, _canvas)) {
@@ -297,6 +301,7 @@ class PlanBoxViewState extends State<PlanBoxView> {
       details: module.details,
       pencilOnly: module.pencilOnly,
       onAnnounce: _announce,
+      onTextLost: _textLost,
       choosePage: module.pickPage == null ? null : _choosePage,
       files: () => mounted ? widget.box.attachments : null,
       picture: _image,
@@ -306,6 +311,16 @@ class PlanBoxViewState extends State<PlanBoxView> {
       if (plan.notice case final notice?) _announce(notice.text);
       module.active.enter(plan);
     });
+  }
+
+  void _textLost(String why, String typed) {
+    void show() => showTypedTextNotice(_messenger, message: why, text: typed);
+    // An outside change arrives while the tree is built.
+    if (SchedulerBinding.instance.schedulerPhase == SchedulerPhase.persistentCallbacks) {
+      SchedulerBinding.instance.addPostFrameCallback((_) => show());
+    } else {
+      show();
+    }
   }
 
   void _endPlan([PlanModule? module]) {
@@ -552,12 +567,16 @@ class PlanBoxViewState extends State<PlanBoxView> {
     final statusHeight = hasStatus ? _statusHeight(context, look, size, lineHeight) : 0.0;
     final drawing = Size(size.width, size.height - statusHeight);
     final frame = _frameOf(drawing, look);
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        Expanded(child: _drawing(frame, hasStatus: hasStatus)),
-        if (hasStatus) SizedBox(height: statusHeight, child: _status(context, frame, size.width)),
-      ],
+    // One semantics node a box: the status line names it and owns its tooltip.
+    return Semantics(
+      container: true,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Expanded(child: _drawing(frame, hasStatus: hasStatus)),
+          if (hasStatus) SizedBox(height: statusHeight, child: _status(context, frame, size.width)),
+        ],
+      ),
     );
   }
 
@@ -722,7 +741,10 @@ class PlanBoxViewState extends State<PlanBoxView> {
         child: Row(
           children: [
             Expanded(
-              child: Tooltip(
+              child: NotedTooltip(
+                // The status line names the node around it (the whole box): a node of
+                // its own would leave that one without a label.
+                ownNode: false,
                 // For parts that have no room.
                 message: parts.map((part) => part.text).join(' · '),
                 excludeFromSemantics: true,

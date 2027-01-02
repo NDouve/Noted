@@ -19,6 +19,7 @@ final Map<String, RegExp> _writers = {
   'withContent': RegExp(r'\.withContent\('),
   'spliceBoxContent': RegExp(r'(^|[^A-Za-z_.])spliceBoxContent\('),
   'commit': RegExp(r'\.commit\('),
+  'commitEndingContentHistory': RegExp(r'\.commitEndingContentHistory\('),
   'editBox': RegExp(r'\.editBox\('),
   'replaceBoxData': RegExp(r'\.replaceBoxData\('),
   'putBoxRecord': RegExp(r'\.putBoxRecord\('),
@@ -93,8 +94,8 @@ const Map<String, (int, String)> _callers = {
     'a label step on a now sealed box is dropped before it',
   ),
   'packages/noted_core/lib/src/merge/page_merge.dart|withRawLabel': (
-    1,
-    '_mergeBox: only when the result isn\'t sealed',
+    2,
+    '_mergeBox: only when the result isn\'t sealed; mergeBaseInDoubt: only when the base isn\'t, and it is a merge base, never written',
   ),
   'packages/noted_core/lib/src/merge/replaced_versions.dart|withRawLabel': (
     1,
@@ -118,12 +119,20 @@ const Map<String, (int, String)> _callers = {
   ),
   // --- noted_canvas --------------------------------------------------------
   'packages/noted_canvas/lib/src/canvas_controller.dart|commitBox': (
-    4,
-    'commit, editBox, replaceBoxData and commitBoxSettings return before it for a sealed record',
+    9,
+    'commit, editBox, replaceBoxData and commitBoxSettings return before it for a sealed record; so does _commitRemoved (two calls), for a box an outside change removed; _editOver makes the edit from the version before the seal, which commitOver only records in the sealed box; _madeFrom makes that version, which is put on no page, from a record that isn\'t sealed; _shownAs keeps a sealed record as it is',
+  ),
+  'packages/noted_canvas/lib/src/canvas_editor_drafts.dart|commitBox': (
+    1,
+    'changeRemovedBoxSettings returns null before it for a sealed record',
   ),
   'packages/noted_canvas/lib/src/canvas_controller.dart|withLabel': (
     1,
     'setLabel: canSetLabel is false for a sealed record; callers handle the false',
+  ),
+  'packages/noted_canvas/lib/src/canvas_controller.dart|withRawLabel': (
+    1,
+    '_noteAroundEdits: not called for a sealed record; the version is only kept for the undo step',
   ),
   'packages/noted_canvas/lib/src/page_canvas.dart|commitBox': (
     2,
@@ -133,13 +142,26 @@ const Map<String, (int, String)> _callers = {
     1,
     '_commitOver: returns before it when the record the module was given is sealed; a box sealed by the replacement is merged by mergePage, which keeps the certified side',
   ),
+  'packages/noted_canvas/lib/src/commit_over.dart|commitBox': (
+    1,
+    'commitOverMarked: CanvasController.commit returns before it for a sealed record, and the edit only goes in a new box beside it',
+  ),
   'packages/noted_canvas/lib/src/box_host.dart|commit': (
     1,
     'CanvasController.commit refuses a sealed record',
   ),
+  'packages/boxes/note/lib/src/math_blocks.dart|replaceBoxData': (
+    1,
+    'cancelling the equation dialog puts the box back: replaceBoxData returns 0 for a sealed record, and a notice says it stays',
+  ),
   'packages/noted_canvas/lib/src/attachment_convert.dart|replaceBoxData': (
     1,
     'sealed boxes are skipped; replaceBoxData refuses them too',
+  ),
+  // --- the app -------------------------------------------------------------
+  'app/lib/src/attachment_risk.dart|withContent': (
+    2,
+    'repairAttachments, a box that can be decoded and one that can\'t: a sealed one is skipped before each',
   ),
   // --- box modules (through their read-only binding and the controller) ----
   'packages/boxes/ai/lib/src/ai_module.dart|commit': (
@@ -151,8 +173,8 @@ const Map<String, (int, String)> _callers = {
     'the box of an imported copy (createBox): never sealed',
   ),
   'packages/boxes/attachments/lib/src/image_module.dart|commit': (
-    2,
-    'BoxContext.commit: read-only binding; CanvasController.commit refuses',
+    3,
+    'BoxContext.commit: read-only binding, and over a box sealed since, the host records the edit in it (commitOver); CanvasController.commit refuses',
   ),
   'packages/boxes/attachments/lib/src/image_module.dart|commitBox': (
     1,
@@ -163,8 +185,8 @@ const Map<String, (int, String)> _callers = {
     'BoxContext.commit: read-only binding; CanvasController.commit refuses (null: the editor reports the refusal and keeps its text, _write)',
   ),
   'packages/boxes/code/lib/src/code_editor_box.dart|editBox': (
-    2,
-    'editBox refuses a sealed record (null): the editor reports it (_refused) and ends the session without an undo step; a sealed box opens no editor (read-only binding)',
+    3,
+    'editBox refuses a sealed record (null), or records in it an edit made before the seal: the editor reports it (_refused) and ends the session without an undo step; a sealed box opens no editor (read-only binding)',
   ),
   'packages/boxes/code/lib/src/text_file_module.dart|commitBox': (
     1,
@@ -175,20 +197,20 @@ const Map<String, (int, String)> _callers = {
     'the binding wrapper forwarding to BoxContext.commit (read-only binding), and _commit: CanvasController.commit refuses (null) and the save stops; the fallback is the read-only BoxContext.commit',
   ),
   'packages/boxes/encrypted/lib/src/encrypted_module.dart|commit': (
-    2,
+    1,
     'BoxContext.commit: read-only binding; CanvasController.commit refuses',
   ),
-  'packages/boxes/flow/lib/src/flow_view.dart|commitBox': (
-    2,
-    '_commitOn, the two sides of a merge with newer data: _flowRecord is null for a sealed record first (a FlowOpError)',
+  'packages/boxes/encrypted/lib/src/encrypted_history.dart|commitEndingContentHistory': (
+    1,
+    '_rewrap, BoxContext.commit with its guards: read-only binding; CanvasController.commit refuses',
   ),
   'packages/boxes/flow/lib/src/flow_view.dart|commit': (
-    4,
+    2,
     'BoxContext.commit: read-only binding; CanvasController.commit refuses. setLayoutMode (Auto to Manual) returns first unless widget.editable, which only the editable binding sets',
   ),
   'packages/boxes/flow/lib/src/flow_view.dart|editBox': (
-    2,
-    'editBox refuses a sealed record (null): commitFlowOps answers it as a FlowOpError; the draft saved at deactivate has no view left to tell, and a sealed box opens no draft (read-only binding)',
+    1,
+    'editBox refuses a sealed record (null): _commitOn answers it as a FlowOpError, which commitFlowOps returns and the draft saved at deactivate shows with its text',
   ),
   'packages/boxes/plan/lib/src/ui/active_plan.dart|commitBox': (
     2,
@@ -199,8 +221,9 @@ const Map<String, (int, String)> _callers = {
     'LiveRecord.check blocks a sealed record first, and editBox refuses one too (null): the plan says that it can\'t be changed; a sealed box has no active plan (read-only binding)',
   ),
   'packages/boxes/sheet/lib/src/ui/sheet_box_view.dart|editBox': (
-    1,
-    'LiveRecord.check blocks a sealed record first, and editBox refuses one too (null): the editor says so and keeps the draft; a sealed box opens no draft (read-only binding)',
+    2,
+    'LiveRecord.check blocks a sealed record first, and editBox refuses one too (null): the editor says so and keeps the draft; a sealed box opens no draft (read-only binding). '
+        'The second is the first key typed over a box that was sealed since the last build (_dataForDraft): editBox records it beside the sealed box, which stays as it is, or gives null',
   ),
   'packages/boxes/sheet/lib/src/ui/sheet_name_draft.dart|editBox': (
     1,
@@ -260,9 +283,17 @@ const Map<String, (int, String)> _callers = {
     2,
     'orphan reassign skips a sealed box (_stewardOrphanSkip, sealedBoxText) and _stewardPublishBox returns null for one',
   ),
+  'app/lib/src/ai/settings_grant.dart|commitBox': (
+    1,
+    'beforeDisallow: passes a sealed version over; what it makes is put on no page as it is',
+  ),
+  'app/lib/src/ai/settings_grant.dart|withContent': (
+    1,
+    'withoutIn: null for a sealed record',
+  ),
   'app/lib/src/notebook.dart|commitBox': (
-    8,
-    'closed steward writes, the revoke of an issued code whose alias could not be saved (_stewardLive) and the AI writes (the closed page\'s, its conditional build on the round\'s snapshot, and the open page\'s replace with expect_revision, made from the file\'s box): _stewardLive is null for a sealed box, written() answers sealRefusal, _aiTargetRefusal refuses it (the conditional build judges the snapshot first)',
+    9,
+    'closed steward writes, the revoke of an issued code whose alias could not be saved (_stewardLive) and the AI writes (the closed page\'s, its conditional build on the round\'s snapshot, and the open page\'s replace with expect_revision, made from the file\'s box): _stewardLive is null for a sealed box, written() answers sealRefusal, _aiTargetRefusal refuses it (the conditional build judges the snapshot first); _keepWithoutGrants passes a sealed box over',
   ),
   'app/lib/src/notebook.dart|putBoxRecord': (
     1,
@@ -281,7 +312,7 @@ const Map<String, (int, String)> _callers = {
     'set_box_label: labelRefusal answers sealRefusal first, open and closed; setLabel\'s false is notWritable',
   ),
   'app/lib/src/notebook.dart|commitBoxSettings': (
-    2,
+    4,
     'CanvasController.commitBoxSettings returns null for a sealed record',
   ),
 };

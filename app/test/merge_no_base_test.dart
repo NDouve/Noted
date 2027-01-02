@@ -19,6 +19,7 @@ import 'support/armed_module.dart';
 import 'support/notebook_folder.dart';
 import 'support/raw_fields.dart';
 import 'support/page_save.dart';
+import 'support/user_move.dart';
 
 Map<String, Object?> doc(String text) => {
   'document': {
@@ -37,6 +38,7 @@ Map<String, Object?> doc(String text) => {
 };
 
 void main() {
+  TestWidgetsFlutterBinding.ensureInitialized(); // the canvas asks the scheduler
   late ModuleRegistry modules;
   BoxCodec<Object?> note() => modules.codecs.codecFor('noted.note')!;
 
@@ -285,9 +287,9 @@ void main() {
       final settledPage = writePage(c.page);
       final settledBase = nb.baseTextForTest;
       final pagesDir = Directory('${dir.path}${Platform.pathSeparator}pages');
-      pagesDir.renameSync('${pagesDir.path}-away');
+      await userMove(pagesDir, '${pagesDir.path}-away');
       await nb.checkFolders();
-      Directory('${pagesDir.path}-away').renameSync(pagesDir.path);
+      await userMove(Directory('${pagesDir.path}-away'), pagesDir.path);
       await nb.checkFolders();
       await nb.flush();
       expect(writePage(nb.current!.page), settledPage);
@@ -466,6 +468,68 @@ void main() {
       expect((kept.last.page.node(w.box.id)! as BoxRecord).snapshotText, 'mine');
     });
 
+    // The saved box holds recorded versions that are no list, on both sides.
+    Future<({String id, BoxRecord box, NotedPage disk})> savedOddBox() async {
+      final w = await savedBox();
+      await other.save(w.disk.replaceNode(withRawRecords(w.disk.node(w.box.id)! as BoxRecord, '{"v":2}')));
+      await nb.checkFile(pathOf(w.id));
+      expect(rawRecordsOf(nb.current!.page, w.box.id), '{"v":2}');
+      await nb.flush();
+      final disk = await other.load(w.id);
+      return (id: w.id, box: disk.node(w.box.id)! as BoxRecord, disk: disk);
+    }
+
+    for (final isDraft in [true, false]) {
+      test('a box with recorded versions that are no list, deleted in the file, with ${isDraft ? 'an open draft' : 'an unsaved edit'}: '
+          'the merge is refused, the edit is kept', () async {
+        final w = await savedOddBox();
+        final path = pathOf(w.id), c = nb.current!;
+        void edit() => c.commit(w.box.id, note().decode(doc('mine'), 1));
+        if (isDraft) {
+          var open = true;
+          c.addEditorCommit(() {
+            if (open) edit();
+            open = false;
+          }, boxId: w.box.id);
+        } else {
+          edit();
+        }
+        await other.save(w.disk.removeNode(w.box.id));
+        final theirsText = File(path).readAsStringSync();
+
+        await nb.checkFile(path);
+        for (var i = 0; i < 2; i++) {
+          await nb.flush();
+          expect(File(path).readAsStringSync(), theirsText, reason: 'the deletion stays in the file, save $i');
+        }
+        final onScreen = nb.current!.page;
+        final kept = (await nb.pendingRecovery()).entries.where((e) => e.pageId == w.id).last.page;
+        for (final page in [onScreen, kept]) {
+          expect((page.node(w.box.id)! as BoxRecord).snapshotText, 'mine');
+          expect(rawRecordsOf(page, w.box.id), '{"v":2}', reason: 'as stored');
+        }
+      });
+    }
+
+    test('a box with recorded versions that are no list, typed in right after its deletion was taken in: the file shows both', () async {
+      final w = await savedOddBox();
+      final path = pathOf(w.id), c = nb.current!;
+      c.addListener(() {}); // a canvas shows the page
+      await other.save(w.disk.removeNode(w.box.id));
+      await nb.checkFile(path);
+      expect(c.page.node(w.box.id), isNull);
+      c.commit(w.box.id, note().decode(doc('mine'), 1));
+      await nb.flush();
+      final saved = (await other.load(w.id)).node(w.box.id)! as BoxRecord;
+      expect(saved.snapshotText, 'mine');
+      expect(saved.conflicts.where((k) => k.deleted), hasLength(1), reason: 'the deletion is not lost');
+      expect(saved.conflicts.singleWhere((k) => !k.deleted).node, w.box.toRaw(), reason: 'its field is as stored');
+      expect(nb.hasConflict(w.id), isTrue);
+      await nb.checkFile(path);
+      await nb.flush();
+      expect((await other.load(w.id)).node(w.box.id)!.toRaw(), saved.toRaw());
+    });
+
     // The armed page both sides changed: the notebook's file is the other side's.
     Future<({String id, String path, String theirsText, BoxRecord box})>
     armedConflict() async {
@@ -530,11 +594,11 @@ void main() {
       final w = await armedConflict();
       final pages = Directory('${dir.path}${Platform.pathSeparator}pages');
       final away = '${pages.path}-away';
-      pages.renameSync(away);
+      await userMove(pages, away);
       ArmedCodec.armed = true;
       await nb.checkFolders(); // notices the folder is gone (its flush meets the armed merge too)
       // The file changes while the folder is away.
-      Directory(away).renameSync(pages.path);
+      await userMove(Directory(away), pages.path);
       final before = nb.knownTextForTest(w.path);
       final baseBefore = nb.baseTextForTest;
       ArmedCodec.armed = true;

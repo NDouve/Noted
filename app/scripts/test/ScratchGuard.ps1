@@ -59,20 +59,35 @@ $script:ScriptTargets = @{
   'mcp-install.ps1'           = @()
   'install-shortcuts.ps1'     = @('LocalAppData', 'StartMenu', 'Desktop', 'RegistryRoot')
   'run-integration-tests.ps1' = @()
+  'old-copies.ps1'            = @('LocalAppData', 'Desktop', 'Programs', 'Taskbar', 'ClassesKey', 'SetupMutex', 'ClientConfig')
 }
 # Never passed in a test: it stops Explorer.
 $script:Forbidden = @{ 'install-shortcuts.ps1' = @('ResetIconCache') }
 $script:EnvTargets = 'APPDATA', 'LOCALAPPDATA', 'USERPROFILE', 'CLAUDE_CONFIG_DIR'
 
+# $Path with its 8.3 names spelled out (a runner's TEMP has one, and only
+# Windows PowerShell's GetFullPath does it). What doesn't exist yet stays.
+function Get-LongPath([string]$Path) {
+  if ([IO.Path]::DirectorySeparatorChar -ne '\' -or $Path.IndexOf('~') -lt 0) { return $Path }
+  if (-not ('NotedLongPath' -as [type])) {
+    Add-Type -TypeDefinition 'using System.Runtime.InteropServices; using System.Text; public static class NotedLongPath { [DllImport("kernel32.dll", CharSet = CharSet.Unicode)] public static extern uint GetLongPathName(string path, StringBuilder buffer, uint length); }'
+  }
+  $long = New-Object Text.StringBuilder 32768
+  if ([NotedLongPath]::GetLongPathName($Path, $long, $long.Capacity)) { return $long.ToString() }
+  $parent = Split-Path -Parent $Path
+  if (-not $parent) { return $Path }
+  Join-Path (Get-LongPath $parent) (Split-Path -Leaf $Path)
+}
+
 function Get-FullPath([string]$Path) {
-  [IO.Path]::GetFullPath($Path).TrimEnd('\')
+  (Get-LongPath ([IO.Path]::GetFullPath($Path))).TrimEnd([IO.Path]::DirectorySeparatorChar)
 }
 
 function Test-UnderPath([string]$Path, [string]$Root) {
   if (-not $Root) { return $false }
   $p = Get-FullPath $Path
   $r = Get-FullPath $Root
-  $p.Equals($r, 'OrdinalIgnoreCase') -or $p.StartsWith($r + '\', 'OrdinalIgnoreCase')
+  $p.Equals($r, 'OrdinalIgnoreCase') -or $p.StartsWith($r + [IO.Path]::DirectorySeparatorChar, 'OrdinalIgnoreCase')
 }
 
 # The real folders and files a test must never use.
@@ -82,6 +97,7 @@ function Get-RealRoots {
   if ($r.AppData) { $roots += $r.AppData }
   if ($r.LocalAppData) {
     $roots += (Join-Path $r.LocalAppData 'Noted'), (Join-Path $r.LocalAppData 'Packages'), (Join-Path $r.LocalAppData 'AnthropicClaude')
+    $roots += (Join-Path $r.LocalAppData 'Noted-app'), (Join-Path $r.LocalAppData 'Programs')
   }
   if ($r.UserProfile) { $roots += (Join-Path $r.UserProfile '.claude'), (Join-Path $r.UserProfile '.claude.json') }
   if ($r.ClaudeConfigDir) { $roots += $r.ClaudeConfigDir }
@@ -277,7 +293,9 @@ function Assert-ScriptArguments([string]$Script, [hashtable]$Params, [string[]]$
     if ($k -eq 'RegistryRoot') { Assert-ScratchRegistryRoot ([string]$Params[$k]) }
     # An empty -LocalAppData means none: nothing to point at, so nothing real.
     elseif ($k -eq 'LocalAppData' -and -not [string]$Params[$k]) { }
-    elseif ($k -in 'AppData', 'LocalAppData', 'ClaudeCommand', 'ClaudeConfigDir', 'DesktopConfig', 'StartMenu', 'Desktop') { Assert-ScratchPath ([string]$Params[$k]) "-$k" }
+    elseif ($k -eq 'ClassesKey') { Assert-ScratchRegistryRoot "HKCU:\$($Params[$k])" }
+    elseif ($k -eq 'ClientConfig') { foreach ($c in @($Params[$k])) { Assert-ScratchPath ([string]$c) "-$k" } }
+    elseif ($k -in 'AppData', 'LocalAppData', 'ClaudeCommand', 'ClaudeConfigDir', 'DesktopConfig', 'StartMenu', 'Desktop', 'Programs', 'Taskbar') { Assert-ScratchPath ([string]$Params[$k]) "-$k" }
   }
 }
 
@@ -393,6 +411,22 @@ function Remove-StaleTestKey([timespan]$OlderThan = (New-TimeSpan -Hours 1), [st
   } finally { $sw.Close() }
 }
 
+# Makes a shortcut in a scratch folder (a COM call kept out of the suites).
+function New-ScratchShortcut([string]$Lnk, [string]$Target, [string]$Arguments = '') {
+  Assert-ScratchPath $Lnk 'shortcut'
+  $s = (New-Object -ComObject WScript.Shell).CreateShortcut($Lnk)
+  $s.TargetPath = $Target
+  $s.Arguments = $Arguments
+  $s.Save()
+}
+
+# @{ Target; Arguments; WorkingDirectory; Icon } of a scratch shortcut.
+function Get-ScratchShortcut([string]$Lnk) {
+  Assert-ScratchPath $Lnk 'shortcut'
+  $s = (New-Object -ComObject WScript.Shell).CreateShortcut($Lnk)
+  @{ Target = $s.TargetPath; Arguments = $s.Arguments; WorkingDirectory = $s.WorkingDirectory; Icon = $s.IconLocation }
+}
+
 # Reads the target of a shortcut (a COM call kept out of the suites).
 function Get-ShortcutTarget([string]$Lnk) {
   $shell = New-Object -ComObject WScript.Shell
@@ -461,6 +495,8 @@ public static class FakeServer {
     # Add-Type -OutputType ConsoleApplication writes a DLL in Windows
     # PowerShell 5.1, so the .NET Framework's own compiler is run.
     $csc = Join-Path ([Runtime.InteropServices.RuntimeEnvironment]::GetRuntimeDirectory()) 'csc.exe'
+    # PowerShell 7 runs on .NET, whose folder has no such compiler.
+    if (-not (Test-Path -LiteralPath $csc)) { $csc = Join-Path $env:SystemRoot 'Microsoft.NET\Framework64\v4.0.30319\csc.exe' }
     $id = [guid]::NewGuid().ToString('N')
     $part = Join-Path $cache "$id.exe"
     $cs = Join-Path $cache "$id.cs"
@@ -597,6 +633,113 @@ function New-FakeClaude([string]$Dir) {
   $cmd
 }
 
+# mcp-install.ps1's held files without Win32, for a suite that runs where there is
+# none: a hold is a path, and a rename never replaces.
+function Add-FakeHeldFile {
+  if ('NotedHeldFile' -as [type]) { return }
+  Add-Type -TypeDefinition @'
+using System;
+using System.ComponentModel;
+using System.IO;
+using System.Security.Cryptography;
+public sealed class NotedHold : IDisposable {
+  public string Path, Folder, Name, Identity, LastHash;
+  public bool IsDisposed;
+  public NotedHold(string folder, string name) {
+    Folder = folder; Name = name; Path = name == null ? folder : System.IO.Path.Combine(folder, name);
+    Identity = Path;
+  }
+  public byte[] ReadAll() { return File.ReadAllBytes(Path); }
+  public string Hash() {
+    using (SHA256 sha = SHA256.Create()) LastHash = BitConverter.ToString(sha.ComputeHash(ReadAll())).Replace("-", "");
+    return LastHash;
+  }
+  public void Dispose() { IsDisposed = true; }
+}
+public static class NotedHeldFile {
+  public static NotedHold HoldFolder(string path) { return new NotedHold(path, null); }
+  public static NotedHold HoldToAct(NotedHold folder, string name, bool exe) { return HoldToRead(System.IO.Path.Combine(folder.Path, name)); }
+  public static NotedHold HoldToRead(string path) {
+    if (!File.Exists(path)) throw new Win32Exception(2);
+    return new NotedHold(System.IO.Path.GetDirectoryName(path), System.IO.Path.GetFileName(path));
+  }
+  public static NotedHold OpenLock(NotedHold folder) {
+    NotedHold h = new NotedHold(folder.Path, "noted_mcp.install.lock");
+    File.WriteAllBytes(h.Path, new byte[0]);
+    return h;
+  }
+  public static string CreateFromHold(NotedHold folder, string name, NotedHold source) {
+    string to = System.IO.Path.Combine(folder.Path, name);
+    File.Copy(source.Path, to);
+    return to;
+  }
+  public static void Rename(NotedHold h, string name, string pattern) {
+    string to = System.IO.Path.Combine(h.Folder, name);
+    if (File.Exists(to)) throw new Win32Exception(183);
+    File.Move(h.Path, to);
+    h.Name = name; h.Path = to;
+  }
+  public static void Delete(NotedHold h) { File.Delete(h.Path); h.Dispose(); }
+  public static void ReleaseDelete(NotedHold h) { }
+}
+'@
+}
+
+# The watcher of run-integration-tests.ps1 (its C# in $Source) with fake reads
+# in place of Windows: Watch is the watcher, Reads the fake. A test sets the
+# fields of Reads.Apps[id] (made with Reads.Add) while the watcher runs.
+function New-FakeAppWatch([string]$Source, [string]$AppDir, [string]$Log, [int[]]$Before = @()) {
+  Assert-ScratchPath $Log 'watcher log'
+  if (-not ('NotedFakeReads' -as [type])) {
+    Add-Type -TypeDefinition ($Source.Replace('NotedAppWatch', 'NotedFakeWatch') + @'
+
+public sealed class NotedFakeReads : NotedFakeWatch.Reads {
+  public sealed class App {
+    public string Path; public volatile bool Ended; public volatile int Code; public long EndTime; public volatile int Window;
+    public volatile bool IsHung, NoExitCode, EndsInWindowRead;
+  }
+  public readonly System.Collections.Concurrent.ConcurrentDictionary<int, App> Apps = new System.Collections.Concurrent.ConcurrentDictionary<int, App>();
+  public volatile int ForegroundWindow = 7;
+  public volatile int Released;
+  public App Add(int id, string path) { App a = new App(); a.Path = path; Apps[id] = a; return a; }
+  public override string RealPath(string dir) { return dir; }
+  public override int[] Ids() {
+    List<int> ids = new List<int>();
+    foreach (KeyValuePair<int, App> p in Apps) { if (!p.Value.Ended) ids.Add(p.Key); }
+    return ids.ToArray();
+  }
+  public override IntPtr Open(int id) { return new IntPtr(id); }
+  public override void Release(IntPtr h) { Released++; }
+  public override string ImagePath(IntPtr h) { return Apps[(int)h].Path; }
+  public override bool HasEnded(IntPtr h, int ms) { return Apps[(int)h].Ended; }
+  public override int ExitCode(IntPtr h) {
+    if (Apps[(int)h].NoExitCode) throw new Win32Exception(5, "no exit code");
+    return Apps[(int)h].Code;
+  }
+  public override void Times(IntPtr h, out long start, out long end) { start = 0; end = Apps[(int)h].EndTime; }
+  public override IntPtr MainWindow(int id) {
+    App a = Apps[id];
+    if (a.EndsInWindowRead) { a.Ended = true; throw new InvalidOperationException("the process has exited"); }
+    return new IntPtr(a.Window);
+  }
+  public override bool Hung(IntPtr window) {
+    foreach (App a in Apps.Values) { if (a.Window == (int)window) return a.IsHung; }
+    return false;
+  }
+  public override IntPtr Foreground(out int owner) {
+    owner = ForegroundWindow;
+    if (owner < 0) throw new InvalidOperationException("no foreground");
+    return new IntPtr(owner);
+  }
+  public override string Name(int id) { return "app" + id; }
+}
+'@)
+  }
+  $reads = New-Object NotedFakeReads
+  foreach ($id in $Before) { [void]$reads.Add($id, "$AppDir\build\windows\noted.exe") }
+  [pscustomobject]@{ Watch = (New-Object NotedFakeWatch $AppDir, $Log, $reads); Reads = $reads }
+}
+
 # The guarded in-process functions: parameter names in order. A call must give
 # every one, by name or position (a named argument counts once).
 $script:GuardedFunctions = @{
@@ -608,11 +751,12 @@ $script:GuardedFunctions = @{
   'write-desktopconfig'      = @('Path', 'Name', 'Exe')
   'test-mcpentry'            = @('Path', 'Name')
   'read-configbytes'         = @('Path')
+  'new-oldroots'             = @('LocalAppData', 'Desktop', 'Programs', 'Taskbar', 'ClassesKey', 'SetupMutex', 'ClientConfig', 'Self')
 }
 # Further named parameters of a guarded function that name no real target (a
 # version, a wait, the folder the probe makes its empty folder in), allowed.
 $script:GuardedOptional = @{
-  'install-mcpserver'    = @('ExpectVersion', 'LockWait', 'ProbeRoot', 'ProbeTimeout', 'Status', 'SourceHold', 'SourceError')
+  'install-mcpserver'    = @('ExpectVersion', 'LockWait', 'ProbeRoot', 'ProbeTimeout', 'Status', 'SourceHold', 'SourceError', 'UpgradeOnly')
   'get-mcpserverversion' = @('TimeoutSec')
   'get-mcpexpectedversion' = @('Expect', 'Holds')
 }

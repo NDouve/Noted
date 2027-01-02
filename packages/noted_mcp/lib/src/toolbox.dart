@@ -25,6 +25,10 @@ const String notedBusyText = "Noted is running but didn't answer; try again.";
 const String stewardCodesNeedRunningText =
     'This needs Noted running: codes are issued by the app. Open Noted and try again.';
 
+/// What the holder of a genuine code is told when Noted can't use it because
+/// Noted is older than what the code is kept in, or than this server.
+const String olderThanBinderText = 'This Noted is older than the binder. Update Noted.';
+
 /// What the steward is told when the app doesn't know request_writer_code.
 const String stewardCodesOlderText = "Noted is older and can't issue codes at a steward's request. Update Noted.";
 
@@ -104,6 +108,7 @@ ToolOutput linkErrorOutput(AiLinkError e) {
     // The revision in the text is the app's or the closed path's own, shown
     // only when it is a content revision (16 hex characters).
     AiLinkCode.stale => aiStaleText(aiStaleRevisionIn(e.message)),
+    AiLinkCode.notSupported when e.message == olderThanBinderText => olderThanBinderText,
     AiLinkCode.notSupported when e.message == aiEntryNotSupportedText => aiEntryNotSupportedText,
     AiLinkCode.notSupported when e.message == localGrantsNotSupportedText => localGrantsNotSupportedText,
     AiLinkCode.notSupported => AiLinkCode.notSupported.defaultMessage,
@@ -229,7 +234,35 @@ final class NotedToolbox {
     connectTimeout: connectTimeout ?? const Duration(seconds: 2),
     greetingTimeout: greetingTimeout ?? const Duration(seconds: 2),
     responseTimeout: responseTimeout ?? const Duration(seconds: 55),
+    onProved: (older) => _appOlder = older,
   );
+
+  // Whether the last app that proved itself is older than this server.
+  bool _appOlder = false;
+
+  // The app's or the saved files' answer [r] to a call with [code], told as
+  // [olderThanBinderText] where that is why it was refused. Only the holder of
+  // the code's key is told ([NewerRecords.keyProof]): of a record this build
+  // can't use, or, when an app older than this server says bad_code, of one of
+  // the kind a current app takes for this call ([aiCodes], [stewardCodes]),
+  // approved or not. Every other answer is [r] itself.
+  Future<AiLinkResponse> _told(String code, AiLinkResponse r, {required bool byApp, bool aiCodes = false, bool stewardCodes = false}) async {
+    if (r is! AiLinkError || !_refusedCode.contains(r.code)) return r;
+    final proof = await quietAccess.keyProof(code);
+    if (proof == null) return r;
+    final older =
+        proof.newer || byApp && _appOlder && r.code == AiLinkCode.badCode && (aiCodes && proof.ai || stewardCodes && proof.steward);
+    return older ? AiLinkError(AiLinkCode.notSupported, olderThanBinderText) : r;
+  }
+
+  // The refusals a record this build can't read may end in: not found, not
+  // approved (the app asks about it, or nobody answers) and no role.
+  static const Set<AiLinkCode> _refusedCode = {
+    AiLinkCode.badCode,
+    AiLinkCode.notApproved,
+    AiLinkCode.wrongRole,
+    AiLinkCode.timeout,
+  };
 
   /// Whether Noted is running: it holds its lock, or (defence in depth) the
   /// lock says closed but its link answers as a running Noted (0225).
@@ -349,7 +382,7 @@ final class NotedToolbox {
       case AiLinkGranted(grant: AiLinkPagesGrant(:final pages)):
         call.given[path] = pages.toSet();
         call.readers[grant.readerAlias] = (code: code, byApp: byApp);
-      case AiLinkError() when byApp && !_refusals.contains(response.code):
+      case AiLinkError() when byApp && !_refusals.contains(response.code) && response.message != olderThanBinderText:
         return response;
       default:
     }
@@ -469,14 +502,13 @@ final class NotedToolbox {
   }
 
   // The running app's answer, or with Noted closed the saved files'.
-  Future<(AiLinkResponse, bool byApp)> _ask(String code, AiLinkAction action, String? target) async => await _running()
-      ? (
-          _ifNoAnswer(
-            await _client.send(AiLinkAccess(code: code, session: session, app: app, action: action, target: target)),
-          ),
-          true,
-        )
-      : (await _closed.grant(code, action, target: target), false);
+  Future<(AiLinkResponse, bool byApp)> _ask(String code, AiLinkAction action, String? target) async {
+    final byApp = await _running();
+    final response = byApp
+        ? _ifNoAnswer(await _client.send(AiLinkAccess(code: code, session: session, app: app, action: action, target: target)))
+        : await _closed.grant(code, action, target: target);
+    return (await _told(code, response, byApp: byApp, aiCodes: true, stewardCodes: true), byApp);
+  }
 
   // ---------------------------------------------------------------------------
   // arguments
@@ -583,7 +615,8 @@ final class NotedToolbox {
     // server writes it itself, under its own hold of the lock, which can find
     // Noted running after all ('runningNow').
     final running = await _runningClass();
-    final AiLinkResponse response;
+    var byApp = running != null;
+    AiLinkResponse response;
     if (running != null) {
       response = await _sendWrite(request, running);
     } else {
@@ -595,8 +628,10 @@ final class NotedToolbox {
         expectRevision: expect,
         entryId: entryId,
       );
-      response = r.runningNow != null ? await _sendWrite(request, r.runningNow!) : r.response!;
+      byApp = r.runningNow != null;
+      response = byApp ? await _sendWrite(request, r.runningNow!) : r.response!;
     }
+    response = await _told(c, response, byApp: byApp, aiCodes: true);
     return switch (response) {
       AiLinkWritten(duplicate: true, :final revision) => (
         text: 'Already written.${revision == null ? '' : ' revision: $revision'}',
@@ -657,7 +692,7 @@ final class NotedToolbox {
     // ([_stewardCall]), so a refused label (no Organize, an older app) writes
     // no content either. A replace is the other way round.
     var (:response, :viaApp, :labelRefused, :labelledFirst) = await _stewardCall(c, op, args, running);
-    response = _unexpire(response);
+    response = await _told(c, _unexpire(response), byApp: viaApp, stewardCodes: true);
     if (labelRefused) {
       final e = response as AiLinkError;
       if (_isUnknownOp(e)) return _error(stewardLabelsOlderText);
@@ -679,6 +714,11 @@ final class NotedToolbox {
     // A read the app granted: built from the saved files here (invariant 4).
     if (viaApp && response is AiLinkStewardDone && response.result['granted'] == true) {
       response = await _closed.stewardReadGranted(c, op, args);
+      // The app took a code the saved files don't give here: it is the newer
+      // one, so the server is the old part. Told to a key holder only.
+      if (response case AiLinkError(code: AiLinkCode.badCode) when (await quietAccess.keyProof(c))?.newer ?? false) {
+        response = AiLinkError(AiLinkCode.notWritable, stewardNeedsUpdateText);
+      }
     }
     // The app took the create or the edit without the label: the label is its
     // own op (set_box_label), which an older app refuses. Closed, the server
@@ -843,7 +883,8 @@ final class NotedToolbox {
     final c = _clean(code);
     if (c == null || parseAiToken(c) == null) return _badCode;
     if (!await _running()) return linkErrorOutput(AiLinkClient.notRunning);
-    final response = _ifNoAnswer(await _client.send(AiLinkMergeRequests(code: c, session: session, app: app)));
+    final answer = _ifNoAnswer(await _client.send(AiLinkMergeRequests(code: c, session: session, app: app)));
+    final response = await _told(c, answer, byApp: true);
     return switch (response) {
       AiLinkMerges(:final items) when items.isEmpty => (
         text: 'No merge requests are waiting for this code. The user asks for one in Noted, from a sync conflict.',
@@ -895,7 +936,7 @@ final class NotedToolbox {
     if (c == null || parseAiToken(c) == null) return _badCode;
     if (_mergeRefused(requestId) case final refused?) return refused;
     if (!await _running()) return linkErrorOutput(AiLinkClient.notRunning);
-    final response = _ifNoAnswer(
+    final answer = _ifNoAnswer(
       await _client.send(
         AiLinkProposeMerge(
           code: c,
@@ -908,6 +949,7 @@ final class NotedToolbox {
         ),
       ),
     );
+    final response = await _told(c, answer, byApp: true);
     return switch (response) {
       AiLinkProposed() => (
         text: 'Proposed. The user sees your merge next to both versions in Noted and decides; nothing has changed yet.',
@@ -925,7 +967,8 @@ final class NotedToolbox {
     final c = _clean(code);
     if (c == null || parseAiToken(c) == null) return _badCode;
     if (!await _running()) return linkErrorOutput(AiLinkClient.notRunning);
-    final response = _ifNoAnswer(await _client.send(AiLinkDescribeCode(code: c, session: session, app: app)));
+    final answer = _ifNoAnswer(await _client.send(AiLinkDescribeCode(code: c, session: session, app: app)));
+    final response = await _told(c, answer, byApp: true);
     return switch (response) {
       AiLinkDescribed() => (
         text: const JsonEncoder.withIndent(

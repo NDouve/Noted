@@ -24,6 +24,7 @@ import 'package:noted_box_note/noted_box_note.dart';
 import 'package:noted_canvas/noted_canvas.dart';
 import 'package:noted_core/noted_core.dart';
 
+import 'collected.dart';
 import 'support.dart';
 
 Object? _pinned; // the positive control of the Focus view cases
@@ -237,13 +238,13 @@ void main() {
 
   testWidgets('a service closed is no longer reachable (Flutter keeps its last connection)', (t) async {
     final weak = _attachedThenClosed(close: true);
-    await t.runAsync(() => forceGC(fullGcCycles: 3).timeout(const Duration(seconds: 60)));
+    collectGarbage([weak]);
     expect(weak.target, isNull);
   });
 
   testWidgets('control: a service still attached stays reachable, so the check can fail', (t) async {
     final weak = _attachedThenClosed(close: false);
-    await t.runAsync(() => forceGC(fullGcCycles: 3).timeout(const Duration(seconds: 60)));
+    collectGarbage([weak]);
     expect(weak.target, isNotNull);
     weak.target!.close();
   });
@@ -398,12 +399,12 @@ void main() {
       return (WeakReference(service), WeakReference(editor));
     }
 
-    Future<void> collect(WidgetTester t) async {
+    Future<void> collect(WidgetTester t, List<WeakReference<Object>> weaks) async {
       await t.pumpAndSettle();
       await t.pump(const Duration(seconds: 2));
       expect(find.byType(AppFlowyEditor), findsNothing);
       expect(t.testTextInput.hasAnyClients, isFalse);
-      await t.runAsync(() => forceGC(fullGcCycles: 3).timeout(const Duration(seconds: 60)));
+      collectGarbage(weaks);
     }
 
     for (final (how, end) in <(String, void Function(WidgetTester))>[
@@ -414,7 +415,7 @@ void main() {
       testWidgets('the input service and the editor typed in are released after $how', (t) async {
         final (service, editor) = await typed(t);
         end(t);
-        await collect(t);
+        await collect(t, [service, editor]);
         expect(service.target, isNull, reason: 'something still holds the input service');
         expect(editor.target, isNull, reason: 'something still holds the editor state');
       });
@@ -437,7 +438,7 @@ void main() {
       expect(service.debugHoldsText, isFalse, reason: 'no value, and no timer to apply one');
       expect(service.composingTextRange, isNull);
       expect(service.currentTextEditingValue, isNull);
-      await collect(t);
+      await collect(t, [editor]);
       expect(service.debugHoldsText, isFalse);
       _pinned = null;
     });
@@ -466,7 +467,7 @@ void main() {
     testWidgets('control: a pinned input service stays reachable, so the check can fail', (t) async {
       final (service, _) = await typed(t, pin: true);
       access.lockAllNow();
-      await collect(t);
+      await collect(t, [service]);
       expect(service.target, isNotNull);
       expect(_pinned, isNotNull);
       _pinned = null;

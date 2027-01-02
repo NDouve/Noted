@@ -12,6 +12,7 @@ import 'package:noted/src/notebook.dart';
 import 'package:noted_canvas/noted_canvas.dart';
 import 'package:noted_core/noted_core.dart';
 
+import '../../test/support/user_move.dart';
 import '../support/harness.dart';
 import '../support/note_helpers.dart';
 
@@ -109,7 +110,7 @@ void searchSuite() {
           // S5: a binder whose folder is away is listed under NOT SEARCHED.
           // Not beside its old place: there it would be found again by its id (0280).
           final away = Directory('${s.env.folder('Moved away').path}${Platform.pathSeparator}Work');
-          folder.renameSync(away.path);
+          await userMove(folder, away.path);
           await s.until(() => s.nb.binders.single.status == BinderStatus.unavailable, what: 'unavailable');
           await t.enterText(field, 'needl');
           await s.pump(300);
@@ -117,7 +118,7 @@ void searchSuite() {
           await s.until(() => find.byKey(const ValueKey('search-not-searched')).evaluate().isNotEmpty, what: 'not searched');
           expect(find.text('NOT SEARCHED'), findsOneWidget);
           expect(find.byKey(const ValueKey('not-searched-Work')), findsOneWidget);
-          away.renameSync(folder.path);
+          await userMove(away, folder.path);
           await s.until(() => s.nb.binders.single.status == BinderStatus.available, what: 'back');
         },
         prepare: (env) async {

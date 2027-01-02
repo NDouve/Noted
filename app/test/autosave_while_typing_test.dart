@@ -183,10 +183,14 @@ void main() {
       expect(nb.trouble.isTrouble, isTrue);
       final gate = store.stall = Completer<void>();
       await type(t, const Duration(seconds: 12));
-      final discarding = nb.discardChanges();
-      await io(t);
+      // The save may still land: refused until it has ended.
+      await expectLater(nb.discardChanges(), throwsA(isA<NotebookException>()));
       store.stall = null;
       gate.complete();
+      for (var i = 0; i < 20; i++) {
+        await io(t);
+      }
+      final discarding = nb.discardChanges();
       for (var i = 0; i < 20; i++) {
         await io(t);
       }

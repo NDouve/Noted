@@ -17,6 +17,8 @@ import 'running_probe.dart';
 import 'steward_watch.dart';
 import 'tools.dart';
 
+part 'closed_newer.dart';
+
 /// What the AI is told for a code that the user has not approved yet.
 const String approveInNotedFirst = 'Approve this code in Noted first. Open Noted: it will ask you.';
 
@@ -977,7 +979,7 @@ final class ClosedAccess {
             return _Refusal(AiLinkCode.busy, page, aiEntryOpenNotedText);
           case AiEntryStanding.unfinished:
             if (view.unfinished.any(byApp.contains)) return _Refusal(AiLinkCode.busy, page, aiEntryOpenNotedText);
-            final settled = settleAiEntry(view.unfinished, onFile, held: false);
+            final settled = settleAiEntry(view.unfinished, onFile, page: page.id, held: false);
             switch (settled.outcome) {
               case AiEntryOutcome.landed:
                 await logEntry(settled.row!.to(AiEntryState.landed, _clock().toUtc(), after: onFile));
@@ -995,9 +997,9 @@ final class ClosedAccess {
           time: _clock().toUtc(),
           code: code.id,
           box: boxId,
+          page: page.id,
           entry: entryId,
-          content: hash,
-          attempt: _newRev(),
+          content: hash, attempt: _newRev(),
           state: AiEntryState.started,
           before: onFile,
           after: _revisionIn(next as List<int>, boxId),
@@ -1383,7 +1385,8 @@ final class ClosedAccess {
       final now = boxContentRevision(json);
       if (now != expectRevision) return _Deny(AiLinkCode.stale, aiStaleText(now));
     }
-    // Only `document` changes: the box's settings and every other key stay.
+    // Only `document` changes: the box's settings, every other key and every
+    // block the write keeps stay as they are written (invariant 2).
     final aiWrite = AiWrite(connectionId: codeId, content: content, mode: mode);
     // A children field of an unknown shape is kept as it is: refused, not rewritten.
     if (aiWriteRefusal(json, aiWrite) != null) return AiLinkCode.notWritable;
@@ -1394,7 +1397,7 @@ final class ClosedAccess {
       spliced = spliceBoxContent(
         text,
         boxId,
-        data: RawJson.encode(next),
+        data: encodeKeepingStored(next, box.data!),
         dataVersion: aiWriteVersion,
         snapshotText: noteToMarkdown(next, markAi: true),
         newRev: _newRev(),
@@ -1569,10 +1572,6 @@ final class ClosedAccess {
       }
     }
     if (hit == null) {
-      // A steward box of a version this build doesn't read grants nothing.
-      if (boxes.any((b) => b.data == null && b.box.dataVersion > stewardBoxVersion)) {
-        return AiLinkError(AiLinkCode.notWritable, stewardNeedsUpdateText);
-      }
       return _error(AiLinkCode.badCode);
     }
     final binderId = hit.page.location.binder!.id;
@@ -1609,8 +1608,6 @@ final class ClosedAccess {
       }
     }
     final inboxes = _binderBoxes(library, binderId, stewardInboxTypeId);
-    // Two inboxes (two computers inserted before syncing) pick none: only
-    // steward_info gets this far, and it says so.
     // Two inboxes (two computers inserted before syncing) pick none: only
     // steward_info gets this far with them, and it says so.
     final inbox = inboxes.length == 1 ? inboxes.single : null;
@@ -1885,6 +1882,7 @@ final class ClosedAccess {
           PageCreate.done => AiLinkStewardDone(plan2.result),
           PageCreate.taken => attempt == 0 ? null : AiLinkError(AiLinkCode.busy),
           PageCreate.busy => failed(AiLinkCode.busy),
+          PageCreate.unconfirmed => AiLinkError(AiLinkCode.busy, aiPublicationUnsureText),
           PageCreate.refused => failed(AiLinkCode.saveFailed),
         };
       }
@@ -2033,7 +2031,7 @@ final class ClosedAccess {
             out = spliceBoxContent(
               text,
               box.id,
-              data: RawJson.encode(now.json),
+              data: encodeKeepingStored(now.json, box.data!),
               dataVersion: stewardInboxVersion,
               snapshotText: stewardInboxSnapshot(now),
               newRev: _newRev(),
@@ -2494,7 +2492,7 @@ final class ClosedAccess {
             out = spliceBoxContent(
               text,
               boxId,
-              data: RawJson.encode(next.data.toJson()),
+              data: encodeKeepingStored(next.data.toJson(), box.data!),
               dataVersion: flowDataVersion,
               snapshotText: flowSnapshot(next.data),
               newRev: _newRev(),
@@ -2543,7 +2541,7 @@ final class ClosedAccess {
           out = spliceBoxContent(
             text,
             boxId,
-            data: RawJson.encode(next),
+            data: encodeKeepingStored(next, box.data!),
             dataVersion: 1,
             snapshotText: noteSnapshotText(next),
             newRev: _newRev(),
@@ -3151,6 +3149,10 @@ final class ClosedAccess {
         case PageReplace.done:
           return AiLinkStewardDone({...plan.result, 'archive_box': copyId, 'rollover': rolloverId});
         case PageReplace.changed:
+          // Nothing of this rollover has changed a file yet when it goes on
+          // from an earlier copy: the time limit applies again before the next
+          // try (0144).
+          if (!archiveWritten) abandonCommit();
           continue;
         case PageReplace.busy || PageReplace.unconfirmed || PageReplace.refused:
           if (!held) return unverified;

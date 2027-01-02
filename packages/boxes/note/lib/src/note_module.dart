@@ -255,7 +255,7 @@ class _NoteEditorState extends State<_NoteEditor>
     final lock = widget.options.lockSignal;
     if (lock != null) _forgetLock = registerLinkLockSignal(lock);
     lock?.addListener(_lockFired);
-    widget.options.flushSignal?.addListener(_flushInput);
+    widget.options.listen(flush: _flushInput, clearHistory: _clearHistory);
     // A view drawn only to be rasterised for an export is not a box the user
     // works in (Box API 0.18).
     if (!widget.box.offscreen) (_live[widget.box.boxId] ??= []).add(this);
@@ -398,12 +398,7 @@ class _NoteEditorState extends State<_NoteEditor>
     if (before == null || now == null || identical(now, before) || before != own) {
       // Refused, or made over a change from outside: undoing it would take that
       // change back too (0204).
-      _dropSession();
-      final editor = _editor;
-      // After the editor has recorded this change.
-      scheduleMicrotask(() {
-        if (editor != null && !editor.isDisposed) _clearHistory(editor);
-      });
+      _dropHistory();
       return;
     }
     // A table's measurements are not an edit (0066).
@@ -419,12 +414,21 @@ class _NoteEditorState extends State<_NoteEditor>
     if (!_focus.hasFocus) _scheduleDemote();
   }
 
+  // Forgets the session and the editor's steps, the change being told of among
+  // them: the editor records it only after this.
+  void _dropHistory() {
+    _dropSession();
+    final editor = _editor;
+    scheduleMicrotask(() {
+      if (editor != null && !editor.isDisposed) _clearHistory(editor);
+    });
+  }
+
   static bool _emptyNote(RawJson data) =>
       const NoteCodec().isEmpty(NoteData(data.decode()! as Map<String, Object?>));
 
-  void _clearHistory(EditorState editor) {
-    editor.undoManager.undoStack.clear();
-    editor.undoManager.redoStack.clear();
+  void _clearHistory([EditorState? editor]) {
+    widget.options.forgetSteps(editor ?? _editor);
     _canvas?.editorHistory.changed();
   }
 
@@ -731,7 +735,27 @@ class _NoteEditorState extends State<_NoteEditor>
         ? c.canRedo && !c.hasOpenEditorCommits
         : c.canUndo || (start != null && !sameNoteDocument(start, _shown));
     if (!can) return false;
-    redo ? c.redo() : c.undo();
+    if (redo) {
+      c.redo();
+      return true;
+    }
+    // This editor goes with the page's step: what it can redo comes after that.
+    // The end of a session records that itself ([_endSession]).
+    final own = _editor!.undoManager;
+    BoxRecord? redone;
+    var steps = 0;
+    while (!_sessionOpen && own.redoStack.isNonEmpty) {
+      own.redo();
+      steps++;
+    }
+    if (steps > 0) {
+      final box = c.page.node(widget.box.boxId);
+      if (box is BoxRecord) redone = box;
+    }
+    for (; steps > 0; steps--) {
+      own.undo();
+    }
+    c.undo(redone: redone);
     return true;
   }
 
@@ -780,6 +804,13 @@ class _NoteEditorState extends State<_NoteEditor>
       options: widget.options,
     );
     _editor = editor;
+    final o = widget.options;
+    if (o.copyHandler == null && o.lockSignal == null && !o.privateInput) {
+      editor.drafts = () {
+        final canvas = mounted ? context.findAncestorStateOfType<PageCanvasState>()?.controller : null;
+        return canvas == null ? null : (canvas: canvas, boxId: widget.box.boxId);
+      };
+    }
     _lightDoc = null;
     _scroll = EditorScrollController(editorState: editor, shrinkWrap: true);
     _formulas = TableFormulas(editor);
@@ -1006,9 +1037,23 @@ class _NoteEditorState extends State<_NoteEditor>
     // (its `settings`, keys of a newer build) is kept as it is.
     final next = NoteData({..._shown.document, ...doc});
     _shown = next;
+    final canvas = _canvas;
+    final was = canvas?.page.node(widget.box.boxId);
     final before = _pageData();
     widget.box.commit(next);
-    _sessionChange(before, options.resolvedSource);
+    final isEdit = options.resolvedSource != TransactionSource.none;
+    final page = _editor!.drafts?.call();
+    // An encrypted box's note has no drafts: its measurements are no edits either.
+    if (page == null && !isEdit && !identical(canvas?.page.node(widget.box.boxId), was)) {
+      canvas?.committedView(widget.box.boxId);
+    }
+    if (page != null && page.canvas.recordEditOver(page.boxId, isEdit: isEdit)) {
+      // The page undoes this one.
+      _own = _pageData();
+      _dropHistory();
+    } else {
+      _sessionChange(before, options.resolvedSource);
+    }
     // Find on page: the highlights follow what was typed.
     if (widget.box.find.value != null) _findChanged();
     // The light view shows the editor's document.
@@ -1031,10 +1076,8 @@ class _NoteEditorState extends State<_NoteEditor>
       if (lock != null) _forgetLock = registerLinkLockSignal(lock);
       lock?.addListener(_lockFired);
     }
-    if (oldWidget.options.flushSignal != widget.options.flushSignal) {
-      oldWidget.options.flushSignal?.removeListener(_flushInput);
-      widget.options.flushSignal?.addListener(_flushInput);
-    }
+    oldWidget.options.stopListening(flush: _flushInput, clearHistory: _clearHistory);
+    widget.options.listen(flush: _flushInput, clearHistory: _clearHistory);
 
     if (oldWidget.box.find != widget.box.find) {
       oldWidget.box.find.removeListener(_findChanged);
@@ -1089,7 +1132,7 @@ class _NoteEditorState extends State<_NoteEditor>
     _forgetLock?.call();
     cancelReadLinkClick(this);
     widget.options.lockSignal?.removeListener(_lockFired);
-    widget.options.flushSignal?.removeListener(_flushInput);
+    widget.options.stopListening(flush: _flushInput, clearHistory: _clearHistory);
     NoteCommandFocus.release(this);
     final live = _live[widget.box.boxId];
     if (live != null && (live..remove(this)).isEmpty) _live.remove(widget.box.boxId);

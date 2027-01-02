@@ -63,12 +63,25 @@ Future<void> pumpPage(WidgetTester t, CanvasController c, AttachmentStore store)
 
 /// Lets real file reads and image decoding finish, then rebuilds. Each real
 /// result is taken in by a pump, and a display copy takes about ten of them.
-/// A test that expects something to appear names it in [until]: a busy machine
-/// can need longer than the fixed rounds, so they go on until it is there (at
-/// most 20 seconds; the test's own check then says what is missing).
+/// A fixed time, so without [until] only to see that something does not happen.
+/// A test that expects something to appear names it in [until] (or waits with
+/// [realUntil]): a busy machine can need longer than the fixed rounds, so they go
+/// on until it is there (at most 20 seconds; the test's own check then says what
+/// is missing).
 Future<void> settleReal(WidgetTester t, {Finder? until}) async {
   final clock = Stopwatch()..start();
   for (var i = 0; i < 25 || (until != null && until.evaluate().isEmpty && clock.elapsed.inSeconds < 20); i++) {
+    await t.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 10)));
+    await t.pump();
+  }
+}
+
+/// Real time, with frames, until [done]. Fails after 20 s, saying [what] it
+/// waited for.
+Future<void> realUntil(WidgetTester t, bool Function() done, String what) async {
+  final end = DateTime.now().add(const Duration(seconds: 20));
+  while (!done()) {
+    if (DateTime.now().isAfter(end)) fail('timed out waiting for $what');
     await t.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 10)));
     await t.pump();
   }

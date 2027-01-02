@@ -29,6 +29,7 @@ import 'package:noted_core/noted_core.dart';
 import 'support/counting_io.dart';
 import 'support/io_trace.dart';
 import 'support/notebook_folder.dart';
+import 'support/user_move.dart';
 
 Map<String, Object?> _doc(String text) => {
   'document': {
@@ -235,7 +236,7 @@ void main() {
       box('only in the original', 200),
     );
     kill(first);
-    File(pathOf('$id.canvas')).deleteSync();
+    await userDelete(File(pathOf('$id.canvas')));
     File(pathOf('$id-icloud-c0ffee01.canvas'))
         .writeAsStringSync(writePage(base.insertNode(s.inIcloud)));
     File(pathOf('$id-recovered-c0ffee02.canvas'))
@@ -496,7 +497,7 @@ void main() {
     Future<_S> promoted({bool open = false}) async {
       final s = await begin();
       await s.nb.adoptUnlistedPageFile(dupOf(s), s.id);
-      File(dupOf(s)).deleteSync();
+      await userDelete(File(dupOf(s)));
       await s.nb.filesChanged([dupOf(s)]);
       await s.nb.checkFolders();
       await s.nb.checkFolders();
@@ -582,9 +583,9 @@ void main() {
         reason: 'C is typed with the page id',
       );
       final gone = Directory(awayFrom(bdir.path));
-      bdir.renameSync(gone.path);
+      await userMove(bdir, gone.path);
       await s.nb.checkFolders();
-      gone.renameSync(bdir.path);
+      await userMove(gone, bdir.path);
       await s.nb.checkFolders();
       await s.nb.checkFolders();
       await s.nb.flush();
@@ -919,9 +920,9 @@ void main() {
       hold.complete();
       await s.nb.flush();
       final gone = Directory(awayFrom(bdir.path));
-      bdir.renameSync(gone.path);
+      await userMove(bdir, gone.path);
       await s.nb.checkFolders();
-      gone.renameSync(bdir.path);
+      await userMove(gone, bdir.path);
       await s.nb.checkFolders();
       await s.nb.checkFolders();
       await s.nb.checkFolders();

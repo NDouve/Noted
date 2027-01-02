@@ -281,11 +281,16 @@ class PageTreeViewState extends State<PageTreeView> implements PageTreeActions {
       rows.add(SidebarGroupRule(palette: palette));
       rows.add(SidebarGroupLabel(title: 'Binders', palette: palette, height: 22));
     }
-    final cantOpen = <UnreadablePage>[
-      ..._nb.unreadable.where((u) => !_nb.hasLandedNotice(u.path)),
-      ..._nb.recoveryDamaged,
-      ..._nb.discoveryNotes,
-    ];
+    final cantOpen = <UnreadablePage>[];
+    // A file of a page that is listed from another place opens: it has its own list.
+    final versions = <(UnreadablePage, ({String title, String text}))>[];
+    void sort(UnreadablePage u) {
+      final v = _nb.otherVersion(u);
+      v == null ? cantOpen.add(u) : versions.add((u, v));
+    }
+
+    _nb.unreadable.where((u) => !_nb.hasLandedNotice(u.path)).forEach(sort);
+    cantOpen.addAll([..._nb.recoveryDamaged, ..._nb.discoveryNotes]);
     final held = _nb.heldAiWrites;
     final keptHolds = _nb.keptEditsHolds;
     final unfinished = _nb.unfinishedSaves;
@@ -306,7 +311,7 @@ class PageTreeViewState extends State<PageTreeView> implements PageTreeActions {
       copies.addAll([for (final r in _nb.binderCopyRows(b)) (b, r)]);
       // A binder whose folder is away keeps its pages listed, greyed.
       if (!b.available && !b.readOnly && !b.missing) continue;
-      cantOpen.addAll(b.unreadable.where((u) => !_nb.hasLandedNotice(u.path)));
+      b.unreadable.where((u) => !_nb.hasLandedNotice(u.path)).forEach(sort);
       for (final e in pagesOf[b.path] ?? const <_Entry>[]) {
         rows.add(_row(context, e, look));
       }
@@ -389,6 +394,13 @@ class PageTreeViewState extends State<PageTreeView> implements PageTreeActions {
                 controller: _scroll,
                 slivers: [
                   SliverList(delegate: SliverChildListDelegate(rows)),
+                  if (versions.isNotEmpty)
+                    SliverList(
+                      delegate: SliverChildListDelegate([
+                        SidebarGroupHeader(title: 'Other versions', disabled: true),
+                        for (final (u, v) in versions) _versionRow(context, u, v),
+                      ]),
+                    ),
                   if (cantOpen.isNotEmpty)
                     SliverList(
                       delegate: SliverChildListDelegate([
@@ -764,7 +776,7 @@ class PageTreeViewState extends State<PageTreeView> implements PageTreeActions {
     Key? menuKey,
     String? status,
   }) {
-    return Tooltip(
+    return NotedTooltip(
       message: reason,
       child: SidebarGroupHeader(
         key: key,
@@ -791,7 +803,7 @@ class PageTreeViewState extends State<PageTreeView> implements PageTreeActions {
     final text = b.reason ?? 'This folder now holds another binder';
     final m = NotedMetrics.of(context);
     // The full text first, the button below it, so the title is never cut off.
-    return Tooltip(
+    return NotedTooltip(
       message: text,
       child: Padding(
         key: ValueKey('binder-other-${b.path}'),
@@ -851,17 +863,52 @@ class PageTreeViewState extends State<PageTreeView> implements PageTreeActions {
     );
   }
 
+  // A gap below a row whose text takes several lines, so it ends where the next begins.
+  Widget _apart(BuildContext context, Widget row) =>
+      Padding(padding: EdgeInsets.only(bottom: NotedMetrics.of(context).space2), child: row);
+
+  // A row of the "Other versions" list: a file of a page that is listed from
+  // another place. Selecting it shows that one instead, and says so.
+  Widget _versionRow(BuildContext context, UnreadablePage u, ({String title, String text}) v) => _apart(
+    context,
+    SidebarRow(
+      key: ValueKey('other-version-${u.path}'),
+      title: v.title,
+      titleLines: 2,
+      status: v.text,
+      wholeStatus: true,
+      onTap: () => _guard(() async {
+        final messenger = ScaffoldMessenger.maybeOf(context);
+        final said = await _nb.openOtherVersion(u);
+        messenger?.showSnackBar(SnackBar(content: Text(said), showCloseIcon: true));
+      }),
+      leading: Icon(
+        Icons.file_copy_outlined,
+        size: NotedMetrics.of(context).icon,
+        color: Theme.of(context).colorScheme.onSurfaceVariant,
+      ),
+    ),
+  );
+
   // A row of the "Can't open" list. An iCloud version row (R5.8) says its own
   // words; an attachment's other version has one action, "Keep it in iCloud".
+  // Edits kept for a page that is not listed open as a preview; their row says
+  // the page and what they wait for.
   Widget _cantOpenRow(BuildContext context, UnreadablePage u) {
     final issue = _nb.cloudVersionIssues.where((i) => i.path == u.path && i.text == u.reason).firstOrNull;
-    final row = Tooltip(
+    final keptTitle = issue == null ? _nb.keptTitle(u.path) : null;
+    final kept = keptTitle != null;
+    final row = NotedTooltip(
       message: plainPageReason(u.reason),
+      excludeFromSemantics: kept, // the row says it
       child: SidebarRow(
         key: issue == null ? null : ValueKey('cloud-version-${u.path}'),
-        title: issue == null ? u.path.split(RegExp(r'[\\/]')).last : issue.text,
-        titleLines: issue == null ? null : 2,
-        disabled: true,
+        title: keptTitle ?? issue?.text ?? u.path.split(RegExp(r'[\\/]')).last,
+        titleLines: issue == null && !kept ? null : 2,
+        status: kept ? u.reason : null,
+        wholeStatus: true,
+        disabled: !kept,
+        onTap: kept ? () => _guard(() => _nb.openKept(u.path)) : null,
         leading: Icon(
           Icons.block_rounded,
           size: NotedMetrics.of(context).icon,
@@ -869,6 +916,7 @@ class PageTreeViewState extends State<PageTreeView> implements PageTreeActions {
         ),
       ),
     );
+    if (kept) return _apart(context, row);
     if (issue == null || !issue.keepable) return row;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -890,7 +938,7 @@ class PageTreeViewState extends State<PageTreeView> implements PageTreeActions {
   // complete copy can be put back while the binder file is missing; any copy can
   // be deleted, after asking.
   Widget _copyRow(BuildContext context, BinderSection b, BinderCopyRow r) {
-    return Tooltip(
+    return NotedTooltip(
       message: '${r.label}. ${r.name}',
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -950,7 +998,7 @@ class PageTreeViewState extends State<PageTreeView> implements PageTreeActions {
   // An AI write kept in recovery that is held back (0229, amended): it is added
   // to the page by the user, or deleted after asking.
   Widget _heldAiRow(BuildContext context, HeldAiWrite h) {
-    return Tooltip(
+    return NotedTooltip(
       message: h.tooltip,
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -1006,7 +1054,7 @@ class PageTreeViewState extends State<PageTreeView> implements PageTreeActions {
           disabled: true,
           leading: Icon(Icons.block_rounded, size: m.icon, color: NotedColors.of(context).textDisabled),
         ),
-        Tooltip(
+        NotedTooltip(
           message: h.path,
           child: Padding(
             padding: pad,
@@ -1050,7 +1098,7 @@ class PageTreeViewState extends State<PageTreeView> implements PageTreeActions {
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         // Above the text, or over it where there is no room: the buttons are under it.
-        Tooltip(
+        NotedTooltip(
           message: u.tooltip,
           positionDelegate: (at) => positionDependentBox(
             size: Size(at.overlaySize.width, at.target.dy + at.targetSize.height / 2),
@@ -1103,7 +1151,7 @@ class PageTreeViewState extends State<PageTreeView> implements PageTreeActions {
   Widget _binderHeader(BuildContext context, BinderSection b, _Entry? e, _TreeLook look) {
     if (!b.available) {
       final unreadable = b.status == BinderStatus.unreadable;
-      return Tooltip(
+      return NotedTooltip(
         message: [
           b.reason ?? '',
           if (_nb.binderMovedTo(b.path).isNotEmpty) 'This binder is now in ${_nb.binderMovedTo(b.path).join(', ')}',

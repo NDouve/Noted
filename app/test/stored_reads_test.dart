@@ -43,11 +43,20 @@ const String _failClosed = 'outside the lock; any error counts as not holding (d
 typedef _Allowed = ({int count, String reason});
 
 const Map<String, _Allowed> _allowed = {
+  'app/lib/src/update/update_document.dart::NotebookDocument.show::open': (count: 1, reason: _notFile),
+  'app/lib/src/update/update_feed.dart::UpdateFeed.download::openSync': (count: 1, reason: _writeOnly),
+  'app/lib/src/update/update_run.dart::readSmall::readAsBytesSync': (count: 1, reason: _appState),
+  'app/lib/src/update/update_windows.dart::_Process.release::open': (count: 1, reason: _notFile),
+  'app/lib/src/update/update_windows.dart::_localAppData::open': (count: 2, reason: _notFile),
   // App state in the data folder, never in a storage location.
   'app/lib/src/app_settings.dart::AppSettings._read::readAsStringSync': (count: 1, reason: _appState),
+  'app/lib/src/app_settings.dart::AppSettings._readAgain::readAsBytesSync': (count: 1, reason: _appState),
   'app/lib/src/install_id.dart::InstallId.load::readAsStringSync': (count: 1, reason: _cache),
   'app/lib/src/notebook.dart::Notebook._readSettingsBytesInner::readAsBytes': (count: 1, reason: _appState),
   'app/lib/src/icloud_folders.dart::IcloudFolders._readList::readAsBytes': (count: 2, reason: _appState),
+  'app/lib/src/icloud_folders.dart::IcloudFolders._mutate::readAsBytes': (count: 1, reason: _appState),
+  'app/lib/src/icloud_folders.dart::IcloudFolders._retireKept::readAsBytes': (count: 1, reason: _appState),
+  'app/lib/src/icloud_folders.dart::IcloudFolders._retireKept::readAsBytesSync': (count: 1, reason: _appState),
   'app/lib/src/ai/ai_access_service.dart::AiAccessService._rawLog::readAsBytesSync': (count: 1, reason: _appState),
   'app/lib/src/ai/ai_access_service.dart::AiAccessService.mcpLogEntries::readAsBytesSync': (count: 1, reason: _appState),
   // The texts a steward replaced: in app data, never synced.
@@ -82,7 +91,9 @@ const Map<String, _Allowed> _allowed = {
   'app/lib/src/recovery_store.dart::RecoveryStore._deleteNow::readAsBytes': (count: 1, reason: _appState),
   'app/lib/src/recovery_store.dart::RecoveryStore._listNow::readAsBytes': (count: 1, reason: _appState),
   'app/lib/src/recovery_store.dart::RecoveryStore._holderStillHolds::readAsStringSync': (count: 1, reason: _appState),
+  'app/lib/src/recovery_store.dart::RecoveryStore._baseOf::readAsStringSync': (count: 1, reason: _appState),
   'app/lib/src/recovery_store.dart::RecoveryStore._entryStillHasText::readAsStringSync': (count: 1, reason: _appState),
+  'app/lib/src/recovery_store.dart::RecoveryStore._othersOf::readAsStringSync': (count: 1, reason: _appState),
   'app/lib/src/recovery_store.dart::RecoveryStore._legacyCanvasHolds::readAsBytes': (count: 1, reason: _appState),
   'app/lib/src/recovery_store.dart::RecoveryStore._markNow::readAsBytes': (count: 1, reason: _appState),
   'app/lib/src/recovery_store.dart::RecoveryStore._settleTmp::readAsStringSync': (count: 1, reason: _appState),
@@ -110,6 +121,7 @@ const Map<String, _Allowed> _allowed = {
   'app/lib/src/icloud_folders.dart::IcloudFolders._landAttachmentVersion::readAsBytes': (count: 1, reason: _ownTemp),
   'app/lib/src/notebook.dart::Notebook.putBackBinderCopy::readAsBytes': (count: 1, reason: _ownTemp),
   'app/lib/src/attachment_copy.dart::copyAttachmentFile::openRead': (count: 1, reason: _ownTemp),
+  'app/lib/src/attachment_copy.dart::writeAttachmentTemp::openRead': (count: 1, reason: _ownTemp),
   'app/lib/src/attachment_copy.dart::_createExclusive::openRead': (count: 2, reason: _ownTemp),
 
   // A source the user or the OS picked (the OS downloads it first).
@@ -184,6 +196,7 @@ const Map<String, _Allowed> _allowed = {
   'packages/noted_connector/lib/src/data_folder.dart::DataFolder.isLockRefused::openSync': (count: 1, reason: _writeOnly), // the lock file
   'packages/noted_connector/lib/src/data_folder.dart::StoreFiles.append::openSync': (count: 1, reason: _writeOnly),
   'app/lib/src/attachment_copy.dart::_streamCopy::open': (count: 1, reason: _writeOnly),
+  'app/lib/src/attachment_copy.dart::writeAttachmentTemp::open': (count: 1, reason: _writeOnly),
   'app/lib/src/attachment_copy.dart::_createExclusive::open': (count: 1, reason: _writeOnly),
   'app/lib/src/working_copies.dart::WorkingCopies.create::open': (count: 1, reason: _writeOnly),
 

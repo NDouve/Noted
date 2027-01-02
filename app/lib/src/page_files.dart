@@ -186,7 +186,7 @@ PageMeta unlistedParent(String id, Iterable<String> types) =>
 /// can't be looked in (null: one that isn't available) say nothing.
 bool mayHoldPage(String? folder, String id) {
   if (folder == null) return true;
-  final path = '$folder${Platform.pathSeparator}$id${PageStore.extension}';
+  final path = PageStore(Directory(folder)).pathFor(id);
   if (hasStub(path)) return true;
   try {
     File(path).lengthSync();

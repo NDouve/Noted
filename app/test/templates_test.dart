@@ -17,10 +17,10 @@ import 'package:noted/main.dart';
 import 'package:noted/src/home.dart';
 import 'package:noted/src/notebook.dart';
 import 'package:noted_core/noted_core.dart';
-import 'support/real_io.dart';
 import 'support/settle_saves.dart';
 import 'support/notebook_folder.dart';
 import 'support/raw_fields.dart';
+import 'support/user_move.dart';
 
 Map<String, Object?> doc(String text) => {
   'document': {
@@ -686,7 +686,7 @@ void main() {
         await nb.deleteTemplate(item); // the file is gone: the picker drops it, and the notice says the rest
         await tick();
         expect(File(item.path).existsSync(), isFalse);
-        expect(notices.single, 'The template was deleted; the binder changed, so its files were kept.');
+        expect(notices.single, 'The template was deleted; the binder changed, so any files that are left were kept.');
         expect(a.listSync().whereType<File>(), hasLength(1), reason: 'one went before the replacement, one stays');
         await expectUnchanged();
       });
@@ -936,7 +936,7 @@ void main() {
         await nb2.deleteTemplate(item);
         await tick();
         expect(a.listSync().whereType<File>(), hasLength(1), reason: 'the first went, the rest stays');
-        expect(notices.single, contains('another copy of the template may need them'));
+        expect(notices.single, contains('Any files that are left were kept because another copy of the template may need them'));
       });
 
       test('the same template synced back to the deleted path between two asset deletes stops the cleanup', () async {
@@ -952,7 +952,7 @@ void main() {
         await tick();
         expect(File(item.path).readAsStringSync(), text, reason: 'the copy is untouched');
         expect(a.listSync().whereType<File>(), hasLength(1), reason: 'the first went, the rest stays');
-        expect(notices.single, contains('another copy of the template may need them'));
+        expect(notices.single, contains('Any files that are left were kept because another copy of the template may need them'));
         expect(t.id, isNotEmpty);
       });
     });
@@ -980,7 +980,7 @@ void main() {
       final (a, assets) = await appTemplate(nb);
       final b = await nb.savePageAsTemplate(nb.currentId!, name: 'B');
       final other = File('${appTemplates().path}/Other.notedtemplate');
-      File('${appTemplates().path}/${b.id}.notedtemplate').renameSync(other.path);
+      await userMove(File('${appTemplates().path}/${b.id}.notedtemplate'), other.path);
       final items = (await nb.listTemplates(TemplateKind.page)).items;
       final item = items.firstWhere((i) => i.template.id == a.id);
       final text = File(item.path).readAsStringSync();
@@ -1093,26 +1093,17 @@ void main() {
     );
 
     Future<void> settle(WidgetTester tester) async {
-      for (var i = 0; i < 10; i++) {
-        await tester.pump(const Duration(milliseconds: 100));
-        await tester.runAsync(() => realIoPause(50));
-      }
+      await settleIdle(tester, [nb], turns: 10);
       await tester.pumpAndSettle();
     }
 
     Future<void> untilCount(WidgetTester tester, Directory d, int n) async {
-      for (var i = 0; i < 60 && tplFiles(d).length != n; i++) {
-        await tester.runAsync(() => realIoPause(50));
-        await tester.pump(const Duration(milliseconds: 50));
-      }
+      await pumpUntil(tester, () => tplFiles(d).length == n, '$n template files');
       expect(tplFiles(d), hasLength(n));
     }
 
     Future<void> untilFound(WidgetTester tester, Finder f) async {
-      for (var i = 0; i < 40 && f.evaluate().isEmpty; i++) {
-        await tester.runAsync(() => realIoPause(50));
-        await tester.pump(const Duration(milliseconds: 50));
-      }
+      await pumpUntil(tester, () => f.evaluate().isNotEmpty, '$f');
       expect(f, findsOneWidget);
     }
 
@@ -1133,10 +1124,7 @@ void main() {
 
     Future<void> finish(WidgetTester tester) async {
       await tester.pumpWidget(const SizedBox());
-      for (var i = 0; i < 4; i++) {
-        await tester.pump(const Duration(milliseconds: 100));
-        await tester.runAsync(() => realIoPause(30));
-      }
+      await settleIdle(tester, opened, turns: 4);
       for (final nb in [...opened]) {
         await settleSaves(tester, nb);
       }
@@ -1144,10 +1132,7 @@ void main() {
     }
 
     Future<void> tapWhenFound(WidgetTester tester, Finder f) async {
-      for (var i = 0; i < 60 && f.evaluate().isEmpty; i++) {
-        await tester.runAsync(() => realIoPause(50));
-        await tester.pump(const Duration(milliseconds: 50));
-      }
+      await pumpUntil(tester, () => f.evaluate().isNotEmpty, '$f');
       await tester.runAsync(() => tester.tap(f));
       await settle(tester);
     }
@@ -1177,7 +1162,7 @@ void main() {
 
       // A standalone page: no choice of place; Enter saves under the title.
       await pageMenu(tester, 'Save as template…');
-      expect(find.text('Save as template'), findsOneWidget);
+      await untilFound(tester, find.text('Save as template'));
       expect(find.byKey(const ValueKey('template-where-binder')), findsNothing);
       expect(find.widgetWithText(TextField, 'Alpha'), findsOneWidget);
       await tester.testTextInput.receiveAction(TextInputAction.done);
@@ -1190,23 +1175,22 @@ void main() {
       await tester.pump(const Duration(milliseconds: 500));
       await tester.pumpAndSettle();
       await tapAsync(tester, find.text('Save as template…'));
-      expect(find.byKey(const ValueKey('template-where-binder')), findsOneWidget);
+      await untilFound(tester, find.byKey(const ValueKey('template-where-binder')));
       await tester.enterText(find.byKey(const ValueKey('template-name')), 'Bound plan');
       await tapAsync(tester, find.text('Save'));
       await untilCount(tester, Directory('${binderDir.path}/templates'), 1);
+      await settleLong(tester, [nb]);
       expect(tplFiles(appTemplates()), hasLength(1));
 
       await tester.tap(find.byTooltip('Page options').last);
       await tester.pump(const Duration(milliseconds: 500));
       await tester.pumpAndSettle();
       await tapAsync(tester, find.text('Save as template…'));
+      await untilFound(tester, find.byKey(const ValueKey('template-where-app')));
       await tester.tap(find.byKey(const ValueKey('template-where-app')));
       await tester.pump();
       await tapAsync(tester, find.text('Save'));
-      for (var i = 0; i < 40 && tplFiles(appTemplates()).length < 2; i++) {
-        await tester.runAsync(() => realIoPause(50));
-        await tester.pump(const Duration(milliseconds: 50));
-      }
+      await untilCount(tester, appTemplates(), 2);
       expect(tplFiles(appTemplates()), hasLength(2));
       await finish(tester);
     });
@@ -1224,7 +1208,13 @@ void main() {
       await tapAsync(tester, find.text('Alpha template'));
       // No question about where to store it: the default folder is used.
       expect(find.text('Where should this page be stored?'), findsNothing);
-      await settle(tester);
+      await pumpUntil(
+        tester,
+        () => pages.listSync().where((f) => f.path.endsWith('.canvas')).length > before,
+        'the new page file',
+      );
+      await settleLong(tester, [nb]);
+      expect(find.text('Where should this page be stored?'), findsNothing);
       expect(pages.listSync().where((f) => f.path.endsWith('.canvas')), hasLength(before + 1));
       final page = await tester.runAsync(() => loadPage(nb, nb.currentId!));
       expect(page!.meta.title, 'Alpha');
@@ -1245,9 +1235,11 @@ void main() {
       await tapAsync(tester, find.text('Delete').last);
       // Only the built-in template is left (it has no delete button).
       await untilCount(tester, appTemplates(), 0);
-      for (var i = 0; i < 10 && find.text('Alpha template').evaluate().isNotEmpty; i++) {
-        await settle(tester);
-      }
+      await pumpUntil(
+        tester,
+        () => find.text('Built in').evaluate().isNotEmpty && find.text('Alpha template').evaluate().isEmpty,
+        'the list without the deleted template',
+      );
       expect(find.text('Built in'), findsOneWidget);
       expect(find.text('Alpha template'), findsNothing);
       expect(find.byTooltip('Delete template'), findsNothing);
@@ -1260,10 +1252,8 @@ void main() {
       await untilFound(tester, find.text('Again'));
       await tapAsync(tester, find.text('Again'));
       // Making the page reads and writes files: wait for it.
-      for (var i = 0; i < 60 && nb.tree.childrenOf(parent).isEmpty; i++) {
-        await tester.runAsync(() => realIoPause(50));
-        await tester.pump(const Duration(milliseconds: 50));
-      }
+      await pumpUntil(tester, () => nb.tree.childrenOf(parent).isNotEmpty, 'the new subpage');
+      await settleLong(tester, [nb]);
       expect(nb.tree.childrenOf(parent), hasLength(1));
       await finish(tester);
     });
@@ -1283,7 +1273,7 @@ void main() {
       await tester.pump(const Duration(milliseconds: 500));
       await tester.pumpAndSettle();
       await tapAsync(tester, find.text('Save as template…'));
-      expect(find.text('Save binder as template'), findsOneWidget);
+      await untilFound(tester, find.text('Save binder as template'));
       expect(find.byKey(const ValueKey('template-where-binder')), findsNothing);
       await tester.testTextInput.receiveAction(TextInputAction.done);
       await settle(tester);
@@ -1301,11 +1291,12 @@ void main() {
         await tapAsync(tester, find.text('New binder from template…'));
         await tapWhenFound(tester, find.descendant(of: find.byType(AlertDialog), matching: find.text('Work')));
         // The binder is listed before its cover is shown (the add still checks the folder once more).
-        for (var i = 0; i < 400 && (nb.binders.length < expected || nb.cover?.path != nb.binders.last.path); i++) {
-          await tester.runAsync(() => realIoPause(50));
-          await tester.pump(const Duration(milliseconds: 50));
-        }
-        await settle(tester);
+        await pumpUntil(
+          tester,
+          () => nb.binders.length >= expected && nb.cover?.path == nb.binders.last.path,
+          'the new binder and its cover',
+        );
+        await settleLong(tester, [nb]);
       }
 
       await fromTemplate(2);

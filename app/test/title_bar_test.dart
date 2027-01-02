@@ -6,6 +6,7 @@ import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:noted/main.dart';
@@ -18,6 +19,15 @@ import 'package:noted/src/window_channel.dart';
 import 'package:noted_core/noted_core.dart';
 
 import 'support/notebook_folder.dart';
+
+/// The text under [finder] has the height it needs, and lies within [parent].
+void _fits(WidgetTester t, Finder finder, Finder parent) {
+  final text = t.renderObject<RenderParagraph>(find.descendant(of: finder, matching: find.byType(RichText), matchRoot: true));
+  expect(text.size.height, greaterThanOrEqualTo(text.getMaxIntrinsicHeight(double.infinity) - 0.5));
+  final inner = t.getRect(finder), outer = t.getRect(parent);
+  expect(inner.top, greaterThanOrEqualTo(outer.top - 0.5));
+  expect(inner.bottom, lessThanOrEqualTo(outer.bottom + 0.5));
+}
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -110,6 +120,25 @@ void main() {
       final w = t.getTopLeft(find.byKey(const ValueKey('title-bar-wordmark')));
       expect(w.dx * dpr, closeTo(word.$1, 1e-6));
       expect(w.dy * dpr, closeTo(word.$2, 1e-6));
+    });
+  }
+
+  // VIS-02. The height is the native caption's, so the text is clamped to it.
+  for (final scale in [1.0, 1.5, 2.0, 3.0]) {
+    testWidgets('the wordmark is whole in the 40 px bar with text at $scale', (t) async {
+      view(t);
+      t.platformDispatcher.textScaleFactorTestValue = scale;
+      addTearDown(t.platformDispatcher.clearTextScaleFactorTestValue);
+      await t.pumpWidget(bare());
+      await t.pump();
+      final bar = find.byKey(const ValueKey('title-bar'));
+      final wordmark = find.byKey(const ValueKey('title-bar-wordmark'));
+      expect(t.getSize(bar).height, 40);
+      _fits(t, wordmark, bar);
+      final shown = scale > 2 ? 2.0 : scale;
+      expect(t.getSize(wordmark).height, 20 * shown);
+      if (scale == 1) expect(t.getTopLeft(wordmark), const Offset(38, 10));
+      expect(t.takeException(), isNull);
     });
   }
 
@@ -212,10 +241,10 @@ void main() {
       );
     });
 
-    tearDown(() {
+    tearDown(() async {
       appWindow = null;
       nb.dispose();
-      dir.deleteSync(recursive: true);
+      await deleteTestFolder(dir);
     });
 
     testWidgets('enable runs just before the app screen, with the window handed on', (t) async {
@@ -301,12 +330,14 @@ void main() {
       expect(find.byKey(const ValueKey('brand-mark')), findsOneWidget, reason: 'only the title bar has it');
       expect(find.byKey(const ValueKey('brand-wordmark')), findsNothing);
       expect(t.getTopLeft(find.byKey(const ValueKey('menu-top-File'))).dy, greaterThanOrEqualTo(40));
-      // The menu bar shares the title bar's surface.
+      // The menu bar shares the title bar's ground, bg-app.
       final scheme = Theme.of(t.element(find.byType(TitleBar))).colorScheme;
       final bar = t.widget<DecoratedBox>(
         find.descendant(of: find.byType(AppMenuBar), matching: find.byType(DecoratedBox)).first,
       );
-      expect((bar.decoration as BoxDecoration).color, scheme.surface);
+      expect((bar.decoration as BoxDecoration).color, scheme.surfaceContainerLow);
+      final title = t.widget<DecoratedBox>(find.byKey(const ValueKey('title-bar')));
+      expect((title.decoration as BoxDecoration).color, scheme.surfaceContainerLow);
     });
 
     testWidgets('without the frame (other platforms): no title bar, the menu bar keeps the brand', (t) async {

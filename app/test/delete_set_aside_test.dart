@@ -18,8 +18,13 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:noted/main.dart';
 import 'package:noted/src/notebook.dart';
 import 'package:noted_core/noted_core.dart';
+
+import '../../packages/noted_core/test/support/files_under.dart';
+import 'support/busy_retry.dart';
 import 'support/notebook_folder.dart';
 import 'support/page_reads.dart';
+import 'support/real_io.dart' show Polled, realIoScale;
+import 'support/user_move.dart';
 
 class _Refuser implements StorageCoordinator {
   _Refuser(this.refuse);
@@ -81,6 +86,7 @@ void main() {
   late List<String> notices;
   Future<void> Function(String, String)? hook;
   late _FailStore store;
+  late FolderLocks locks;
 
   setUp(() async {
     root = await Directory.systemTemp.createTemp('noted_set_aside');
@@ -92,6 +98,7 @@ void main() {
     notices = [];
     hook = null;
     store = _FailStore(pages);
+    locks = FolderLocks();
     storedReadObserver = pageReadsInto(reads);
     Notebook.pairLockLimit = const Duration(milliseconds: 150);
     Notebook.pairRetryDelay = const Duration(milliseconds: 10);
@@ -118,6 +125,7 @@ void main() {
       buildModules(),
       saveDelay: Duration.zero,
       bindersFile: File('${app.path}/binders.json'),
+      folderLocks: locks,
     );
     nb.syncHook = (point, path) async => hook?.call(point, path);
     nb.attachmentNotices.listen(notices.add);
@@ -154,13 +162,14 @@ void main() {
   ];
 
   Directory trashDir() => Directory('${app.path}/deleted-attachments');
-  List<File> trashFiles() => trashDir().existsSync() ? trashDir().listSync(recursive: true).whereType<File>().toList() : [];
+  List<File> trashFiles() => filesUnder(trashDir());
   File live(String id, int n, [Directory? dir]) => File('${(dir ?? pages).path}/${assetsFolderName(id)}/${hashName(n)}');
 
   Future<void> until(bool Function() ok, {int ms = 5000, String what = 'the condition'}) async {
-    final end = DateTime.now().add(Duration(milliseconds: ms));
-    while (!ok()) {
-      if (DateTime.now().isAfter(end)) fail('timed out waiting for $what');
+    final end = DateTime.now().add(Duration(milliseconds: ms) * realIoScale);
+    final asked = Polled(ok);
+    while (!asked.holds()) {
+      if (DateTime.now().isAfter(end)) fail('timed out waiting for $what${asked.lastError}');
       await Future<void>.delayed(const Duration(milliseconds: 20));
     }
   }
@@ -459,7 +468,7 @@ void main() {
         expect(left, 2, reason: 'one file went before the restore, none after it');
         hook = null;
         await nb.checkFile('${pages.path}/$a.canvas');
-        await until(() => live(a, 1).existsSync() || live(a, 2).existsSync() || live(a, 3).existsSync(), what: 'the restore');
+        await until(() => [1, 2, 3].where((i) => live(a, i).existsSync()).length == left, what: 'the restore of both');
         await reloadAgrees(nb, listed: {keep, a});
       });
 
@@ -468,17 +477,23 @@ void main() {
         final (nb, a, _) = await world(files: 1);
         final text = File('${pages.path}/$a.canvas').readAsStringSync();
         final deleted = await nb.delete(a);
+        var checked = false;
         hook = (point, path) async {
-          if (point == 'expiry-final-check') File('${pages.path}/$a.canvas').writeAsStringSync(text);
+          if (point != 'expiry-final-check') return;
+          checked = true;
+          File('${pages.path}/$a.canvas').writeAsStringSync(text);
         };
         nb.discardDeleted(deleted);
-        await quiet();
+        await until(() => checked, what: 'the final check');
+        // The final check runs under the folder's lock, with the file open:
+        // this turn comes once it has decided and closed the file.
+        await locks.run(pages, () async {});
         hook = null;
         final left = inPlaceSet
             ? inPlace(a).expand((d) => d.listSync()).whereType<File>().toList()
             : trashFiles();
         expect(left, hasLength(1), reason: 'the final check saw the page');
-        expect(left.single.readAsBytesSync(), bytesOf(1));
+        expect(await readBytesWhenFree(left.single), bytesOf(1));
       });
     }
   });
@@ -567,12 +582,12 @@ void main() {
       final deleted = await nb.delete(a);
       final away = Directory('${root.path}/pages-away');
       hook = (point, path) async {
-        if (point == 'expiry-final-check') pages.renameSync(away.path);
+        if (point == 'expiry-final-check') await userMove(pages, away.path);
       };
       nb.discardDeleted(deleted);
       await quiet();
       hook = null;
-      if (away.existsSync()) away.renameSync(pages.path);
+      if (away.existsSync()) await userMove(away, pages.path);
       expect(trashFiles(), hasLength(1), reason: 'kept');
     });
   });
@@ -684,7 +699,7 @@ void main() {
     final a = await nb.createPage();
     final sub = await nb.createPage(parentId: a);
     await nb.flush();
-    File('${pages.path}/$sub.canvas').renameSync('${extra.path}/$sub.canvas');
+    await userMove(File('${pages.path}/$sub.canvas'), '${extra.path}/$sub.canvas');
     await nb.checkFile('${pages.path}/$sub.canvas');
     await nb.checkFile('${extra.path}/$sub.canvas');
     expect(nb.tree.childrenOf(a).map((m) => m.id), [sub], reason: 'the subpage is still under a');
@@ -971,7 +986,7 @@ void main() {
 
     test('three kept runs end the record: the page coming back later gets no restore', () async {
       final (nb, a, _, deleted, text) = await restoredButUnlisted();
-      File('${pages.path}/$a.canvas').deleteSync(); // sync's file is a not yet listed page, named for it
+      await userDelete(File('${pages.path}/$a.canvas')); // sync's file is a not yet listed page, named for it
       File('${pages.path}/$a-damaged.canvas').writeAsStringSync('{ not a page');
       nb.discardDeleted(deleted);
       await quiet();
@@ -996,7 +1011,7 @@ void main() {
       final (nb, a, _, deleted, text) = await restoredButUnlisted();
       final other = await nb.createPage();
       await nb.flush();
-      File('${pages.path}/$a.canvas').deleteSync();
+      await userDelete(File('${pages.path}/$a.canvas'));
       File('${pages.path}/$a-damaged.canvas').writeAsStringSync('{ not a page'); // the first run is kept
       nb.discardDeleted(deleted);
       await quiet();
@@ -1052,7 +1067,7 @@ void main() {
       // (and the test seam that lets a test call it)
       expect(calls, [
         'static Future<void> removeDirForTest(Directory d) => _removeDir(d);',
-        'if (stash.isEmpty && keepTrash.isEmpty) await _removeDir(trash);',
+        'if (stash.isEmpty && keepTrash.isEmpty) await _removeDir(trash, expect: check);',
       ]);
       expect(text.contains('_removeSetAside'), isFalse);
       expect(text.contains('removeVerifiedSources'), isFalse, reason: 'no copy-then-delete');

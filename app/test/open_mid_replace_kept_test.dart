@@ -14,6 +14,7 @@ import 'package:noted/src/notebook.dart';
 import 'package:noted/src/save_trouble.dart';
 
 import 'support/trouble_world.dart';
+import 'support/user_move.dart';
 
 void main() {
   late TroubleWorld w;
@@ -40,12 +41,12 @@ void main() {
     final (nb, id, _) = await kept();
     final file = w.pageFile(id);
     final moved = File('${file.path}.1-aa-bb.aside');
-    file.renameSync(moved.path);
+    await userMove(file, moved.path);
     final hooks = <String>[];
     nb.syncHook = (point, path) async {
       if (point != 'open-absent-retry') return;
       hooks.add(point);
-      moved.renameSync(file.path);
+      await userMove(moved, file.path);
     };
     await nb.open(id);
     expect(hooks, ['open-absent-retry']);
@@ -54,7 +55,7 @@ void main() {
 
   test('with changes kept and the file gone for good, the preview says it is not there (as before)', () async {
     final (nb, id, _) = await kept();
-    w.pageFile(id).deleteSync();
+    await userDelete(w.pageFile(id));
     await nb.open(id);
     expect(nb.trouble.kind, TroubleKind.preview);
     expect(nb.trouble.reason, "the page file isn't there");
@@ -89,7 +90,7 @@ void main() {
     'a preview refresh whose read ends absent falls back to another page',
     () async {
       final (nb, id, other) = await kept();
-      w.pageFile(id).deleteSync();
+      await userDelete(w.pageFile(id));
       await nb.open(id);
       expect(nb.trouble.reason, "the page file isn't there");
       nb.questioner = (question, title) async => true;
@@ -111,9 +112,9 @@ void main() {
     nb.syncHook = (point, path) async {
       if (point == 'open-replayed' && !renamed) {
         renamed = true;
-        file.renameSync(moved.path);
+        await userMove(file, moved.path);
       } else if (point == 'open-absent-retry' && moved.existsSync()) {
-        moved.renameSync(file.path);
+        await userMove(moved, file.path);
       }
     };
     await nb.open(id);

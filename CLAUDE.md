@@ -95,6 +95,7 @@ When the maintainer says **curate**, update `docs/decisions.md` and nothing else
 - the binder inbox (`Inbox.md`, one per binder, any tool with access to the binder's folder can append; the maintainer, 2026-12-14)
 - binder folders named after their binders, following renames (the maintainer, 2026-12-14)
 - remote AI access (the maintainer, 2026-12-14): one connector core with several deployments (local, a standalone Docker connector, the user's own cloud account such as Cloudflare Workers, later hosting from the desktop app); HTTPS with OAuth; a revocable grant per AI connection; immediate reads; remote writes as queued change requests that a running Noted applies through its normal save path; "Connect an AI" setup for local clients. Direct remote writes wait for their own sign-off
+- the Windows installer and updates from inside Noted (the maintainer, 2026-12-30)
 
 **Out of scope until the maintainer starts the next phase:**
 - binder passwords and binder encryption

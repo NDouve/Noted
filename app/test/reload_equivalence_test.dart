@@ -413,6 +413,7 @@ import 'package:noted_canvas/noted_canvas.dart';
 import 'package:noted_core/noted_core.dart';
 import 'package:noted_sync/noted_sync.dart' show DavIdKind, PullEngine, RoundResult, WebDavClient, WebDavDriver;
 
+import '../../packages/noted_core/test/support/files_under.dart';
 import '../../packages/noted_sync/test/fake_webdav.dart';
 import '../../packages/boxes/encrypted/test/support.dart'
     show FakeEncryptedAccess, encryptedRecord, fakeDerive, noteInner, pageOf, sealBodyFor, sealedData, storedData;
@@ -420,11 +421,14 @@ import '../../packages/noted_sync/test/helpers.dart' show FakeClock;
 import 'support/android_publish.dart';
 import 'support/binder_seams.dart';
 import 'support/busy_retry.dart' show savedText;
-import 'support/real_io.dart' show realIoScale, realIoUntil;
+import 'support/io_trace.dart' show openFilesStay;
+import 'support/real_io.dart' show Polled, realIoPause, realIoScale, realIoUntil;
 import 'support/page_save.dart';
 import 'support/notebook_folder.dart';
 import 'support/page_reads.dart';
 import 'support/preservation.dart' show recoveryEntryIsFor;
+import 'support/trouble_log.dart';
+import 'support/user_move.dart';
 
 // ---------------------------------------------------------------------------
 // Settings
@@ -438,6 +442,13 @@ const int _steps = 10;
 
 /// Seeds that are tried in the long run (`--dart-define=RELOAD_SEEDS=200`).
 const int _extraSeeds = int.fromEnvironment('RELOAD_SEEDS', defaultValue: 0);
+
+/// The first of them (`--dart-define=RELOAD_FROM=5000`).
+const int _extraFrom = int.fromEnvironment('RELOAD_FROM', defaultValue: 1000);
+
+/// What they run (`--dart-define=RELOAD_VARIANT=ai`): `plain`, `ai`, `aiEdits`,
+/// `aiRetry`, `aiAndroid`, `android` or `mcp`.
+const String _extraVariant = String.fromEnvironment('RELOAD_VARIANT', defaultValue: 'plain');
 
 /// One trouble variant for every trouble step (`--dart-define=RELOAD_TROUBLE=edit:busyPersistent`).
 const String _troubleOnly = String.fromEnvironment('RELOAD_TROUBLE');
@@ -480,7 +491,7 @@ Future<T> _busyRetry<T>(Future<T> Function() op) async {
       return await op();
     } on FileSystemException catch (e) {
       final code = e.osError?.errorCode;
-      final busy = Platform.isWindows && (code == 5 || code == 32);
+      final busy = openFilesStay && (code == 5 || code == 32);
       if (!busy || DateTime.now().isAfter(end)) rethrow;
       await Future<void>.delayed(const Duration(milliseconds: 25));
     }
@@ -497,7 +508,7 @@ T _busySync<T>(T Function() op) {
       return op();
     } on FileSystemException catch (e) {
       final code = e.osError?.errorCode;
-      final busy = Platform.isWindows && (code == 5 || code == 32);
+      final busy = openFilesStay && (code == 5 || code == 32);
       if (!busy || DateTime.now().isAfter(end)) rethrow;
       sleep(const Duration(milliseconds: 25));
     }
@@ -509,6 +520,20 @@ String _norm(String p) => p.replaceAll(r'\', '/').toLowerCase();
 /// A page store that can be made to fail or to be raced at exact moments.
 class _Chaos extends PageStore {
   _Chaos(super.directory);
+
+  final Set<String> _chosenIds = {};
+
+  @override
+  void adopt(String pageId, String path) {
+    _chosenIds.add(pageId);
+    super.adopt(pageId, path);
+  }
+
+  /// A launch makes its stores anew, so none of them holds a choice of file.
+  void forgetChoices() {
+    _chosenIds.forEach(unadopt);
+    _chosenIds.clear();
+  }
 
   /// Runs once, before the next write (the compare-and-swap replace or a plain
   /// save): a sync client landing a file at that moment.
@@ -1068,7 +1093,12 @@ class _Run {
   /// that made it, until the notebook's backoff retires it.
   final Set<String> _keptPages = {};
 
+  final TroubleLog _troubles = TroubleLog();
+
   Notebook _make() {
+    for (final s in _stores.values) {
+      s.forgetChoices();
+    }
     final n = Notebook(
     storeOf('pages'),
     modules,
@@ -1092,6 +1122,7 @@ class _Run {
     readOnlyRoots: pullOnly ? [root.path] : const [],
     );
     n.keptNotices.listen((k) => _keptPages.add(k.pageId));
+    _troubles.watch(n);
     return n;
   }
 
@@ -1184,7 +1215,7 @@ class _Run {
   }
 
   /// What an error that is not a failed expectation leaves for the reader: the
-  /// trace and where the model has each page.
+  /// trace, where the model has each page and what the saves said.
   String _failureNote() {
     final pages = [
       for (final e in model.entries) '${_short(e.key)} ${e.value.loc} parent ${e.value.parent == null ? '-' : _short(e.value.parent!)}',
@@ -1200,7 +1231,7 @@ class _Run {
       return '${t.kind.name}${t.reason.isEmpty ? '' : ' (${t.reason})'}, last refused keep: ${why ?? 'none'}';
     }
 
-    return '--- save trouble ---\n${[for (final n in {nb, ..._spare}) of(n)].join('\n')}';
+    return '${_troubles.describe()}\n--- each notebook ---\n${[for (final n in {nb, ..._spare}) of(n)].join('\n')}';
   }
 
   Future<void> _step(int n) async {
@@ -1832,13 +1863,13 @@ class _Run {
         expect(c.restack(x, move), isTrue);
         final dir = dirs[m.loc]!;
         final awayDir = awayFrom(dir.path);
-        await _busyRetry(() async => dir.renameSync(awayDir));
+        await userMove(dir, awayDir);
         await nb.flush();
         expect((await nb.pendingRecovery()).entries.map((e) => e.pageId), [
           id,
         ], reason: 'the reorder was not kept for recovery');
         await nb.checkFolders(); // notices the folder is gone
-        await _busyRetry(() async => Directory(awayDir).renameSync(dir.path));
+        await userMove(Directory(awayDir), dir.path);
         await nb.checkFolders();
         expect((await nb.pendingRecovery()).entries, isEmpty, reason: 'the entry was not replayed');
         m.order = mine;
@@ -2739,7 +2770,7 @@ class _Run {
     final m = model[id]!;
     final st = storeOf(m.loc);
     await _openEdit(id);
-    if (rec.existsSync()) rec.deleteSync(recursive: true);
+    if (rec.existsSync()) await userDelete(rec, recursive: true);
     File(rec.path).writeAsStringSync('in the way');
     st.publishFailures = 5000;
     await nb.flush();
@@ -2767,7 +2798,7 @@ class _Run {
   Future<String?> _editDiscard(String id) async {
     final m = model[id]!;
     final st = storeOf(m.loc);
-    final before = Map<String, _BoxVal>.of(m.boxes);
+    final before = Map<String, _BoxVal>.of(m.boxes), conflictsBefore = {...m.conflicts};
     await _openEdit(id);
     st.publishFailures = 500;
     await nb.flush();
@@ -2777,6 +2808,9 @@ class _Run {
     m.boxes
       ..clear()
       ..addAll(before);
+    m.conflicts
+      ..clear()
+      ..addAll(conflictsBefore); // a removed box took its conflict along
     expect(nb.trouble.isTrouble, isFalse);
     return 'edit:discardAfterEntry';
   }
@@ -2839,6 +2873,8 @@ class _Run {
     }
     await nb.open(id);
     expect(nb.current!.page.node(y.id), isNotNull, reason: 'the page shows the kept edit');
+    // A preview, which nobody can type in, until the entry's refused delete is tried again.
+    await _until(() => nb.current?.readOnly == false, 'the page to be open for editing');
     _addBox(m, nb.current!);
     final st = storeOf(m.loc);
     st.publishFailures = 5000;
@@ -2891,12 +2927,12 @@ class _Run {
     final dir = dirs[m.loc]!;
     final awayDir = awayFrom(dir.path);
     final text = File(_pathOf(id)).readAsStringSync();
-    await _busyRetry(() async => dir.renameSync(awayDir));
+    await userMove(dir, awayDir);
     await nb.checkFolders();
     final out = await nb.keepClosedForTest(base.insertNode(z), readPage(text), dir.path);
     expect(out.kind, KeepKind.kept);
     expect((await nb.pendingRecovery()).entries, hasLength(1), reason: 'one entry holds both changes');
-    await _busyRetry(() async => Directory(awayDir).renameSync(dir.path));
+    await userMove(Directory(awayDir), dir.path);
     await nb.checkFolders();
     await _replayAll();
     return 'ai:vanishWithEntry';
@@ -2978,7 +3014,7 @@ class _Run {
         movedOk = false;
         nb.syncHook = (p, _) async {
           if (p != 'move-rekeyed') return;
-          await _busyRetry(() async => fromDir.renameSync(awayFrom(fromDir.path)));
+          await userMove(fromDir, awayFrom(fromDir.path));
         };
       case 'move:withEntryRekeyFails':
         movedOk = false;
@@ -2999,14 +3035,14 @@ class _Run {
     restoreRename?.call();
     nb.syncHook = null;
     for (final f in taken) {
-      if (f.existsSync()) f.deleteSync();
+      if (f.existsSync()) await userDelete(f);
       await nb.checkFile(f.path);
     }
     if (taken.isNotEmpty) await nb.checkFolders();
     nb.recoveryStoreForTest?.hook = null;
     if (variant == 'move:withEntryFolderGone') {
       // The folder comes back.
-      await _busyRetry(() async => Directory(awayFrom(fromDir.path)).renameSync(fromDir.path));
+      await userMove(Directory(awayFrom(fromDir.path)), fromDir.path);
       await nb.checkFolders();
     }
     final shareTree = (from == 'pages' || from == 'x') && (to == 'pages' || to == 'x');
@@ -3144,7 +3180,7 @@ class _Run {
     }
     // Clean up what the scenario planted.
     for (final f in rec.listSync()) {
-      if (f is File && f.path.endsWith('.entry')) f.deleteSync();
+      if (f is File && f.path.endsWith('.entry')) await userDelete(f);
     }
     _drop();
     nb = _make();
@@ -3767,7 +3803,7 @@ class _Run {
     }
     restoreHook?.call();
     if (taken != null && taken!.existsSync()) {
-      taken!.deleteSync();
+      await userDelete(taken!);
       await nb.checkFile(taken!.path);
       await nb.checkFolders();
     }
@@ -3817,7 +3853,7 @@ class _Run {
   /// The user's removal of what a step left in both places.
   Future<void> _removeDups() async {
     for (final d in _dups) {
-      File(d.path).deleteSync();
+      await userDelete(File(d.path));
       await nb.checkFile(d.path);
     }
     _dups.clear();
@@ -4114,7 +4150,7 @@ expect(nb.unreadable.any((u) => _norm(u.path) == _norm(dup!.path)), isTrue, reas
         model[id]!.boxes[dupBox!.id] = _val(dupBox);
         // The kept file is put in the page\'s place, as its owner would, then the app restarts.
         await nb.flush();
-        dup.renameSync(_pathOf(id));
+        await userMove(dup, _pathOf(id));
         final kind = _kind;
         await _opRestart();
         _kind = kind;
@@ -4152,7 +4188,7 @@ expect(nb.unreadable.any((u) => _norm(u.path) == _norm(dup!.path)), isTrue, reas
             .where((f) => f.path.contains('-undo-'))
             .toList();
         expect(copies, hasLength(1), reason: 'quitting wrote one copy, of the held page');
-        copies.single.renameSync(_pathOf(removed.last));
+        await userMove(copies.single, _pathOf(removed.last));
         final kind = _kind;
         await _opRestart();
         _kind = kind;
@@ -4284,7 +4320,7 @@ expect(nb.unreadable.any((u) => _norm(u.path) == _norm(dup!.path)), isTrue, reas
           expect(_trashFiles(), isEmpty);
           final copies = dirs[loc]!.listSync().whereType<File>().where((f) => f.path.contains('-undo-')).toList();
           expect(copies, hasLength(1));
-          copies.single.renameSync(_pathOf(id));
+          await userMove(copies.single, _pathOf(id));
           final kind = _kind;
           await _opRestart();
           _kind = kind;
@@ -4458,7 +4494,7 @@ expect(nb.unreadable.any((u) => _norm(u.path) == _norm(dup!.path)), isTrue, reas
     _addBox(m, c);
     final dir = dirs[loc]!;
     final awayDir = awayFrom(dir.path);
-    await _busyRetry(() async => dir.renameSync(awayDir));
+    await userMove(dir, awayDir);
     await nb.flush();
     expect((await nb.pendingRecovery()).entries.map((e) => e.pageId), [
       id,
@@ -4473,7 +4509,7 @@ expect(nb.unreadable.any((u) => _norm(u.path) == _norm(dup!.path)), isTrue, reas
     } else if (away == 'deletedWhileAway') {
       File('$awayDir$sep$id.canvas').deleteSync();
     }
-    await _busyRetry(() async => Directory(awayDir).renameSync(dir.path));
+    await userMove(Directory(awayDir), dir.path);
     final st = storeOf(loc);
     if (away == 'replayFails') {
       // The replay's publish fails: the entry must stay.
@@ -4521,7 +4557,7 @@ expect(nb.unreadable.any((u) => _norm(u.path) == _norm(dup!.path)), isTrue, reas
     _addBox(m, nb.current!);
     final dir = dirs['x']!;
     final awayDir = awayFrom(dir.path);
-    await _busyRetry(() async => dir.renameSync(awayDir));
+    await userMove(dir, awayDir);
     if (asOldBuild) debugDefaultTargetPlatformOverride = TargetPlatform.windows;
     try {
       await nb.flush();
@@ -4547,7 +4583,7 @@ expect(nb.unreadable.any((u) => _norm(u.path) == _norm(dup!.path)), isTrue, reas
     final from = '${root.path}${sep}c1';
     final to = '${root.path}${sep}c2';
     String moved(String p) => p.startsWith(from) ? '$to${p.substring(from.length)}' : p;
-    await _busyRetry(() async => Directory(from).renameSync(to));
+    await userMove(Directory(from), to);
     await _useContainer('c2');
     rec = Directory(moved(rec.path));
     settings = File(moved(settings.path));
@@ -4557,7 +4593,7 @@ expect(nb.unreadable.any((u) => _norm(u.path) == _norm(dup!.path)), isTrue, reas
       dirs[k] = Directory(moved(dirs[k]!.path));
     }
     _stores.clear();
-    if (awayDir != null) await _busyRetry(() async => Directory(moved(awayDir)).renameSync(dirs['x']!.path));
+    if (awayDir != null) await userMove(Directory(moved(awayDir)), dirs['x']!.path);
     await beforeLoad?.call();
     nb = _make();
     _spare.add(nb);
@@ -5485,7 +5521,11 @@ expect(nb.unreadable.any((u) => _norm(u.path) == _norm(dup!.path)), isTrue, reas
   /// is, while every pending entry belongs to a page for which a keep was
   /// announced since the last verify (`keptNotices`: a timed-out or failed
   /// leave-save, or a held-folder keep): the entry can stay until the first
-  /// backoff tick after the save ends. A pending entry of any other page fails
+  /// backoff tick after the save ends. It waits too while the notebook has work
+  /// in flight: a save slower than 3 s is kept while it runs, and once it has
+  /// landed a retire of more than half a second goes on after it. And while the
+  /// entry carries the mark that the page's file has it and its delete, refused
+  /// once, is to be tried again. A pending entry of any other page fails
   /// at once, as the check does (a scheduled backoff is not proof of active
   /// work). A wait adds a line to the trace; on the deadline it fails like that
   /// check, naming the entries and the outstanding work.
@@ -5505,18 +5545,36 @@ expect(nb.unreadable.any((u) => _norm(u.path) == _norm(dup!.path)), isTrue, reas
         return;
       }
       // Nothing tracked explains these entries: the check below reports them.
-      if (unsaved == null && (pending.isEmpty || pending.any((e) => !kept.contains(e.pageId)))) return;
-      final entries = [for (final e in pending) '${_short(e.pageId)}@${_xName(e.folder)} gen ${e.gen}'];
+      bool goes(RecoveryEntry e) => kept.contains(e.pageId) || nb.inFlightForTest != null || e.landed != null && nb.backoffScheduledForTest;
+      if (unsaved == null && (pending.isEmpty || !pending.every(goes))) return;
+      final entries = _entryNotes(pending);
       first ??= 'unsaved: $unsaved; entries $entries';
       if (clock.elapsed > limit) {
         fail(
-          '$where: recovery entries are pending after $limit: entries $entries; unsaved: ${unsaved ?? 'nothing'}; '
-          'in flight: ${nb.inFlightForTest ?? 'nothing'}; busy pages: ${[for (final p in model.keys) if (nb.isBusy(p)) _short(p)]}',
+          '$where: recovery entries are pending after $limit: entries $entries; unsaved: ${unsaved ?? 'nothing'}; ${_workNote()}',
         );
       }
       await Future<void>.delayed(const Duration(milliseconds: 20));
     }
   }
+
+  // What is known of recovery [entries], for a message.
+  List<String> _entryNotes(List<RecoveryEntry> entries) => [
+    for (final e in entries)
+      '${_short(e.pageId)}@${_xName(e.folder)} gen ${e.gen} of ${e.time.toIso8601String()}, '
+          '${e.baseText == null ? 'no base' : 'with its base'}, '
+          'mark: ${switch (e.landed) {
+            null => 'none',
+            final l when l.done => 'done',
+            final l when l.superseded => 'superseded',
+            _ => 'settled',
+          }}'
+          '${nb.recoveryStoreForTest!.isLanded(e.gen) ? ', landed' : ''}${e.consumed == null ? '' : ', a merged copy'}${e.ai == null ? '' : ', an AI write'}',
+  ];
+
+  String _workNote() =>
+      'in flight: ${nb.inFlightForTest ?? 'nothing'}; backoff ${nb.backoffScheduledForTest ? 'scheduled' : 'not scheduled'}; '
+      'busy pages: ${[for (final p in model.keys) if (nb.isBusy(p)) _short(p)]}; problems: ${nb.recoveryProblems}';
 
   Future<void> _verifyDisk(String where) async {
     for (final loc in _locs) {
@@ -5577,7 +5635,7 @@ expect(nb.unreadable.any((u) => _norm(u.path) == _norm(dup!.path)), isTrue, reas
 
   Future<void> _verifyLive(String where) async {
     final recov = await nb.pendingRecovery();
-    expect(recov.entries, isEmpty, reason: '$where: recovery entries are pending');
+    expect(recov.entries, isEmpty, reason: '$where: recovery entries are pending: ${_entryNotes(recov.entries)}; ${_workNote()}');
     expect(recov.problems, isEmpty, reason: '$where: recovery problems');
     expect(nb.recoveryDamaged, isEmpty, reason: '$where: recovery damage');
     // Only the originals a copy-path move kept are listed, as duplicates.
@@ -5611,7 +5669,35 @@ expect(nb.unreadable.any((u) => _norm(u.path) == _norm(dup!.path)), isTrue, reas
     }
   }
 
+  /// The order in which a launch reads the places (`_loadInner`): of two files of
+  /// one page in two places it lists the first, and the other has a row.
+  static const _launchOrder = ['pages', 'a', 'b', 'x'];
+
+  /// Where a launch lists page [id]: its own place, or that of a second file of it
+  /// ([_dups]) that is read earlier. A page that this device moved from there is
+  /// listed where it was moved to, if its own file is there.
+  String _launchLoc(String id) {
+    final places = {
+      model[id]!.loc,
+      for (final d in _dups)
+        if (d.id == id) d.loc,
+    }.toList()..sort((a, b) => _launchOrder.indexOf(a).compareTo(_launchOrder.indexOf(b)));
+    if (places.length == 1) return places.single;
+    final moved = settings.existsSync() ? (jsonDecode(settings.readAsStringSync()) as Map)['movedPages'] : null;
+    if (moved is Map && moved[id] is Map) {
+      final from = moved[id]['from'] as String, to = moved[id]['to'] as String;
+      for (final loc in places.skip(1)) {
+        if (_norm(dirs[places.first]!.path) == _norm(from) && _norm(dirs[loc]!.path) == _norm(to) && File(_pathOf(id, loc)).existsSync()) return loc;
+      }
+    }
+    return places.first;
+  }
+
   Future<void> _verifyFresh(String where) async {
+    // The page a launch makes when it lists no standalone page: every one of the
+    // model is in a binder, or its second file there is listed instead of it.
+    String? firstPage;
+    final makesPage = !model.keys.any((id) => const {'pages', 'x'}.contains(_launchLoc(id)));
     final other = Notebook(
       PageStore(dirs['pages']!),
       modules,
@@ -5633,10 +5719,17 @@ expect(nb.unreadable.any((u) => _norm(u.path) == _norm(dup!.path)), isTrue, reas
           isNotNull,
           reason: '$where: a fresh notebook does not list ${_short(e.key)}',
         );
-        final want = e.value.loc == 'a' ? pathA : (e.value.loc == 'b' ? pathB : null);
-        // A page kept in both places is the one of them a scan lists first.
-        if (!_dups.any((d) => d.id == e.key)) {
-          expect(other.binderOfPage(e.key), want, reason: '$where: fresh binder of ${_short(e.key)}');
+        // A page kept in both places is the one of them a launch lists first; the
+        // other file has a row that says so.
+        final at = _launchLoc(e.key);
+        expect(other.binderOfPage(e.key), at == 'a' ? pathA : (at == 'b' ? pathB : null), reason: '$where: fresh binder of ${_short(e.key)}');
+        for (final d in _dups.where((d) => d.id == e.key && d.loc != e.value.loc)) {
+          expect(_norm(other.folderOfPage(e.key)!), _norm(dirs[at]!.path), reason: '$where: fresh folder of ${_short(e.key)}');
+          final loc = at == d.loc ? e.value.loc : d.loc;
+          final row = [...other.unreadable, for (final b in other.binders) ...b.unreadable].where((u) => u.duplicateOf == e.key).toList();
+          expect(row, hasLength(1), reason: '$where: the row of the other file of ${_short(e.key)}');
+          expect(_norm(File(row.single.path).parent.path), _norm(dirs[loc]!.path), reason: '$where: the place of that row');
+          expect(other.otherVersion(row.single), isNotNull, reason: '$where: that row says where both are');
         }
         await other.open(e.key);
         // A page kept in both places is the one of the two files a scan lists first:
@@ -5664,7 +5757,14 @@ expect(nb.unreadable.any((u) => _norm(u.path) == _norm(dup!.path)), isTrue, reas
         for (final b in other.binders)
           ...b.tree.roots.expand((r) => [r.id, ...b.tree.descendantsOf(r.id)]),
       };
-      expect(listed, model.keys.toSet(), reason: '$where: the pages a fresh notebook lists');
+      if (makesPage) {
+        final made = listed.difference(model.keys.toSet());
+        expect(made, hasLength(1), reason: '$where: a launch with no standalone page makes one, and only one: $listed');
+        firstPage = made.single;
+        expect(_norm(other.folderOfPage(firstPage)!), _norm(dirs['pages']!.path), reason: '$where: the place of the page a launch makes');
+        expect(_disk(firstPage, 'pages').nodes, isEmpty, reason: '$where: the page a launch makes is empty');
+      }
+      expect(listed, {...model.keys, ?firstPage}, reason: '$where: the pages a fresh notebook lists');
       // A merged conflict copy's entry stays until its re-check (0183) and is
       // no edit waiting: the fresh notebook adopts the mark the entry carries,
       // so what it has left is the same set of generations the live one has
@@ -5683,6 +5783,14 @@ expect(nb.unreadable.any((u) => _norm(u.path) == _norm(dup!.path)), isTrue, reas
       );
     } finally {
       other.dispose();
+    }
+    // The walk goes on in the live notebook, which was not restarted: the page the
+    // other one made for itself goes with it.
+    if (firstPage != null) {
+      final made = File(_pathOf(firstPage, 'pages'));
+      await _busyRetry(() async => made.deleteSync());
+      await nb.checkFile(made.path);
+      await nb.checkFolders();
     }
   }
 }
@@ -5886,9 +5994,10 @@ extension _XSteps on _Run {
   Future<void> _xQuiet() => Future<void>.delayed(const Duration(milliseconds: 200));
 
   Future<void> _xUntil(bool Function() ok, String what, {int ms = 6000}) async {
-    final end = DateTime.now().add(Duration(milliseconds: ms));
-    while (!ok()) {
-      if (DateTime.now().isAfter(end)) fail('timed out waiting for $what');
+    final end = DateTime.now().add(Duration(milliseconds: ms) * realIoScale);
+    final asked = Polled(ok);
+    while (!asked.holds()) {
+      if (DateTime.now().isAfter(end)) fail('timed out waiting for $what${asked.lastError}');
       await Future<void>.delayed(const Duration(milliseconds: 20));
     }
   }
@@ -6229,7 +6338,7 @@ extension _XSteps on _Run {
     // The user removes the duplicate, and names the file that stays after its page.
     await _removeDups();
     if (!targetIsDup) {
-      File(atTarget).renameSync(_xFile(to, q));
+      await userMove(File(atTarget), _xFile(to, q));
       await _opRestart();
     }
     return kind;
@@ -6660,6 +6769,11 @@ extension _XSteps on _Run {
       }
     }
 
+    // A page that took in another device's change with nothing to save leaves its
+    // file unstamped, and may then be the page until it is read again (0186, known
+    // limits). The watcher's look reads it.
+    await _xCheckLoc(from);
+
     bool strayThere() => Directory(_assetsPath(id, from)).existsSync();
     bool movedIn() => Directory(_assetsPath(id, to)).existsSync();
     final bf = File('${dirs[from]!.path}$sep$binderFileName');
@@ -6876,7 +6990,7 @@ extension _XSteps on _Run {
 
   /// The files of page [id] kept in its set-aside, in place or in the trash.
   int _xKept(String id, String loc, {required bool inPlace}) => inPlace
-      ? _xAside(id, loc).expand((d) => d.listSync(recursive: true)).whereType<File>().length
+      ? _xAside(id, loc).expand(filesUnder).length
       : _xTrash(id).length;
 
   void _xExpectBack(String id) {
@@ -7045,7 +7159,7 @@ extension _XSteps on _Run {
     expect(_xKept(p, loc, inPlace: inPlace), 0);
     model[p] = m;
     if (form == 'chosen') {
-      planted.renameSync(_xFile(loc, p));
+      await userMove(planted, _xFile(loc, p));
       await _opRestart();
     }
     await verify('after a restore before the watcher, $form (seed $seed)', fresh: true);
@@ -7098,7 +7212,7 @@ extension _XSteps on _Run {
     final r = await _xPage('pages');
     final s = await _xPage('pages', parent: r);
     await nb.flush();
-    File(_pathOf(s)).renameSync(_xFile('x', s));
+    await userMove(File(_pathOf(s)), _xFile('x', s));
     model[s]!.loc = 'x';
     await nb.checkFile(_xFile('pages', s));
     await nb.checkFile(_xFile('x', s));
@@ -7620,7 +7734,7 @@ extension _XSteps on _Run {
     nb.discardDeleted(deleted);
     await _xQuiet();
     nb.syncHook = null;
-    if (away.existsSync()) await _busyRetry(() async => away.renameSync(dir.path));
+    if (away.existsSync()) await userMove(away, dir.path);
     expect(_xTrash(p), hasLength(1), reason: 'kept');
     await _xCheckLoc(m.loc);
     await _xExpired(() => _xTrash(p).isEmpty, m.loc, 'the retried expiry once the listing works');
@@ -7667,7 +7781,7 @@ extension _PreviewReturnSteps on _Run {
     final rebuilds = nb.previewRebuildsForTest;
     // The folder goes away; R lands there; the folder comes back.
     final away = awayFrom(dir.path);
-    await _busyRetry(() async => dir.renameSync(away));
+    await userMove(dir, away);
     await nb.checkFolders();
     await _busyRetry(() => PageStore(Directory(away)).save(p0.insertNode(r)));
     final reached = Completer<void>();
@@ -7681,7 +7795,7 @@ extension _PreviewReturnSteps on _Run {
     };
     final Future<void> back;
     try {
-      await _busyRetry(() async => Directory(away).renameSync(dir.path));
+      await userMove(Directory(away), dir.path);
       back = nb.checkFolders();
       await reached.future.timeout(const Duration(seconds: 10), onTimeout: () => fail('replay never reached its re-read'));
       // Replay is held: this is what the preview shows now.
@@ -8059,6 +8173,8 @@ void main() {
       for (var i = 1; i <= _steps; i++) {
         await run.step(i);
       }
+      // The scripted step is drawn beside the others: a walk without it makes it now.
+      if (ai && !run.kinds.contains(aiKind)) await run._xStep(_steps + 1);
       await run.nb.flush();
       await run.verify('end', fresh: true);
       if (ai) expect(run.kinds, contains(aiKind), reason: 'the AI kind never ran');
@@ -8123,6 +8239,27 @@ void main() {
     expect(found.length, greaterThanOrEqualTo(registered.length + allowed.length), reason: 'an allowlisted name was not found; remove it');
   });
 
+  test('a check that fails says why the edits were not kept', () async {
+    final run = _Run(917);
+    try {
+      await run.start();
+      final id = run.model.keys.first;
+      await run._openEdit(id);
+      if (run.rec.existsSync()) run.rec.deleteSync(recursive: true);
+      File(run.rec.path).writeAsStringSync('in the way');
+      run.storeOf(run.model[id]!.loc).publishFailures = 5000;
+      await expectLater(
+        run.verify('with nowhere to save'),
+        throwsA(isA<TestFailure>().having((e) => e.message, 'message', allOf(contains('--- save trouble ---'), contains('recoveryFailing, page $id, ')))),
+      );
+      File(run.rec.path).deleteSync();
+      run.storeOf(run.model[id]!.loc).publishFailures = 0;
+      await run.nb.retrySave();
+    } finally {
+      await run.stop();
+    }
+  });
+
   test('_resetTried clears every registered counter', () {
     for (final counter in _triedCounters.values) {
       counter['k'] = 1;
@@ -8183,10 +8320,19 @@ void main() {
     );
   }
   for (var i = 0; i < _extraSeeds; i++) {
-    final seed = 1000 + i;
+    if (_extraVariant == 'mcp') break; // the group `mcp:startDuringClosedWrite` below
+    final seed = _extraFrom + i;
     test(
-      'long run, seed $seed',
-      () => sequence(seed),
+      'long run${_extraVariant == 'plain' ? '' : ' ($_extraVariant)'}, seed $seed',
+      () => switch (_extraVariant) {
+        'plain' => sequence(seed),
+        'ai' => sequence(seed, ai: true),
+        'aiEdits' => sequence(seed, ai: true, aiKind: _aiEditsKind),
+        'aiRetry' => sequence(seed, ai: true, aiKind: _aiRetryKind),
+        'aiAndroid' => sequence(seed, ai: true, android: true),
+        'android' => sequence(seed, android: true),
+        _ => throw ArgumentError('RELOAD_VARIANT: $_extraVariant'),
+      },
       timeout: const Timeout(Duration(minutes: 3)),
     );
   }
@@ -8340,7 +8486,7 @@ void main() {
         final away = await run._vanishAndQuit(asOldBuild: true);
         // The old build's rename failed: the complete entry is left as a tmp.
         final entry = run.rec.listSync().whereType<File>().singleWhere((f) => f.path.endsWith('.entry'));
-        entry.renameSync('${entry.path}.1-1.tmp');
+        await userMove(entry, '${entry.path}.1-1.tmp');
         await run.containerMove(
           awayDir: away,
           beforeLoad: () async {
@@ -8897,7 +9043,7 @@ void main() {
       final oldBinderFile = '${oldDir.path}${run.sep}$binderFileName';
       // The net effect of the pull's moves: the folder is under its new name.
       final newDir = '${run.root.path}${run.sep}Alpha moved';
-      await _busyRetry(() async => oldDir.renameSync(newDir));
+      await userMove(oldDir, newDir);
       run.dirs['a'] = Directory(newDir);
       run.pathA = newDir;
       // The same round: the page changed, and a file was added to its attachments.
@@ -9419,7 +9565,7 @@ void main() {
     // Leaves the move done, the old save held in its retirement read (released
     // by `releaseRead`), the model updated, and returns the page, its added box
     // U and the page's two stores.
-    Future<({String id, String u, Completer<void> releaseRead})> stageDetachedMove(_Run run) async {
+    Future<({String id, String u, Completer<void> releaseRead})> detachMove(_Run run, List<Completer<void>> holds) async {
       final id = run.model.entries.firstWhere((e) => e.value.loc == 'a' && e.value.parent == null && run._subtree(e.key).length == 1).key;
       final m = run.model[id]!;
       final src = run.storeOf('a');
@@ -9441,12 +9587,24 @@ void main() {
         ..stallId = id;
       final atRekeyed = Completer<void>();
       final releaseMove = Completer<void>();
+      final releaseRead = Completer<void>();
+      holds.addAll([stall, releaseMove, releaseRead]);
       run.nb.syncHook = (point, _) async {
         if (point != 'move-rekeyed' || atRekeyed.isCompleted) return;
         atRekeyed.complete();
         await releaseMove.future;
       };
-      final moving = run._moveTo(id, 'pages');
+      // The save waits for its retirement at most half a second, and then lets go of
+      // the page: that time does not pass here, however long the steps below take.
+      final moving = runZoned(
+        () => run._moveTo(id, 'pages'),
+        zoneSpecification: ZoneSpecification(
+          createTimer: (_, parent, zone, d, f) {
+            final by = '${StackTrace.current}'.split('\n').where((l) => l.contains('package:noted/')).firstOrNull ?? '';
+            return parent.createTimer(zone, by.contains('Notebook._retireSoon ') ? const Duration(days: 1) : d, f);
+          },
+        ),
+      );
 
       // 3. At the hook the close-save has timed out and been kept, and the move
       //    has copied the kept entry to the destination's key.
@@ -9455,7 +9613,6 @@ void main() {
 
       // 4-5. The source save is released; its retirement read is done and held.
       final readCaptured = Completer<String>();
-      final releaseRead = Completer<void>();
       src
         ..afterReadId = id
         ..afterReadOnce = (text) async {
@@ -9483,6 +9640,19 @@ void main() {
       expect(run.nb.isBusy(id), isTrue, reason: 'the old save still holds the page');
       await run._verifyDisk('after the move');
       return (id: id, u: u, releaseRead: releaseRead);
+    }
+
+    // [detachMove]; when a step of it fails nothing stays held, so that the run ends with that error.
+    Future<({String id, String u, Completer<void> releaseRead})> stageDetachedMove(_Run run) async {
+      final holds = <Completer<void>>[];
+      try {
+        return await detachMove(run, holds);
+      } on Object {
+        for (final c in holds) {
+          if (!c.isCompleted) c.complete();
+        }
+        rethrow;
+      }
     }
 
     test('move:pendingEdit with a slow save on leaving: pending until the old save ends, then the page settles and takes more edits', () async {
@@ -9570,6 +9740,77 @@ void main() {
         staged.releaseRead.complete();
         await realIoUntil(() => !run.nb.isBusy(id), 'the old save to end');
         await run.verify('right after the old save ended');
+      } finally {
+        await run.stop();
+      }
+    });
+
+    // As on a slow machine (seed 3 on Windows): nothing is
+    // unsaved any more, and the entry goes once the page was read back.
+    test('verify waits for the entry of a slow save that is let go after the save has ended', () async {
+      final run = _Run(917);
+      final landing = Completer<void>(), readBack = Completer<void>();
+      try {
+        await run.start();
+        final id = run.model.keys.firstWhere((i) => run.model[i]!.loc == 'pages');
+        final store = run.storeOf('pages');
+        await run.nb.open(id);
+        await run.nb.flush();
+        store
+          ..stall = landing
+          ..stallId = id;
+        run._addBox(run.model[id]!, run.nb.current!);
+        final saving = run.nb.flush();
+        await realIoUntil(() => run.nb.recoveryStoreForTest!.indexEntries.isNotEmpty, 'the slow save to be kept');
+        store
+          ..stall = null
+          ..afterReadId = id
+          ..afterReadOnce = (_) => readBack.future;
+        landing.complete();
+        await saving;
+        await realIoUntil(() => run.nb.unsavedDescription == null, 'the save to end');
+        expect((await run.nb.pendingRecovery()).entries, hasLength(1), reason: 'set-up: its entry is still there');
+        final verifying = run.verify('after the slow save');
+        unawaited(realIoPause(300).then((_) => readBack.complete()));
+        await verifying;
+        await realIoUntil(() => run.nb.recoveryStoreForTest!.indexEntries.isEmpty, 'the entry to go');
+      } finally {
+        if (!landing.isCompleted) landing.complete();
+        if (!readBack.isCompleted) readBack.complete();
+        await run.stop();
+      }
+    });
+
+    test('reopen:entryThenFailIo types only once the page is open for editing, when the delete of its entry is refused', () async {
+      final run = _Run(919);
+      try {
+        await run.start();
+        final id = run.model.keys.firstWhere((i) => run.model[i]!.loc == 'pages');
+        var refused = false;
+        run.nb.recoveryStoreForTest!.hook = (p) async {
+          if (p != 'delete' || refused) return;
+          refused = true;
+          throw const FileSystemException('Cannot delete file', '', OSError('Access is denied.', 5));
+        };
+        await run._reopenEntry(id, run.model.keys.firstWhere((i) => i != id), listFails: false);
+        expect(refused, isTrue, reason: 'set-up: the delete was refused');
+        await run._settle();
+        await run.verify('after the refused delete');
+      } finally {
+        await run.stop();
+      }
+    });
+
+    test('verify names an entry that nothing lets go, at once', () async {
+      final run = _Run(918);
+      try {
+        await run.start();
+        final page = run._disk(run.model.keys.first);
+        await run.nb.recoveryStoreForTest!.write(folder: run.dirs['x']!.path, page: page, baseText: null, time: DateTime.utc(2026));
+        await expectLater(
+          run.verify('a stray entry'),
+          throwsA(isA<TestFailure>().having((e) => e.message, 'message', allOf(contains('are pending: ['), contains('2026-01-01'), contains('mark: none'), contains('backoff not scheduled')))),
+        );
       } finally {
         await run.stop();
       }
@@ -10083,7 +10324,7 @@ void main() {
             final copies = run.dirs['pages']!.listSync().whereType<File>().where((f) => f.path.contains('-undo-'));
             expect(copies, hasLength(1), reason: 'one copy, of the held page');
             expect(copies.single.path, contains(gone.last));
-            copies.single.renameSync(run._pathOf(gone.last));
+            await userMove(copies.single, run._pathOf(gone.last));
             await run._opRestart();
           }
           await run.verify('after the failed Undo', fresh: true);
@@ -10422,7 +10663,9 @@ void main() {
   // real `NotedToolbox` (packages/noted_mcp/test/support/closed_write_child.dart),
   // the app side through `openWhenOwned`; after each part the model must match the
   // files and a fresh notebook, with no conflict copy and no conflicted box.
-  group('mcp:startDuringClosedWrite', () {
+  final mcpSeeds = [901, if (_extraVariant == 'mcp') for (var i = 0; i < _extraSeeds; i++) _extraFrom + i];
+  for (final mcpSeed in mcpSeeds) {
+  group('mcp:startDuringClosedWrite${mcpSeed == 901 ? '' : ', seed $mcpSeed'}', () {
     late _Run run;
     late Directory appDir;
     late AiAccessService service;
@@ -10432,7 +10675,7 @@ void main() {
     final cleanups = <Future<void> Function()>[];
 
     setUp(() async {
-      run = _Run(901);
+      run = _Run(mcpSeed);
       await run.start();
       appDir = run.settings.parent;
       // A model page in binder a, with an AI box that allows closed writes.
@@ -10597,6 +10840,7 @@ void main() {
       });
     }
   });
+  }
 
   // encrypted:cutDuringSync (run 2026-12-18-01, task 2, R1): a Cut of an
   // unlocked encrypted box waits for its copy while a sync applies another

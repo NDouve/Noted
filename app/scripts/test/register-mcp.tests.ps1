@@ -2367,12 +2367,16 @@ Describe 'package-windows.ps1' {
     # The real registration script: the test below runs what the zip carries.
     Copy-Item (Join-Path $scripts 'register-mcp.ps1') $s
     Copy-Item (Join-Path $scripts 'mcp-install.ps1') $s
+    Copy-Item (Join-Path $scripts 'old-copies.ps1') $s
     Set-Content (Join-Path $script:app 'pubspec.yaml') 'version: 1.2.3'
     New-Item -ItemType Directory -Force (Join-Path $script:tree 'packages\noted_mcp') | Out-Null
     Set-Content (Join-Path $script:tree 'packages\noted_mcp\pubspec.yaml') "name: noted_mcp`nversion: 0.7.0"
     $script:pkg = Join-Path $s 'package-windows.ps1'
     $script:release = Join-Path $script:app 'build\windows\x64\runner\Release'
     New-Exe (Join-Path $script:release 'noted.exe') 'app'
+    # The app's own code, with a string every build has (-SkipBuild checks it).
+    New-Item -ItemType Directory -Force (Join-Path $script:release 'data') | Out-Null
+    Set-Content (Join-Path $script:release 'data\app.so') 'noted-binder.json'
     $script:local = Join-Path $script:app 'local'
     $global:FakeDartArgs = $null
     # What the fake compiler writes: a fake server of this version and payload.
@@ -2429,6 +2433,12 @@ Describe 'package-windows.ps1' {
     $stage = Join-Path $script:app 'build\package\Noted'
     (Get-FileHash (Join-Path $stage 'mcp-install.ps1')).Hash | Should Be (Get-FileHash (Join-Path $scripts 'mcp-install.ps1')).Hash
     Test-Path (Join-Path $stage 'register-mcp.ps1') | Should Be $true
+  }
+
+  It 'puts old-copies.ps1 into the package, for the installed app' {
+    Run-Pkg @{ SkipBuild = $true } | Out-Null
+    $stage = Join-Path $script:app 'build\package\Noted'
+    (Get-FileHash (Join-Path $stage 'old-copies.ps1')).Hash | Should Be (Get-FileHash (Join-Path $scripts 'old-copies.ps1')).Hash
   }
 
   It 'replaces the copy a running server holds, and still builds the zip' {
@@ -2554,8 +2564,9 @@ Describe 'package-windows.ps1' {
     function global:flutter {
       $global:FlutterCwd += (Get-Location).Path
       $exe = Join-Path (Get-Location).Path 'build\windows\x64\runner\Release\noted.exe'
-      New-Item -ItemType Directory -Force (Split-Path -Parent $exe) | Out-Null
+      New-Item -ItemType Directory -Force (Join-Path (Split-Path -Parent $exe) 'data') | Out-Null
       [IO.File]::WriteAllText($exe, 'new build')
+      [IO.File]::WriteAllText((Join-Path (Split-Path -Parent $exe) 'data\app.so'), 'noted-binder.json')
       $global:LASTEXITCODE = 0
     }
   }

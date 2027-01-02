@@ -13,7 +13,7 @@ import 'package:flutter/scheduler.dart';
 import 'package:flutter/semantics.dart';
 import 'package:flutter/services.dart';
 import 'package:noted_canvas/noted_canvas.dart';
-import 'package:noted_core/noted_core.dart' show BoxRecord, Bounds, RawJson, newId;
+import 'package:noted_core/noted_core.dart' show BoxRecord, Bounds, RawJson, hasEncryptionMark, newId;
 
 import '../../sheet_model.dart';
 import 'live_record.dart';
@@ -112,6 +112,7 @@ class SheetBoxViewState extends State<SheetBoxView> with SingleTickerProviderSta
   bool _tookFocus = false;
 
   late final _SheetNameDraft _name = _SheetNameDraft(this);
+  ScaffoldMessengerState? _messenger;
 
   late final AnimationController _fling = AnimationController.unbounded(vsync: this)..addListener(_flung);
   Offset _flingFrom = Offset.zero;
@@ -170,6 +171,7 @@ class SheetBoxViewState extends State<SheetBoxView> with SingleTickerProviderSta
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
+    _messenger = ScaffoldMessenger.maybeOf(context);
     final canvas = context.findAncestorStateOfType<PageCanvasState>()?.controller;
     if (identical(canvas, _canvas)) return;
     _leaveCanvas();
@@ -245,6 +247,11 @@ class SheetBoxViewState extends State<SheetBoxView> with SingleTickerProviderSta
     _root.dispose();
     super.dispose();
   }
+
+  // [typed] can't be written, because of [why], and its field is going: a notice
+  // has it.
+  void _offer(String typed, String why) =>
+      showTypedTextNotice(_messenger, message: "What you typed isn't saved. $why", text: typed);
 
   void _afterFrame(VoidCallback run) {
     SchedulerBinding.instance.addPostFrameCallback((_) {
@@ -512,12 +519,11 @@ class SheetBoxViewState extends State<SheetBoxView> with SingleTickerProviderSta
         _syncText();
         return _refuseUnseen();
       }
+      final at = CellAddress(_sheet, _selection.row, _selection.column);
+      final shown = _dataForDraft(at, text);
+      if (shown == null) return;
       _typing = text != null;
-      _draft = SheetDraft.begin(
-        _data,
-        CellAddress(_sheet, _selection.row, _selection.column),
-        typedOver: _typing,
-      );
+      _draft = SheetDraft.begin(shown, at, typedOver: _typing);
       _selection = SheetSelection(_selection.row, _selection.column);
       if (!bar) {
         final all = text ?? _draft!.startText;
@@ -546,6 +552,39 @@ class SheetBoxViewState extends State<SheetBoxView> with SingleTickerProviderSta
   // a draft again.
   void _barChanged() {
     if (_draft == null) _beginDraft(bar: true);
+  }
+
+  // The data a draft over [at] is begun on: as it was shown, so that a cell changed
+  // elsewhere since is not written over. Null when none can open. A box that was
+  // sealed, deleted or saved by a newer version since the last build takes [text],
+  // the key that opens the draft, at once: the canvas records it or puts the box
+  // back, and nothing typed later could be written to a sealed one.
+  SheetData? _dataForDraft(CellAddress at, String? text) {
+    final canvas = _canvas!;
+    switch (_live.check(canvas, _id, _data)) {
+      case LiveState.same:
+        return _data;
+      case LiveState.changed:
+        final shown = _data;
+        _load(_live.outside!);
+        return shown;
+      case LiveState.blocked:
+        break;
+    }
+    if (text != null) {
+      final draft = SheetDraft.begin(_data, at, typedOver: true);
+      if (draft.commitDraft(SheetCommands(_data), text, forced: true) case SheetChanged(:final data, :final undo)) {
+        final record = canvas.editBox(_id, data, undo: undo);
+        if (record != null && _live.check(canvas, _id, data) == LiveState.same) {
+          _data = data;
+          _afterData();
+          return data;
+        }
+      }
+    }
+    _notice = _blockedNotice;
+    _update();
+    return null;
   }
 
   void _dropDraft() {

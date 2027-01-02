@@ -209,7 +209,7 @@ Future<void> _pumpAlone(
   final shown = module ?? PlanModule();
   await t.pumpWidget(
     MaterialApp(
-      theme: notedThemeData(Brightness.light),
+      theme: offscreen ? notedPaperThemeData() : notedThemeData(Brightness.light),
       builder: (context, child) => MediaQuery(
         data: MediaQuery.of(context).copyWith(textScaler: TextScaler.linear(textScale)),
         child: child!,

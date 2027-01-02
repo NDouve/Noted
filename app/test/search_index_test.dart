@@ -11,9 +11,9 @@ import 'package:noted/src/notebook_search.dart';
 import 'package:noted_box_note/noted_box_note.dart';
 import 'package:noted_core/noted_core.dart';
 
-import 'support/busy_retry.dart';
 import 'support/page_save.dart';
 import 'support/notebook_folder.dart';
+import 'support/user_move.dart';
 
 const _codec = NoteCodec();
 
@@ -311,7 +311,7 @@ void main() {
       final s = searchOf(nb);
       await s.setText('soon');
       expect(hitIds(s), ['p2']);
-      File('${pages.path}/p2.canvas').deleteSync();
+      await userDelete(File('${pages.path}/p2.canvas'));
       await until(() => !s.index.containsPage('p2'));
       await s.setText('soon');
       expect(s.results, isEmpty);
@@ -350,7 +350,7 @@ void main() {
 
       // The watching notebook may be reading a file in the folder (the binder
       // file at a job's turn): Windows refuses the rename for that moment.
-      await busyRetry(() async => binderDir.renameSync(away.path));
+      await userMove(binderDir, away.path);
       await until(() => nb.binders.single.missing);
       await s.ensureReady();
       await s.setText('word');
@@ -359,7 +359,7 @@ void main() {
       expect(s.notSearched.single.reason, contains('not found'));
       expect(s.index.containsPage('b1'), isFalse);
 
-      await busyRetry(() async => away.renameSync(binderDir.path));
+      await userMove(away, binderDir.path);
       await until(() => nb.binders.single.available);
       await until(() => s.index.containsPage('b1'));
       await s.setText('word');
@@ -405,7 +405,7 @@ void main() {
       final s = searchOf(nb);
       await s.setText('words');
       expect(hitIds(s).toSet(), {'p1', 'x1'});
-      extra.renameSync('${root.path}/Extra-away');
+      await userMove(extra, '${root.path}/Extra-away');
       await until(() => nb.standaloneFolders.single.missing);
       await s.ensureReady();
       await s.setText('words');

@@ -305,9 +305,52 @@ File displayCopyFile(Directory cache, String hash) => File(
   '${cache.path}${Platform.pathSeparator}images${Platform.pathSeparator}$hash-$displayCopyMaxSide.png',
 );
 
+/// Whether [bytes] are a whole PNG file, by its chunks: the length of each leads to the
+/// next one, up to the last. Nothing is decoded. A copy whose write stopped half way is
+/// none.
+bool _isWholePng(Uint8List bytes) {
+  if (!isPngBytes(bytes)) return false;
+  final d = ByteData.sublistView(bytes);
+  // A chunk is its length, its name, its data and a CRC.
+  for (var at = 8; at + 12 <= bytes.length;) {
+    if (d.getUint32(at + 4) == 0x49454E44) return true; // IEND
+    at += 12 + d.getUint32(at);
+  }
+  return false;
+}
+
+int _tmpCounter = 0;
+
+/// Writes [copy] to [cache] under a temporary name of its own, so another box that
+/// writes the same picture never has its half written file renamed. Then removes what
+/// stopped writes of this picture left; a write of another box that still goes on
+/// finds its file gone and leaves the cache as it is.
+Future<void> _cacheDisplayCopy(File cache, Uint8List copy) async {
+  await cache.parent.create(recursive: true);
+  final tmp = File('${cache.path}.${DateTime.now().microsecondsSinceEpoch}-${_tmpCounter++}.tmp');
+  try {
+    await tmp.writeAsBytes(copy, flush: true);
+    await tmp.rename(cache.path);
+  } on FileSystemException {
+    await _dropTemp(tmp);
+    rethrow;
+  }
+  await for (final f in cache.parent.list()) {
+    if (f is File && f.path.startsWith('${cache.path}.') && f.path.endsWith('.tmp')) await _dropTemp(f);
+  }
+}
+
+Future<void> _dropTemp(File tmp) async {
+  try {
+    await tmp.delete();
+  } on FileSystemException {
+    // Gone, or held by its writer: a later write removes it.
+  }
+}
+
 /// The display copy of [ref]: from the cache, or made from the original and
-/// cached. The bytes are null while the original isn't there, isn't verified
-/// or doesn't decode; the state says what the check of the original found. The
+/// cached. A cached copy that isn't whole is made again. The bytes are null
+/// while the original isn't there, isn't verified or doesn't decode; the state says what the check of the original found. The
 /// cache is keyed by the hash, so the original is checked against that hash
 /// before anything is cached (see [readAttachment]). An original whose header
 /// says more than [maxPixels] isn't decoded: the bytes are null.
@@ -338,7 +381,8 @@ Future<AttachmentRead> loadDisplayCopyChecked(
           final state = await verifyAttachment(ref, store);
           if (state != AttachmentState.ok) return (state: state, bytes: null);
         }
-        return (state: AttachmentState.ok, bytes: await cache.readAsBytes());
+        final copy = await cache.readAsBytes();
+        if (_isWholePng(copy)) return (state: AttachmentState.ok, bytes: copy);
       }
     } on FileSystemException {
       // Fall through and make it again.
@@ -354,10 +398,7 @@ Future<AttachmentRead> loadDisplayCopyChecked(
   final copy = await makeDisplayCopy(original);
   if (copy == null || cache == null) return (state: read.state, bytes: copy);
   try {
-    await cache.parent.create(recursive: true);
-    final tmp = File('${cache.path}.tmp');
-    await tmp.writeAsBytes(copy, flush: true);
-    await tmp.rename(cache.path);
+    await _cacheDisplayCopy(cache, copy);
   } on FileSystemException catch (e) {
     debugPrint('Caching the display copy of ${ref.name} failed: $e');
   }
@@ -476,14 +517,16 @@ class _ImageBoxState extends State<_ImageBox> {
     final v = _alt.value;
     if (v.text == alt) return;
     final s = v.selection;
-    _alt.value = TextEditingValue(
-      text: alt,
-      selection: s.isValid
-          ? TextSelection(
-              baseOffset: math.min(s.baseOffset, alt.length),
-              extentOffset: math.min(s.extentOffset, alt.length),
-            )
-          : TextSelection.collapsed(offset: alt.length),
+    _history.restart(
+      () => _alt.value = TextEditingValue(
+        text: alt,
+        selection: s.isValid
+            ? TextSelection(
+                baseOffset: math.min(s.baseOffset, alt.length),
+                extentOffset: math.min(s.extentOffset, alt.length),
+              )
+            : TextSelection.collapsed(offset: alt.length),
+      ),
     );
   }
 
@@ -589,11 +632,16 @@ class _ImageBoxState extends State<_ImageBox> {
     }
   }
 
+  // The field's Undo and Redo.
+  late final BoxFieldHistory _history = BoxFieldHistory(_alt, onEdit: () => _commitAlt(_alt.text));
+
   // Writes [value] as the alt text of the version shown. If the box changed
   // since (a merge landed before this box rebuilt), the edit is merged into
   // it like another device's change: an identical edit keeps the box as
-  // received, others keep both versions (0051). A box that is gone, read-only
-  // or no longer this image takes nothing, and the field shows the box again.
+  // received, others keep both versions (0051). So is an edit typed in the frame
+  // in which the box was deleted, sealed or replaced by one this build can't
+  // edit ([_commitOver]). On a read-only page, or for a type that is off, nothing
+  // is written and the field shows the box again.
   void _commitAlt(String value) {
     final shown = _shown;
     if (!mounted || shown == null || shown.alt == value) return;
@@ -618,12 +666,14 @@ class _ImageBoxState extends State<_ImageBox> {
     final base = _shownRecord;
     final now = _record(c);
     if (!identical(c, _canvas) || !widget.editable || c.readOnly) return _showBox(c);
-    if (base == null || now == null || now.typeId != base.typeId || now.isSealed || base.isSealed) {
-      return _showBox(c);
+    if (base == null || base.isSealed) return _showBox(c);
+    bool isOff(BoxRecord r) => c.disallowedTypes.contains(r.typeId) || c.modules.moduleFor(r.typeId) == null;
+    if (isOff(base) || (now != null && isOff(now))) return _showBox(c);
+    final codec = c.modules.codecs.codecFor(base.typeId);
+    if (codec == null || base.dataVersion > codec.dataVersion) return _showBox(c);
+    if (now == null || now.isSealed || now.typeId != base.typeId || now.dataVersion > codec.dataVersion) {
+      return _commitOver(c, next);
     }
-    if (c.disallowedTypes.contains(now.typeId) || c.modules.moduleFor(now.typeId) == null) return _showBox(c);
-    final codec = c.modules.codecs.codecFor(now.typeId);
-    if (codec == null || now.dataVersion > codec.dataVersion) return _showBox(c);
     if (BoxIdentity.of(base).matches(now)) {
       if (!_sessionHolds) _dropSession();
       // Through the controller, not the host: the host's record is that of its
@@ -675,8 +725,26 @@ class _ImageBoxState extends State<_ImageBox> {
     // Undo gives back the box as it was received (recorded after the merge is
     // applied, which would make the step stale).
     c.recordChange(PageChange.replaced(now));
+    // The field's own steps go back behind the change.
+    _history.typedOver();
     // The field shows what the box holds now.
     _showBox(c);
+  }
+
+  // Commits [next] over a box that was deleted, sealed or replaced by one this
+  // build can't edit since the last build: the box host puts the box back with it
+  // or records it, and the replacement is never decoded. The field keeps what is
+  // typed until the next build.
+  void _commitOver(CanvasController c, ImageData next) {
+    _dropSession();
+    widget.box.commit(next);
+    final after = _record(c);
+    if (after == null) return;
+    _shown = next;
+    // Recorded beside what the box holds, the next edit is still one of the
+    // version that was shown.
+    final holds = !after.isSealed && after.typeId == ImageCodec.id && after.dataVersion <= const ImageCodec().dataVersion;
+    if (holds) _shownRecord = after;
   }
 
   // Whether the page still holds the record the open session last wrote (true
@@ -754,6 +822,7 @@ class _ImageBoxState extends State<_ImageBox> {
     _dropSession();
     _changes?.removeListener(_filesChanged);
     _altFocus.dispose();
+    _history.dispose();
     _alt.dispose();
     super.dispose();
   }
@@ -803,7 +872,7 @@ class _ImageBoxState extends State<_ImageBox> {
     } else if (_state == AttachmentState.syncing ||
         attachmentMissing(data.ref, widget.box.attachments)) {
       picture = ColoredBox(
-        color: scheme.surfaceContainerHighest,
+        color: scheme.surface,
         child: StillSyncing(
           name: data.ref.name,
           store: widget.box.attachments,
@@ -811,7 +880,7 @@ class _ImageBoxState extends State<_ImageBox> {
         ),
       );
     } else {
-      picture = ColoredBox(color: scheme.surfaceContainerHighest);
+      picture = ColoredBox(color: scheme.surface);
     }
     // The picture above, the alt text below it in its own strip
     // ([imageCaptionHeight]), so the caption never covers the picture. A
@@ -821,24 +890,28 @@ class _ImageBoxState extends State<_ImageBox> {
     if (data == null) {
       caption = const SizedBox.shrink();
     } else if (widget.editable) {
-      caption = TextField(
-        key: const ValueKey('image-alt-text'),
-        controller: _alt,
-        focusNode: _altFocus,
-        style: type.small,
-        maxLines: 1,
-        decoration: InputDecoration(
-          isDense: true,
-          hintText: 'Alt text',
-          border: InputBorder.none,
-          contentPadding: EdgeInsets.symmetric(
-            horizontal: m.space2,
-            vertical: m.space1,
+      caption = _history.wrap(
+        context,
+        widget.box.boxId,
+        TextField(
+          key: const ValueKey('image-alt-text'),
+          controller: _alt,
+          focusNode: _altFocus,
+          style: type.small,
+          maxLines: 1,
+          decoration: InputDecoration(
+            isDense: true,
+            hintText: 'Alt text',
+            border: InputBorder.none,
+            contentPadding: EdgeInsets.symmetric(
+              horizontal: m.space2,
+              vertical: m.space1,
+            ),
           ),
+          // Every change is written as it is typed; Enter only ends the session.
+          onChanged: _commitAlt,
+          onSubmitted: (_) => _endSession(),
         ),
-        // Every change is written as it is typed; Enter only ends the session.
-        onChanged: _commitAlt,
-        onSubmitted: (_) => _endSession(),
       );
     } else {
       caption = Padding(
@@ -871,7 +944,7 @@ class _ImageBoxState extends State<_ImageBox> {
     final scheme = Theme.of(context).colorScheme;
     final m = NotedMetrics.of(context);
     return ColoredBox(
-      color: scheme.surfaceContainerHighest,
+      color: scheme.surface,
       child: Center(
         child: Row(
           mainAxisSize: MainAxisSize.min,

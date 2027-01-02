@@ -280,14 +280,17 @@ void main() {
   Future<AttachmentConversion?> toFolder(WidgetTester t, PageFolderFakeStore s) =>
       t.runAsync(() => convertPageAttachments(c, s, AttachmentStorage.folder, failedDestinations: s.failedDestinations));
 
-  // Lets real image decoding finish, then rebuilds.
-  Future<void> settleReal(WidgetTester t) async {
-    for (var i = 0; i < 5; i++) {
+  // Lets real file reads and image decoding run, then rebuilds, until [what]
+  // shows [count] times.
+  Future<void> settleUntil(WidgetTester t, Finder what, int count) async {
+    final clock = Stopwatch()..start();
+    while (what.evaluate().length != count && clock.elapsed < const Duration(seconds: 30)) {
       await t.runAsync(
-        () => Future<void>.delayed(const Duration(milliseconds: 50)),
+        () => Future<void>.delayed(const Duration(milliseconds: 20)),
       );
       await t.pump();
     }
+    expect(what, findsNWidgets(count));
   }
 
   testWidgets(
@@ -445,18 +448,16 @@ void main() {
         const Bounds(300, 40, 280, 64),
       );
       await pump(t, nodes: [image, file]);
-      await settleReal(t);
-      expect(find.byKey(const ValueKey('still-syncing')), findsNWidgets(2));
+      await settleUntil(t, find.byKey(const ValueKey('still-syncing')), 2);
       expect(find.byKey(const ValueKey('image-box-picture')), findsNothing);
 
-      // Real time: the box reads the file and decodes it.
+      // Real time: the box reads the file, caches its display copy and decodes it.
       await t.runAsync(() async {
         store.arrive('$hash.png', redPng);
         store.arrive('${contentHash(pdf)}.pdf', pdf);
-        await Future<void>.delayed(const Duration(milliseconds: 300));
       });
-      await settleReal(t);
-      expect(find.byKey(const ValueKey('still-syncing')), findsNothing);
+      await settleUntil(t, find.byKey(const ValueKey('image-box-picture')), 1);
+      await settleUntil(t, find.byKey(const ValueKey('still-syncing')), 0);
       expect(find.byKey(const ValueKey('image-box-picture')), findsOneWidget);
       expect(find.text(formatByteSize(pdf.length)), findsOneWidget);
       // The display copy was cached outside the page folder.
@@ -1488,6 +1489,55 @@ void main() {
       expect(field(t), shown(box).alt);
     });
 
+    for (final keys in [1, 3]) {
+      testWidgets('$keys keys before the rebuild: Ctrl+Z in the field gives the change back, Ctrl+Shift+Z the first key', (t) async {
+        Future<void> press({bool redo = false}) async {
+          await t.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
+          if (redo) await t.sendKeyDownEvent(LogicalKeyboardKey.shiftLeft);
+          await t.sendKeyEvent(LogicalKeyboardKey.keyZ);
+          if (redo) await t.sendKeyUpEvent(LogicalKeyboardKey.shiftLeft);
+          await t.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
+          await t.pump(const Duration(seconds: 1));
+        }
+
+        await focusAlt(t);
+        await t.pump(const Duration(seconds: 1)); // the field's own history has the text shown
+        final theirs = image('B', rev: 'r-2');
+        c.applyExternal(c.page.replaceNode(theirs), save: false);
+        for (var i = 1; i <= keys; i++) {
+          t.testTextInput.enterText('A${'123'.substring(0, i)}');
+        }
+        await t.pump(const Duration(seconds: 1));
+        for (var i = 0; i < 2 && shown(now()).alt != 'B'; i++) {
+          expect(now().conflicts.single.node, theirs.toRaw());
+          await press();
+        }
+        expect((shown(now()).alt, now().isConflicted, field(t)), ('B', false, 'B'));
+        await press(redo: true);
+        expect((shown(now()).alt, now().conflicts.single.node, field(t)), ('A1', theirs.toRaw(), 'A1'));
+      });
+    }
+
+    testWidgets('typing on in the frame of a merged change records nothing of its own', (t) async {
+      await focusAlt(t);
+      c.applyExternal(c.page.replaceNode(image('B', rev: 'r-2')), save: false);
+      t.testTextInput.enterText('A2');
+      t.testTextInput.enterText('A23');
+      await t.pump();
+      final kept = [for (final k in now().conflicts) shown(readNode(k.node!, fallbackId: 'img') as BoxRecord).alt];
+      expect((shown(now()).alt, kept.join()), ('A23', 'B'));
+    });
+
+    testWidgets('typing, a change back to the text before it, and typing on, in one frame: both are kept', (t) async {
+      await focusAlt(t);
+      t.testTextInput.enterText('A2');
+      c.applyExternal(c.page.replaceNode(image('A', rev: 'r-2')), save: false);
+      t.testTextInput.enterText('A23');
+      await t.pump();
+      final kept = [for (final k in now().conflicts) shown(readNode(k.node!, fallbackId: 'img') as BoxRecord).alt];
+      expect((shown(now()).alt, kept.join()), ('A23', 'A'));
+    });
+
     testWidgets('the same edit on both sides before the rebuild merges cleanly', (t) async {
       await focusAlt(t);
       c.applyExternal(c.page.replaceNode(image('C', rev: 'r-2')), save: false);
@@ -1516,14 +1566,51 @@ void main() {
       expect({shown(box).ref.hash, shown(other).ref.hash}, {contentHash(blue), contentHash(redPng)});
     });
 
-    testWidgets('a box deleted before the rebuild is not written', (t) async {
+    testWidgets('typing in the frame that deletes the box: it is back with it, flagged', (t) async {
       await focusAlt(t);
       c.applyExternal(c.page.removeNode('img'), save: false);
       saves = 0;
       t.testTextInput.enterText('A2');
+      t.testTextInput.enterText('A23');
       await t.pump();
-      expect(c.page.node('img'), isNull);
-      expect(saves, 0);
+      expect((shown(now()).alt, now().conflicts.single.deleted, field(t)), ('A23', true, 'A23'));
+      expect(saves, greaterThan(0));
+      // The delete ended editing, as in any box: back into the field.
+      await t.tap(alt);
+      await t.pump();
+      t.testTextInput.enterText('A234');
+      await t.pump();
+      expect(shown(now()).alt, 'A234');
+    });
+
+    testWidgets('a box deleted with nothing typed since stays deleted', (t) async {
+      await focusAlt(t);
+      c.applyExternal(c.page.removeNode('img'), save: false);
+      saves = 0;
+      await t.testTextInput.receiveAction(TextInputAction.done);
+      await t.pump();
+      expect((c.page.node('img'), saves), (null, 0));
+    });
+
+    testWidgets('typing in the frame that brings a newer data version: that is recorded as it is', (t) async {
+      await focusAlt(t);
+      final theirs = BoxRecord.create(
+        id: 'img',
+        typeId: ImageCodec.id,
+        dataVersion: 9,
+        bounds: const Bounds(40, 40, 120, 148),
+        data: RawJson.parse('{"later":1}'),
+        snapshotText: 'later',
+        rev: 'r-9',
+      );
+      c.applyExternal(c.page.replaceNode(theirs), save: false);
+      saves = 0;
+      t.testTextInput.enterText('A2');
+      t.testTextInput.enterText('A23');
+      await t.pump();
+      expect((shown(now()).alt, field(t)), ('A23', 'A23'));
+      expect(now().conflicts.single.node, theirs.toRaw());
+      expect(saves, greaterThan(0));
     });
 
     testWidgets('Escape and blur keep the committed edit and write nothing more', (t) async {
@@ -1720,15 +1807,21 @@ void main() {
       expect(saves, 0);
     });
 
-    testWidgets('a box sealed before the rebuild: nothing written, the field shows the box (V-5)', (t) async {
+    testWidgets('typing in the frame that seals the box: it stays as certified, with the text recorded once', (t) async {
       await focusAlt(t);
       final b = image('A');
       c.applyExternal(c.page.replaceNode(b.withSeal(BoxSeal(rev: b.rev!, at: 5, by: 'steward'))), save: false);
       saves = 0;
       t.testTextInput.enterText('A2');
-      expect(field(t), 'A');
-      expect(shown(now()).alt, 'A');
-      expect(saves, 0);
+      t.testTextInput.enterText('A23');
+      await t.pump();
+      expect((now().isCertifiedSeal, shown(now()).alt), (true, 'A'));
+      final typed = readNode(now().conflicts.single.node!, fallbackId: 'img') as BoxRecord;
+      expect(shown(typed).alt, 'A23');
+      expect(saves, greaterThan(0));
+      // The box is read-only now, and shows what was certified.
+      expect(alt, findsNothing);
+      expect(find.text('A'), findsOneWidget);
     });
 
     testWidgets('outside a page canvas: a refused write leaves the field showing the box (V-4)', (t) async {
@@ -2095,6 +2188,35 @@ void main() {
         expect(find.bySemanticsLabel(RegExp('2 edited copies, not imported')), findsOneWidget);
         expect(t.takeException(), isNull);
         semantics.dispose();
+      });
+    }
+
+    // Only the plain size gives way to large text; what the user acts on stays.
+    for (final scale in [1.5, 2.0]) {
+      testWidgets('with text at $scale a box of the usual height keeps the copies line, and its button works', (t) async {
+        t.platformDispatcher.textScaleFactorTestValue = scale;
+        addTearDown(t.platformDispatcher.clearTextScaleFactorTestValue);
+        s.plantEdit('b', contentHash(pdf), 'copy-1', edit);
+        await pump(t, nodes: [fileBox('b')]);
+        await settle(t);
+        expect(t.takeException(), isNull);
+        final box = t.getRect(find.byKey(const ValueKey('file-box')));
+        for (final line in [find.byKey(const ValueKey('file-box-name')), label]) {
+          expect(box.contains(t.getRect(line).topLeft) && t.getRect(line).bottom <= box.bottom, isTrue);
+        }
+        await tapLine(t, label);
+        expect(find.byKey(const ValueKey('import-copy-copy-1')), findsOneWidget);
+        expect(t.takeException(), isNull);
+      });
+
+      testWidgets('with text at $scale a box of the usual height still says its file is missing', (t) async {
+        t.platformDispatcher.textScaleFactorTestValue = scale;
+        addTearDown(t.platformDispatcher.clearTextScaleFactorTestValue);
+        s.lose(file);
+        await pump(t, nodes: [fileBox('b')]);
+        await settle(t);
+        expect(find.byKey(const ValueKey('still-syncing')), findsOneWidget);
+        expect(t.takeException(), isNull);
       });
     }
 

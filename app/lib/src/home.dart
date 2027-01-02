@@ -6,6 +6,7 @@ import 'dart:async';
 
 import 'package:desktop_drop/desktop_drop.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/scheduler.dart';
 import 'package:flutter/foundation.dart' show ValueListenable, listEquals;
 import 'package:flutter/services.dart';
 import 'package:noted_box_encrypted/noted_box_encrypted.dart' show EncryptedModule;
@@ -24,6 +25,7 @@ import 'export/export_flow.dart';
 import 'export/export_roots.dart';
 import 'icloud_folders.dart';
 import 'folder_wait_note.dart';
+import 'getting_started.dart';
 import 'import/import_flow.dart';
 import 'load_error_view.dart';
 import 'menu_bar.dart';
@@ -44,6 +46,9 @@ import 'onedrive_sync.dart';
 import 'webdav_sync.dart' show WebDavScope;
 import 'settings_menu.dart';
 import 'sidebar_geometry.dart';
+import 'update/app_update.dart';
+import 'update/old_copies_ui.dart';
+import 'update/update_ui.dart';
 import 'window_channel.dart';
 
 /// The snack bar for an attachment notice. A long one (it names a file and
@@ -58,9 +63,52 @@ SnackBar attachmentNoticeBar(String message) {
   );
 }
 
+/// The snack bar of a title that gave way: it stays until it is closed, and
+/// [useMine] gives the page the title that gave way. On a narrow screen, or with large
+/// text, the action is below the text, which then has the whole width; text that
+/// is still too high scrolls, so the action stays in reach.
+SnackBar titleNoticeBar(BuildContext context, TitleNotice n, VoidCallback useMine) {
+  final action = SnackBarAction(label: n.action, onPressed: useMine);
+  final wide = MediaQuery.sizeOf(context).width >= MediaQuery.textScalerOf(context).scale(560);
+  Widget text(BuildContext context) => ConstrainedBox(
+    constraints: BoxConstraints(maxHeight: MediaQuery.sizeOf(context).height * 0.65),
+    child: SingleChildScrollView(child: Text(n.message)),
+  );
+  if (wide) return SnackBar(content: Builder(builder: text), persist: true, showCloseIcon: true, action: action);
+  return SnackBar(
+    persist: true,
+    content: Builder(
+      builder: (context) => Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          text(context),
+          Wrap(
+            alignment: WrapAlignment.end,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            children: [
+              action,
+              IconButton(
+                icon: const Icon(Icons.close),
+                iconSize: 24,
+                color: Theme.of(context).snackBarTheme.closeIconColor ?? Theme.of(context).colorScheme.onInverseSurface,
+                tooltip: MaterialLocalizations.of(context).closeButtonTooltip,
+                onPressed: () => ScaffoldMessenger.of(context).hideCurrentSnackBar(reason: SnackBarClosedReason.dismiss),
+              ),
+            ],
+          ),
+        ],
+      ),
+    ),
+  );
+}
+
 /// Sidebar with the page tree, and the open page's canvas.
 class Home extends StatefulWidget {
-  const Home({super.key, required this.notebook, this.settings, this.search, this.microsoft, this.window});
+  const Home({super.key, required this.notebook, this.settings, this.search, this.microsoft, this.window, this.update});
+
+  /// The app's own updating (Windows); null: none.
+  final AppUpdate? update;
 
   /// The Windows runner's custom frame, when it is on (its title bar is above
   /// the Navigator): a press on it closes menus, the drawer and Details. Null
@@ -86,6 +134,8 @@ class _HomeState extends State<Home> {
   final _tree = GlobalKey<PageTreeViewState>();
   final _scaffold = GlobalKey<ScaffoldState>();
   final _menu = GlobalKey<AppMenuBarState>();
+  final _drawer = GlobalKey();
+  bool _narrow = false;
   String? _lastChoice;
 
   /// The open page canvas's command registry (for the menu bar); null with no
@@ -171,6 +221,15 @@ class _HomeState extends State<Home> {
   String? _canvasKeyFor;
 
   StreamSubscription<String>? _notices;
+  StreamSubscription<TitleNotice>? _titles;
+
+  // The notice handed to the messenger ([_showNotice]), and those that wait.
+  // They wait here, not there: `clearSnackBars` drops what waits in the
+  // messenger, and never says so.
+  _Notice? _notice;
+  final List<_Notice> _nextNotices = [];
+  Timer? _noticeTimer;
+  bool _noticeCheck = false;
   StreamSubscription<KeptNotice>? _kept;
   StreamSubscription<String>? _keptCleared;
   String? _keptShownFor;
@@ -187,8 +246,11 @@ class _HomeState extends State<Home> {
     widget.window?.onNcPointerDown = _ncPointerDown;
     _search.addListener(_searchChanged);
     _notices = notebook.attachmentNotices.listen(_showNotice);
+    _titles = notebook.titleNotices.listen((n) => _showNotice(n.message, title: n));
     _kept = notebook.keptNotices.listen(_showKept);
     _keptCleared = notebook.keptNoticesCleared.listen(_hideKept);
+    widget.update?.addListener(_updateChanged);
+    WidgetsBinding.instance.addPostFrameCallback((_) => _updateChanged());
     final settings = widget.settings;
     if (settings != null) {
       unawaited(
@@ -216,6 +278,7 @@ class _HomeState extends State<Home> {
       keptNoticeBar(
         n,
         () => unawaited(_showKeptPage(n.pageId)),
+        largeText: MediaQuery.textScalerOf(context).scale(10) > 13,
         onVisible: () {
           kept.visible = true;
           // The edit landed while it was still sliding in or queued.
@@ -256,12 +319,115 @@ class _HomeState extends State<Home> {
     }
   }
 
-  // A one-line notice about attachments (a file too large to embed).
-  void _showNotice(String message) {
+  // Why an update didn't happen, until it is closed or tried again.
+  final _updateNotice = UpdateNoticeBar();
+
+  void _updateChanged() {
+    final update = widget.update;
+    if (mounted && update != null) _updateNotice.changed(ScaffoldMessenger.maybeOf(context), update);
+  }
+
+  // A one-line notice about attachments (a file too large to embed). With
+  // [title] it holds the only copy of a title the user typed: it stays until it
+  // is closed, hides nothing, and no later notice hides it.
+  void _showNotice(String message, {TitleNotice? title}) {
     if (!mounted) return;
+    final titles = title != null || _notice?.title != null || _nextNotices.any((n) => n.title != null);
+    if (!titles) ScaffoldMessenger.maybeOf(context)?.hideCurrentSnackBar();
+    _nextNotices.add(_Notice(message, title: title));
+    _checkNotices();
+  }
+
+  // Puts up the next notice once no message is on screen. Asked after a frame,
+  // when the tree holds the bar of whatever was shown before it, and again until
+  // nothing waits: nothing says when another feature's bar ends.
+  void _checkNotices() {
+    if (!mounted || _noticeCheck) return;
+    _noticeCheck = true;
+    WidgetsBinding.instance
+      ..addPostFrameCallback((_) {
+        _noticeCheck = false;
+        if (!mounted) return;
+        final free = !_barOnScreen();
+        final up = _notice;
+        // Dropped by the messenger without a word.
+        if (up != null && free) _noticeEnded(up, SnackBarClosedReason.remove);
+        if (_notice == null && free && _nextNotices.isNotEmpty) _putUp(_nextNotices.removeAt(0));
+        _noticeTimer?.cancel();
+        final wait = _nextNotices.isNotEmpty || _notice?.title != null;
+        _noticeTimer = wait ? Timer(const Duration(milliseconds: 250), _checkNotices) : null;
+      })
+      ..ensureVisualUpdate();
+  }
+
+  void _putUp(_Notice notice) {
+    final bar = ScaffoldMessenger.maybeOf(context)?.showSnackBar(
+      switch (notice.title) {
+        null => attachmentNoticeBar(notice.message),
+        final title => titleNoticeBar(context, title, () => unawaited(_useTitle(title))),
+      },
+    );
+    if (bar == null) return;
+    _notice = notice;
+    unawaited(bar.closed.then((why) => _noticeEnded(notice, why)));
+  }
+
+  Future<void> _useTitle(TitleNotice n) async {
     final messenger = ScaffoldMessenger.maybeOf(context);
-    messenger?.hideCurrentSnackBar();
-    messenger?.showSnackBar(attachmentNoticeBar(message));
+    // Answered: a message that comes while its bar slides out does not bring it
+    // back.
+    if (identical(_notice?.title, n)) _notice = null;
+    if (_nextNotices.isNotEmpty) _checkNotices();
+    void say(String message, {bool persist = false}) => messenger
+      ?..hideCurrentSnackBar()
+      ..showSnackBar(SnackBar(content: Text(message), persist: persist, showCloseIcon: persist));
+    // Still the only copy: it comes back after the message.
+    void again(TitleNotice n) {
+      if (!mounted) return;
+      _nextNotices.insert(0, _Notice(n.message, title: n));
+      _checkNotices();
+    }
+
+    try {
+      final not = await notebook.useTitle(n);
+      if (not == null) return;
+      say(not.said);
+      if (not.again case final now?) again(now);
+    } on NotebookException catch (e) {
+      say(e.message, persist: e.needsAction);
+      again(n);
+    }
+  }
+
+  void _noticeEnded(_Notice notice, SnackBarClosedReason why) {
+    if (!mounted || !identical(_notice, notice)) return;
+    _notice = null;
+    // Another message took its place, not the user or its time: a title comes
+    // back after that one.
+    if (notice.title != null && (why == SnackBarClosedReason.hide || why == SnackBarClosedReason.remove)) {
+      _nextNotices.insert(0, notice);
+    }
+    if (_nextNotices.isNotEmpty) _checkNotices();
+  }
+
+  // Whether the messenger shows a bar, anyone's: it is a child of the
+  // Scaffold, beside the body and the drawer (which are not searched).
+  bool _barOnScreen() {
+    final scaffold = _scaffold.currentContext;
+    if (scaffold == null) return false;
+    final Scaffold(:body, :drawer) = scaffold.widget as Scaffold;
+    var found = false;
+    void look(Element e) {
+      if (found || identical(e.widget, body) || drawer != null && identical(e.widget, drawer)) return;
+      if (e.widget is SnackBar) {
+        found = true;
+      } else {
+        e.visitChildren(look);
+      }
+    }
+
+    scaffold.visitChildElements(look);
+    return found;
   }
 
   // A new canvas (and key) for each page, as the page id key gave before.
@@ -332,6 +498,15 @@ class _HomeState extends State<Home> {
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
+    // A drawer left open by an earlier narrow layout comes back open, and
+    // onDrawerChanged says nothing then.
+    final narrow = isNarrowLayout(context);
+    if (narrow && !_narrow) {
+      SchedulerBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _drawerChanged(_scaffold.currentState?.isDrawerOpen ?? false);
+      });
+    }
+    _narrow = narrow;
     final now = <CloudSync>[?OneDriveScope.maybeOf(context), ?WebDavScope.maybeOf(context)];
     if (listEquals(now, _syncs)) return;
     for (final s in _syncs) {
@@ -446,8 +621,11 @@ class _HomeState extends State<Home> {
     _search.removeListener(_searchChanged);
     _titleHighlight.dispose();
     unawaited(_notices?.cancel());
+    unawaited(_titles?.cancel());
+    _noticeTimer?.cancel();
     unawaited(_kept?.cancel());
     unawaited(_keptCleared?.cancel());
+    widget.update?.removeListener(_updateChanged);
     _searchCommands.dispose();
     _findRequests.dispose();
     notebook.removeListener(_dropStaleReveal);
@@ -569,12 +747,14 @@ class _HomeState extends State<Home> {
         // On a narrow window the sidebar is a drawer (0129).
         drawer: isNarrowLayout(context)
             ? Drawer(
+                key: _drawer,
                 width: NotedMetrics.of(context).sidebarWidth,
                 shape: const RoundedRectangleBorder(),
                 backgroundColor: NotedColors.of(context).bgSidebar,
                 child: _belowTitleBar(_insetsOnDevice(_sidebar(NotedMetrics.of(context)))),
               )
             : null,
+        onDrawerChanged: _drawerChanged,
         body: _insetsOnDevice(
           Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -597,6 +777,15 @@ class _HomeState extends State<Home> {
     );
   }
 
+  // The drawer covers the window, but an open menu or tooltip would float above
+  // it, cut off from its control in the accessibility tree: the Windows engine
+  // refuses that and keeps a stale tree (see TooltipAnchor).
+  void _drawerChanged(bool isOpen) {
+    if (!isOpen) return;
+    _menu.currentState?.closeForNativePress();
+    Tooltip.dismissAllToolTips();
+  }
+
   // A press on the title bar (a drag, a button, the window menu): the open
   // menus, the narrow drawer and the Details overlay close as on a click-away.
   void _ncPointerDown() {
@@ -615,6 +804,7 @@ class _HomeState extends State<Home> {
     notebook: notebook,
     settings: widget.settings,
     search: _search,
+    update: widget.update,
     microsoft: widget.microsoft,
     treeActions: () => _tree.currentState,
     openDrawer: (then) {
@@ -626,6 +816,7 @@ class _HomeState extends State<Home> {
     },
     canvas: _registry,
     contextMenuOpen: _contextOpen,
+    drawerShown: () => _drawer.currentContext != null,
     panelShown: _panelShown,
     overlayShown: _overlayShown,
     onTogglePanel: _togglePanel,
@@ -752,7 +943,12 @@ class _HomeState extends State<Home> {
               ),
             ),
             if (widget.settings != null)
-              SettingsMenu(settings: widget.settings!, notebook: notebook, microsoft: widget.microsoft),
+              SettingsMenu(
+                settings: widget.settings!,
+                notebook: notebook,
+                microsoft: widget.microsoft,
+                update: widget.update,
+              ),
           ],
         ),
       ),
@@ -808,13 +1004,38 @@ class _HomeState extends State<Home> {
     if (notebook.trouble.isTrouble) SaveTroubleBar(notebook: notebook),
     if (notebook.readOnlyReason != null && notebook.trouble.kind != TroubleKind.preview)
       ReadOnlyBanner(key: const ValueKey('read-only-banner'), reason: notebook.readOnlyReason!),
+    if (widget.settings case final settings?) GettingStartedOffer(notebook: notebook, settings: settings),
+    if (widget.update case final update?) OldCopiesBand(notebook: notebook, update: update),
   ];
 
+  // No page is on screen: one is being opened. When that takes long, its folder
+  // doesn't answer, and an empty window would pass for an empty page.
+  Widget _opening(NotedMetrics m) {
+    final title = notebook.slowOpening;
+    if (title == null) return const CircularProgressIndicator();
+    return SingleChildScrollView(
+      padding: EdgeInsets.all(m.space6),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          const CircularProgressIndicator(),
+          SizedBox(height: m.space4),
+          Text(
+            '"$title" is still loading: its drive isn\'t responding. The page opens when the drive answers.',
+            key: const ValueKey('page-still-loading'),
+            textAlign: TextAlign.center,
+          ),
+        ],
+      ),
+    );
+  }
+
   // "Binder / Page", or "Pages / Page" for a standalone page.
+  // Kept edits of a page that isn't listed name the place they belong to.
   String _breadcrumb(String pageId) {
     final folder = notebook.binderOfPage(pageId);
     final binder = folder == null ? null : notebook.binders.where((b) => b.path == folder).firstOrNull;
-    return '${binder?.title ?? 'Pages'} / ${notebook.current?.page.meta.title ?? ''}';
+    return '${notebook.keptPlace ?? binder?.title ?? 'Pages'} / ${notebook.current?.page.meta.title ?? ''}';
   }
 
   // The desktop shell's band over the canvas: the breadcrumb and the title on
@@ -862,7 +1083,9 @@ class _HomeState extends State<Home> {
       return ConflictUnlock(
         blocker: (kept) => off(kept) ? 'This box type is switched off on this page.' : m.keepBlocker(kept),
         unlock: (mine, theirs, {required keepTheirs}) async =>
-            off(keepTheirs ? theirs : mine) ? false : m.unlockToKeep(mine, theirs, keepTheirs: keepTheirs),
+            off(keepTheirs ? theirs : mine)
+                ? ConflictUnlockResult.refused
+                : m.unlockToKeep(mine, theirs, keepTheirs: keepTheirs),
       );
     }
     return null;
@@ -874,6 +1097,13 @@ class _HomeState extends State<Home> {
     required bool overlay,
     bool desktopShell = false,
   }) {
+    // A page shown from a binder cover, where the window had the focus: the
+    // canvas takes it, as its autofocus can't.
+    if (_keys.hasPrimaryFocus) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted && _keys.hasPrimaryFocus) _canvasKey?.currentState?.focusCanvas();
+      });
+    }
     final canvas = PageCanvas(
       key: _keyFor(current.page.id),
       attachments: notebook.attachments,
@@ -902,6 +1132,7 @@ class _HomeState extends State<Home> {
               canvas.context,
               canvas,
               roots: () => exportRefusedRoots(notebook, settings: widget.settings),
+              commitTyped: notebook.commitTyped,
             ),
       header: desktopShell ? _canvasHeader(current, NotedMetrics.of(context)) : null,
       notices: desktopShell ? _pageBands() : const [],
@@ -973,7 +1204,7 @@ class _HomeState extends State<Home> {
                       narrow,
                       m,
                       notebook.loadError == null
-                          ? Center(child: notebook.checkingICloud ? const Text(CloudFolderTexts.checking, key: ValueKey('checking-icloud')) : const CircularProgressIndicator())
+                          ? Center(child: notebook.checkingICloud ? const Text(CloudFolderTexts.checking, key: ValueKey('checking-icloud')) : _opening(m))
                           : LoadErrorView(
                               error: notebook.loadError!,
                               stillLoading: notebook.loadRunning,
@@ -999,7 +1230,7 @@ class _HomeState extends State<Home> {
                                   icon: const Icon(Icons.tune_rounded),
                                   iconSize: m.icon,
                                   color: Theme.of(context).colorScheme.onSurfaceVariant,
-                                  onPressed: () => showPageSettings(context, notebook, current.page.id),
+                                  onPressed: notebook.keptPlace != null ? null : () => showPageSettings(context, notebook, current.page.id),
                                 ),
                               ],
                             ),
@@ -1074,6 +1305,13 @@ class _GuardState {
   Object? source;
   GuardQuestion? answered;
   GuardPrompt? prompt;
+}
+
+// A notice of the notebook. [title]: see [Notebook.titleNotices].
+class _Notice {
+  const _Notice(this.message, {required this.title});
+  final String message;
+  final TitleNotice? title;
 }
 
 // The kept-edits snackbar on screen (or queued), and what became of it.

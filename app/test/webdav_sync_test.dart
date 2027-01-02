@@ -21,6 +21,8 @@ import 'package:noted_core/noted_core.dart';
 import 'package:noted_sync/noted_sync.dart';
 
 import '../../packages/noted_sync/test/fake_webdav.dart';
+import 'support/notebook_folder.dart';
+import 'support/real_io.dart';
 import 'support/webdav_world.dart';
 
 WebDavConnection _conn({
@@ -179,7 +181,7 @@ void main() {
           await t.runAsync(() async {
             w.nb.dispose();
             await w.fake?.close();
-            await w.top.delete(recursive: true);
+            await deleteTestFolder(w.top);
           });
         }
       });
@@ -788,7 +790,7 @@ void main() {
           final gate = Completer<void>();
           w.store.readGate = gate.future;
           final started = w.sync.start();
-          await Future<void>.delayed(const Duration(milliseconds: 50));
+          await realIoUntil(() => w.log.contains('store.read'), 'the password to be read');
           final gone = w.sync.disconnect();
           gate.complete();
           await Future.wait([started, gone]);

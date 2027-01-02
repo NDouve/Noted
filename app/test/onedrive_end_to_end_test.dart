@@ -71,7 +71,7 @@ void main() {
     var accountKey = '';
 
     Future<void> until(bool Function() done, String what) async {
-      for (var i = 0; i < 200; i++) {
+      for (final going = inRealTime(); going();) {
         if (done()) return;
         await Future<void>.delayed(const Duration(milliseconds: 50));
       }

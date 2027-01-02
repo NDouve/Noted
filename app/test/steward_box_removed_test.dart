@@ -16,6 +16,7 @@ import 'package:noted_core/noted_core.dart';
 import 'support/counting_io.dart';
 import 'support/notebook_folder.dart';
 import 'support/raw_fields.dart';
+import 'support/user_move.dart';
 
 // Every write of a page without the steward box its file holds retires the box
 // first, and writes nothing when that is refused (verification 2026-12-23,
@@ -262,7 +263,7 @@ void main() {
       final copy = File('$binderPath$sep$home-NOTED-MCP-0123456789abcdef.canvas');
       await quit();
       copy.writeAsStringSync(text);
-      pageFile(home).deleteSync();
+      await userDelete(pageFile(home));
       await launch();
       await nb.open(home);
       expect(nb.pageFileForTest(home), copy.path);

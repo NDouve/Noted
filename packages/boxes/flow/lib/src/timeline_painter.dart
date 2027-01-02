@@ -35,6 +35,8 @@ final class FlowPalette {
     final theme = Theme.of(context);
     final scheme = theme.colorScheme;
     final noted = NotedColors.of(context);
+    // A swatch ink as the box shows it: in dark, lifted to be seen on surface.
+    Color ink(Color swatch) => displayInkColor(swatch.toARGB32(), theme.brightness, ground: scheme.surface);
     return FlowPalette(
       brightness: theme.brightness,
       background: scheme.surface,
@@ -45,13 +47,13 @@ final class FlowPalette {
       text: scheme.onSurface,
       mutedText: scheme.onSurfaceVariant,
       accent: scheme.primary,
-      today: noted.inkOrange,
+      today: ink(noted.inkOrange),
       warning: noted.conflict,
       defaults: {
         'todo': scheme.onSurfaceVariant,
-        'doing': noted.inkBlue,
+        'doing': ink(noted.inkBlue),
         'blocked': noted.conflict,
-        'done': noted.inkGreen,
+        'done': noted.success,
       },
     );
   }
@@ -74,12 +76,12 @@ final class FlowPalette {
   final Map<String, Color> defaults;
 
   /// The colour of [status]: its stored colour (lifted for dark mode like
-  /// ink), else the default for its id, else one of the ink colours by its
-  /// place. Status is never shown by colour alone: the list names it.
+  /// ink, to be seen on [background]), else the default for its id, else one of
+  /// the ink colours by its place. Status is never shown by colour alone: the list names it.
   Color statusColor(FlowData data, FlowStatus? status) {
     if (status == null) return mutedText;
     final c = status.color;
-    if (c != null) return displayInkColor(c, brightness);
+    if (c != null) return displayInkColor(c, brightness, ground: background);
     final d = defaults[status.id];
     if (d != null) return d;
     final inks = [defaults['doing']!, defaults['done']!, today, mutedText];
@@ -89,7 +91,7 @@ final class FlowPalette {
   /// The colour of [item]'s bar: its own colour when set, else its status's.
   Color itemColor(FlowData data, FlowItem item) {
     final c = item.color;
-    return c != null ? displayInkColor(c, brightness) : statusColor(data, data.statusOf(item));
+    return c != null ? displayInkColor(c, brightness, ground: background) : statusColor(data, data.statusOf(item));
   }
 
   @override
