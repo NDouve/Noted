@@ -224,6 +224,44 @@ void main() {
     expect(file().readAsBytesSync(), before);
   });
 
+  group('a replace with a label and no revision, with Noted running:', () {
+    late List<AiLinkSteward> Function() sent;
+    Future<void> answering(AiLinkResponse Function(String op) answer) async {
+      final f = await b.run((r) => answer((r as AiLinkSteward).stewardOp).encode());
+      sent = () => f.requests.cast<AiLinkSteward>();
+    }
+
+    const written = AiLinkStewardDone({'page': _page, 'box': 'usr'});
+
+    test('refused, the label isn\'t sent either', () async {
+      await answering((op) => op == 'edit_box' ? AiLinkResponse.error(AiLinkCode.stale, 'No revision was given.') : written);
+      final out = await edit({'label': 'digest'});
+      expect(out, (text: 'No revision was given. The label wasn\'t set.', error: true));
+      expect([for (final r in sent()) r.stewardOp], ['edit_box']);
+    });
+
+    test('accepted, the label goes after it', () async {
+      await answering((_) => written);
+      expect((await edit({'label': 'digest'})).error, isFalse);
+      expect([for (final r in sent()) r.stewardOp], ['edit_box', 'set_box_label']);
+      expect(sent().first.args.containsKey('label'), isFalse);
+      expect(sent().last.args, {'page_id': _page, 'box_id': 'usr', 'label': 'digest'});
+    });
+
+    test('and a label that fails is said beside what was written', () async {
+      await answering((op) => op == 'edit_box' ? written : AiLinkResponse.error(AiLinkCode.notPermitted, 'Needs Organize in this box.'));
+      final out = await edit({'label': 'digest'});
+      expect(out.error, isTrue);
+      expect(out.text, endsWith('\nThe box was written without its label. Needs Organize in this box.'));
+    });
+
+    test('an append keeps the label first', () async {
+      await answering((_) => written);
+      expect((await edit({'mode': 'append', 'label': 'digest'})).error, isFalse);
+      expect([for (final r in sent()) r.stewardOp], ['set_box_label', 'edit_box']);
+    });
+  });
+
   // R-9 and R-10, each with Noted running and closed.
   for (final running in [true, false]) {
     group(running ? 'refused before the app is asked' : 'refused before the file is read', () {

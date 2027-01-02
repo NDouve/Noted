@@ -13,6 +13,7 @@ import 'binder_colors.dart';
 import 'binder_zip/binder_zip_flow.dart';
 import 'icloud_folders.dart' show keepInICloudText;
 import 'inbox_view.dart';
+import 'kept_row.dart';
 import 'notebook.dart';
 import 'page_reason.dart';
 import 'settings_panel.dart';
@@ -270,11 +271,13 @@ class PageTreeViewState extends State<PageTreeView> implements PageTreeActions {
           _folderNotFound,
         ),
       );
+      _addKeptOf(rows, _nb.defaultFolderPath);
       rows.addAll([for (final e in awayOf[null] ?? const <_Entry>[]) _row(context, e, look)]);
     }
     for (final f in _nb.standaloneFolders) {
       if (f.available) continue;
       rows.add(_folderHeader(context, f));
+      _addKeptOf(rows, f.path);
       rows.addAll([for (final e in awayOf[f.path] ?? const <_Entry>[]) _row(context, e, look)]);
     }
     if (_nb.binders.isNotEmpty) {
@@ -306,8 +309,13 @@ class PageTreeViewState extends State<PageTreeView> implements PageTreeActions {
       // The unsaved edits of a folder that is held, gone or away are kept in
       // recovery: said under its reason (after a restart a folder that is away has
       // no hold).
-      final kept = b.hold == null && !b.missing && b.available ? 0 : _nb.heldPagesFor(b.path);
-      if (kept > 0) rows.add(_keptRow(context, b, kept));
+      if (b.hold != null || b.missing || !b.available) {
+        final kept = _nb.heldPagesFor(b.path);
+        if (kept > 0) rows.add(_keptRow(ValueKey('binder-kept-${b.path}'), b.path, kept, missing: b.missing, close: b.other != null));
+        for (final o in _nb.keptForOthersIn(b.path)) {
+          rows.add(KeptRow(key: ValueKey('binder-kept-${b.path}-${o.binderId}'), notebook: _nb, path: b.path, text: o.line, of: o.binderId));
+        }
+      }
       copies.addAll([for (final r in _nb.binderCopyRows(b)) (b, r)]);
       // A binder whose folder is away keeps its pages listed, greyed.
       if (!b.available && !b.readOnly && !b.missing) continue;
@@ -849,18 +857,22 @@ class PageTreeViewState extends State<PageTreeView> implements PageTreeActions {
     );
   }
 
-  // How many pages of a binder folder that is held, or gone, have changes kept in recovery.
-  Widget _keptRow(BuildContext context, BinderSection b, int pages) {
-    final m = NotedMetrics.of(context);
-    return Padding(
-      key: ValueKey('binder-kept-${b.path}'),
-      padding: EdgeInsets.only(left: 36, right: m.space3, top: b.other == null ? m.space2 : m.space1, bottom: m.space1),
-      child: Text(
+  // How many pages of a folder that is held, gone or away have changes kept in
+  // recovery.
+  Widget _keptRow(Key key, String path, int pages, {required bool missing, bool close = false, bool binder = true}) => KeptRow(
+    key: key,
+    notebook: _nb,
+    path: path,
+    close: close,
+    text:
         'Changes to $pages ${pages == 1 ? 'page' : 'pages'} kept'
-        '${b.missing && !_nb.isPullOnlyLocation(b.path) ? '. They are saved when its folder is back where it was, as "${b.path.split(RegExp(r'[\\/]')).last}", or when you open the folder where it is now with Open binder….' : ''}',
-        style: Theme.of(context).textTheme.bodySmall?.copyWith(color: Theme.of(context).colorScheme.onSurfaceVariant),
-      ),
-    );
+        '${missing && !_nb.isPullOnlyLocation(path) ? '. They are saved when its folder is back where it was, as "${path.split(RegExp(r'[\\/]')).last}"${binder ? ', or when you open the folder where it is now with Open binder…' : ''}.' : ''}',
+  );
+
+  // The same line under a standalone folder that is away, when it has kept changes.
+  void _addKeptOf(List<Widget> rows, String path) {
+    final kept = _nb.heldPagesFor(path);
+    if (kept > 0) rows.add(_keptRow(ValueKey('folder-kept-$path'), path, kept, missing: true, binder: false));
   }
 
   // A gap below a row whose text takes several lines, so it ends where the next begins.

@@ -4,7 +4,9 @@
 
 import 'dart:io';
 
+import '../model/page.dart';
 import '../steward/rollover.dart';
+import 'dataless.dart' show isDataless;
 import 'file_stamp.dart' show publicationIdentity;
 
 /// A test seam: called with the path right after [archiveHoldsSync] read the
@@ -23,7 +25,7 @@ void Function(String path)? archiveValidatedHookForTest;
 /// and the check of its bytes are bracketed by the file's identity
 /// (verification R-1, VR-1): a file replaced meanwhile, or an identity in
 /// doubt, is false. On a volume that gives no identity, both times, the bytes
-/// decide.
+/// decide. [allowedAbove]: as `archiveHolds` asks it, before the decode.
 bool archiveHoldsSync(
   String path, {
   required String pageId,
@@ -31,16 +33,33 @@ bool archiveHoldsSync(
   required String typeId,
   required List<Object?> blocks,
   required String rollover,
+  required bool Function(PageMeta header) allowedAbove,
 }) {
   try {
     final before = publicationIdentity(path);
     if (before == null) return false;
     final bytes = File(path).readAsBytesSync();
     archiveReadHookForTest?.call(path);
-    final holds = archiveHoldsBytes(bytes, pageId: pageId, boxId: boxId, typeId: typeId, blocks: blocks, rollover: rollover);
+    final holds = archiveHoldsBytes(bytes, pageId: pageId, boxId: boxId, typeId: typeId, blocks: blocks, rollover: rollover, allowedAbove: allowedAbove);
     archiveValidatedHookForTest?.call(path);
     return holds && publicationIdentity(path) == before;
   } on Object {
     return false;
   }
 }
+
+/// [typeAllowedAbove] with each file read directly, as [archiveHoldsSync] reads
+/// the archive's. A file that is online only counts as unreadable: reading it
+/// here would wait for its download.
+bool typeAllowedAboveSync(
+  PageMeta page,
+  String typeId, {
+  required Iterable<String> Function(String id) filesOf,
+  required String? binderFile,
+}) => typeAllowedAbove(
+  page,
+  typeId,
+  filesOf: filesOf,
+  binderFile: binderFile,
+  read: (path) => isDataless(path) ? throw FileSystemException('Not downloaded', path) : File(path).readAsBytesSync(),
+);

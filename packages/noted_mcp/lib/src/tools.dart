@@ -5,7 +5,7 @@
 import 'dart:convert';
 
 import 'package:noted_core/noted_core_read.dart';
-import 'package:noted_core/sheet.dart' show SheetAiText, SheetSearchTexts, WorkBudget, sheetAiText, sheetSearchCharacters, sheetSearchPlaces, sheetTextTooLarge, sheetTextWork;
+import 'package:noted_core/sheet.dart' show SheetAiText, SheetSearchTexts, WorkBudget, isSheetRange, sheetAiText, sheetRangeFormText, sheetSearchCharacters, sheetSearchPlaces, sheetTextTooLarge, sheetTextWork;
 
 import 'connection.dart' show Permission;
 import 'library.dart';
@@ -294,6 +294,11 @@ final class NotedTools {
     return (text: b.toString(), boxes: boxes);
   }
 
+  /// Why [range] is a part of no sheet, whatever the box, or null. A caller asks
+  /// before it asks for a grant or the library. A blank one is none.
+  static String? rangeRefusal(String? range) =>
+      range == null || range.trim().isEmpty || isSheetRange(range) ? null : sheetRangeFormText;
+
   /// The box [boxId] on a visible page, as [readPage] shows it. A box id is
   /// only unique on its page: with [pageId] only that page is looked at;
   /// without it, if several visible pages have the id, the first page by id
@@ -399,13 +404,13 @@ final class NotedTools {
     return data is Map ? boxContentRevision(data) : null;
   }
 
-  // The box's label and seal from its saved header (an encrypted box's too;
-  // nothing in them is content): ` · label: snapshot · sealed: true`, then a
+  // The box's label and seal from its saved header, none for an encrypted box
+  // ([isEncrypted]): ` · label: snapshot · sealed: true`, then a
   // line with `from`, `to`, `reason` and the source. The reason and the source
   // title are plain text, escaped; the title is shown only when this caller
   // can read the source page.
   String _boxMeta(CanvasNode n, Set<String> disallowed) {
-    if (n is! BoxRecord) return '';
+    if (n is! BoxRecord || isEncrypted(n)) return '';
     final b = StringBuffer();
     final label = n.label;
     if (label != null) b.write(' · label: ${label.name}');
@@ -550,8 +555,9 @@ final class NotedTools {
   }
 
   // A description or file name: hidden addresses cut, then one line, as a text
-  // file's name.
-  String _mediaName(String s, {int? maxRunes = 255}) => aiNameText(_withoutHiddenAddresses(s), maxRunes: maxRunes).trim();
+  // file's name. A search takes it as it is, not as escaped for Markdown.
+  String _mediaName(String s, {int? maxRunes = 255, bool escape = true}) =>
+      aiNameText(_withoutHiddenAddresses(s), escape: escape, maxRunes: maxRunes).trim();
 
   static String _string(Object? v) => v is String ? v : '';
 
@@ -566,13 +572,13 @@ final class NotedTools {
   static bool _isLongSheet(BoxRecord box) => (box.data?.length ?? 0) > sheetReadMaxLength;
 
   // A flow box: for AI, the snapshot and the canonical data with links in
-  // notes filtered; for search, the snapshot only. Data that isn't a flow is
+  // notes filtered; for search, the snapshot only, its links filtered the same. Data that isn't a flow is
   // a placeholder.
   String _flowText(Object? data, {required bool ai, LibraryPage? page, String? boxId}) {
     try {
       final flow = FlowData.fromJson(data);
       final shown = _permissions == null ? flow : FlowData.fromJson(_flowWithoutHiddenLinks(data, keepExit: ai));
-      if (!ai) return flowSnapshot(shown);
+      if (!ai) return flowSnapshot(flowWithLinks(shown, _linkTarget, anyCase: _permissions != null));
       // A flow box lists the proposals for it (the binder file's and its
       // counting copies'), each with its derived state. The box is on a page
       // this reader may read, so its proposals are too; their text goes through
@@ -681,21 +687,22 @@ final class NotedTools {
   static final RegExp _notedScheme = RegExp('noted:', caseSensitive: false);
   static final RegExp _bareLink = RegExp(r'noted:[^\s)\]]+', caseSensitive: false);
 
-  // What search matches in box [n]: a flow's snapshot, an image's description
-  // and a file's name alone, any other box's text. A text file's name is
-  // searched as it is, not as escaped for Markdown.
+  // What search matches in box [n], which is never more than a read shows: a
+  // flow's snapshot, an image's description and a file's name alone, any other
+  // box's text. A text file's name is searched as it is, not as escaped for
+  // Markdown.
   String _searchText(CanvasNode n) {
     final type = boxType(n);
     if (type == 'flow') return _flowText(_decodeSafe(n as BoxRecord), ai: false);
     // Not [boxText]'s words and sizes, which a search would then match.
     if (type == 'image') {
       final data = _decodeSafe(n as BoxRecord);
-      return '[image: ${data is Map ? _string(data['alt']).trim() : ''}]';
+      return '[image: ${data is Map ? _mediaName(_string(data['alt']).trim(), maxRunes: null, escape: false) : ''}]';
     }
     if (type == 'file') {
       final data = _decodeSafe(n as BoxRecord);
       final file = data is Map ? data['file'] : null;
-      return '[file: ${file is Map ? _string(file['name']) : ''}]';
+      return '[file: ${file is Map ? _mediaName(_string(file['name']), escape: false) : ''}]';
     }
     if (n is BoxRecord && n.typeId == 'noted.textfile' && type == boxReadOnlyNames[n.typeId]) {
       return textFileAiText(
@@ -730,7 +737,8 @@ final class NotedTools {
   }
 
   // A sheet that is too large, or that the search has no room for, is searched
-  // by its stored snapshot, without a place, and says so, match or not.
+  // by its stored snapshot, without a place, and says so, match or not. So does
+  // one whose data can't be read, of which nothing is searched.
   List<String> _sheetMatches(BoxRecord box, SearchQuery q) {
     final length = box.data?.length ?? 0;
     SheetSearchTexts? texts;
@@ -739,7 +747,7 @@ final class NotedTools {
         _sheetCharacters + sheetSearchCharacters <= sheetSearchMaxCharacters) {
       _sheetsSearched += length;
       texts = sheetSearchPlaces(_decodeSafe(box), budget: _sheetWork, filter: _withoutHiddenAddresses);
-      if (texts == null) return const [];
+      if (texts == null) return ['box ${box.id} (sheet): it can\'t be read, so nothing in it was searched'];
     }
     if (texts == null || texts.tooLarge) {
       // Cleaned, filtered and cut as a plan's snapshot is.
@@ -852,8 +860,9 @@ final class NotedTools {
 
   static const String noSearchWords = 'Give one or more words to search for.';
 
-  /// The most words and phrases one search takes (one given twice counts once),
-  /// and the most characters of its query: every box is looked through for each.
+  /// The most words and phrases one search takes (one given twice counts once, a
+  /// word in quotes and without them too), and the most characters of its query:
+  /// every box is looked through for each.
   static const int searchMaxTerms = 32;
   static const int searchMaxLength = 1000;
 
@@ -866,7 +875,7 @@ final class NotedTools {
   static (SearchQuery? parsed, String? refusal) parseSearch(String query) {
     if (query.length > searchMaxLength) return (null, searchLimitText);
     final parsed = SearchQuery.parse(query);
-    if (parsed.terms.length > searchMaxTerms) return (null, searchLimitText);
+    if ({for (final t in parsed.terms) t.text}.length > searchMaxTerms) return (null, searchLimitText);
     return parsed.isEmpty ? (null, noSearchWords) : (parsed, null);
   }
 
@@ -908,7 +917,7 @@ List<CanvasNode> readingOrder(List<CanvasNode> nodes) {
   return [...placed, ...rest];
 }
 
-/// Whether box [box] is encrypted (binder passwords, a later phase): an
-/// encrypted box type, or a header that says so. Its data is never read.
-bool isEncrypted(BoxRecord box) =>
-    box.typeId.contains('encrypt') || box.noted.containsKey('encrypted') || box.noted.containsKey('cipher');
+/// Whether box [box] is closed to AI as encrypted: it, or a version recorded in
+/// its conflicts at any depth, has an encrypted box type or a header that says so
+/// (0345). None of its data is then read.
+bool isEncrypted(BoxRecord box) => stewardBoxIsEncrypted(box);

@@ -172,6 +172,7 @@ final class RemoteTools {
     var problem = argumentProblem(definition, key, args, snapshot.connection.label);
     SearchQuery? query;
     if (problem == null && tool == 'search') (query, problem) = NotedTools.parseSearch(args['query']! as String);
+    if (problem == null && tool == 'read_box') problem = NotedTools.rangeRefusal(args['range'] as String?);
     if (problem != null) return _refused(connectionId, tool, 'invalid_arguments', problem);
 
     final permissions = await _permissions(snapshot, key as String?);

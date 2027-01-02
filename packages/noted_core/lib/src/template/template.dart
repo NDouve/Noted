@@ -61,6 +61,7 @@ import '../format/flow/flow_data.dart';
 import '../format/flow/flow_tracker.dart' show flowDataWithoutTrackerHistory;
 import '../format/page_format.dart';
 import '../json/raw_json.dart';
+import '../model/box_types.dart' show PageBoxTypes;
 import '../model/ids.dart';
 import '../model/page.dart';
 import '../storage/coordination.dart';
@@ -640,7 +641,7 @@ final class TemplateStore {
 /// settings this device reads loses its codes, owner and auto-commit, and
 /// keeps its tombstones ([boxSettingsForCopy]); boxes of the types in
 /// [dropTypes] are left out (chosen by type id, never decoded). Boxes of the
-/// types in [skipTypes] (disallowed on the page, 0166), and boxes the codecs
+/// types in [skipTypes] or that the page's own header turns off (0166), and boxes the codecs
 /// don't decode (data that doesn't read), are not decoded either: a note, AI
 /// or flow box at data version 1 among them has only its `settings` member
 /// made what a copy keeps ([rawBoxForCopy]), every other byte of its data
@@ -675,7 +676,7 @@ NotedPage withoutCopiedSettings(
       ids[b.id] = nid;
       b = BoxRecord.unsealedCopy(b, newId: nid);
     }
-    final live = skipTypes.contains(b.typeId) ? null : codecs.resolve(b);
+    final live = skipTypes.contains(b.typeId) || page.meta.boxTypeChoice(b.typeId) == false ? null : codecs.resolve(b);
     if (live is! LiveBox) {
       b = rawBoxForCopy(b);
     } else {
@@ -694,4 +695,15 @@ NotedPage withoutCopiedSettings(
   }
   if (!changed) return page;
   return NotedPage.fromParts(_remapEdges(page.top, ids), page.meta, nodes);
+}
+
+/// The box types that a page above [page] turns off, among the pages [loaded]
+/// by id: what their headers say as just read.
+Set<String> boxTypesOffAbove(NotedPage page, Map<String, NotedPage> loaded) {
+  final off = <String>{};
+  final seen = {page.id};
+  for (var p = loaded[page.meta.parentId]; p != null && seen.add(p.id); p = loaded[p.meta.parentId]) {
+    off.addAll([for (final MapEntry(:key, :value) in p.meta.boxTypeChoices.entries) if (!value) key]);
+  }
+  return off;
 }

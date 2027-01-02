@@ -113,11 +113,11 @@ class _StewardSettingsSectionState extends State<StewardSettingsSection> {
   }
 
   Future<void> _revoke(BuildContext context, StewardCode c) async {
-    ({int count, bool atLeast})? warning;
+    String? warning;
     try {
-      warning = await nb.stewardRevokeWarning(path, c.id);
+      if (await nb.stewardRevokeWarning(path, c.id) case final w?) warning = revokeWarningText(w);
     } on Object {
-      warning = null;
+      warning = '$binderUnreadableNowMessage Revoking can leave boxes with no steward.';
     }
     if (!context.mounted) return;
     final choice = await showDialog<String>(
@@ -133,7 +133,7 @@ class _StewardSettingsSectionState extends State<StewardSettingsSection> {
               Padding(
                 padding: const EdgeInsets.only(top: 8),
                 child: Text(
-                  revokeWarningText(warning),
+                  warning,
                   key: const ValueKey('steward-revoke-warning'),
                   style: TextStyle(color: Theme.of(context).colorScheme.error),
                 ),

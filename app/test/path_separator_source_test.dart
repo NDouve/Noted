@@ -48,23 +48,8 @@ const _self = 'app/test/path_separator_source_test.dart';
 const _known = <({String file, String text, String why})>[
   (
     file: 'app/lib/src/notebook.dart',
-    text: r"u.path.split(RegExp(r'[\/]')).last}: ${u.reason}",
-    why: 'a test-only diagnostic prints the whole path',
-  ),
-  (
-    file: 'app/lib/src/notebook.dart',
     text: r"!stands.contains(RegExp(r'[\/]'))",
     why: 'no effect: the name it comes from is already split on both',
-  ),
-  (
-    file: 'app/lib/src/notebook.dart',
-    text: r"final name = path.split(RegExp(r'[\/]')).last;",
-    why: 'a waiting copy is not retried when its original changes',
-  ),
-  (
-    file: 'app/lib/src/notebook.dart',
-    text: r"conflictCopyOriginalNames(e.value.ownedCopy.split(RegExp(r'[\/]')).last)",
-    why: 'the same match, the copy side',
   ),
   (
     file: 'app/lib/src/icloud_folders.dart',

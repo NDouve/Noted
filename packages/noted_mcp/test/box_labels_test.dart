@@ -225,7 +225,7 @@ void main() {
     });
 
     test(
-      "an encrypted box's label shows; its content stays a placeholder",
+      'an encrypted box, or one that records an encrypted version, shows its id and the placeholder only',
       () async {
         final p = readPage(File(aiOpenPath()).readAsStringSync());
         final enc = BoxRecord.create(
@@ -236,12 +236,36 @@ void main() {
           data: RawJson.encode({'cipher': 'xyz'}),
           snapshotText: '',
           rev: 'r',
-        ).withLabel(BoxLabel.source);
-        File(aiOpenPath()).writeAsStringSync(writePage(p.insertNode(enc)));
-        final out = (await toolbox().readBox('enc1', pageId: Ids.aiOpen)).text;
-        expect(out, contains('**encrypted** · box `enc1` · label: source'));
-        expect(out, contains('[encrypted box]'));
-        expect(out, isNot(contains('xyz')));
+        );
+        final headers = {
+          'its own type': enc,
+          for (final key in ['encrypted', 'cipher'])
+            for (final depth in [1, 2])
+              '$key at depth $depth': withMarkedVersion(box('enc1', 'noted.note', simpleNote('xyz'), const Bounds(0, 900, 100, 40)), key, depth: depth),
+        };
+        for (final MapEntry(key: what, value: b) in headers.entries) {
+          final sealed = b
+              .withLabel(BoxLabel.source)
+              .withSeal(
+                BoxSeal(
+                  rev: 'r-old',
+                  at: 1,
+                  by: 'steward',
+                  from: 1000,
+                  to: 2000,
+                  reason: 'why it was sealed',
+                  source: BoxSealSource(page: Ids.aiOpen, box: 'aiA', title: 'Where from'),
+                ),
+              );
+          File(aiOpenPath()).writeAsStringSync(writePage(p.insertNode(sealed)));
+          const shown = '**encrypted** · box `enc1`\n\n[encrypted box]';
+          expect((await toolbox().readBox('enc1', pageId: Ids.aiOpen)).text, shown, reason: what);
+          final page = (await toolbox().readPage(Ids.aiOpen)).text;
+          expect(page, contains(shown), reason: what);
+          for (final hidden in ['xyz', 'label: source', 'why it was sealed', 'Where from', '1970-']) {
+            expect(page, isNot(contains(hidden)), reason: what);
+          }
+        }
       },
     );
   });
@@ -680,6 +704,47 @@ void main() {
         expect(out.isError, isTrue);
         expect(out.text, 'The label may have been saved. The content wasn\'t written. Read the box before retrying.');
         expect(f.requests.cast<AiLinkSteward>().map((r) => r.stewardOp), ['set_box_label']);
+      });
+    }
+
+    // A replace goes before its label. What the app says of it is told; only an
+    // answer that doesn't say what happened becomes "may have been saved".
+    const unknown = 'The label wasn\'t set. The content may have been saved. Read the box before retrying.';
+    String told(String why) => '$why The label wasn\'t set.';
+    AiLinkResponse failed(String? why) => AiLinkResponse.error(AiLinkCode.saveFailed, why);
+    final replaced = <String, (String, String)>{
+      for (final text in [aiReplaceUnsureText, aiEntryUnsureText, aiPublicationUnsureText]) 'save_failed: $text': (failed(text).encode(), unknown),
+      'save_failed without its own words': (failed(null).encode(), unknown),
+      'busy: $aiPublicationUnsureText': (AiLinkResponse.error(AiLinkCode.busy, aiPublicationUnsureText).encode(), unknown),
+      'a code this server does not know': (AiLinkError(AiLinkCode.unknown, 'Words of another app.', 'half_saved').encode(), unknown),
+      'no usable answer': ('not an answer', unknown),
+      for (final text in [
+        "The page couldn't be saved, so nothing was replaced.",
+        "Noted couldn't keep the old text, so nothing was replaced.",
+        "The page has changes that couldn't be saved, so nothing was written.",
+        "This page's file can't be read as a page, so it was left as it is.",
+        'That folder was not found.',
+        aiKeptText,
+      ])
+        'save_failed: $text': (failed(text).encode(), told(text)),
+      for (final code in AiLinkCode.values)
+        // Told above, or with its own words only; not_running is the client's.
+        if (!const {AiLinkCode.saveFailed, AiLinkCode.unknown, AiLinkCode.badRequest, AiLinkCode.notRunning}.contains(code))
+          '${code.wire} without its own words': (AiLinkResponse.error(code).encode(), told(linkErrorOutput(AiLinkError(code)).text)),
+      for (final code in [AiLinkCode.busy, AiLinkCode.stale, AiLinkCode.locked, AiLinkCode.notPermitted, AiLinkCode.notWritable, AiLinkCode.noBox, AiLinkCode.badRequest])
+        '${code.wire} in its own words': (AiLinkResponse.error(code, 'Why it was refused.').encode(), told('Why it was refused.')),
+      'an op the app does not know': (
+        AiLinkResponse.error(AiLinkCode.badRequest, aiLinkStewardOpUnknownText).encode(),
+        told('Noted is older than its AI server and has no steward tools. Update Noted.'),
+      ),
+    };
+    for (final MapEntry(key: what, value: (answer, text)) in replaced.entries) {
+      test('a replace goes before its label and is answered $what', () async {
+        final f = await fake();
+        f.answer = (_) => answer;
+        final out = await steward('edit_box', {'page_id': Ids.binderPriv, 'box_id': 'b1', 'content': 'new', 'mode': 'replace', 'label': 'digest'});
+        expect(out, (text: text, isError: true));
+        expect(f.requests.cast<AiLinkSteward>().map((r) => r.stewardOp), ['edit_box']);
       });
     }
 

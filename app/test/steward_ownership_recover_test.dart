@@ -25,6 +25,7 @@ import 'support/gate_store.dart';
 import 'support/notebook_folder.dart';
 import 'support/raw_fields.dart';
 import 'support/real_io.dart';
+import 'support/same_path.dart';
 import 'support/user_move.dart';
 
 // Replace, the end of a steward, and reassign (task 4b): what keeps and what
@@ -547,7 +548,12 @@ void main() {
     });
   });
   group('Binder settings', () {
-    Future<T> io<T>(WidgetTester t, Future<T> Function() f) async => (await t.runAsync(f)) as T;
+    // What the panel started asks the drive in the test's zone, and [f] would wait for the
+    // same answer (0316), which comes only when that zone is pumped: it ends first.
+    Future<T> io<T>(WidgetTester t, Future<T> Function() f) async {
+      await settleNotebooks(tester: t, notebooks: [nb]);
+      return (await t.runAsync(f)) as T;
+    }
 
     Future<void> pump(WidgetTester t) async {
       t.view.physicalSize = const Size(1000, 4000);
@@ -583,6 +589,7 @@ void main() {
         await t.pump(const Duration(milliseconds: 50));
         each?.call(i);
       }
+      await settleNotebooks(tester: t, notebooks: [nb]);
       expect(nb.inFlightForTest, isNull, reason: 'still running after the panel closed');
     }
 
@@ -646,6 +653,27 @@ void main() {
       await t.pump(const Duration(milliseconds: 100));
       await waitFor(t, find.byKey(const ValueKey('steward-assign-result')));
       expect((await io(t, () => nb.stewardOrphans(binderPath))).orphans, isEmpty);
+      await drain(t);
+    });
+
+    testWidgets('revoking the last live code while the binder can not be read: the question says so and offers Replace (0316)', (t) async {
+      final a = await io(t, () => connect('A'));
+      await io(t, () => made(a));
+      await io(t, () => nb.prepareStewardSettings(binderPath));
+      await pump(t);
+      await settleNotebooks(tester: t, notebooks: [nb]);
+      final answer = Completer<void>();
+      nb.driveGateForTest
+        ..limit = const Duration(milliseconds: 60)
+        ..question = (f) => samePath(f, binderPath) ? answer.future : Future.value();
+      await t.tap(find.byKey(ValueKey('steward-revoke-${parseAiToken(a)!.id}')));
+      await waitFor(t, find.byKey(const ValueKey('steward-revoke-confirm')));
+      expect(find.textContaining(binderUnreadableNowMessage), findsOneWidget);
+      expect(find.byKey(const ValueKey('steward-revoke-replace')), findsOneWidget);
+      await t.tap(find.text('Cancel'));
+      answer.complete();
+      await t.pumpAndSettle();
+      expect(savedBinder().steward!.data.revoked, isEmpty);
       await drain(t);
     });
 

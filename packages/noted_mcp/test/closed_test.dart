@@ -262,6 +262,22 @@ void main() {
       }
     });
 
+    test('a read_box that is refused for its range asks for no grant, so nothing is logged', () async {
+      writeStore(data, [codeOf(idPageCode, const AiCodeTarget.page(Ids.priv))]);
+      final t = toolbox();
+      for (final range in refusedRanges) {
+        // Whether the box is there, and has ranges, isn't looked at.
+        for (final id in ['n8', 'nowhere']) {
+          expect(await t.readBox(id, range: range, code: token(idPageCode)), (text: refusedRangeText, isError: true), reason: range);
+          expect(await t.readBox(id, range: range), (text: refusedRangeText, isError: true), reason: range);
+        }
+      }
+      expect(readLog(data), isEmpty);
+      // One of the right form needs the box.
+      expect(await t.readBox('n8', range: 'Budget!A1', code: token(idPageCode)), (text: noRangesText, isError: true));
+      expect(readLog(data), hasLength(1));
+    });
+
     test('a box in a locked binder is reachable by its box code', () async {
       writeStore(data, [codeOf(idReader, const AiCodeTarget.box('aiV', page: Ids.aiLocked))]);
       expect((await toolbox().readBox('aiV', code: token(idReader))).text, contains('okapi vault box'));

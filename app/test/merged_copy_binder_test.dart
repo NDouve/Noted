@@ -20,6 +20,7 @@ import 'package:noted_canvas/noted_canvas.dart';
 import 'package:noted_core/noted_core.dart';
 
 import 'support/notebook_folder.dart';
+import 'support/same_path.dart';
 import 'support/user_move.dart';
 
 Map<String, Object?> _doc(String text) => {
@@ -246,6 +247,70 @@ void main() {
     await due();
     expect(pageFile(pageId).existsSync(), isFalse);
     expect(await entries(), isEmpty);
+  });
+
+  // The user deletes the merged copy's box from the page, now in [pages], and
+  // closes it; then the re-check is due.
+  Future<void> deleteExtraThenDue() async {
+    final file = File('${pages.path}$sep$pageId.canvas');
+    await nb.open(pageId);
+    nb.current!.delete(extra.id);
+    await nb.flush();
+    await nb.open(standalone);
+    expect(readPage(file.readAsStringSync()).node(extra.id), isNull);
+    await due();
+    expect((await nb.pendingRecovery()).entries, isEmpty, reason: 'never a kept edit');
+    expect(readPage(file.readAsStringSync()).node(extra.id), isNull, reason: 'the box stays deleted');
+    expect(await entries(), isEmpty);
+  }
+
+  test('(s) a crash in a move, then the move again: one entry goes along, and a box deleted since stays deleted', () async {
+    await start();
+    nb.syncHook = (point, _) async {
+      if (point != 'move-rekeyed') return;
+      nb.dispose();
+      throw StateError('crash before the page moved');
+    };
+    await expectLater(nb.moveToFolder(pageId, pages.path), throwsA(anything));
+    nb = make();
+    await nb.load();
+    expect(await entries(), hasLength(2), reason: 'the entry and its copy for the new folder');
+    expect(await nb.moveToFolder(pageId, pages.path), isTrue);
+    final moved = await entries();
+    await deleteExtraThenDue();
+    expect(moved, hasLength(1), reason: 'the copy that is there is taken, not written again');
+  });
+
+  test('(t) two files hold the entry of a merged copy: both retire on its mark, and a box deleted since stays deleted', () async {
+    await start();
+    expect(await nb.moveToFolder(pageId, pages.path), isTrue);
+    final e = (await entries()).single;
+    final rec = nb.recoveryStoreForTest!;
+    final twin = await rec.write(folder: e.folder, page: e.page, baseText: e.baseText, time: e.time, freshSlot: true, consumed: e.consumed);
+    expect(twin.gen, e.gen);
+    expect(await entries(), hasLength(2));
+    await deleteExtraThenDue();
+  });
+
+  test('(u) a crash in a move to a binder, and the copy left there is another binder\'s: it stays, and the page\'s own is written', () async {
+    await start();
+    final to = (await nb.addBinder((Directory('${root.path}${sep}Second')..createSync()).path)).path;
+    nb.syncHook = (point, _) async {
+      if (point != 'move-rekeyed') return;
+      nb.dispose();
+      throw StateError('crash before the page moved');
+    };
+    await expectLater(nb.moveToLocation(pageId, binderPath: to), throwsA(anything));
+    nb = make();
+    await nb.load();
+    final id = nb.binderIdForTest(to);
+    Future<List<RecoveryEntry>> there() async => [for (final e in await entries()) if (samePath(e.folder, to)) e];
+    final left = (await there()).single;
+    expect(left.binder, id, reason: 'set-up');
+    await nb.recoveryStoreForTest!.transaction((tx) => tx.markBinder(left, otherBinder.id));
+    expect((await there()).single.binder, otherBinder.id, reason: 'set-up');
+    expect(await nb.moveToLocation(pageId, binderPath: to), isTrue);
+    expect({for (final e in await there()) e.binder}, {id, otherBinder.id});
   });
 
   group('a move that died after its entries were copied, made again', () {

@@ -373,3 +373,8 @@ One line per entry of `decisions.md`: number, status, title. Generated from `dec
 - 0369 Active: Kept edits, moved pages and deleted pages stay where they belong
 - 0370 Active: Undo of an eraser drag when the drawing changed elsewhere
 - 0371 Active: What happens to typed text, files and answers that don't arrive
+- 0372 Active: A page above that is missing or can't be read counts as Guarded
+- 0373 Active: A folder scan never undoes a newer check
+- 0374 Active: Filing receipts are kept beside the access log while it is shortened
+- 0375 Active: Disconnect all finds the Readers that setup made by a mark
+- 0376 Active: `describe_code` knows an Organize code

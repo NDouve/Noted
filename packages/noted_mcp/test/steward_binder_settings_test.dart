@@ -535,6 +535,33 @@ void main() {
     expect(json(info)['problem'], contains("can't be read"), reason: info.text);
   });
 
+  test('the box\'s page moved under another page since the library was read: its type is off, the box says nothing', () async {
+    const above = 'd000000000000031';
+    final d = boxData();
+    installBox(d.withRevoked([_id]));
+    migrate(d);
+    approve();
+    File(pagePath(above)).writeAsStringSync(
+      writePage(
+        NotedPage.create(
+          PageMeta.create(id: above, title: 'Off', order: 9).withAiAccess(AiAccess.open).withBoxType(stewardBoxTypeId, false),
+        ),
+      ),
+    );
+    expect((await call('steward_info')).isError, isTrue, reason: 'the control: its revocation counts');
+    final f = File(pagePath(Ids.binderPage));
+    NotedLibrary.filesListedHookForTest = (folder) async {
+      if (folder != trips) return;
+      final p = readPage(f.readAsStringSync());
+      f.writeAsStringSync(writePage(p.withMeta(p.meta.withPlacement(parentId: above, order: 1))));
+    };
+    addTearDown(() => NotedLibrary.filesListedHookForTest = null);
+    final info = await call('steward_info');
+    expect(readPage(f.readAsStringSync()).meta.parentId, above);
+    expect(info.isError, isFalse, reason: info.text);
+    expect(json(info)['stewardBox'], 'stw');
+  });
+
   test('a page one listing showed and the last one does not is unreadable, never no page', () async {
     final d = boxData();
     installBox(d);

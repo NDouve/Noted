@@ -557,6 +557,7 @@ void main() {
       (UserQuestion.openWithKeptEdits, 'they are put back into it'),
       (UserQuestion.discardFolderEdits, "can't be undone"),
       (UserQuestion.openWhereChangesWait, 'They are saved into this folder when you open it.'),
+      (UserQuestion.removeWithOthersKept, 'Title'),
       (UserQuestion.removeWithHeldTitles, 'Cancel keeps it until the page can be saved.'),
       (UserQuestion.leaveTitles, "the page's folder is away, and Noted couldn't save it on this device: Title."),
     ]) {

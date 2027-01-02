@@ -128,6 +128,7 @@ class PageAttachments extends ChangeNotifier
     bool watch = true,
     this.readOnly = false,
     bool Function()? readOnlyNow,
+    this.folderAway,
     this.mutate,
     this.requestDownload,
     this.findElsewhere,
@@ -152,6 +153,11 @@ class PageAttachments extends ChangeNotifier
   final bool Function()? _readOnlyNow;
 
   bool get _ro => _readOnlyNow?.call() ?? readOnly;
+
+  /// Whether the page's folder is away now, read at each look for a file: while it
+  /// is, only the recovery folder is looked in, so a drive that doesn't answer is
+  /// never asked. Null: never away. For a store that only reads.
+  final bool Function()? folderAway;
 
   /// Runs one change of the assets folder (a single store helper call) as its
   /// own turn at the page's folder, where the notebook checks its binder file
@@ -779,7 +785,10 @@ class PageAttachments extends ChangeNotifier
   }
 
   // Where a folder file is looked for, in order.
-  List<Directory> _places({bool pageFolderOnly = false}) => [folder, if (!pageFolderOnly) ?recoveryFolder];
+  List<Directory> _places({bool pageFolderOnly = false}) => [
+    if (!(folderAway?.call() ?? false)) folder,
+    if (!pageFolderOnly) ?recoveryFolder,
+  ];
 
   // The `<fileName>.kept-<n>` copies in [d].
   Stream<File> _keptIn(Directory d, String fileName) async* {
@@ -873,11 +882,7 @@ class PageAttachments extends ChangeNotifier
   @override
   bool exists(String fileName) =>
       isAttachmentFileName(fileName) &&
-      (_in(folder, fileName).existsSync() ||
-          hasStub(_in(folder, fileName).path) ||
-          (recoveryFolder != null &&
-              (_in(recoveryFolder!, fileName).existsSync() ||
-                  hasStub(_in(recoveryFolder!, fileName).path))));
+      _places().any((d) => _in(d, fileName).existsSync() || hasStub(_in(d, fileName).path));
 
   @override
   void notify(String message) => onNotice?.call(message);

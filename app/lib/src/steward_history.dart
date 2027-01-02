@@ -2,6 +2,7 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -316,5 +317,40 @@ class StewardHistoryFiles implements StewardHistory {
         if (_expired(e)) await _delete(index, e);
       }
     });
+  }
+}
+
+/// The kept texts of one notebook, and the timer that deletes old ones.
+class StewardHistoryWatch {
+  StewardHistoryWatch(this.history);
+
+  final StewardHistory history;
+  Timer? _daily;
+
+  // What is too old is deleted now and once a day, whatever pages are read.
+  void start() {
+    if (_daily != null) return;
+    _daily = Timer.periodic(const Duration(days: 1), (_) => unawaited(_quiet(history.expire())));
+    unawaited(_quiet(history.expire()));
+  }
+
+  void stop() => _daily?.cancel();
+
+  // Every page read, written, installed or merged on the screen comes by here:
+  // what was kept of a box that is encrypted or sealed now is deleted at once.
+  void saw(NotedPage p) {
+    for (final n in p.nodes) {
+      if (n is BoxRecord && (n.isSealed || isEncryptedBox(n))) {
+        unawaited(_quiet(history.forget(p.id, n.id)));
+      }
+    }
+  }
+
+  static Future<void> _quiet(Future<void> job) async {
+    try {
+      await job;
+    } on Object catch (e) {
+      debugPrint('Deleting kept texts failed: ${e.runtimeType}');
+    }
   }
 }

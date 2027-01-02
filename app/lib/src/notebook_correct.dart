@@ -13,41 +13,6 @@ part of 'notebook.dart';
 /// The answer when the old text couldn't be kept.
 const String stewardCorrectionNotKeptText = "Noted couldn't keep the old text, so nothing was replaced.";
 
-// The kept texts of one notebook, and the timer that deletes old ones.
-class _StewardHistoryWatch {
-  _StewardHistoryWatch(this.history);
-
-  final StewardHistory history;
-  Timer? _daily;
-
-  // What is too old is deleted now and once a day, whatever pages are read.
-  void start() {
-    if (_daily != null) return;
-    _daily = Timer.periodic(const Duration(days: 1), (_) => unawaited(_quiet(history.expire())));
-    unawaited(_quiet(history.expire()));
-  }
-
-  void stop() => _daily?.cancel();
-
-  // Every page read, written, installed or merged on the screen comes by here:
-  // what was kept of a box that is encrypted or sealed now is deleted at once.
-  void saw(NotedPage p) {
-    for (final n in p.nodes) {
-      if (n is BoxRecord && (n.isSealed || isEncryptedBox(n))) {
-        unawaited(_quiet(history.forget(p.id, n.id)));
-      }
-    }
-  }
-
-  static Future<void> _quiet(Future<void> job) async {
-    try {
-      await job;
-    } on Object catch (e) {
-      debugPrint('Deleting kept texts failed: ${e.runtimeType}');
-    }
-  }
-}
-
 /// One thing the user can switch about a steward replacing text in a box.
 typedef ReplaceChoice = ({String key, String steward, bool allow, bool on, Future<void> Function() run});
 
@@ -129,16 +94,16 @@ extension NotebookCorrect on Notebook {
   Future<void> _stopReplacing(String boxId, StewardRef ref) async {
     if (_boxIssuing(boxId)) throw const NotebookException(aiBoxIssuingText);
     final c = _current!;
-    final pageId = c.page.id;
-    final loc = _loc[pageId];
-    final binderId = (loc == null ? null : _binders[loc]?.binder)?.id ?? '';
-    await _commitStewardSettings(
-      c,
-      boxId,
-      (s) => boxSettingsWithReplaceOthers(s, ref, on: false),
-      withdrawal: true,
-      inForce: () => aiAccess?.store.confirmStewardReplaceFor(binder: binderId, steward: ref.id, page: pageId, box: boxId, on: false),
-    );
+    final loc = _loc[c.page.id];
+    await _switchReplacing(c, boxId, ref, (loc == null ? null : _binders[loc]?.binder)?.id ?? '', on: false);
+  }
+
+  Future<void> _switchReplacing(CanvasController c, String boxId, StewardRef ref, String binderId, {required bool on}) async {
+    Future<void> save(void Function()? inForce) =>
+        _commitStewardSettings(c, boxId, (s) => boxSettingsWithReplaceOthers(s, ref, on: on), withdrawal: !on, inForce: inForce);
+    if (await switchReplaceRight(aiAccess?.store, binder: binderId, steward: ref.id, page: c.page.id, box: boxId, on: on, savePage: save) case final told?) {
+      throw NotebookException(told);
+    }
   }
 
   /// *Allow replacing text I wrote* for the steward of [code] in box [boxId] on
@@ -147,14 +112,7 @@ extension NotebookCorrect on Notebook {
     if (_boxIssuing(boxId)) throw const NotebookException(aiBoxIssuingText);
     final at = _replaceOthersBox(boxId, code);
     if (at == null) throw const NotebookException('Open the page with that box first.');
-    final pageId = at.c.page.id;
-    await _commitStewardSettings(
-      at.c,
-      boxId,
-      (s) => boxSettingsWithReplaceOthers(s, at.ref, on: on),
-      withdrawal: !on,
-      inForce: () => aiAccess?.store.confirmStewardReplaceFor(binder: at.binderId, steward: at.ref.id, page: pageId, box: boxId, on: on),
-    );
+    await _switchReplacing(at.c, boxId, at.ref, at.binderId, on: on);
   }
 
   bool _replaceConfirmed(StewardHit hit, String pageId, String boxId) => _replaceConfirmedFor(_stewardRef(hit), hit.binderId, pageId, boxId);
@@ -192,13 +150,22 @@ extension NotebookCorrect on Notebook {
     if (args['mode'] != 'replace' || pageId is! String || boxId is! String) return null;
     final loc = _loc[pageId];
     if (loc == null) return null;
+    // The page as it is now; null while an edit that may switch the right off
+    // waits in recovery.
+    Future<NotedPage?> look() async => _current?.page.id == pageId
+        ? _current!.page
+        : editWaits(loc, pageId)
+        ? null
+        : await _stewardPageRead(() => _loadPage(_storeOf(loc), pageId));
     final NotedPage page;
     try {
-      final open = _current?.page.id == pageId ? _current!.page : null;
-      final known = open == null ? null : _known[Notebook._key(_storeOf(loc).pathFor(pageId))];
-      if (open != null && known == null) return null;
-      page = known == null ? await _stewardPageRead(() => _loadPage(_storeOf(loc), pageId)) : readPage(known);
-      if (open != null && open.node(boxId)?.toRaw() != page.node(boxId)?.toRaw()) return null;
+      final now = await look();
+      if (now == null) return null;
+      page = now;
+      if (identical(page, _current?.page)) {
+        final known = _known[Notebook._key(_storeOf(loc).pathFor(pageId))];
+        if (known == null || readPage(known).node(boxId)?.toRaw() != page.node(boxId)?.toRaw()) return null;
+      }
     } on Object {
       return null;
     }
@@ -211,6 +178,9 @@ extension NotebookCorrect on Notebook {
     if (answer == AiConfirmAnswer.unshown) return AiLinkResponse.error(AiLinkCode.busy);
     if (answer != AiConfirmAnswer.allowed) return AiLinkResponse.error(AiLinkCode.notApproved);
     try {
+      // Switched off while the question was up: Allow confirms nothing.
+      final now = await look();
+      if (now == null || _correctionVerdict(now, boxId, hit)?.refusal != stewardReplaceUnconfirmed) return null;
       aiAccess?.store.confirmStewardReplaceFor(binder: hit.binderId, steward: hit.boundId, page: pageId, box: boxId, on: true);
     } on Object {
       return AiLinkResponse.error(AiLinkCode.busy);
@@ -289,7 +259,7 @@ extension NotebookCorrect on Notebook {
       if (away() case final a?) return a;
       final denied = authorize();
       if (denied != null) return AiLinkResponse.error(denied);
-      if (!stewardReaches(effectiveAiAccess([saved.meta, ..._metaChain(pageId).skip(1)], binder: _aiBinderOf(pageId)).value)) {
+      if (!stewardReaches(_accessAsRead(saved.meta))) {
         return AiLinkResponse.error(AiLinkCode.noBox, 'No such page, or this steward does not reach it.');
       }
       if (c != null) {
@@ -319,6 +289,7 @@ extension NotebookCorrect on Notebook {
     try {
       final st = _storeOf(loc);
       path = st.pathFor(pageId);
+      if (!await _folderAnswers(File(path).parent.path)) return AiLinkResponse.error(AiLinkCode.busy, Notebook._stewardBusyText);
       if (c != null) {
         if (await _checkFile(path)) return AiLinkResponse.error(AiLinkCode.locked);
         if (away() case final a?) return a;
@@ -332,11 +303,11 @@ extension NotebookCorrect on Notebook {
       }
       saved = readPage(text);
     } on Object catch (e) {
-      // A closed page that can't be read is answered as without the setting.
+      // The next try may read the file. Any other closed page that can't be read is answered as without the setting.
+      if (e is FileSystemException) return AiLinkResponse.error(AiLinkCode.busy);
       if (c == null) return null;
       if (e is NotebookException) return AiLinkResponse.error(AiLinkCode.locked, e.message);
       if (e is PageFormatException) return failed("This page's file can't be read");
-      if (e is FileSystemException) return AiLinkResponse.error(AiLinkCode.busy);
       rethrow;
     }
     if (c == null && (saved.id != pageId || !ours(saved))) return null;

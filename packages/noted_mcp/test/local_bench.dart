@@ -210,6 +210,9 @@ final class LocalBench {
     f.writeAsStringSync(jsonEncode(m));
   }
 
+  /// The next call goes to a new server over the same files, as after a restart.
+  void restart() => _connection = null;
+
   Future<ServerConnection>? _connection;
 
   Future<ServerConnection> connect() => _connection ??= () async {

@@ -697,7 +697,7 @@ base class NotedMcpServer extends MCPServer with ToolsSupport {
     name: 'describe_code',
     description:
         'Asks Noted what a code (pass its code_alias) covers: a box, a page or a '
-        'binder (by id), your role (reader or writer) and when it expires. '
+        'binder (by id), your role (reader, writer or organize) and when it expires. '
         'Needs Noted running.',
     inputSchema: Schema.object(
       properties: {'code_alias': _aliasProperty, 'code': _codeProperty, 'project_key': _projectKey},
