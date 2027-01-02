@@ -28,6 +28,7 @@ class ConsumedCopy {
     if (source != null) {
       c
         ..ownEnds.addAll(source.ownEnds)
+        ..settledOn.addAll(source.settledOn)
         ..rounds = source.rounds
         ..parked = source.parked
         ..unparked = source.unparked
