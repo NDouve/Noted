@@ -958,8 +958,14 @@ void main() {
         ..stall = null
         ..failWith = null;
       stall.complete();
-      await clock.forward(const Duration(minutes: 1), ioOf(nb));
-      await realIoUntil(() => kept().isEmpty, 'all to land');
+      // A retry is set only once what runs has ended, on real file work, and it comes
+      // only as the clock moves: the clock moves for each one, once it is set.
+      final inTime = inRealTime();
+      while (kept().isNotEmpty && inTime()) {
+        await realIoUntil(() => kept().isEmpty || nb.backoffScheduledForTest, 'all to land, or the next try');
+        await clock.forward(const Duration(seconds: 31), ioOf(nb));
+      }
+      expect(kept(), isEmpty, reason: 'all land');
       expect(File('${w.pages.path}/$open.canvas').readAsStringSync(), contains('typed words'));
     }));
   });
