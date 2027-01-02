@@ -31,6 +31,10 @@ import 'running_probe.dart' show LockGate;
 /// In every other listed folder, a standalone one too, they are the page files
 /// that may make a page the operation rests on ambiguous (0150, R-3): one that is
 /// new or changed counts when it carries the id of such a page, or may carry any.
+///
+/// A file's stamp doesn't tell whether it can be read, which decides the ids a page
+/// file counts for and leaves the permission in doubt (R-6): page files are
+/// compared in that with what the last check's load found, the others by bytes.
 final class StewardWatch {
   /// For [op] with [args] in the binder [binderId], whose folder is [folder].
   /// [target] is the page file about to be replaced, null for a new page. Made
@@ -80,7 +84,7 @@ final class StewardWatch {
   /// page away from its path.
   bool stands(NotedLibrary library, {String? aside}) {
     final before = _before;
-    final now = before != null && _same(_folders, _foldersOf(library, _binderId)) && (aside != null || !_copyCame(library)) ? _take(aside) : null;
+    final now = before != null && _same(_folders, _foldersOf(library, _binderId)) && (aside != null || !_copyCame(library)) && _readAsLoaded(library, aside) ? _take(aside) : null;
     return !(changed = now == null || !_same(before!, now));
   }
 
@@ -90,24 +94,53 @@ final class StewardWatch {
     for (final b in library.binders) b.path: b.binder!.id == binderId ? _Folder.own : _Folder.binder,
   };
 
-  // Whether a page file outside the steward's binder is new or changed, and is or
-  // may be another file of a page the operation rests on in [library]. The ids are
-  // told as a load tells them; the running lock is no page.
+  // Whether a page file outside the steward's binder is new or changed, or can be
+  // read where the load of [library] couldn't or the other way round, and is or may
+  // be another file of a page the operation rests on there. The ids are told as a
+  // load tells them; the running lock is no page.
   bool _copyCame(NotedLibrary library) {
     final was = _elsewhere, now = _pagesElsewhere();
     if (was == null || now == null) return true;
     final ids = _idsOf(library, _op, _args, _target);
+    bool counts(FileIds carried) => carried.unknown || carried.ids.any(ids.contains);
     for (final MapEntry(key: path, value: state) in now.entries) {
-      if (was[path] == state) continue;
+      // One that was read then is asked again only when its name alone would count.
+      if (was[path] == state && library.pageFilesRead[path] == true && !counts(NotedLibrary.idsOf(path, null))) continue;
       try {
         if (_isLock(File(path).resolveSymbolicLinksSync())) continue;
       } on FileSystemException {
         // Not there: a cloud stub stands for it.
       }
-      final carried = NotedLibrary.idsOf(path, bytesNow(path));
-      if (carried.unknown || carried.ids.any(ids.contains)) return true;
+      if (counts(NotedLibrary.idsOf(path, bytesNow(path)))) return true;
     }
     return false;
+  }
+
+  // Whether each page file of the steward's binder, but the one moved to [aside],
+  // can be read if the load of [library] could, and only then. One the operation
+  // rests on is read whole by [_take].
+  bool _readAsLoaded(NotedLibrary library, String? aside) {
+    try {
+      final lock = _lockNow();
+      return [
+        for (final MapEntry(key: folder, value: kind) in _folders.entries)
+          if (kind == _Folder.own) ...NotedLibrary.pageFilesNow(folder),
+      ].every((path) => path == aside || library.pageFilesRead[path] == (_rests.contains(path) || _reads(path, lock)));
+    } on FileSystemException {
+      return false;
+    }
+  }
+
+  // Whether the page file [path] can be read now. The running lock is not opened:
+  // closing it would let it go. [lock]: [_lockNow].
+  bool _reads(String path, String? lock) {
+    try {
+      if (isDataless(path) || !FileSystemEntity.isFileSync(path)) return false;
+      if (lock != null && FileSystemEntity.identicalSync(File(path).resolveSymbolicLinksSync(), lock)) return false;
+      return bytesNow(path) != null;
+    } on FileSystemException {
+      return false;
+    }
   }
 
   Map<String, Object>? _pagesElsewhere() {
@@ -187,17 +220,17 @@ final class StewardWatch {
       final binders = File.fromUri(_data.uri.resolve('binders.json')).path;
       // Its default page folder is a listed one.
       final settings = File.fromUri(_data.uri.resolve('settings.json')).path;
-      final found = {store: _state(store), binders: _state(binders), settings: _state(settings)};
+      final found = {for (final path in [store, binders, settings]) path: _state(path, whole: true)};
       for (final MapEntry(key: folder, value: kind) in _folders.entries) {
         if (kind == _Folder.standalone) continue;
         final own = kind == _Folder.own;
         final file = NotedLibrary.binderFilePath(folder);
-        found[file] = _state(file, whole: own || _rests.contains(file));
+        found[file] = _state(file, whole: true);
         if (!own) continue;
         for (final e in Directory(folder).listSync(followLinks: false)) {
           final name = e.path.split(RegExp(r'[\\/]')).last;
           if (e.path == aside || !_counts(stubTargetName(name) ?? name)) continue;
-          found[e.path] = _state(e.path, whole: _rests.contains(e.path));
+          found[e.path] = _state(e.path, whole: isStewardCopyName(name) || _rests.contains(e.path));
         }
       }
       // The page moved aside, unless another file came to its path.
@@ -242,10 +275,20 @@ final class StewardWatch {
 
   // Whether [target] is the running-lock file, or a hard link to it (POSIX).
   bool _isLock(String target) {
-    if (Platform.isWindows) return false;
+    final lock = _lockNow();
+    return lock != null && FileSystemEntity.identicalSync(target, lock);
+  }
+
+  // The running-lock file, links followed; null when there is none, and on Windows.
+  String? _lockNow() {
+    if (Platform.isWindows) return null;
     final lock = LockGate.lockPath(_data);
-    return FileSystemEntity.typeSync(lock) != FileSystemEntityType.notFound &&
-        FileSystemEntity.identicalSync(target, File(lock).resolveSymbolicLinksSync());
+    if (FileSystemEntity.typeSync(lock) == FileSystemEntityType.notFound) return null;
+    try {
+      return File(lock).resolveSymbolicLinksSync();
+    } on FileSystemException {
+      return lock; // gone just now: comparing a file with it fails, which is doubt
+    }
   }
 }
 

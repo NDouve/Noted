@@ -152,7 +152,7 @@ final class LibrarySources {
 ///
 /// Reading never writes: no folder is created, no file is changed.
 final class NotedLibrary {
-  NotedLibrary._(this.pages, this.folders, this.standalone, this.sources, this.ambiguous, this.allAmbiguous, [this.binders = const [], this.unusableBinders = const []]);
+  NotedLibrary._(this.pages, this.folders, this.standalone, this.sources, this.ambiguous, this.allAmbiguous, [this.binders = const [], this.unusableBinders = const [], this.pageFilesRead = const {}]);
 
   /// Every listed binder folder whose binder file could be used, in listing
   /// order, with or without readable pages.
@@ -167,6 +167,11 @@ final class NotedLibrary {
 
   /// Kept bytes and listings, only after a load with `keepSources`.
   final LibrarySources? sources;
+
+  /// Every page file the load listed, by its path: whether it could be read. One
+  /// that couldn't (not downloaded too, and the running lock) counts for its
+  /// name's ids only.
+  final Map<String, bool> pageFilesRead;
 
   /// The folders the library listed (standalone folders and binders). The
   /// closed-app writer may replace page files in these folders only.
@@ -212,6 +217,7 @@ final class NotedLibrary {
     allAmbiguous,
     binders,
     unusableBinders,
+    pageFilesRead,
   );
 
   /// This library without the folders at [paths] ([LibraryLocation.path]), as if
@@ -227,6 +233,7 @@ final class NotedLibrary {
           allAmbiguous,
           [for (final b in binders) if (!paths.contains(b.path)) b],
           [for (final b in unusableBinders) if (!paths.contains(b.path)) b],
+          pageFilesRead,
         );
 
   /// Reads the folders listed by the app in [dataDir]: its `pages` folder,
@@ -474,7 +481,7 @@ final class NotedLibrary {
         }
       }
     }
-    return NotedLibrary._(pages, [...standalone, ...binderPaths], standalone, kept, ambiguous, allAmbiguous, binderLocations, unusableBinders);
+    return NotedLibrary._(pages, [...standalone, ...binderPaths], standalone, kept, ambiguous, allAmbiguous, binderLocations, unusableBinders, {for (final s in scans.values) ...s.read});
   }
 
   /// The library of a remote connector: the binder folders it serves, as read
@@ -943,6 +950,7 @@ final class NotedLibrary {
     final refused = <String, List<PageMeta>>{};
     final carried = <String, FileIds>{};
     final stats = <String, String>{};
+    final read = <String, bool>{};
     try {
       if (!await dir.exists()) {
         kept?.listings[dir.path] = FolderListing(FolderState.absent);
@@ -957,10 +965,12 @@ final class NotedLibrary {
         // an unreadable one (its name's ids, or any page without them).
         if (real != e.path || isDataless(real)) {
           carried[real] = fileIdsOf(real, null);
+          read[real] = false;
           continue;
         }
         final bytes = await identity.readBytes(e.path);
         kept?.files[e.path] = bytes;
+        read[e.path] = bytes != null;
         if (bytes != null) {
           carried[e.path] = _readFound(e.path, bytes, found, refused, kept);
           continue;
@@ -973,19 +983,22 @@ final class NotedLibrary {
       return _FolderScan(FolderState.failed, const [], const {});
     }
     kept?.listings[dir.path] = FolderListing(FolderState.listed, carried, stats);
-    return _FolderScan(FolderState.listed, found, carried, refused: refused);
+    return _FolderScan(FolderState.listed, found, carried, refused: refused, read: read);
   }
 }
 
 /// What listing one folder found.
 final class _FolderScan {
-  _FolderScan(this.state, this.found, this.carried, {this.refused = const {}});
+  _FolderScan(this.state, this.found, this.carried, {this.refused = const {}, this.read = const {}});
 
   final FolderState state;
 
   /// Every file that reads as a page (before [choosePages] drops copies).
   final List<(NotedPage, String)> found;
   final Map<String, FileIds> carried;
+
+  /// [NotedLibrary.pageFilesRead] of this folder.
+  final Map<String, bool> read;
 
   /// The files refused for a field that is there twice
   /// ([DuplicatePageFieldException]): by each id such a file may carry, every

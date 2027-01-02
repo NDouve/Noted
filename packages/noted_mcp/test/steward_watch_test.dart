@@ -8,8 +8,8 @@ import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:noted_core/noted_core_read.dart';
-import 'package:noted_core/src/storage/dataless.dart' show debugDatalessPaths, debugMarkDataless;
-import 'package:noted_core/src/storage/exclusive_publish.dart' show debugFileIdError;
+import 'package:noted_core/src/storage/dataless.dart' show debugDatalessPaths, debugMarkDataless, debugUnmarkDataless;
+import 'package:noted_core/src/storage/exclusive_publish.dart' show debugFileIdError, publicationStamp;
 import 'package:noted_mcp/noted_mcp.dart';
 import 'package:noted_mcp/src/steward_watch.dart';
 
@@ -534,6 +534,139 @@ void main() {
       expect(pages(), after);
     });
   });
+
+  // A file's stamp doesn't tell whether it can be read, which decides the ids it
+  // counts for and whether the steward is in doubt (R-6).
+  group('a file can be read again, or no longer, its stamp as it was:', () {
+    const other = 'd000000000000036';
+    String taxes(String name) => '${root.path}/Taxes/$name';
+    String pageText(String id) => writePage(NotedPage.create(PageMeta.create(id: id, title: 'Else', order: 1)));
+    void mode(String how, String path) => expect(Process.runSync('chmod', [how, path]).exitCode, 0);
+
+    // [late] with the file [path], of mode [before] up to the last check, of mode
+    // [then] after it.
+    Future<(ToolOutput, int, Map<String, String>)> lateMode(String op, Map<String, Object?> args, String path, {required String before, required String then}) {
+      mode(before, path);
+      return late(op, args, () {
+        final stamp = publicationStamp(path);
+        mode(then, path);
+        expect(stamp, isNotNull);
+        expect(publicationStamp(path), stamp);
+      });
+    }
+
+    for (final (op, args) in [create, edit]) {
+      for (final (id, what) in [(_kid, 'the page'), (_top, 'the page above')]) {
+        test('$op, a copy of $what in another binder, under another page\'s name, can be read again: nothing is written', () async {
+          final copy = File(pagePath(id)).copySync(taxes('$other.canvas')).path;
+          final (out, _, after) = await lateMode(op, args, copy, before: 'u-r', then: 'u+r');
+          expect(out.isError, isTrue, reason: out.text);
+          expect(pages(), after);
+        });
+      }
+
+      test('$op, a page of another binder that can be read again and is nothing to it: written in one round', () async {
+        File(taxes('$other.canvas')).writeAsStringSync(pageText(other));
+        final (out, times, _) = await lateMode(op, args, taxes('$other.canvas'), before: 'u-r', then: 'u+r');
+        expect(out.isError, isFalse, reason: out.text);
+        expect(times, 1);
+      });
+
+      test('$op, a file of another binder named after the page, which is another page, can no longer be read: nothing is written', () async {
+        File(taxes('$_kid.canvas')).writeAsStringSync(pageText(other));
+        final (out, _, after) = await lateMode(op, args, taxes('$_kid.canvas'), before: 'u+r', then: 'u-r');
+        expect(out.isError, isTrue, reason: out.text);
+        expect(pages(), after);
+      });
+
+      test('$op, a file of another binder with no page\'s name can no longer be read: nothing is written', () async {
+        File(taxes('copied.canvas')).writeAsStringSync(pageText(other));
+        final (out, _, after) = await lateMode(op, args, taxes('copied.canvas'), before: 'u+r', then: 'u-r');
+        expect(out.isError, isTrue, reason: out.text);
+        expect(pages(), after);
+      });
+
+      test('$op, another binder\'s file can no longer be read: nothing is written', () async {
+        final (out, _, after) = await lateMode(op, args, taxes(binderFileName), before: 'u+r', then: 'u-r');
+        expect(out.isError, isTrue, reason: out.text);
+        expect(pages(), after);
+      });
+
+      test('$op, a copy of the binder file can no longer be read: nothing is written', () async {
+        final copy = binderFile().copySync('$trips/noted-binder (1).json').path;
+        final (out, _, after) = await lateMode(op, args, copy, before: 'u+r', then: 'u-r');
+        expect(out.isError, isTrue, reason: out.text);
+        expect(pages(), after);
+      });
+
+      for (final name in [aiAccessFileName, 'binders.json', 'settings.json']) {
+        test('$op, $name can no longer be read: nothing is written', () async {
+          final (out, _, after) = await lateMode(op, args, '${data.path}/$name', before: 'u+r', then: 'u-r');
+          expect(out.isError, isTrue, reason: out.text);
+          expect(pages(), after);
+        });
+      }
+    }
+
+    test('edit_box, a copy of the page in the steward\'s binder, under another page\'s name, can be read again: nothing is written', () async {
+      final copy = File(pagePath(_kid)).copySync(pagePath(other)).path;
+      final before = File(pagePath(_kid)).readAsStringSync();
+      final (out, _, _) = await lateMode(edit.$1, edit.$2, copy, before: 'u-r', then: 'u+r');
+      expect(out.isError, isTrue, reason: out.text);
+      expect(File(pagePath(_kid)).readAsStringSync(), before);
+    });
+
+    // The comparison with a library loaded while [during] held: before it and
+    // after it the files are the same.
+    Future<bool> standsAfter(void Function() during, void Function() back) async {
+      final w = StewardWatch(data, await NotedLibrary.load(data), binderId, folder: trips, op: edit.$1, args: edit.$2, target: pagePath(_kid));
+      during();
+      final library = await NotedLibrary.load(data);
+      expect(library.allAmbiguous || library.isAmbiguous(_kid), isFalse, reason: 'the last check lets it through');
+      back();
+      return w.stands(library);
+    }
+
+    test('a copy in another binder, not read by the last check only: does not stand', () async {
+      final copy = File(pagePath(_kid)).copySync(taxes('$other.canvas')).path;
+      expect(await standsAfter(() => mode('u-r', copy), () => mode('u+r', copy)), isFalse);
+    });
+
+    test('the page above, not read by the last check only: does not stand', () async {
+      expect(await standsAfter(() => mode('u-r', pagePath(_top)), () => mode('u+r', pagePath(_top))), isFalse);
+    });
+
+    test('a copy in another binder, not downloaded for the last check only: does not stand', () async {
+      addTearDown(() => debugDatalessPaths = null);
+      final copy = File(pagePath(_kid)).copySync(taxes('$other.canvas')).path;
+      expect(await standsAfter(() => debugMarkDataless(copy), () => debugUnmarkDataless(copy)), isFalse);
+    });
+
+    test('a copy in the steward\'s binder, not downloaded for the last check only: does not stand', () async {
+      addTearDown(() => debugDatalessPaths = null);
+      final copy = File(pagePath(_kid)).copySync(pagePath(other)).path;
+      expect(await standsAfter(() => debugMarkDataless(copy), () => debugUnmarkDataless(copy)), isFalse);
+    });
+
+    test('another binder with a copy, not there for the last check only: does not stand', () async {
+      File(pagePath(_kid)).copySync(taxes('$other.canvas'));
+      final folder = Directory('${root.path}/Taxes');
+      expect(await standsAfter(() => folder.renameSync('${root.path}/Away'), () => Directory('${root.path}/Away').renameSync(folder.path)), isFalse);
+    });
+
+    test('a page of the steward\'s binder that the op does not rest on can no longer be read: does not stand', () async {
+      expect(await standsAfter(() {}, () => mode('u-r', pagePath(_dest))), isFalse);
+    });
+
+    test('a copy of the page in another binder, downloaded after the last check: nothing is written', () async {
+      addTearDown(() => debugDatalessPaths = null);
+      final copy = File(pagePath(_kid)).copySync(taxes('$other.canvas')).path;
+      debugMarkDataless(copy);
+      final (out, _, after) = await late(edit.$1, edit.$2, () => debugUnmarkDataless(copy));
+      expect(out.isError, isTrue, reason: out.text);
+      expect(pages(), after);
+    });
+  }, skip: Platform.isWindows);
 
   // The files are compared for some time: another program may replace the
   // writer's own temporary file meanwhile (R-4).
