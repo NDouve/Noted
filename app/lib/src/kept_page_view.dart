@@ -27,7 +27,7 @@ import 'settings_panel.dart' show boxTypeSingularName;
 /// The line over the kept page: only what is true of the place it waits for. [other]:
 /// the title of the other binder it is kept for, if known.
 String keptPageNote(KeptWhy why, {String? other}) => switch (why) {
-  KeptWhy.otherBinder => 'This is what this device kept for ${other ?? 'another binder'}.',
+  KeptWhy.otherBinder => 'This is what this device kept for ${otherBinderName(other)}.',
   KeptWhy.away => 'This is what this device kept. It is saved when the folder is back.',
   KeptWhy.held => 'This is what this device kept. It is saved when the binder can be used again.',
   KeptWhy.pullOnly => 'This is what this device kept.',
@@ -36,6 +36,9 @@ String keptPageNote(KeptWhy why, {String? other}) => switch (why) {
 /// Said when a file of the kept page is opened: a copy for the other app would
 /// be written.
 const String keptFileNotice = 'Files can be opened when the page is back.';
+
+/// The same in the view of another binder's page, which the folder being back doesn't bring.
+const String keptFileNoticeOther = "Files can't be opened in this view.";
 
 /// Said of an image or file that isn't with the kept page while the folder is away.
 const String keptMissingLabel = 'Available when the folder is back';
@@ -210,6 +213,7 @@ class _KeptPageListState extends State<_KeptPageList> {
   @override
   Widget build(BuildContext context) {
     final m = NotedMetrics.of(context);
+    final (nb, of) = (widget.notebook, widget.of);
     return ListenableBuilder(
       listenable: widget.notebook,
       builder: (context, _) {
@@ -222,7 +226,7 @@ class _KeptPageListState extends State<_KeptPageList> {
         }
         return AlertDialog(
           key: const ValueKey('kept-page-list'),
-          title: const Text('Changes kept'),
+          title: Text(of == null ? 'Changes kept' : 'Changes kept for ${otherBinderName(nb.keptBinderTitle(nb.keptFolderNow(_place, widget.folder) ?? widget.folder, of))}'),
           contentPadding: EdgeInsets.symmetric(horizontal: m.space2, vertical: m.space3),
           content: SizedBox(
             width: 380,
@@ -370,6 +374,7 @@ class _KeptPageViewState extends State<KeptPageView> {
       recovery: _nb.keptFilesFolder,
       away: () => of != null || _nb.keptFolderAway(folder),
       say: _say,
+      openNotice: of == null ? keptFileNotice : keptFileNoticeOther,
     );
     if (oldController != null) {
       // The canvas lets go of them in this frame.
@@ -559,6 +564,7 @@ class _KeptFiles extends PageAttachments {
     required Directory? recovery,
     required bool Function() away,
     required void Function(String message) say,
+    required this.openNotice,
   }) : super(
         pageFolder: folder,
         storage: () => AttachmentStorage.folder,
@@ -572,6 +578,9 @@ class _KeptFiles extends PageAttachments {
         readOnly: true,
       );
 
+  /// Said in place of opening a file.
+  final String openNotice;
+
   @override
-  Future<void> openCopy(CopySource source) async => notify(keptFileNotice);
+  Future<void> openCopy(CopySource source) async => notify(openNotice);
 }

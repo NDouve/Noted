@@ -692,8 +692,8 @@ void main() {
         expect((nb.heldPagesFor(path), kept), (own ? 1 : 0, own ? 2 : 1));
         asked.clear();
         final what =
-            '${own ? '1 page has unsaved changes kept for this folder. They stay kept and are saved if you open this binder again. ' : ''}'
-            'Changes to 1 page of ${known ? 'Work' : 'another binder'} stay kept.';
+            '${own ? '1 page has unsaved changes kept for this folder. They stay kept and are saved if you open this binder again.\n\n' : ''}'
+            'Changes to 1 page of ${known ? '"Work"' : 'another binder'} stay kept.';
         no = UserQuestion.values.byName('removeWithOthersKept');
         await expectLater(nb.removeBinder(path), throwsA(isA<LeaveCancelled>()));
         expect([for (final (q, t) in asked) (q.name, t)], [('removeWithOthersKept', what)]);

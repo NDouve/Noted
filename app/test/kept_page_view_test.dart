@@ -1217,9 +1217,9 @@ void main() {
   });
 
   // Another binder, [by], had the folder before, and has changes kept to every page of it
-  // with [more] on each. The listed binder has changes to the first one alone, or ([own]
-  // false) to none.
-  Future<void> others({required bool own, String by = 'another-binder', List<BoxRecord> more = const []}) async {
+  // with [more] on each. The listed binder has changes to the first one alone (with [both]:
+  // to every one), or ([own] false) to none.
+  Future<void> others({required bool own, bool both = false, String by = 'another-binder', List<BoxRecord> more = const []}) async {
     final id = Binder.parse(File('${away()}/$binderFileName').readAsStringSync()).id;
     for (final e in (await rec.list()).entries) {
       var page = readPage(e.baseText!).insertNode(noteBox('o-${e.pageId}', 'of the other binder', at: const Bounds(40, 300, 320, 60)));
@@ -1229,7 +1229,7 @@ void main() {
       await rec.transaction(
         (tx) => tx.write(folder: e.folder, page: page, baseText: e.baseText, time: DateTime.utc(2026, 11), freshSlot: true, binder: by),
       );
-      if (own && e.pageId == pages.first) {
+      if (own && (both || e.pageId == pages.first)) {
         expect(await rec.transaction((tx) => tx.markBinder(e, id)), LandedMarkOutcome.published);
       } else {
         e.file.deleteSync();
@@ -1280,7 +1280,7 @@ void main() {
     for (final title in [null, 'Old plans']) {
       testWidgets('32 $width wide: what is kept for ${title ?? 'an unknown binder'} that had the folder has a line and a view of its own', (t) async {
         final plans = Binder.create(title: title ?? 'x', color: binderPalette[1]);
-        final name = title ?? 'another binder';
+        final name = title == null ? 'another binder' : '"$title"';
         await restartWithout(
           t,
           {
@@ -1381,4 +1381,55 @@ void main() {
     await close(t);
     await end(t);
   });
+
+  for (final title in [null, 'Old plans']) {
+    testWidgets('34 the list and the view of ${title ?? 'an unknown binder'}: whose pages they are, and a click on a kept file promises no opening', (t) async {
+      final bytes = [1, 2, 3, 4];
+      final name = attachmentFileName(contentHash(bytes), 'txt');
+      final plans = Binder.create(title: title ?? 'x', color: binderPalette[1]);
+      final file = boxOf<FileData?>(
+        const FileCodec(),
+        'f1',
+        FileData(ref: AttachmentRef(name: 'list.txt', size: 4, hash: contentHash(bytes), file: name)),
+        const Bounds(40, 500, 400, 64),
+      );
+      await restartWithout(t, {
+        'Trip': [noteBox('n1', 'pack the tent')],
+        'Food': [noteBox('n2', 'buy the rice')],
+      }, between: () async {
+        await others(own: true, both: true, by: plans.id, more: [file]);
+        final d = await Directory('${w.rec.path}/${assetsFolderName(pages.first)}').create(recursive: true);
+        await File('${d.path}/$name').writeAsBytes(bytes);
+      });
+      if (title != null) {
+        await t.runAsync(() async {
+          final d = Directory('${w.root.path}/plans')..createSync();
+          File('${d.path}/$binderFileName').writeAsStringSync(plans.write());
+          await nb.addBinder(d.path);
+        });
+      }
+      await show(t);
+      await t.ensureVisible(otherLine);
+      await settle(t, 1);
+      await t.tap(otherLine);
+      await settle(t);
+      final list = find.byKey(const ValueKey('kept-page-list'));
+      expect(find.descendant(of: list, matching: find.text('Changes kept for ${title == null ? 'another binder' : '"$title"'}')), findsOneWidget);
+      await t.tap(find.descendant(of: list, matching: find.text('Trip')));
+      await settle(t);
+      final before = filesOf(w.root);
+      await t.tap(shows('list.txt'));
+      await t.pump(const Duration(milliseconds: 50));
+      await t.tap(shows('list.txt'));
+      // The file is checked first.
+      final notice = shows('Files can');
+      for (var i = 0; i < 50 && notice.evaluate().isEmpty; i++) {
+        await settle(t, 1);
+      }
+      expect(shows("Files can't be opened in this view."), findsOneWidget);
+      expect(filesOf(w.root), before);
+      await close(t);
+      await end(t);
+    });
+  }
 }

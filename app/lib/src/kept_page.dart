@@ -19,6 +19,9 @@ class KeptPage {
   final Set<String> gens;
 }
 
+/// What another binder called [title] is called in a sentence; null: not known.
+String otherBinderName(String? title) => title == null ? 'another binder' : '"$title"';
+
 /// The pages kept in a folder for another binder, which had the folder before the
 /// one that is listed there.
 class KeptForOther {
@@ -31,20 +34,20 @@ class KeptForOther {
 
   final int pages;
 
-  String get _changes => 'Changes to ${pagesText(pages)} of ${title ?? 'another binder'}';
+  String get _changes => 'Changes to ${pagesText(pages)} of ${otherBinderName(title)}';
 
   /// The line beside the folder.
   String get line => '$_changes are kept';
 }
 
 /// What the question before a binder is removed says, when changes to [own] of its pages
-/// and [others] are kept for its folder.
+/// and [others] are kept for its folder: a paragraph for each binder.
 String removeKeptText(int own, [List<KeptForOther> others = const []]) => [
   if (own > 0)
     '${own == 1 ? '1 page has' : '$own pages have'} unsaved changes kept for this folder. '
         'They stay kept and are saved if you open this binder again.',
   for (final o in others) '${o._changes} stay kept.',
-].join(' ');
+].join('\n\n');
 
 /// Why kept changes wait, and so what the view may promise of them.
 enum KeptWhy {
