@@ -3,9 +3,8 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 // One rule, over random clicks, picks, keys, locks and strokes: a stroke that
-// starts over an opened encrypted box, seen through drawings, makes no page ink
-// (0024). The test keeps its own idea of "opened": clicked since the unlock, with no
-// click outside its rectangle after it.
+// starts over an unlocked encrypted box, seen through drawings, makes no page ink
+// (0024), whether or not the box was ever clicked into.
 
 import 'dart:math';
 
@@ -81,16 +80,16 @@ void main() {
 
     await show(PageCanvas(key: UniqueKey(), controller: c));
     var canvas = t.state<PageCanvasState>(find.byType(PageCanvas));
-    final opened = <String>{};
     final did = <String>[];
 
     Offset at(Offset page) => t.getTopLeft(find.byKey(PageCanvas.overlayKey)) + canvas.view!.toScreen(page);
     bool unlocked(String id) => c.page.node(id) != null && (encryptedBoxDebugState(id)?.dataKey ?? false);
+    List<String> unlockedNow() => [for (final id in const ['e', 'f']) if (unlocked(id)) id];
     bool isDrawing(CanvasNode n) => n is BoxRecord && n.typeId == DrawingCodec.id;
     Rect? rectOf(String id) => c.page.node(id)?.bounds?.rect;
     // In one of the encrypted boxes, mostly; its edges and what lies round it, too.
-    Offset point({bool inOpened = false}) {
-      final r = rectOf(inOpened && opened.isNotEmpty ? opened.first : (random.nextBool() ? 'e' : 'f'));
+    Offset point({bool inUnlocked = false}) {
+      final r = rectOf(inUnlocked && unlockedNow().isNotEmpty ? unlockedNow().first : (random.nextBool() ? 'e' : 'f'));
       if (r == null || random.nextInt(5) == 0) {
         return Offset(40 + random.nextDouble() * 800, 40 + random.nextDouble() * 400);
       }
@@ -105,30 +104,12 @@ void main() {
         canvas.tools.select(null);
         await t.pumpAndSettle();
       }
-      // The unlocked box that a click at [p] surely goes into.
-      String? intoAt(Offset p) {
-        final hit = [
-          for (final n in c.page.nodes.reversed)
-            if (n.bounds!.rect.inflate(30).contains(p)) n.id,
-        ].firstOrNull;
-        return hit != null && unlocked(hit) && rectOf(hit)!.contains(p) ? hit : null;
-      }
-
-      // Inside an opened box, mostly: on what lies over it there, too.
-      var p = point(inOpened: random.nextInt(4) > 0);
-      // With no box opened, mostly one that opens a box.
-      if (opened.isEmpty && random.nextInt(4) > 0) {
-        for (var i = 0; i < 40 && (intoAt(p) == null || !onScreen(p)); i++) {
-          p = point();
-        }
-      }
+      // Inside an unlocked box, mostly: on what lies over it there, too.
+      final p = point(inUnlocked: random.nextInt(4) > 0);
       if (!onScreen(p)) return;
-      final into = intoAt(p);
-      opened.removeWhere((id) => rectOf(id)?.contains(p) != true);
-      did.add('click ${kind.name} $p into $into');
+      did.add('click ${kind.name} $p');
       await t.tapAt(at(p), kind: kind);
       await t.pumpAndSettle();
-      if (into != null) opened.add(into);
     }
 
     Future<void> key(LogicalKeyboardKey key, {bool ctrl = false}) async {
@@ -140,14 +121,14 @@ void main() {
     }
 
     Future<void> stroke() async {
-      final p = point(inOpened: random.nextInt(3) > 0);
+      final p = point(inUnlocked: random.nextInt(3) > 0);
       final active = canvas.tools.active;
       if (!onScreen(p) || active == drawing.eraser) return;
       final kind = active == null
           ? PointerDeviceKind.stylus
           : [PointerDeviceKind.stylus, PointerDeviceKind.mouse, PointerDeviceKind.touch][random.nextInt(3)];
       final top = c.page.nodes.reversed.where((n) => !isDrawing(n) && n.bounds!.rect.contains(p)).firstOrNull?.id;
-      did.add('stroke ${kind.name} $p over $top, opened $opened');
+      did.add('stroke ${kind.name} $p over $top, unlocked ${unlockedNow()}');
       final before = writePage(c.page);
       final g = await t.startGesture(at(p), kind: kind);
       await g.moveBy(const Offset(12, 4));
@@ -155,7 +136,7 @@ void main() {
       await g.up();
       await t.pumpAndSettle();
       final inked = writePage(c.page) != before;
-      if (opened.contains(top)) {
+      if (unlockedNow().contains(top)) {
         expect(inked, isFalse, reason: 'seed $seed:\n${did.join('\n')}');
         refused++;
       } else if (inked) {
@@ -221,7 +202,6 @@ void main() {
             t.widget<IconButton>(lock.first).onPressed!();
           }
           await t.pumpAndSettle();
-          opened.removeWhere((id) => c.page.node(id) != null && !unlocked(id));
         case 19:
           did.add('unlock');
           holdKeys();
@@ -242,7 +222,6 @@ void main() {
           did.add('lock all, unlock, click, remount');
           access.lockAllNow();
           await t.pumpAndSettle();
-          opened.removeWhere((id) => c.page.node(id) != null && !unlocked(id));
           holdKeys();
           for (final b in find.byKey(const ValueKey('enc-unlock')).evaluate().toList()) {
             (b.widget as TextButton).onPressed?.call();
@@ -252,7 +231,6 @@ void main() {
           await show(PageCanvas(key: UniqueKey(), controller: c));
           canvas = t.state<PageCanvasState>(find.byType(PageCanvas));
       }
-      opened.removeWhere((id) => c.page.node(id) != null && !unlocked(id));
       expect(t.takeException(), isNull, reason: 'seed $seed:\n${did.join('\n')}');
     }
     await t.pumpWidget(const SizedBox());
@@ -261,7 +239,7 @@ void main() {
   }
 
   for (var from = _from; from < _from + _seeds; from += _perTest) {
-    testWidgets('no page ink over an opened box, seeds $from to ${from + _perTest - 1}', (t) async {
+    testWidgets('no page ink over an unlocked box, seeds $from to ${from + _perTest - 1}', (t) async {
       t.view.physicalSize = const Size(1400, 900);
       t.view.devicePixelRatio = 1;
       addTearDown(t.view.reset);

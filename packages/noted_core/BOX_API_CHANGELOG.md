@@ -8,6 +8,13 @@ version.
 
 Versions are listed newest first.
 
+## 0.35 — 2027-01-01
+- `BoxModule.privateEditor(canvas, id)` in noted_canvas (run 2027-01-01-01, task 3, 0024), default null: whether box `id` shows private text on that canvas now, as `origin` (the same object until the box locks or its editor is replaced) and `lock` (what the box's own Lock button runs). The canvas asks as a stroke starts in the box and refuses it, with every tool but an eraser. It asks again before it uses `lock` and keeps neither. The encrypted box answers it in every unlocked box, clicked into or not.
+- `commitEndingContentHistory(data)` on `BoxContext` (an extension, `BoxHistoryBoundary`, so classes that implement `BoxContext` need no change): a commit after which no Undo or Redo brings back what the box held before. Steps on the box's place and size, and its adding, stay. Where nothing can promise that (`BoxBinding.commitEndingContentHistory` is null: a preview), nothing is committed. The encrypted box uses it for a passphrase change.
+- Additive: a member with a default, an extension and an optional constructor parameter, so no module has to change. Under 0.x `canHost` matches the exact version, so every 0.34 module must be rebuilt for 0.35. `BoxCodec` is unchanged. Decided by the PM under delegated authority.
+
+Host-only (not the Box API), same change: `CanvasController.privateEditor(String id)` asks the module of a box that is on the page and of an allowed type; `privateBoxChanged()` tells that the answer may have changed, and `privateBoxChanges` passes it on. They replace `setPrivateBox`, `privateBoxLocked`, `lockPrivateBox`, `openPrivateBox`, `leavePrivateBoxes` and `openedPrivateBoxes`. `CanvasController.commit` takes `endContentHistory`, `commitMerged` takes `endContentHistoryOf`, and `takeEndedContentHistory(String id)` tells once whether Undo or Redo lost a step to it. In noted_core, `PageHistory.endContentHistory(String id)`, and `changedElsewhere` takes `own`.
+
 ## 0.34 — 2026-12-27
 - `BoxCodec.attachments(data)` (lane data-safety, class 2), default none: every file the box's data refers to, as `BoxAttachment` (`hash`, the checked `file` name, or `bytes` it embeds that match the hash).
 - `BoxCodec.embedAttachment(data, hash, bytes)`, default null: the data with every reference to that hash embedded, everything else kept. Null when there is none, the bytes don't match, or a stored value would be lost.
@@ -32,7 +39,7 @@ Host-only (not the Box API), lane data-safety: `ReplaceResult.superseded(keptPat
 
 Host-only (not the Box API), lane data-safety: a publish has three answers in noted_core (additive): `PublishAnswer` (`landed`, `taken`, `unknown`), `publishForAnswer` and `publishNew`, which throws `PublicationUnconfirmed` (not a `FileSystemException`) for `unknown`. `PageStore.saveNew` and `saveNewText`, `BinderStore.create` and `TemplateStore.save` throw it too, and `moveExclusive` gives `MoveOutcome.unknown`. `publishExclusive` keeps its yes and no. `mergeBaseInDoubt` is the base for a merge after a save that gave no answer. No version bump.
 
-Host-only (not the Box API), lane data-safety: `CanvasController.setPrivateBox(String id, {isPrivate, lock})`, `privateBoxLocked(String id)`, `lockPrivateBox(String id)`, `openPrivateBox(String id)`, `leavePrivateBoxes({except})`, `openedPrivateBoxes` and `privateBoxChanges` in noted_canvas (additive): the unlocked encrypted boxes the user is working in. The canvas refuses ink that starts in one (0024), with a notice whose Lock runs `lock`, what the box's own Lock button runs. In memory only. No version bump.
+Host-only (not the Box API), lane data-safety: the canvas refuses ink that starts in an unlocked encrypted box the user is working in (0024), with a notice whose Lock runs what the box's own Lock button runs. Replaced in 0.35. No version bump.
 
 ## 0.33 — 2026-12-30
 - `CanvasController.recordContentStep` in noted_canvas gains the optional `undone`: the step is recorded as one already undone, for what an editor's own undo took away before its session ended, and Redo applies it.

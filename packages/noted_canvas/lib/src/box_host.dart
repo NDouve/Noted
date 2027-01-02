@@ -362,6 +362,7 @@ class _BoxHostState extends State<BoxHost> {
             autoHeight: fill == null && c.isAutoHeight(node as BoxRecord),
             autofocus: _autofocus || (_focusWhenReady && selected && !hidden),
             commit: (data) => _commit(node.id, liveBox.codec, data),
+            commitEndingContentHistory: (data) => _commit(node.id, liveBox.codec, data, endContentHistory: true),
             // A box that fills the area keeps its bounds in the page.
             requestBounds: fill != null ? (_) {} : (r) => _requestBounds(node.id, r),
             find: widget.find?.boxFind,
@@ -1035,14 +1036,14 @@ class _BoxHostState extends State<BoxHost> {
     widget.controller.endGesture(widget.node.id);
   }
 
-  void _commit(String id, BoxCodec<Object?> codec, Object? data) {
+  void _commit(String id, BoxCodec<Object?> codec, Object? data, {bool endContentHistory = false}) {
     final c = widget.controller;
     final base = moduleEditsOf(c).remove(id) ?? _shown;
     final now = c.page.node(id);
     if (base != null && now is BoxRecord && _replaced(base, now) && !c.readOnly && !c.disallowedTypes.contains(base.typeId)) {
-      return _commitOver(c, base, codec, data);
+      return _commitOver(c, base, codec, data, endContentHistory: endContentHistory);
     }
-    final next = c.commit(id, data);
+    final next = c.commit(id, data, endContentHistory: endContentHistory);
     if (next == null) return;
     _took(next, codec, data);
   }
@@ -1062,7 +1063,7 @@ class _BoxHostState extends State<BoxHost> {
 
   // The box was replaced (a sync, an AI write) and the module hasn't been
   // rebuilt with it, so its [data] doesn't know the replacement ([commitOver]).
-  void _commitOver(CanvasController c, BoxRecord base, BoxCodec<Object?> codec, Object? data) {
+  void _commitOver(CanvasController c, BoxRecord base, BoxCodec<Object?> codec, Object? data, {bool endContentHistory = false}) {
     // A sealed box is shown read-only and never written.
     if (base.isSealed) return;
     // Stamped as the controller stamps an edit.
@@ -1070,7 +1071,7 @@ class _BoxHostState extends State<BoxHost> {
     final mine = commitBox(base, codec, data, device: c.deviceName, at: c.deviceName == null ? null : now);
     _shown = mine;
     final theirs = c.page.node(base.id)! as BoxRecord;
-    final copy = commitOver(c, base, mine, codec, now: now, placed: _placed);
+    final copy = commitOver(c, base, mine, codec, now: now, placed: _placed, endContentHistory: endContentHistory);
     if (copy != null) {
       _placed = copy;
       return;

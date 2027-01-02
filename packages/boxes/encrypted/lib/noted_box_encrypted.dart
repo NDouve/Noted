@@ -13,6 +13,7 @@ export 'src/encrypted_module.dart'
         EncryptedModule,
         KekDeriver,
         encryptedHeaderHeight,
+        encryptedHistoryEndedNotice,
         encryptedTextLostNotice;
 export 'src/encrypted_passphrase.dart' show PassphraseAnswer, minPassphraseLength, showPassphraseDialog;
 export 'src/key_session.dart';

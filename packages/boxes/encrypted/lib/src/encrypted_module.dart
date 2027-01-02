@@ -20,6 +20,8 @@ import 'key_session.dart';
 import 'scope_references.dart';
 import 'seal.dart';
 
+part 'encrypted_history.dart';
+
 /// Command ids of the encrypted box module.
 abstract final class EncryptedCommands {
   /// Insert an encrypted box. The built-in toolbars already name it; they
@@ -87,6 +89,15 @@ final class EncryptedModule extends BoxModule<EncryptedBoxData> {
   /// answers for its links.
   @override
   bool linkAt(String boxId, Offset global) => const NoteModule().linkAt(boxId, global);
+
+  /// The newest editor of the box that shows its text on [canvas].
+  @override
+  ({Object origin, VoidCallback lock})? privateEditor(CanvasController canvas, String id) {
+    for (final s in (_EncryptedBoxState._live[id] ?? const <_EncryptedBoxState>[]).reversed) {
+      if (identical(s._m, this) && s._isPrivateOn(canvas)) return (origin: s._origin!, lock: s._lockByUser);
+    }
+    return null;
+  }
 
   /// Nothing can be exported: the saved data is ciphertext.
   @override
@@ -488,7 +499,7 @@ class _EncryptedBox extends StatefulWidget {
 }
 
 class _EncryptedBoxState extends State<_EncryptedBox> {
-  /// The mounted boxes by id (tests only).
+  /// The mounted boxes by id ([EncryptedModule.privateEditor], and tests).
   static final Map<String, List<_EncryptedBoxState>> _live = {};
 
   /// The latest data: the host can rebuild with the data it was last given,
@@ -531,6 +542,12 @@ class _EncryptedBoxState extends State<_EncryptedBox> {
   /// Tells the inner editor to apply and commit the typed text it holds back
   /// (iOS and Android), before the generation ends.
   final LockPulse _flushInput = LockPulse();
+
+  /// Tells the inner editor to forget its Undo and Redo steps ([_wrapTaken]).
+  final LockPulse _clearSteps = LockPulse();
+
+  /// The inner editor had steps to forget.
+  bool _editorStepsLost = false;
 
   /// Focus view shows another box: this one holds no plaintext and no key.
   bool _hidden = false;
@@ -609,46 +626,11 @@ class _EncryptedBoxState extends State<_EncryptedBox> {
     _flushInput.fire();
   }
 
-  /// Whether the record still has the key and body this editor has. A rewrap
-  /// not built yet is taken, so that a commit keeps it.
-  bool _takeLiveWrap() {
-    final live = _liveRecord();
-    final data = live?.data;
-    if (live == null || data == null) return false;
-    if (identical(data, _built?.data)) return true;
-    const codec = EncryptedCodec();
-    if (live.typeId != codec.typeId || live.dataVersion > codec.dataVersion) return false;
-    final EncryptedBoxData now;
-    try {
-      now = codec.decode(data.decode(), live.dataVersion);
-    } on FormatException {
-      return false;
-    }
-    if (now.kid != _kid || now.body != _current.body) return false;
-    _current = now;
-    return true;
-  }
-
-  /// The box's data on the canvas now, or null when the box is gone or this
-  /// build doesn't read it.
-  EncryptedBoxData? _liveData() {
-    final node = _canvas?.page.node(widget.box.boxId);
-    return EncryptedModule._keptData(node is BoxRecord ? node : null);
-  }
-
-  /// Whether the live record holds the key id and body of [data], what the
-  /// editor holds. A commit can end elsewhere: merged with a version the editor
-  /// doesn't show yet, or refused. Without a canvas there is nothing to ask.
-  bool _liveHolds(EncryptedBoxData data) {
-    if (_canvas == null) return true;
-    final live = _liveData();
-    return live != null && live.kid == data.kid && live.body == data.body;
-  }
-
   /// A new editor generation begins: its copies carry a fresh origin.
   void _beginGeneration() {
     _origin = Object();
     _markBuilt();
+    _canvas?.privateBoxChanged();
   }
 
   /// The editor generation ends, at once: its waiting copies are cancelled, its
@@ -660,6 +642,7 @@ class _EncryptedBoxState extends State<_EncryptedBox> {
     _origin = null;
     _access.cancelCopies(origin: origin);
     _auxiliaryLock.fire();
+    _canvas?.privateBoxChanged();
   }
 
   @override
@@ -701,6 +684,7 @@ class _EncryptedBoxState extends State<_EncryptedBox> {
     _drop();
     _auxiliaryLock.dispose();
     _flushInput.dispose();
+    _clearSteps.dispose();
     for (final node in _retiredAreas) {
       node.dispose();
     }
@@ -750,9 +734,13 @@ class _EncryptedBoxState extends State<_EncryptedBox> {
   void _bindCanvas() {
     final canvas = context.findAncestorStateOfType<PageCanvasState>()?.controller;
     if (identical(canvas, _canvas)) return;
-    _canvas?.removeListener(_canvasChanged);
+    _canvas
+      ?..removeListener(_canvasChanged)
+      ..privateBoxChanged();
     _canvas = canvas;
-    canvas?.addListener(_canvasChanged);
+    canvas
+      ?..addListener(_canvasChanged)
+      ..privateBoxChanged();
     // What was hidden on another page's controller doesn't open on this one.
     _resume = null;
   }
@@ -835,7 +823,6 @@ class _EncryptedBoxState extends State<_EncryptedBox> {
     _error = null;
     _beginGeneration();
     _m._setUnlocked(this, true);
-    _tellCanvas();
     return true;
   }
 
@@ -897,7 +884,6 @@ class _EncryptedBoxState extends State<_EncryptedBox> {
     _endGeneration();
     if (wasUnlocked) {
       _m._setUnlocked(this, false);
-      _tellCanvas();
       _leaveFocusView(_canvas, widget.box.boxId);
     }
   }
@@ -909,15 +895,8 @@ class _EncryptedBoxState extends State<_EncryptedBox> {
     WidgetsBinding.instance.addPostFrameCallback((_) => canvas.leaveFocusView(boxId));
   }
 
-  // Ink that starts in an unlocked box the user is working in is refused: it would
-  // be stored readable (0024).
-  void _tellCanvas() {
-    final id = widget.box.boxId, canvas = _canvas;
-    final open = _unlocked
-        ? this
-        : (_live[id] ?? const []).where((s) => s._unlocked && identical(s._canvas, canvas)).firstOrNull;
-    canvas?.setPrivateBox(id, isPrivate: open != null, lock: open?._lockByUser);
-  }
+  // For [_rewrap].
+  void _show(EncryptedBoxData data) => setState(() => _current = data);
 
   /// Locks this box only: the inner editor (and its undo) goes away, and the
   /// plaintext and the data key are dropped. Nothing is written.
@@ -946,7 +925,6 @@ class _EncryptedBoxState extends State<_EncryptedBox> {
   // [_lock] without asking for a build, for didUpdateWidget (a build follows).
   void _lockQuietly({String? error}) {
     _drop();
-    _canvas?.privateBoxLocked(widget.box.boxId);
     _error = error;
     _generation++;
     _retireEditorArea();
@@ -967,12 +945,7 @@ class _EncryptedBoxState extends State<_EncryptedBox> {
   @override
   void didUpdateWidget(_EncryptedBox oldWidget) {
     super.didUpdateWidget(oldWidget);
-    final old = _canvas;
     _bindCanvas();
-    if (!identical(old, _canvas)) {
-      old?.setPrivateBox(widget.box.boxId, isPrivate: false);
-      _tellCanvas();
-    }
     if (_hiddenNow) _hide(duringBuild: true);
     final d = widget.box.data;
     if (identical(d, oldWidget.box.data) || identical(d, _current)) {
@@ -998,6 +971,8 @@ class _EncryptedBoxState extends State<_EncryptedBox> {
       _lockQuietly();
       return;
     }
+    // Before a new body replaces the editor, which would take its steps untold.
+    _wrapTaken(before);
     final body = d.body;
     if (body == before.body) {
       // A rewrap, or the same content again: the editor already shows it, and
@@ -1208,38 +1183,6 @@ class _EncryptedBoxState extends State<_EncryptedBox> {
     _editorArea.descendants.where((n) => n.canRequestFocus).firstOrNull?.requestFocus();
   }
 
-  /// The open page's scope, when this box can be rewrapped into it: the box
-  /// belongs to another scope, and both scopes are unlocked in this run.
-  ScopeReference? _rewrapTarget() {
-    if (!_unlocked || _inner != _Inner.note || !widget.editable || widget.box.readOnly) return null;
-    final here = _access.scopeOfOpenPage();
-    if (here == _current.scope) return null;
-    final ref = _m.references[here];
-    if (ref == null || _m.session.kek(here, ref.kdf) == null) return null;
-    return ref;
-  }
-
-  /// "Use this location's passphrase": one commit that changes `scope`, `kdf`
-  /// and `wrap` only (0029: a move rewraps only the data key).
-  void _rewrap() {
-    final ref = _rewrapTarget();
-    final key = _dataKey;
-    final kid = _kid;
-    if (ref == null || key == null || kid == null) return;
-    final kek = _m.session.kek(ref.scope, ref.kdf)!;
-    final wrap = wrapDataKey(kek, key.bytes, scope: ref.scope, kid: kid, kdf: ref.kdf);
-    final next = _current.withWrap(scope: ref.scope, kdf: ref.kdf, wrap: wrap);
-    widget.box.commit(next);
-    _canvas?.committedView(widget.box.boxId); // the note is the same
-    // Refused: the box keeps the passphrase it has.
-    if (_canvas != null && _liveData()?.wrap != wrap) return;
-    setState(() => _current = next);
-    // Merged into a synced body: the editor shows the older one until the next
-    // frame, and a Cut is refused until then.
-    if (_liveHolds(_current)) _markBuilt();
-    _m.references.replace(_current, pageId: _pageId);
-  }
-
   static const String _textRefused = 'This text can’t be copied from an encrypted box';
 
   void _say(String message) =>
@@ -1323,6 +1266,8 @@ class _EncryptedBoxState extends State<_EncryptedBox> {
           copyHandler: (text) => _copy(text, origin),
           lockSignal: _auxiliaryLock,
           flushSignal: _flushInput,
+          clearHistorySignal: _clearSteps,
+          stepsForgotten: () => _editorStepsLost = true,
           privateInput: true,
           documentCurrent: () => identical(origin, _origin) && _documentCurrent(),
           cutRefused: () => _say('Only text can be cut from an encrypted box'),
