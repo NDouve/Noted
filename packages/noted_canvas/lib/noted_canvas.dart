@@ -8,6 +8,7 @@ library;
 
 export 'src/attachment_convert.dart';
 export 'src/attachment_store.dart';
+export 'src/box_field_history.dart';
 export 'src/box_host.dart'
     show
         BoxHost,
@@ -46,6 +47,7 @@ export 'src/editor_history.dart';
 export 'src/noted_colors.dart';
 export 'src/noted_menu.dart' hide NotedMenuEscape;
 export 'src/noted_theme.dart';
+export 'src/noted_tooltip.dart';
 export 'src/page_background.dart';
 export 'src/find_bar.dart' show FindBar;
 export 'src/page_canvas.dart';
@@ -54,3 +56,4 @@ export 'src/read_only_banner.dart';
 export 'src/scroll_cue.dart';
 export 'src/toolbar_layout.dart';
 export 'src/toolbar_placeholders.dart';
+export 'src/typed_text_notice.dart';

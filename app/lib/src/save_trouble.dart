@@ -5,7 +5,7 @@
 import 'dart:async';
 import 'dart:io';
 
-import 'package:noted_core/noted_core.dart' show ContentIdentity;
+import 'package:noted_core/noted_core.dart' show ContentIdentity, NotedPage, PageStore;
 
 /// The pieces of R-1 v5 (failed saves never lose edits) that don't need the
 /// notebook: the save chain (L1), the open page's session, the outcome of a
@@ -173,12 +173,60 @@ class SaveSession {
   /// The recovery generations this session wrote, by the snapshot they hold.
   final Map<String, int> own = {};
 
+  /// The boxes whose files this session moved between the page and its folder,
+  /// as they embed them. Undo and Redo go between the two forms, so these files
+  /// may be nowhere else.
+  final List<NotedPage> embedded = [];
+
+  /// The last snapshot in which such a box came back or changed: until it is
+  /// saved, each save looks for the files of [embedded] in the folder.
+  int touched = 0;
+
+  /// What a save has to look for besides the file it replaces.
+  List<NotedPage> get atRisk => touched > 0 ? embedded : const [];
+
   /// Set when the session is over (the page was closed).
   bool ended = false;
 
   /// Set when a save landed after Discard raised the floor (it was already
   /// writing): those changes are part of the page as it reopens.
   bool landedPastFloor = false;
+
+  /// How many saves are queued or have not returned.
+  int saves = 0;
+
+  /// The newest snapshot that a save landed.
+  int landed = 0;
+
+  /// What the last save that landed put in the page's file ([published] is already the
+  /// next save's).
+  String? landedText;
+
+  /// How many saves have not returned in time and are still running or queued:
+  /// until they do, what is typed is kept for recovery as it would be saved.
+  int slowSaves = 0;
+
+  /// What the last save is putting, or has put, in the page's file: snapshot `seq`
+  /// of the page, over the text `over`, which was read as `base` (null for a page
+  /// that was not open). Which of the two the file holds is not known until the save
+  /// returns, nor after it when the publish gave no answer, so what is kept
+  /// meanwhile is right for both, and the file is merged as `mergeBaseInDoubt` says
+  /// while `base` is still the page's base. It stays when the save has returned: a
+  /// keep that began before that is still over the text before.
+  ({int seq, NotedPage page, String over, String text, NotedPage? base})? published;
+
+  /// The page as it was last left, and the file text it was taken against (moved
+  /// on by a save of this session that lands): what a save writes that comes to
+  /// its turn after the page closed, whatever it was queued with.
+  ({int seq, NotedPage page, String? over})? last;
+
+  /// The keep of that kind that is running, and whether another is due after it.
+  Future<void>? keeping;
+  bool keepAgain = false;
+
+  /// The landed save whose kept generations are due to go, and whether that runs.
+  ({PageStore store, NotedPage saved, int upTo})? retireDue;
+  bool retiring = false;
 }
 
 // Recovery outcomes -------------------------------------------------------------
@@ -305,6 +353,9 @@ class SaveBackoff {
 
 // What the bar shows ------------------------------------------------------------
 
+/// Said when what was changed last could not be kept in recovery yet.
+const String latestOnlyHere = 'Your latest changes are in this window only: keep Noted open. Noted keeps trying to save them.';
+
 enum TroubleKind {
   /// Nothing to show.
   saved,
@@ -329,6 +380,8 @@ class TroubleState {
     this.advice = '',
     this.canDiscardKept = false,
     this.canSaveCopy = true,
+    this.apart = false,
+    this.kept,
   });
 
   static const saved = TroubleState(TroubleKind.saved);
@@ -349,6 +402,13 @@ class TroubleState {
   /// False where there is no folder picker (mobile).
   final bool canSaveCopy;
 
+  /// A preview of edits that wait for another page than the listed one.
+  final bool apart;
+
+  /// Whether what the page holds is in recovery ([TroubleKind.failing]): true once
+  /// it is, false while it is not yet, null when nothing was said about it.
+  final bool? kept;
+
   bool get isTrouble => kind != TroubleKind.saved;
 
   @override
@@ -359,11 +419,13 @@ class TroubleState {
       other.reason == reason &&
       other.advice == advice &&
       other.canDiscardKept == canDiscardKept &&
+      other.apart == apart &&
+      other.kept == kept &&
       other.title == title;
 
   @override
   int get hashCode =>
-      Object.hash(kind, pageId, reason, advice, canDiscardKept, title);
+      Object.hash(kind, pageId, reason, advice, canDiscardKept, apart, kept, title);
 }
 
 /// A question the notebook asks the user, answered by the window.
@@ -383,12 +445,28 @@ enum UserQuestion {
   /// Discarding the changes kept for a page that can't be saved. True: discard.
   discardKept,
 
+  /// Discarding the open page's changes after a save that gave no answer: some may
+  /// be in the page's file, and stay there. True: discard.
+  discardUnsure,
+
+  /// Discarding edits that only wait for their own page, while a copy of it is
+  /// listed (the title is the page and its place). True: discard.
+  discardWaiting,
+
   /// Discarding cover changes of a binder that aren't saved (Use this binder,
   /// removing the binder). True: discard.
   discardCoverChanges,
 
   /// Leaving with a cover change that could not be written. True: leave.
   leaveCoverUnsaved,
+
+  /// Leaving while the list of binders and page folders can't be written (the
+  /// title is what a restart loses, as sentences). True: leave.
+  leaveListUnsaved,
+
+  /// Leaving with a cover change that was published at quit and couldn't be
+  /// confirmed: its notice would go with the window. True: leave.
+  leaveCoverUnsure,
 
   /// Deleting a copy of a binder file. True: delete.
   deleteBinderCopy,
@@ -399,6 +477,14 @@ enum UserQuestion {
   /// Removing a held binder whose folder has changes kept in recovery (the
   /// title is how many pages). They stay kept. True: remove.
   removeWithKeptChanges,
+
+  /// Removing a binder or folder while titles typed for its pages wait for it (the
+  /// title names each in quotes). True: remove, and lose them.
+  removeWithHeldTitles,
+
+  /// Leaving with titles typed for pages whose folder is away, when they couldn't be
+  /// saved on this device either (the title names each in quotes). True: leave, and lose them.
+  leaveTitles,
 
   /// Deleting a page that has an AI write held back (0229, amended). True:
   /// delete it too.
@@ -411,6 +497,17 @@ enum UserQuestion {
   /// Deleting an AI write held back, from its row under "Can't open". True:
   /// delete.
   discardHeldAiWrite,
+
+  /// Opening a binder whose folder recovery keeps edits for (the title says so). True: open
+  /// it, which puts them back into it.
+  openWithKeptEdits,
+
+  /// Opening the folder a listed binder is in now, when Noted can't tell it from a copy and
+  /// something waits for the binder (the title says so). True: list it there, with that.
+  openWhereChangesWait,
+
+  /// Discarding all the edits kept for a folder (the title says which). True: discard.
+  discardFolderEdits,
 
   /// Deleting a page save that was never finished, from its row under "Can't
   /// open". The question is given the title in quotes with the date and time,

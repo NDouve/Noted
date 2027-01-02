@@ -635,19 +635,26 @@ void main() {
       expect(w.codec.decodes, read);
     });
 
-    for (final (what, version, data) in [
-      ('a newer version', 99, {'v': 99, 'cells': 'x'}),
-      ('unreadable', 1, {'v': 1, 'sheets': 'x'}),
-    ]) {
-      testWidgets('replaced by $what: it stays as it came, the text goes below, once', (t) async {
-        final w = await naming(t);
-        w.replacedBy(version, data);
-        expect((w.record.data, w.record.dataVersion), (RawJson.encode(data), version));
-        expect(w.beside, ['Costs']);
-        await w.settle();
-        expect(w.beside, ['Costs']);
-      });
-    }
+    testWidgets('replaced by a newer version: the name goes in it, and theirs is its conflict, once', (t) async {
+      final w = await naming(t);
+      const data = {'v': 99, 'cells': 'x'};
+      w.replacedBy(99, data);
+      w.expectOurs();
+      final theirs = readNode(w.record.conflicts.single.node!, fallbackId: w.id) as BoxRecord;
+      expect((theirs.data, theirs.dataVersion), (RawJson.encode(data), 99));
+      await w.settle();
+      w.expectOurs();
+    });
+
+    testWidgets('replaced by unreadable: it stays as it came, the text goes below, once', (t) async {
+      final w = await naming(t);
+      const data = {'v': 1, 'sheets': 'x'};
+      w.replacedBy(1, data);
+      expect((w.record.data, w.record.dataVersion), (RawJson.encode(data), 1));
+      expect(w.beside, ['Costs']);
+      await w.settle();
+      expect(w.beside, ['Costs']);
+    });
 
     testWidgets('replaced by one marked encrypted: the same, and theirs is not read', (t) async {
       final w = await naming(t);

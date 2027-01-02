@@ -11,6 +11,7 @@ import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:noted_core/noted_core.dart';
+import 'package:noted_core/src/storage/exclusive_publish.dart' show debugPublishAsAndroid, nonLinkPublisher;
 import 'support/coordination_support.dart';
 
 class _CountingStore extends BinderStore {
@@ -174,6 +175,46 @@ void main() {
       expect(File(r.kept.single).existsSync(), isTrue);
       expect(File(r.kept.single).readAsStringSync(), original.write());
     });
+
+    // A publish that landed and lost its answer, and what is there at its next try.
+    for (final replaced in [false, true]) {
+      test('a publish that landed, failed and then found ${replaced ? 'a newer file' : 'its own'}: applied once', () async {
+        addTearDown(() => debugPublishAsAndroid = nonLinkPublisher = null);
+        debugPublishAsAndroid = true;
+        var publishes = 0;
+        nonLinkPublisher = (from, to, hook, {retainLink = false}) {
+          hook?.call();
+          final file = to.endsWith(binderFileName) && !from.contains('.cas-');
+          if (file) publishes++;
+          if (File(to).existsSync()) return false;
+          File(from).renameSync(to);
+          if (!file || publishes > 1) return true;
+          if (replaced) other(owner: 'Them');
+          throw const FileSystemException('lost', null, OSError('', 64));
+        };
+        var applied = 0;
+        final r = await store.update(
+          BinderDelta(
+            binderId: original.id,
+            kind: BinderDeltaKind.cover,
+            apply: (b) {
+              applied++;
+              return b.withTitle('${b.title}!');
+            },
+          ),
+        );
+        expect(applied, 1);
+        expect(Binder.parse(text()).title, '${original.title}!');
+        if (replaced) {
+          expect((r as BinderRefused).kind, BinderRefusal.unconfirmed);
+          expect(text(), contains('"owner":"Them"'));
+          expect(File(r.kept.single).readAsStringSync(), original.write());
+        } else {
+          expect((r as BinderUpdated).wrote, isTrue);
+          expect(r.kept, isEmpty);
+        }
+      });
+    }
 
     test('five changes in a row: keepsChanging', () async {
       var n = 0;

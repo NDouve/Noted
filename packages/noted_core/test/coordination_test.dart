@@ -120,7 +120,7 @@ void main() {
 
     test('sweepAsideFiles: no call without a leftover', () async {
       File(a('p.canvas')).writeAsStringSync('x');
-      expect(await sweepAsideFiles(rootA), isEmpty);
+      expect(await sweepAsideFiles(rootA, onRefused: () => fail('not refused')), isEmpty);
       expect(c.calls, isEmpty);
     });
 
@@ -200,6 +200,24 @@ void main() {
       c.calls.clear();
       await coordinated(CoordinatedWrite([w('$link${sep}f')]), () async => 1);
       expect(c.calls, hasLength(1));
+    });
+
+    test('CoordinationCheck.also asks every guard on each holds, and any no is a no', () async {
+      final asked = <String>[];
+      var second = true;
+      final check = captureCoordinationCheck(['/x']).also(() {
+        asked.add('first');
+        return true;
+      }).also(() {
+        asked.add('second');
+        return second;
+      });
+      expect(check.holds(), isTrue);
+      expect(asked, ['first', 'second']);
+      second = false;
+      expect(check.holds(), isFalse);
+      second = true;
+      expect(check.holds(), isTrue, reason: 'asked again, not remembered');
     });
 
     test('nothing registered: the body runs directly', () async {
@@ -371,7 +389,9 @@ void main() {
     test('sweepAsideFiles: a refusal consumes nothing and does not throw', () async {
       File(a('p.canvas.1-2-3$asideSuffix')).writeAsStringSync('one');
       c.refuse = StorageBusy(StorageBusyReason.versionsPending, [a('p.canvas.1-2-3$asideSuffix')]);
-      expect(await sweepAsideFiles(rootA), isEmpty);
+      var refused = 0;
+      expect(await sweepAsideFiles(rootA, onRefused: () => refused++), isEmpty);
+      expect(refused, 1);
       expect(File(a('p.canvas.1-2-3$asideSuffix')).existsSync(), isTrue);
       expect(File(a('p.canvas')).existsSync(), isFalse);
     });

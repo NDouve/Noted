@@ -19,6 +19,7 @@ import 'package:noted_core/noted_core.dart';
 
 import 'support/icloud_world.dart';
 import 'support/scripted_coordinator.dart';
+import 'support/user_move.dart';
 
 void main() {
   late IcloudWorld w;
@@ -55,7 +56,7 @@ void main() {
       final nb = w.notebook(f);
       await nb.load();
       expect(ids(nb), contains('old1'));
-      File(w.path('old1.canvas')).deleteSync();
+      await userDelete(File(w.path('old1.canvas')));
       await externalPage('new1');
       await w.channel.emit('changed', {'path': w.path('old1.canvas'), 'to': w.path('new1.canvas')});
       await waitFor(() => ids(nb).contains('new1') && !ids(nb).contains('old1'), what: 'both paths to be looked at');
@@ -110,7 +111,7 @@ void main() {
       final pages = Directory(w.path('pages'))..createSync();
       final nb = await openIn(pages, withIcloud: true);
       expect(nb.defaultFolderAvailable, isTrue);
-      pages.deleteSync(recursive: true);
+      await userDelete(pages, recursive: true);
       await waitFor(() => !nb.defaultFolderAvailable, what: 'the folder check');
       pages.createSync();
       await waitFor(() => nb.defaultFolderAvailable, what: 'the folder to come back');
@@ -119,7 +120,7 @@ void main() {
     test('without folder access (no iCloud) and no watching, nothing is checked', () async {
       final pages = Directory(w.path('pages'))..createSync();
       final nb = await openIn(pages, withIcloud: false);
-      pages.deleteSync(recursive: true);
+      await userDelete(pages, recursive: true);
       await Future<void>.delayed(const Duration(milliseconds: 200));
       expect(nb.defaultFolderAvailable, isTrue);
     });
@@ -198,7 +199,7 @@ void main() {
       );
       final copyText = writePage(readPage(text).insertNode(box));
       // The file is evicted; its copies (a replace's leftover that was kept, a landed version) are there.
-      file.deleteSync();
+      await userDelete(file);
       File(w.path('.gone1.canvas.icloud')).writeAsStringSync('');
       final copies = [
         File(w.path('gone1-recovered-0a1b2c3d.canvas'))..writeAsStringSync(copyText),
@@ -474,7 +475,7 @@ void main() {
         snapshotText: s,
         rev: 'r',
       );
-      file.deleteSync();
+      await userDelete(file);
       File(w.path('.gone1.canvas.icloud')).writeAsStringSync('');
       final copies = [
         File(w.path('gone1-icloud-aaaaaaaa.canvas'))..writeAsStringSync(writePage(readPage(text).insertNode(box('00000000000000f1', 'edit one')))),
@@ -533,7 +534,7 @@ void main() {
         rev: 'r',
       );
       nb.current!.insertBox(box);
-      file.deleteSync();
+      await userDelete(file);
       File(w.path('.$id.canvas.icloud')).writeAsStringSync('');
       await nb.flush(); // its save finds a stub: the edit is kept in recovery
       expect((await nb.pendingRecovery()).entries, hasLength(1));
@@ -574,7 +575,7 @@ for (var i = 0; i < 200 && (await nb2.pendingRecovery()).entries.isNotEmpty; i++
       final before = file.readAsStringSync();
       nb.current!.createBoxAt(const Bounds(40, 40, 0, 0));
       // The file is evicted: only its stub is there.
-      file.deleteSync();
+      await userDelete(file);
       File(w.path('.$id.canvas.icloud')).writeAsStringSync('');
       await nb.flush();
       expect(nb.trouble.kind, TroubleKind.failing);
@@ -588,7 +589,8 @@ for (var i = 0; i < 200 && (await nb2.pendingRecovery()).entries.isNotEmpty; i++
       await w.channel.emit('changed', {'path': file.path});
       await waitFor(() => !nb.trouble.isTrouble, what: 'the save on the change event');
       expect(readPage(file.readAsStringSync()).nodes, isNotEmpty, reason: 'the kept edit landed');
-      expect((await nb.pendingRecovery()).entries, isEmpty);
+      // Its entry goes beside the save, which does not wait for recovery.
+      await waitFor(() => nb.recoveryStoreForTest!.indexEntries.isEmpty, what: 'its entry to go');
     });
   });
 }

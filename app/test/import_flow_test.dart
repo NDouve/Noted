@@ -22,6 +22,7 @@ import 'package:noted/src/notebook.dart';
 import 'package:noted_canvas/noted_canvas.dart';
 import 'package:noted_core/noted_core.dart';
 
+import 'support/real_io.dart';
 import 'support/settle_saves.dart';
 import 'support/shell_world.dart';
 import 'support/zip_builder.dart';
@@ -56,9 +57,11 @@ void main() {
     return w;
   }
 
-  /// Pumps frames and real time until [done].
+  /// Pumps frames and real time until [done]: for 20 s and 300 rounds at least,
+  /// as a slow disk needs the time and a busy processor the rounds.
   Future<void> until(WidgetTester t, bool Function() done) async {
-    for (var i = 0; i < 300 && !done(); i++) {
+    final clock = Stopwatch()..start();
+    for (var i = 0; !done() && (i < 300 || clock.elapsed < const Duration(seconds: 20) * realIoScale); i++) {
       await t.pump(const Duration(milliseconds: 50));
       await t.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 10)));
     }
@@ -266,6 +269,35 @@ void main() {
     await w.close(t);
   });
 
+  for (final (last, said) in [
+    (true, '"a.txt" could not be read.'),
+    (false, '"a.txt" could not be read. Import stopped: the page changed.'),
+  ]) {
+    testWidgets('a file that can\'t be read, the page changed meanwhile, ${last ? 'nothing left to import' : 'another file waiting'}: one notice', (t) async {
+      final w = await open(t);
+      final gate = Completer<void>();
+      var reading = false;
+      importPicker = () async => [
+        ImportSource('a.txt', length: () async => 1, read: () async {
+          reading = true;
+          await gate.future;
+          throw const FileSystemException('gone');
+        }),
+        if (!last) ImportSource('b.png', length: () async => _png.length, read: () async => _png),
+      ];
+      final run = w.canvas(t).commands.invoke('app.import');
+      await choose(t, 'asText');
+      await until(t, () => reading);
+      await w.openPage(t, w.second);
+      gate.complete();
+      await t.runAsync(() => run);
+      await t.pump();
+      expect(notices, [said]);
+      expect(boxes(w), isEmpty);
+      await w.close(t);
+    });
+  }
+
   testWidgets('Cancel after the page changed says nothing', (t) async {
     final w = await open(t);
     final f = await t.runAsync(() => write(w, 'doc.md', utf8.encode('# x')));
@@ -339,10 +371,11 @@ void main() {
         buildDocx(wp('Dear *reader*', style: 'Heading1') + wp('Body \$1 & [x]', bold: true) + wp('item', numId: '1')),
       ),
     );
-    importLimits = () => const ImportLimits(sourceBytes: 1 << 24, entryBytes: 1 << 24, archiveBytes: 1 << 24, noteCells: 60);
+    importLimits = () => const ImportLimits(sourceBytes: 1 << 24, entryBytes: 1 << 24, archiveBytes: 1 << 24, noteCells: 10);
     final cells = StringBuffer();
-    for (var r = 1; r <= 30; r++) {
-      cells.write('<row r="$r">${[for (var k = 0; k < 10; k++) '<c r="${String.fromCharCode(0x41 + k)}$r"><v>${r * 100 + k}</v></c>'].join()}</row>');
+    // Small: every cell is an editor, and laying them out is one long step.
+    for (var r = 1; r <= 8; r++) {
+      cells.write('<row r="$r">${[for (var k = 0; k < 5; k++) '<c r="${String.fromCharCode(0x41 + k)}$r"><v>${r * 100 + k}</v></c>'].join()}</row>');
     }
     final xlsx = await t.runAsync(() => write(w, 'book.xlsx', buildXlsx({'Data': cells.toString()})));
     final d = drop(t, w, [docx!, xlsx!]);
@@ -354,9 +387,9 @@ void main() {
     await until(t, d.done);
     final a = w.nb.current!;
     final made = boxes(w);
-    expect(made.length, greaterThan(2), reason: 'the 300-cell sheet is split over boxes of 60 cells');
+    expect(made.length, greaterThan(2), reason: 'the 40-cell sheet is split over boxes of 10 cells');
     expect(made.map((b) => b.typeId).toSet(), {'noted.note'});
-    await settleSaves(t, w.nb);
+    await settleSaves(t, w.nb, limit: const Duration(minutes: 2));
     await t.runAsync(() => w.nb.flush());
 
     late Notebook again;

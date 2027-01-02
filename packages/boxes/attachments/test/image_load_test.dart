@@ -65,30 +65,25 @@ void main() {
     await t.pump();
   }
 
-  /// [settleReal] until the store was asked for [bytes], as `until` there.
-  Future<void> untilRead(WidgetTester t, Uint8List bytes) async {
-    final clock = Stopwatch()..start();
-    do {
-      await settleReal(t);
-    } while (!store.reads.contains(nameOf(bytes)) && clock.elapsed.inSeconds < 20);
-  }
+  Future<void> shown(WidgetTester t) => realUntil(t, () => picture.evaluate().isNotEmpty, 'the picture');
+  Future<void> begun(WidgetTester t, int reads) => realUntil(t, () => store.reads.length >= reads, '$reads reads to begin');
 
   group('a read is for one attachment (2026-12-19 R-7)', () {
     testWidgets('the read of A ends after B was synced: B, still missing, shows Still syncing', (t) async {
       store.folder[nameOf(a)] = a;
       store.gates[nameOf(a)] = Completer();
       await open(t, inFolder(a));
-      await untilRead(t, a);
+      await begun(t, 1);
       expect(store.reads, [nameOf(a)]);
       await sync(t, inFolder(b));
       store.gates[nameOf(a)]!.complete();
-      await settleReal(t, until: syncing);
+      await realUntil(t, () => syncing.evaluate().isNotEmpty, 'Still syncing');
+      await settleReal(t);
       expect(picture, findsNothing);
       expect(syncing, findsOneWidget);
       // B arrives.
       store.arrive(nameOf(b), b);
-      await settleReal(t, until: picture);
-      expect(picture, findsOneWidget);
+      await shown(t);
     });
 
     testWidgets('the read of A ends after B was synced: B is read next and shown', (t) async {
@@ -96,22 +91,21 @@ void main() {
       store.gates[nameOf(a)] = Completer();
       store.gates[nameOf(b)] = Completer();
       await open(t, inFolder(a));
-      await untilRead(t, a);
+      await begun(t, 1);
       await sync(t, inFolder(b));
       store.gates[nameOf(a)]!.complete();
-      await untilRead(t, b);
+      await begun(t, 2);
+      await settleReal(t);
       expect(picture, findsNothing);
       expect(store.reads, [nameOf(a), nameOf(b)]);
       store.gates[nameOf(b)]!.complete();
-      await settleReal(t, until: picture);
-      expect(picture, findsOneWidget);
+      await shown(t);
     });
 
     testWidgets('a picture already shown goes at once when B is synced', (t) async {
       store.folder[nameOf(a)] = a;
       await open(t, inFolder(a));
-      await settleReal(t, until: picture);
-      expect(picture, findsOneWidget);
+      await shown(t);
       await sync(t, inFolder(b));
       expect(picture, findsNothing);
       expect(syncing, findsOneWidget);
@@ -131,8 +125,7 @@ void main() {
       final jpg = '${contentHash(a)}.jpg';
       store.folder.addAll({nameOf(a): a, jpg: a});
       await open(t, inFolder(a));
-      await settleReal(t, until: picture);
-      expect(picture, findsOneWidget);
+      await shown(t);
       final gate = store.gates[jpg] = Completer();
       await sync(t, inFolder(a, file: jpg));
       await settleReal(t);
@@ -275,7 +268,7 @@ void main() {
         store.folder.addAll({nameOf(a): a, nameOf(b): b});
         final first = store.gatesAfter[nameOf(a)] = Completer();
         await open(t, inFolder(a));
-        await untilRead(t, a);
+        await begun(t, 1);
         await sync(t, inFolder(b));
         store.arrive(nameOf(a), Uint8List(a.length));
         await sync(t, inFolder(a));
@@ -292,11 +285,9 @@ void main() {
         t,
         AttachmentRef(name: 'x.png', size: a.length, hash: contentHash(a), damagedData: base64Encode([1, 2, 3])),
       );
-      await settleReal(t, until: find.text('This image is damaged'));
-      expect(find.text('This image is damaged'), findsOneWidget);
+      await realUntil(t, () => find.text('This image is damaged').evaluate().isNotEmpty, 'the damaged state');
       await sync(t, AttachmentRef(name: 'x.png', size: a.length, hash: contentHash(a), bytes: a));
-      await settleReal(t, until: picture);
-      expect(picture, findsOneWidget);
+      await shown(t);
     });
 
     testWidgets('a read of A that fails after B was synced does not keep B from loading', (t) async {
@@ -305,12 +296,11 @@ void main() {
       store.failing.add(nameOf(a));
       final errors = <Object>[];
       await runZonedGuarded(() => open(t, inFolder(a)), (e, _) => errors.add(e));
-      await untilRead(t, a);
+      await begun(t, 1);
       await sync(t, inFolder(b));
       store.gates[nameOf(a)]!.complete();
-      await settleReal(t, until: picture);
+      await shown(t);
       expect(errors.single, isA<FileSystemException>());
-      expect(picture, findsOneWidget);
     });
   });
 }

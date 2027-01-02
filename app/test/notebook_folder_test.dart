@@ -13,6 +13,8 @@ import 'package:noted_core/noted_core.dart';
 import 'support/notebook_folder.dart';
 import 'support/onedrive_world.dart';
 import 'support/real_io.dart';
+import 'support/settle_saves.dart';
+import 'support/trouble_world.dart' show FailStore;
 
 void main() {
   late Directory root;
@@ -80,6 +82,72 @@ void main() {
     hold.complete();
     await settleNotebooks(notebooks: [other]);
     expect((await store.load(id)).nodes.length, 1);
+  });
+
+  testWidgets('letWorkEnd does not wait for a change that only the test clock saves', (t) async {
+    await settleSaves(t, nb); // its start
+    nb.current!.createBoxAt(const Bounds(40, 40, 0, 0));
+    final before = t.binding.clock.now();
+
+    await letWorkEnd(t, nb);
+
+    expect(t.binding.clock.now(), before, reason: 'no round was made');
+    expect(nb.inFlightForTest, contains('autosave timer'), reason: 'not saved: that is the test\'s to do');
+    await settleSaves(t, nb);
+  });
+
+  testWidgets('letWorkEnd waits for a change whose autosave delay is short', (t) async {
+    late final Notebook other;
+    await t.runAsync(() async {
+      final pages = await Directory('${root.path}/short').create();
+      other = Notebook(PageStore(pages), buildModules(), saveDelay: const Duration(milliseconds: 20));
+      await other.load();
+    });
+    await settleSaves(t, other);
+    other.current!.createBoxAt(const Bounds(40, 40, 0, 0));
+    expect(other.inFlightForTest, contains('autosave timer'));
+
+    await letWorkEnd(t, other);
+
+    expect(other.inFlightForTest, isNull);
+    other.dispose();
+  });
+
+  // As long as noted_core waits when a file is refused three times.
+  testWidgets('settleSaves lets a pause before another try end, however short the autosave delay is', (t) async {
+    late final Notebook other;
+    await t.runAsync(() async {
+      final pages = await Directory('${root.path}/paused').create();
+      other = Notebook(PageStore(pages), buildModules(), saveDelay: Duration.zero);
+      await other.load();
+    });
+    await settleSaves(t, other);
+    unawaited(other.runOnChainForTest(() => Future<void>.delayed(const Duration(milliseconds: 700))));
+
+    await settleSaves(t, other);
+
+    expect(other.inFlightForTest, isNull);
+    other.dispose();
+  });
+
+  testWidgets('letWorkEnd waits for other work beside such a change, and names it when it does not end', (t) async {
+    final hold = Completer<void>();
+    unawaited(nb.runOnChainForTest(() => hold.future));
+    nb.current!.createBoxAt(const Bounds(40, 40, 0, 0));
+
+    String? told;
+    try {
+      await letWorkEnd(t, nb, limit: const Duration(milliseconds: 300));
+    } on TestFailure catch (e) {
+      told = e.message;
+    }
+    expect(told, contains('save chain'));
+
+    Timer(const Duration(milliseconds: 5), hold.complete); // a few rounds from now
+    await letWorkEnd(t, nb);
+    expect(hold.isCompleted, isTrue);
+    expect(nb.inFlightForTest, isNot(contains('save chain')));
+    await settleSaves(t, nb);
   });
 
   // Each kind of work the notebook reports, held open, makes settling give up
@@ -164,6 +232,39 @@ void main() {
     );
   });
 
+  test('a save left behind by a leave is not settled once the notebook is disposed, and is named', () async {
+    final hold = Completer<void>();
+    final other = Notebook(
+      PageStore(Directory('${root.path}/left')..createSync()),
+      buildModules(),
+      saveDelay: const Duration(hours: 1),
+      leaveSaveLimit: const Duration(milliseconds: 50),
+      recoveryDirectory: Directory('${root.path}/left-rec'),
+    );
+    addTearDown(() {
+      if (!hold.isCompleted) hold.complete();
+    });
+    await other.load();
+    final id = other.currentId!;
+    final next = await other.createPage();
+    await other.open(id);
+    await other.flush();
+    other.current!.createBoxAt(const Bounds(40, 40, 0, 0));
+    other.syncHook = (point, _) => point == 'check-start' ? hold.future : Future<void>.value();
+    await other.open(next); // gives up on the held save
+    other.dispose();
+
+    expect(notebooksIn(root), contains(other));
+    expect('save of page $id'.allMatches(inFlightOf([other])!), hasLength(1), reason: 'named once');
+    await expectLater(
+      settleNotebooks(notebooks: [other], limit: const Duration(milliseconds: 300)),
+      throwsA(isA<TestFailure>().having((e) => e.message, 'message', contains('save of page $id'))),
+    );
+
+    hold.complete();
+    await settleNotebooks(notebooks: [other]);
+  });
+
   test('a cloud sync round in flight is not settled, and is named', () async {
     TestWidgetsFlutterBinding.ensureInitialized();
     final w = await OneDriveWorld.create(pageInFolder: true);
@@ -187,6 +288,61 @@ void main() {
 
     gate.complete();
     await settleNotebooks(under: w.top);
+  });
+
+  // A save that hung while its page was left runs on a chain of its own. It
+  // still writes after the notebook is disposed.
+  test('a save left behind on its page is still reported after the dispose', () async {
+    final pages = Directory('${root.path}/hung')..createSync();
+    final store = FailStore(pages);
+    final other = Notebook(
+      store,
+      buildModules(),
+      saveDelay: const Duration(hours: 1),
+      leaveSaveLimit: const Duration(milliseconds: 100),
+      recoveryDirectory: Directory('${root.path}/rec'),
+    );
+    final hold = Completer<void>();
+    final reached = Completer<void>();
+    addTearDown(() async {
+      if (!store.stall!.isCompleted) store.stall!.complete();
+      if (!hold.isCompleted) hold.complete();
+      if (!other.disposedForTest) other.dispose();
+      await settleNotebooks(notebooks: [other]);
+    });
+    store.stall = Completer<void>();
+    await other.load();
+    final id = other.currentId!;
+    store.stallId = id;
+    final next = await other.createPage();
+    await other.open(id);
+    other.current!.createBoxAt(const Bounds(40, 40, 0, 0));
+    await other.open(next); // gives up on the save, and keeps its edit
+    // Once it goes on, the save has recovery delete what was kept for it: held there.
+    other.recoveryStoreForTest!.hook = (point) {
+      if (point != 'delete') return Future<void>.value();
+      if (!reached.isCompleted) reached.complete();
+      return hold.future;
+    };
+    other.dispose();
+
+    expect(other.inFlightForTest, contains('save of page $id'));
+    await expectLater(
+      settleNotebooks(notebooks: [other], limit: const Duration(milliseconds: 300)),
+      throwsA(isA<TestFailure>().having((e) => e.message, 'message', contains('save of page $id'))),
+    );
+
+    // The save waits only a moment for recovery, which goes on without it and is
+    // reported as long as it does.
+    store.stall!.complete();
+    await reached.future.timeout(const Duration(seconds: 20));
+    await realIoUntil(() => !(other.inFlightForTest?.contains('save of page') ?? false), 'the save to end');
+    await expectLater(
+      settleNotebooks(notebooks: [other], limit: const Duration(milliseconds: 300)),
+      throwsA(isA<TestFailure>().having((e) => e.message, 'message', contains('retire'))),
+    );
+    hold.complete();
+    await settleNotebooks(notebooks: [other]);
   });
 
   test('deleteTestFolder lands the pending save first, then deletes the folder', () async {

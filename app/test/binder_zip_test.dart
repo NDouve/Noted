@@ -23,6 +23,7 @@ import 'package:noted_core/noted_core.dart';
 
 import 'support/notebook_folder.dart';
 import 'support/png_builder.dart';
+import 'support/user_move.dart';
 
 void main() {
   late Directory root;
@@ -95,7 +96,7 @@ void main() {
     expect(zip.names.toSet(), {for (final k in before.keys) 'Work/$k'});
 
     await nb.removeBinder(b.path);
-    source.renameSync('${root.path}${sep}moved');
+    await userMove(source, '${root.path}${sep}moved');
     Directory('${root.path}/into').createSync();
     binderZipOpenPicker = () async => target;
     final message = await openBinderZip(nb, roots: () => nb.exportRefusedFolders);
@@ -183,7 +184,7 @@ void main() {
     binderZipSavePicker = (_) async => target;
     expect(await saveBinderZip(nb, b, roots: () => nb.exportRefusedFolders, writer: writer()), 'Saved Work.zip.');
     await nb.removeBinder(b.path);
-    source.renameSync('${root.path}${sep}Away');
+    await userMove(source, '${root.path}${sep}Away');
     final away = '${root.path}${sep}Away';
 
     // Opened into a new parent; the add settles.

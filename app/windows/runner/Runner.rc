@@ -89,11 +89,14 @@ BEGIN
     BEGIN
         BLOCK "040904e4"
         BEGIN
+            // CompanyName and ProductName must not change: path_provider_windows builds
+            // the app support folder (%APPDATA%\<CompanyName>\<ProductName>) from them,
+            // and flutter_secure_storage keeps sign-ins and remembered keys there.
             VALUE "CompanyName", "org.noted" "\0"
-            VALUE "FileDescription", "noted" "\0"
+            VALUE "FileDescription", "Noted" "\0"
             VALUE "FileVersion", VERSION_AS_STRING "\0"
             VALUE "InternalName", "noted" "\0"
-            VALUE "LegalCopyright", "Copyright (C) 2026 org.noted. All rights reserved." "\0"
+            VALUE "LegalCopyright", "Noted contributors. Licensed under MPL-2.0." "\0"
             VALUE "OriginalFilename", "noted.exe" "\0"
             VALUE "ProductName", "noted" "\0"
             VALUE "ProductVersion", VERSION_AS_STRING "\0"

@@ -132,8 +132,13 @@ extension NotebookCorrect on Notebook {
     final pageId = c.page.id;
     final loc = _loc[pageId];
     final binderId = (loc == null ? null : _binders[loc]?.binder)?.id ?? '';
-    await _commitStewardSettings(c, boxId, boxSettingsWithReplaceOthers(c.boxSettingsOf(boxId), ref, on: false));
-    aiAccess?.store.confirmStewardReplaceFor(binder: binderId, steward: ref.id, page: pageId, box: boxId, on: false);
+    await _commitStewardSettings(
+      c,
+      boxId,
+      (s) => boxSettingsWithReplaceOthers(s, ref, on: false),
+      withdrawal: true,
+      inForce: () => aiAccess?.store.confirmStewardReplaceFor(binder: binderId, steward: ref.id, page: pageId, box: boxId, on: false),
+    );
   }
 
   /// *Allow replacing text I wrote* for the steward of [code] in box [boxId] on
@@ -143,8 +148,13 @@ extension NotebookCorrect on Notebook {
     final at = _replaceOthersBox(boxId, code);
     if (at == null) throw const NotebookException('Open the page with that box first.');
     final pageId = at.c.page.id;
-    await _commitStewardSettings(at.c, boxId, boxSettingsWithReplaceOthers(at.c.boxSettingsOf(boxId), at.ref, on: on));
-    aiAccess?.store.confirmStewardReplaceFor(binder: at.binderId, steward: at.ref.id, page: pageId, box: boxId, on: on);
+    await _commitStewardSettings(
+      at.c,
+      boxId,
+      (s) => boxSettingsWithReplaceOthers(s, at.ref, on: on),
+      withdrawal: !on,
+      inForce: () => aiAccess?.store.confirmStewardReplaceFor(binder: at.binderId, steward: at.ref.id, page: pageId, box: boxId, on: on),
+    );
   }
 
   bool _replaceConfirmed(StewardHit hit, String pageId, String boxId) => _replaceConfirmedFor(_stewardRef(hit), hit.binderId, pageId, boxId);
@@ -229,12 +239,13 @@ extension NotebookCorrect on Notebook {
 
   // Whether closed page [pageId] of [loc] has an edit waiting in recovery, which
   // may switch the right off or change the text; also while that isn't known yet.
-  bool _editWaits(String loc, String pageId) {
+  @visibleForTesting
+  bool editWaits(String loc, String pageId) {
     final rec = _recovery;
     if (rec == null) return false;
     if (!rec.indexed) return true;
     final folder = _normalizePath(_storeOf(loc).directory.path);
-    return rec.entriesFor(folder, pageId).any((e) => _waitingEntry(rec, e));
+    return _entriesIn(rec, folder, pageId).any((e) => _waitingEntry(rec, e));
   }
 
   // edit_box `replace` inside its job on the save chain, when it is a correction
@@ -265,7 +276,7 @@ extension NotebookCorrect on Notebook {
     AiLinkResponse? away() {
       final busy = AiLinkResponse.error(AiLinkCode.busy, Notebook._stewardBusyText);
       if (_disposed || _chain.generation != queuedOn || _loc[pageId] != loc || _isBusy(pageId) || _deleteHolds(pageId)) return busy;
-      if (c == null) return _current?.page.id == pageId || _openingId == pageId || _waitingAbsentId == pageId || _editWaits(loc, pageId) ? busy : null;
+      if (c == null) return _current?.page.id == pageId || _openingId == pageId || _waitingAbsentId == pageId || editWaits(loc, pageId) ? busy : null;
       if (!identical(_current, c) || session == null || !identical(_session, session)) return busy;
       if (c.readOnly) return AiLinkResponse.error(AiLinkCode.locked);
       return _trouble.isTrouble && _trouble.pageId == pageId ? _aiTroubled() : null;
@@ -426,7 +437,7 @@ extension NotebookCorrect on Notebook {
         ? const <String>[]
         : [
             for (final e in rec.indexEntries)
-              if (e.pageId == pageId && _superseded.containsKey(e.key)) e.key,
+              if (e.pageId == pageId && _superseded.containsKey(e.key) && !_ofOtherPage(e, loc)) e.key,
           ];
     for (final g in carried) {
       _superseded[g] = out; // the published text moved on by this write alone
@@ -530,6 +541,6 @@ extension NotebookCorrect on Notebook {
       await history.forget(pageId, boxId, id: kept);
       throw NotebookException(why ?? "This box can't be changed here.");
     }
-    await flush();
+    await _flushSaves();
   }
 }

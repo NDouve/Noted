@@ -3,6 +3,7 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 import 'package:flutter/material.dart';
+import 'package:noted_canvas/noted_canvas.dart' show NotedTooltip;
 import 'package:noted_core/noted_core.dart';
 
 import 'timeline_painter.dart';
@@ -77,7 +78,7 @@ List<Widget> flowChipWidgets(FlowData data, FlowItem item, FlowPalette palette, 
     for (final (text, title) in chips)
       Padding(
         padding: const EdgeInsets.only(left: 3),
-        child: Tooltip(
+        child: NotedTooltip(
           message: title,
           child: Container(
             key: ValueKey('flow-chip-${item.id}-$text'),

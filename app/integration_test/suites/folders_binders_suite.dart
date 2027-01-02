@@ -18,6 +18,7 @@ import 'package:noted/src/recovery_notice.dart';
 import 'package:noted/src/sidebar_palette.dart';
 import 'package:noted_core/noted_core.dart';
 
+import '../../test/support/user_move.dart';
 import '../support/harness.dart';
 import '../support/note_helpers.dart';
 
@@ -146,7 +147,7 @@ void foldersBindersSuite() {
       await withSession(t, 'binder', (s) async {
         await _pagesMenu(s, 'New binder');
         await s.until(() => s.nb.binders.length == 1, what: 'binder');
-        final b = s.nb.binders.single;
+        BinderSection b() => s.nb.binders.single;
         expect(find.text('Binder cover'), findsOneWidget);
         expect(s.picks, 0);
         // 023: edit the cover fields.
@@ -160,10 +161,12 @@ void foldersBindersSuite() {
         await t.tap(find.byKey(ValueKey('cover-color-$hex')));
         await s.pump(600);
         await s.flush();
-        final saved = (await BinderStore(Directory(b.path)).read() as BinderFound).binder;
+        // The folder is named after the binder (0280).
+        await s.until(() => b().path.endsWith('${_sep}Projects'), what: 'the folder named');
+        final saved = (await BinderStore(Directory(b().path)).read() as BinderFound).binder;
         expect([saved.title, saved.owner, saved.description, saved.color], ['Projects', 'Sam', 'All my work', hex]);
         expect(find.descendant(of: find.byType(PageTreeView), matching: find.text('Projects')), findsOneWidget);
-        final stripeFinder = find.byKey(ValueKey('binder-stripe-${b.path}'));
+        final stripeFinder = find.byKey(ValueKey('binder-stripe-${b().path}'));
         final shown = Theme.of(t.element(stripeFinder));
         final roles = SidebarRoles.compute(
           SidebarPalette.of(shown.brightness),
@@ -174,20 +177,21 @@ void foldersBindersSuite() {
         // 025: last edited is shown.
         expect(find.byKey(const ValueKey('cover-last-edited')), findsOneWidget);
         // 026: New page in the binder menu, no dialog.
-        await s.tapKey('binder-menu-${b.path}', settle: 500);
+        await s.tapKey('binder-menu-${b().path}', settle: 500);
         await s.tapText('New page', settle: 700);
-        await s.until(() => s.canvasFiles(Directory(b.path)).length == 1, what: 'binder page');
+        await s.until(() => s.canvasFiles(Directory(b().path)).length == 1, what: 'binder page');
         expect(find.byType(AlertDialog), findsNothing);
         // 029: Remove from sidebar asks, keeps the files.
-        await s.tapKey('binder-menu-${b.path}', settle: 500);
+        final path = b().path;
+        await s.tapKey('binder-menu-$path', settle: 500);
         await s.tapText('Remove from sidebar', settle: 600);
         expect(find.text('Remove binder from sidebar?'), findsOneWidget);
         await s.tapText('Remove', settle: 700);
         expect(s.nb.binders, isEmpty);
-        expect(File('${b.path}$_sep$binderFileName').existsSync(), isTrue);
-        expect(s.canvasFiles(Directory(b.path)), hasLength(1));
+        expect(File('$path$_sep$binderFileName').existsSync(), isTrue);
+        expect(s.canvasFiles(Directory(path)), hasLength(1));
         // 030: choosing that folder again reopens the binder unchanged.
-        s.pickAnswer = b.path;
+        s.pickAnswer = path;
         await _pagesMenu(s, 'New binder in another folder…');
         await s.until(() => s.nb.binders.length == 1, what: 'binder again');
         expect(s.nb.binders.single.title, 'Projects');
@@ -247,12 +251,12 @@ void foldersBindersSuite() {
           final file = File('${folder.path}$_sep$binderFileName');
           final bak = File('${file.path}.bak');
           // 112: renamed: unavailable.
-          file.renameSync(bak.path);
+          await userMove(file, bak.path);
           await s.until(() => binder().status == BinderStatus.unavailable, what: 'unavailable');
           // The folder is still there, so the label names the file (0165).
           await s.until(() => find.text('Binder file is missing').evaluate().isNotEmpty, what: 'label');
           // 113: renamed back.
-          bak.renameSync(file.path);
+          await userMove(bak, file.path);
           await s.until(() => binder().status == BinderStatus.available, what: 'available again');
           expect(find.text('Binder file is missing'), findsNothing);
           // 114: first "{" deleted.
@@ -301,11 +305,11 @@ void foldersBindersSuite() {
           await s.pump(400);
           expect(s.nb.current!.readOnly, isFalse);
           final away = Directory('${second.path}-away');
-          second.renameSync(away.path);
+          await userMove(second, away.path);
           await s.until(() => find.text('On another device').evaluate().isNotEmpty, what: 'folder unavailable');
           await s.until(() => s.nb.current!.readOnly, what: 'open page read-only');
           expect(find.byKey(const ValueKey('read-only-banner')), findsOneWidget);
-          away.renameSync(second.path);
+          await userMove(away, second.path);
           await s.until(() => find.text('On another device').evaluate().isEmpty, what: 'folder back');
           await s.until(() => !s.nb.current!.readOnly, what: 'editable again');
           expect(find.byKey(const ValueKey('read-only-banner')), findsNothing);
@@ -337,8 +341,9 @@ void foldersBindersSuite() {
           await s.pump(300);
           await putNote(s, 'keep me');
           await s.flush();
-          final away = Directory('${folder.path}-away');
-          folder.renameSync(away.path);
+          // Not beside its old place: there it would be found again by its id (0280).
+          final away = Directory('${s.env.folder('Moved away').path}${_sep}Work');
+          await userMove(folder, away.path);
           await s.until(() => binder().status == BinderStatus.unavailable, what: 'binder unavailable');
           await s.until(() => s.nb.current!.readOnly, what: 'read-only');
           expect(find.text('On another device'), findsOneWidget);
@@ -347,7 +352,7 @@ void foldersBindersSuite() {
           await t.tapAt(toScreen(t, const Offset(700, 400)));
           await s.pump(300);
           expect(s.nb.current!.page.nodes.whereType<BoxRecord>(), hasLength(1));
-          away.renameSync(folder.path);
+          await userMove(away, folder.path);
           await s.until(() => binder().status == BinderStatus.available, what: 'binder back');
           await s.until(() => !s.nb.current!.readOnly, what: 'editable');
           expect(s.nb.current!.page.nodes.whereType<BoxRecord>().single.snapshotText, 'keep me');
@@ -386,7 +391,7 @@ void foldersBindersSuite() {
         addNote(s, [para('typed just before')]);
         // Move the folder away immediately, before the save.
         final away = Directory('${second.path}-away');
-        second.renameSync(away.path);
+        await userMove(second, away.path);
         await s.until(() => s.nb.current!.readOnly, what: 'page read-only');
         await s.nb.flush();
         // 140: the quit notice says one page waits.
@@ -397,7 +402,7 @@ void foldersBindersSuite() {
         expect(env.recovery.listSync(), isNotEmpty);
         await s.close();
         // 141: restart with the folder back: the edit is on the page.
-        away.renameSync(second.path);
+        await userMove(away, second.path);
         await s.launch(watchFiles: true, folderCheckInterval: const Duration(milliseconds: 400));
         await s.nb.open(pageId);
         await s.pump(500);
@@ -443,7 +448,7 @@ void foldersBindersSuite() {
             },
           }, 1),
         );
-        second.renameSync('${second.path}-away');
+        await userMove(second, '${second.path}-away');
         await nb.flush();
         expect((await nb.pendingRecovery()).entries, hasLength(1));
         t.view.physicalSize = const Size(1000, 700);

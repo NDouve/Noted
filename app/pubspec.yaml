@@ -62,6 +62,9 @@ dependencies:
   # (BSD-3-Clause, Flutter team), pinned; decided by the PM under delegated
   # authority (design 2026-12-06-lane-encrypted-box).
   local_auth: 3.0.2
+  # Checks the Ed25519 signature of an update (Apache-2.0); the version the
+  # encrypted box uses already.
+  cryptography: 2.9.0
 
 dev_dependencies:
   flutter_test:
@@ -93,3 +96,7 @@ flutter:
           weight: 700
   assets:
     - assets/fonts/Inter/OFL.txt
+    # The version About and a problem report show.
+    - pubspec.yaml
+    # The sample binder; made by test/support/getting_started_sample.dart.
+    - assets/samples/getting-started.zip

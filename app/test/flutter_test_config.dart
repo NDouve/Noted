@@ -9,6 +9,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:noted/src/device_storage.dart';
 import 'package:noted/src/save_trouble.dart' show guardTripsForTest;
 
+import 'support/io_probe.dart';
 import 'support/io_trace.dart';
 import 'support/test_watchdog.dart';
 
@@ -22,6 +23,12 @@ Future<void> testExecutable(FutureOr<void> Function() testMain) async {
   // Global, not a zone override: the tests run in zones of the test runner's,
   // which a zone override set here does not reach.
   if (ioTraceEnabled) IOOverrides.global = TracingIoOverrides();
+  // Slow files, or files that Windows would hold: only by hand (see io_probe.dart).
+  if (ioProbeOf(Platform.environment) case final probe?) {
+    ioRules = probe;
+    IOOverrides.global = ProbeIoOverrides();
+    setUp(probe.sharingAsWindows);
+  }
   // Fails a test blocked in a synchronous wait, which the timeout can't (see
   // test_watchdog.dart).
   await startTestWatchdog();

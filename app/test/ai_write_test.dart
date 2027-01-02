@@ -26,12 +26,16 @@ import 'package:noted_core/noted_core.dart';
 import 'package:noted_core/src/storage/dataless.dart' show debugDatalessPaths, debugMarkDataless, debugUnmarkDataless;
 import 'package:noted_core/src/storage/exclusive_publish.dart' show debugPublishAsAndroid, nonLinkPublisher;
 import 'support/alias_helpers.dart';
+import 'support/ended_app.dart';
+import 'support/lost_publish.dart';
 import 'support/marked_file.dart';
 import 'support/raw_fields.dart';
 import 'support/notebook_folder.dart';
 import 'support/real_io.dart' show realIoScale, realIoUntil;
 
+import 'support/same_path.dart';
 import 'support/trouble_world.dart' show FailStore, accessDenied, until;
+import 'support/user_move.dart';
 
 /// A box type that takes AI writes: `{"by": code id|null, "text": text}`.
 class _Codec extends BoxCodec<Map<String, Object?>> {
@@ -305,6 +309,9 @@ void main() {
   tearDown(() async {
     for (final nb in opened) {
       await nb.flush();
+      // Before the dispose: a save left behind when its page was left (it hung)
+      // is no longer reported after it, and would write into the deleted folder.
+      await settleNotebooks(notebooks: [nb]);
       nb.dispose();
     }
     service.dispose();
@@ -578,6 +585,49 @@ void main() {
         expect(r.ok, isTrue, reason: access.name);
         expect(dataOf(t.nb, 'ba')['text'], access.name);
       }
+    });
+
+    test('a write while the edits kept for another page with its id are on screen lands in the listed page only', () async {
+      final nb = make(recovery: Directory('${root.path}/app/recovery'), backoff: const Duration(hours: 1));
+      await nb.load();
+      final a = nb.currentId!;
+      nb.current!.insertBox(box('ba', text: 'old'));
+      await nb.flush();
+      final code = await issue('ba');
+      final file = File('${pages.path}/$a.canvas');
+      // Kept for a page with the same id, in a folder that is not there.
+      final base = readPage(file.readAsStringSync());
+      await nb.recoveryStoreForTest!.write(
+        folder: '${root.path}/away',
+        page: base
+            .replaceNode(box('ba', text: 'kept text'))
+            .insertNode(
+              BoxRecord.create(
+                id: 'note',
+                typeId: aiBoxTypeId,
+                dataVersion: 1,
+                bounds: const Bounds(40, 200, 200, 80),
+                data: RawJson.trusted('{"document":{"type":"page","children":[]}}'),
+                snapshotText: '',
+                rev: 'r-note',
+              ),
+            ),
+        baseText: writePage(base),
+        time: DateTime.utc(2026),
+      );
+      await nb.recoverNowForTest();
+      // Said also while the listed page is open.
+      await nb.openKept(nb.recoveryDamaged.single.path);
+      final shown = nb.currentId;
+      expect(dataOf(nb, 'ba')['text'], 'kept text');
+      // Whether a code is good is read from the listed page's box, never from this one.
+      expect(nb.aiOpenBoxSettings('note'), isNull);
+      final r = await nb.handleAiLink(req('ba', code, content: 'from the link'));
+      expect(r is AiLinkError ? '${r.code} ${r.message}' : null, isNull);
+      expect(file.readAsStringSync(), allOf(contains('from the link'), isNot(contains('kept text'))));
+      expect(nb.currentId, shown);
+      expect(dataOf(nb, 'ba')['text'], 'kept text');
+      expect(nb.recoveryDamaged, hasLength(1), reason: 'the edits stay kept');
     });
 
     test('a box on a subpage is found', () async {
@@ -1859,7 +1909,7 @@ void main() {
       nb.current!.insertBox(box('ba', text: 'old'));
       await nb.flush();
       final code = await issue('ba');
-      pages.deleteSync(recursive: true); // the folder goes away
+      await userDelete(pages, recursive: true); // the folder goes away
 
       final r = await nb.handleAiLink(req('ba', code, content: 'new'));
       expect((r as AiLinkError).code, AiLinkCode.saveFailed);
@@ -2173,7 +2223,7 @@ void main() {
             expect((r as AiLinkError).code, AiLinkCode.busy, reason: r.message);
             expect(r.message, contains('still downloading'));
             expect(reads, isEmpty, reason: 'nothing was read after the eviction');
-            expect(asked.map((p) => p.replaceAll(r'\', '/')), contains(file.path.replaceAll(r'\', '/')));
+            expect(asked, contains(isPath(file.path)));
             expect(stub ? stubFile.readAsStringSync() : file.readAsStringSync(), before, reason: 'nothing was written');
             expect(stub ? file.existsSync() : true, stub ? isFalse : isTrue);
             // Back again: the next write goes through.
@@ -2510,7 +2560,7 @@ void main() {
       await nb.flush();
       final codeA = await issue('ba');
       final codeB = await issue('bb');
-      File('${pages.path}/$b.canvas').deleteSync();
+      await userDelete(File('${pages.path}/$b.canvas'));
       Directory('${pages.path}/$b.canvas').createSync();
       expect(await codeOf(nb, req('bb', codeB)), AiLinkCode.saveFailed);
       await nb.open(a);
@@ -3302,6 +3352,21 @@ void main() {
     List<File> entryFiles() =>
         recDir().listSync().whereType<File>().where((f) => f.path.endsWith('.entry')).toList()..sort((x, y) => x.path.compareTo(y.path));
 
+    Future<void> idle(Notebook nb) => until(
+      () => nb.inFlightForTest == null,
+      what: 'the replay passes to end',
+      within: const Duration(seconds: 30) * realIoScale,
+    );
+
+    // One replay pass whose result can be looked at. A pass skips a page that
+    // another one holds (the folder check's, or the backoff timer's on a slow
+    // machine), so that one ends first, and any that began meanwhile after.
+    Future<void> replay(Notebook nb) async {
+      await idle(nb);
+      await nb.recoverNowForTest();
+      await idle(nb);
+    }
+
     // Replay passes until the entries are retired (a landed entry is retired by the pass after the one that published it).
     // A pass skips a page another pass (the folder check, the backoff) holds, so it keeps trying for a while instead
     // of counting passes: on a slow machine that other pass may still be running.
@@ -3349,6 +3414,19 @@ void main() {
       }
     }
 
+    // A replay of [page] begun after this call, to its end. A pass skips a page
+    // that a background pass (the folder check, a change of the codes, the
+    // backoff) is replaying, and that one may have begun before the test's last
+    // change: it ends first, then a pass runs, then the page is free again (a
+    // background pass that took it in between began after the change too).
+    Future<void> replayPass(Notebook nb, String page) async {
+      Future<void> free() =>
+          until(() => !nb.isBusy(page), what: 'the replay of the page to end', within: const Duration(seconds: 30) * realIoScale);
+      await free();
+      await nb.recoverNowForTest();
+      await free();
+    }
+
     // Discard kept changes once no replay of [page] runs. A background pass makes it refuse as busy, which is
     // right (test 28) but not what these tests are about.
     Future<void> discardWhenIdle(Notebook nb, String page) async {
@@ -3376,6 +3454,7 @@ void main() {
       final nb = make(store: PageStore(pages), recovery: recDir());
       await nb.load();
       await nb.flush();
+      await idle(nb);
       return nb;
     }
 
@@ -3393,7 +3472,7 @@ void main() {
       await service.revoke(t.codeId);
       await folderBack(t.nb, t.file, t.bytes);
 
-      await t.nb.recoverNowForTest();
+      await replayPass(t.nb, t.a);
 
       expect(t.file.readAsBytesSync(), t.bytes, reason: 'the withdrawn write is not published');
       expect(entry.readAsBytesSync(), entryBytes, reason: 'the entry is kept as it was');
@@ -3401,6 +3480,28 @@ void main() {
       expect(t.nb.heldAiWrites.single.pageId, t.a);
       expect(await opensEditable(t.nb, t.a), isTrue);
       expect(t.file.readAsBytesSync(), t.bytes);
+    });
+
+    test('1b. replayPass: a replay begun before it does not count, it runs one more', () async {
+      final t = await kept(backoff: const Duration(minutes: 1));
+      final reached = Completer<void>();
+      final go = Completer<void>();
+      t.nb.syncHook = (point, _) async {
+        if (point != 'recover-reread' || reached.isCompleted) return;
+        reached.complete();
+        await go.future;
+        throw const FileSystemException('the folder was away');
+      };
+      final back = folderBack(t.nb, t.file, null);
+      final older = t.nb.recoverNowForTest();
+      await reached.future;
+      final pass = replayPass(t.nb, t.a);
+      await t.nb.recoverNowForTest(); // a pass asked for after it has met the held page
+      go.complete();
+      await pass;
+      expect(reasons(t.nb), ['the page was deleted or moved']);
+      await back;
+      await older;
     });
 
     test('2. a valid code: the entry replays and retires as before', () async {
@@ -3440,7 +3541,7 @@ void main() {
         final t = await kept();
         await service.setExpires(t.codeId, DateTime.now().subtract(const Duration(minutes: 1)));
         await folderBack(t.nb, t.file, t.bytes);
-        await t.nb.recoverNowForTest();
+        await replayPass(t.nb, t.a);
         expect(t.file.readAsBytesSync(), t.bytes);
         expect(reasons(t.nb), ['expired']);
         expect(entryFiles(), hasLength(1));
@@ -3450,7 +3551,7 @@ void main() {
         final t = await kept();
         await service.setWriterPermission('ba', AiWriterPermission.append);
         await folderBack(t.nb, t.file, t.bytes);
-        await t.nb.recoverNowForTest();
+        await replayPass(t.nb, t.a);
         expect(t.file.readAsBytesSync(), t.bytes);
         expect(reasons(t.nb), ['not permitted']);
       });
@@ -3467,7 +3568,7 @@ void main() {
         final t = await kept();
         await issue('ba'); // retires the old Writer
         await folderBack(t.nb, t.file, t.bytes);
-        await t.nb.recoverNowForTest();
+        await replayPass(t.nb, t.a);
         expect(t.file.readAsBytesSync(), t.bytes);
         expect(reasons(t.nb), ['withdrawn']);
       });
@@ -3484,7 +3585,7 @@ void main() {
       };
       await folderBack(t.nb, t.file, t.bytes);
 
-      await t.nb.recoverNowForTest();
+      await replayPass(t.nb, t.a);
       // The folder check may have started the pass that reaches the publish; wait for it to end.
       await until(() => paused && !t.nb.isBusy(t.a), what: 'the replay to reach the publish and end');
 
@@ -3502,7 +3603,7 @@ void main() {
       final good = codes.readAsStringSync();
       codes.writeAsStringSync('{ not json');
 
-      await t.nb.recoverNowForTest();
+      await replayPass(t.nb, t.a);
 
       expect(t.file.readAsBytesSync(), t.bytes);
       expect(t.nb.heldAiWrites, isEmpty, reason: 'unreadable is not held');
@@ -3518,7 +3619,7 @@ void main() {
       final t = await kept();
       await folderBack(t.nb, t.file, null); // the folder is back, the page file is not
 
-      await t.nb.recoverNowForTest();
+      await replayPass(t.nb, t.a);
 
       expect(t.file.existsSync(), isFalse);
       expect(reasons(t.nb), ['the page was deleted or moved']);
@@ -3570,7 +3671,7 @@ void main() {
           final theirs = utf8.encode(writePage(c.value.$2(readPage(utf8.decode(t.bytes)))));
           await folderBack(t.nb, t.file, theirs);
 
-          await t.nb.recoverNowForTest();
+          await replayPass(t.nb, t.a);
 
           expect(t.file.readAsBytesSync(), theirs);
           expect(reasons(t.nb), [c.value.$1]);
@@ -3599,7 +3700,7 @@ void main() {
         expect(ai.readAsBytesSync(), aiBytes);
         final files = entryFiles();
         expect(files, hasLength(2));
-        final user = files.firstWhere((f) => f.path != ai.path);
+        final user = files.firstWhere((f) => !samePath(f.path, ai.path));
         expect(readPage(jsonDecode(user.readAsStringSync())['page'] as String).meta.title, 'mine');
         expect(jsonDecode(user.readAsStringSync()).containsKey('ai'), isFalse);
         expect(reasons(t.nb), ['withdrawn']);
@@ -3612,14 +3713,14 @@ void main() {
         await service.revoke(t.codeId);
         await folderBack(t.nb, t.file, t.bytes);
         expect(await opensEditable(t.nb, t.a), isTrue);
-        pages.deleteSync(recursive: true); // the folder goes away again
+        await userDelete(pages, recursive: true); // the folder goes away again
         t.nb.current!.createBoxAt(const Bounds(5, 5, 10, 10));
         await t.nb.flush();
 
         expect(ai.readAsBytesSync(), aiBytes);
         final files = entryFiles();
         expect(files, hasLength(2), reason: 'the session entry is beside the AI entry');
-        final user = files.firstWhere((f) => f.path != ai.path);
+        final user = files.firstWhere((f) => !samePath(f.path, ai.path));
         expect(readPage(jsonDecode(user.readAsStringSync())['page'] as String).nodes.length, 2);
         expect(t.nb.trouble.kind, isNot(TroubleKind.recoveryFailing), reason: 'the keep was not refused');
       });
@@ -3639,7 +3740,7 @@ void main() {
         final files = entryFiles();
         expect(files, hasLength(2));
         expect(userEntry.readAsBytesSync(), userBytes, reason: 'the user entry is not folded or replaced');
-        final ai = files.firstWhere((f) => f.path != userEntry.path);
+        final ai = files.firstWhere((f) => !samePath(f.path, userEntry.path));
         expect(jsonDecode(ai.readAsStringSync())['ai']['code'], t.codeId);
         expect(readPage(jsonDecode(ai.readAsStringSync())['page'] as String).meta.title, isNot('mine'));
       });
@@ -3656,7 +3757,7 @@ void main() {
       expect(out.kind, KeepKind.kept, reason: out.why);
 
       expect(await opensEditable(t.nb, t.a), isTrue);
-      await t.nb.recoverNowForTest();
+      await replayPass(t.nb, t.a);
 
       expect(t.nb.current!.page.meta.title, 'mine');
       expect(readPage(t.file.readAsStringSync()).meta.title, 'mine');
@@ -3672,7 +3773,7 @@ void main() {
         final t = await kept();
         await service.revoke(t.codeId);
         await folderBack(t.nb, t.file, t.bytes);
-        await t.nb.recoverNowForTest();
+        await replayPass(t.nb, t.a);
         final before = jsonDecode(entryFiles().single.readAsStringSync()) as Map<String, dynamic>;
         return (t: t, binder: folder, before: before);
       }
@@ -3708,8 +3809,8 @@ void main() {
 
         expect(aiFile.readAsBytesSync(), aiBytes, reason: 'the AI entry waits in place');
         // The user's entry lands in the moved page; then the AI entry is re-keyed.
-        await nb.recoverNowForTest();
-        await nb.recoverNowForTest();
+        await replay(nb);
+        await replay(nb);
         final left = entryFiles();
         expect(left, hasLength(1));
         final now = jsonDecode(left.single.readAsStringSync()) as Map<String, dynamic>;
@@ -3722,7 +3823,7 @@ void main() {
         final t = await kept();
         final theirs = utf8.encode(writePage(readPage(utf8.decode(t.bytes)).removeNode('ba')));
         await folderBack(t.nb, t.file, theirs);
-        await t.nb.recoverNowForTest();
+        await replayPass(t.nb, t.a);
         expect(reasons(t.nb), ['box deleted']);
         final before = jsonDecode(entryFiles().single.readAsStringSync()) as Map<String, dynamic>;
         return (nb: t.nb, a: t.a, binder: folder, before: before, bytes: theirs);
@@ -3748,8 +3849,8 @@ void main() {
         await h.nb.moveToLocation(h.a, binderPath: b.path);
         expect(aiFile.existsSync(), isTrue, reason: 'the AI entry waits in place');
 
-        await h.nb.recoverNowForTest();
-        await h.nb.recoverNowForTest();
+        await replay(h.nb);
+        await replay(h.nb);
 
         final left = entryFiles();
         expect(left, hasLength(1));
@@ -3763,7 +3864,7 @@ void main() {
         final t = await kept();
         await service.revoke(t.codeId);
         await folderBack(t.nb, t.file, t.bytes);
-        await t.nb.recoverNowForTest();
+        await replayPass(t.nb, t.a);
         final h = t.nb.heldAiWrites.single;
 
         await t.nb.addHeldAiWrite(h.gen);
@@ -3783,7 +3884,7 @@ void main() {
         final h = t.nb.heldAiWrites.single;
 
         await t.nb.addHeldAiWrite(h.gen);
-        await t.nb.recoverNowForTest();
+        await replayPass(t.nb, t.a);
 
         expect(t.nb.current!.page.id, t.a);
         expect(t.nb.trouble.kind, isNot(TroubleKind.preview));
@@ -3802,20 +3903,21 @@ void main() {
         expect(await opensEditable(t.nb, t.a), isTrue);
         final h = t.nb.heldAiWrites.single;
         final controller = t.nb.current!;
-        controller.insertBox(box('bz', text: 'mine'));
-        t.store.failWrites = const FileSystemException('denied');
         final moved = Directory('${root.path}/rec-away');
-        recDir().renameSync(moved.path);
+        await userMove(recDir(), moved.path);
         File(recDir().path).writeAsStringSync('in the way');
+        // After the move: that can take a moment, and an autosave in it would keep the edit.
+        t.store.failWrites = const FileSystemException('denied');
+        controller.insertBox(box('bz', text: 'mine'));
 
         await t.nb.addHeldAiWrite(h.gen);
 
         expect(identical(t.nb.current, controller), isTrue, reason: 'the page was not reopened');
         expect(t.nb.current!.page.node('bz'), isNotNull, reason: 'the unsaved edit is still there');
         File(recDir().path).deleteSync();
-        moved.renameSync(recDir().path);
+        await userMove(moved, recDir().path);
         t.store.failWrites = null;
-        await t.nb.recoverNowForTest();
+        await replayPass(t.nb, t.a);
         expect(t.nb.heldAiWrites, hasLength(1), reason: 'the entry stays held');
       });
 
@@ -3844,7 +3946,7 @@ void main() {
         final t = await kept();
         await service.revoke(t.codeId);
         await folderBack(t.nb, t.file, null);
-        await t.nb.recoverNowForTest();
+        await replayPass(t.nb, t.a);
         await t.nb.addHeldAiWrite(t.nb.heldAiWrites.single.gen);
         expect(t.file.existsSync(), isFalse);
         expect(reasons(t.nb), ['the page was deleted or moved']);
@@ -3955,7 +4057,7 @@ void main() {
       final t = await kept();
       final theirs = utf8.encode(writePage(readPage(utf8.decode(t.bytes)).removeNode('ba')));
       await folderBack(t.nb, t.file, theirs);
-      await t.nb.recoverNowForTest();
+      await replayPass(t.nb, t.a);
       expect(reasons(t.nb), ['box deleted']);
 
       // A pass over another location only.
@@ -3973,7 +4075,7 @@ void main() {
       final t = await kept();
       await service.revoke(t.codeId);
       await folderBack(t.nb, t.file, t.bytes);
-      await t.nb.recoverNowForTest();
+      await replayPass(t.nb, t.a);
       final asked = <UserQuestion>[];
       var yes = false;
       t.nb.questioner = (q, title) async {
@@ -4057,7 +4159,7 @@ void main() {
         damage(entry);
         final bytes = entry.readAsBytesSync();
         await folderBack(t.nb, t.file, page ? t.bytes : null);
-        await t.nb.recoverNowForTest();
+        await replayPass(t.nb, t.a);
         return (nb: t.nb, a: t.a, file: t.file, entry: entry, entryBytes: bytes);
       }
 
@@ -4070,7 +4172,7 @@ void main() {
         expect(t.nb.recoveryDamaged, isEmpty, reason: 'one row, not two');
 
         final again = await restart(t.nb);
-        await again.recoverNowForTest();
+        await replay(again);
 
         expect(t.file.existsSync(), isFalse);
         expect(t.entry.readAsBytesSync(), t.entryBytes);
@@ -4082,14 +4184,14 @@ void main() {
         final t = await damaged();
         final before = t.file.readAsBytesSync();
         t.nb.cancelBackoffForTest();
-        await t.nb.recoverNowForTest();
+        await replayPass(t.nb, t.a);
         expect(t.nb.backoffScheduledForTest, isFalse);
         expect(textIn(before), 'old');
         final h = t.nb.heldAiWrites.single;
         expect(h.canAdd, isFalse);
 
         await t.nb.addHeldAiWrite(h.gen);
-        await t.nb.recoverNowForTest();
+        await replayPass(t.nb, t.a);
 
         expect(await opensEditable(t.nb, t.a), isTrue);
         await t.nb.flush();
@@ -4186,12 +4288,30 @@ void main() {
         expect(t.nb.heldAiWrites, isEmpty);
       });
 
+      test('its page moved, and the drive of the old folder stops: it is not read synchronously, and the write stays', () async {
+        final t = await damaged();
+        final b = await t.nb.addBinder(folder.path);
+        await t.nb.moveToLocation(t.a, binderPath: b.path);
+        t.nb.questioner = (q, title) async => true;
+        final rec = t.nb.recoveryStoreForTest!;
+        // New edits that wait end the look, so nothing says that it doesn't answer.
+        final io = _StoppedPath(t.file.path, () => unawaited(rec.transaction(edits: true, (tx) async {})));
+        t.nb.syncHook = (point, path) async {
+          if (point == 'delete-before-unlink') io.stopped = true;
+        };
+
+        await IOOverrides.runWithIOOverrides(() => t.nb.delete(t.a), io);
+
+        expect((io.asked, io.blocked), (1, 0));
+        expect(t.entry.readAsBytesSync(), t.entryBytes);
+      });
+
       test('its page moved before a restart: nothing says so any more, so the write stays and nothing is asked', () async {
         final t = await damaged();
         final b = await t.nb.addBinder(folder.path);
         await t.nb.moveToLocation(t.a, binderPath: b.path);
         final again = await restart(t.nb);
-        await again.recoverNowForTest();
+        await replay(again);
         final asked = <UserQuestion>[];
         again.questioner = (q, title) async {
           asked.add(q);
@@ -4297,7 +4417,7 @@ void main() {
             damage(entryFiles().single);
           }
           await folderBack(t.nb, t.file, t.bytes);
-          await t.nb.recoverNowForTest();
+          await replayPass(t.nb, t.a);
           final held = entryFiles().single;
           final heldBytes = held.readAsBytesSync();
           expect(await opensEditable(t.nb, t.a), isTrue);
@@ -4384,14 +4504,14 @@ void main() {
               entry = await keepFor(other.path);
               final marker = File('${elsewhere.path}$sep$binderFileName');
               if (what == 'a folder with no binder file') {
-                marker.deleteSync();
+                await userDelete(marker);
               } else {
                 marker.writeAsStringSync(Binder.create(title: 'Other', color: binderPalette[1]).write());
               }
               await nb.checkBinderFile(marker.path);
               deletes = page;
           }
-          await nb.recoverNowForTest();
+          await replay(nb);
           final bytes = entry.readAsBytesSync();
           final asked = <UserQuestion>[];
           nb.questioner = (q, title) async {
@@ -4425,7 +4545,7 @@ void main() {
             final copy = File('${elsewhere.path}$sep$a.canvas')..writeAsStringSync(text);
             final other = await nb.addBinder(elsewhere.path);
             expect(nb.binderOfPage(a), first.path);
-            await nb.recoverNowForTest();
+            await replay(nb);
             final kept = readPage(text);
             await nb.recoveryStoreForTest!.write(
               folder: other.path,
@@ -4437,11 +4557,11 @@ void main() {
             final entry = entryFiles().single;
             if (ai) {
               damage(entry);
-              await nb.recoverNowForTest();
+              await replay(nb);
               expect(reasons(nb), [damagedReason]);
             }
             final bytes = entry.readAsBytesSync();
-            copy.deleteSync(); // a sync client replacing it
+            await userDelete(copy); // a sync client replacing it
             final asked = <UserQuestion>[];
             nb.questioner = (q, title) async {
               asked.add(q);
@@ -4472,7 +4592,7 @@ void main() {
           final t = await kept();
           await service.revoke(t.codeId);
           await folderBack(t.nb, t.file, t.bytes);
-          await t.nb.recoverNowForTest();
+          await replayPass(t.nb, t.a);
           final entry = entryFiles().single;
           final h = t.nb.heldAiWrites.single;
           late List<int> bytes;
@@ -4506,7 +4626,7 @@ void main() {
           final t = await kept();
           await service.revoke(t.codeId);
           await folderBack(t.nb, t.file, t.bytes);
-          await t.nb.recoverNowForTest();
+          await replay(t.nb);
           final entry = entryFiles().single;
           t.nb.questioner = (q, title) async {
             otherAuthority(entry, present);
@@ -4859,14 +4979,14 @@ void main() {
           final entry = entryFiles().single;
           await service.revoke(t.codeId);
           await folderBack(t.nb, t.file, t.bytes);
-          await t.nb.recoverNowForTest();
+          await replay(t.nb);
           late List<int> bytes;
           var asked = 0;
           t.nb.questioner = (q, title) async {
             if (++asked > 1) return false;
             otherAuthority(entry, true);
             bytes = entry.readAsBytesSync();
-            if (relisted) await t.nb.recoverNowForTest();
+            if (relisted) await replay(t.nb);
             return true;
           };
 
@@ -4890,7 +5010,7 @@ void main() {
             await service.revoke(t.codeId);
           }
           await folderBack(t.nb, t.file, t.bytes);
-          await t.nb.recoverNowForTest();
+          await replayPass(t.nb, t.a);
           final told = <String>[];
           final sub = t.nb.attachmentNotices.listen(told.add);
           t.nb.questioner = (q, title) async {
@@ -4931,7 +5051,7 @@ void main() {
         final t = await kept();
         await service.revoke(t.codeId);
         await folderBack(t.nb, t.file, t.bytes);
-        await t.nb.recoverNowForTest();
+        await replayPass(t.nb, t.a);
         final live = (rows: reasons(t.nb), page: t.file.readAsBytesSync(), editable: await opensEditable(t.nb, t.a));
 
         final again = await restart(t.nb);
@@ -4945,7 +5065,7 @@ void main() {
       test('a held entry (target): the same row, page bytes and editability', () async {
         final t = await kept();
         await folderBack(t.nb, t.file, utf8.encode(writePage(readPage(utf8.decode(t.bytes)).removeNode('ba'))));
-        await t.nb.recoverNowForTest();
+        await replayPass(t.nb, t.a);
         final live = (rows: reasons(t.nb), page: t.file.readAsBytesSync(), editable: await opensEditable(t.nb, t.a));
 
         final again = await restart(t.nb);
@@ -4967,6 +5087,7 @@ void main() {
         await t.nb.flush();
         t.nb.dispose();
         opened.remove(t.nb);
+        await endedWork(t.nb);
         t.file.writeAsBytesSync(t.bytes);
         File(entryPath).writeAsBytesSync(entryBytes);
         final again = make(store: PageStore(pages), recovery: recDir());
@@ -4988,7 +5109,7 @@ void main() {
         t = await kept();
         await service.revoke(t.codeId);
         await folderBack(t.nb, t.file, t.bytes);
-        await t.nb.recoverNowForTest();
+        await replayPass(t.nb, t.a);
       });
       final asked = <UserQuestion>[];
       t.nb.questioner = (q, title) async {
@@ -5021,7 +5142,7 @@ void main() {
         t = await kept();
         final theirs = utf8.encode(writePage(readPage(utf8.decode(t.bytes)).removeNode('ba')));
         await folderBack(t.nb, t.file, theirs);
-        await t.nb.recoverNowForTest();
+        await replayPass(t.nb, t.a);
       });
       await tester.pumpWidget(MaterialApp(home: Home(notebook: t.nb)));
       await tester.pump();
@@ -5057,9 +5178,9 @@ void main() {
       final t = await kept();
       await service.revoke(t.codeId);
       await folderBack(t.nb, t.file, t.bytes);
-      await t.nb.recoverNowForTest();
+      await replayPass(t.nb, t.a);
       t.nb.cancelBackoffForTest();
-      await t.nb.recoverNowForTest();
+      await replayPass(t.nb, t.a);
       expect(t.nb.heldAiWrites, hasLength(1));
       expect(t.nb.backoffScheduledForTest, isFalse);
     });
@@ -5086,8 +5207,8 @@ void main() {
       expect(entryFiles(), hasLength(2));
       t.nb.cancelBackoffForTest();
 
-      await t.nb.recoverNowForTest();
-      await t.nb.recoverNowForTest();
+      await replayPass(t.nb, t.a);
+      await replayPass(t.nb, t.a);
 
       expect(entryFiles(), hasLength(2), reason: 'both wait where they are');
       expect(t.nb.backoffScheduledForTest, isFalse, reason: 'nothing can change by trying again');
@@ -5169,14 +5290,71 @@ void main() {
 
       expect(entryFiles(), isEmpty, reason: 'the discarded AI write is gone');
       t.store.failWrites = null;
-      await t.nb.recoverNowForTest();
+      await replayPass(t.nb, t.a);
       expect(textIn(t.file.readAsBytesSync()), 'old', reason: 'nothing is published');
       await until(() => t.nb.trouble.kind != TroubleKind.preview, what: 'the page to reopen', within: const Duration(seconds: 30) * realIoScale);
       expect(await opensEditable(t.nb, t.a), isTrue);
     });
 
+    // The user's edits before the AI write, and after it over [made]: the box that was
+    // added first is gone again.
+    for (final (changed, after) in [
+      for (final changed in [false, true])
+        for (final after in [null, 'the page before the AI write', 'the page with the AI write']) (changed, after),
+    ]) {
+      test('22a. Discard kept changes, and the user\'s older entry ${changed ? 'has changed' : 'can not be deleted'}: the pending AI write goes and never publishes${after == null ? '' : ', and newer edits over $after stay'}', () async {
+        final t = await kept(backoff: const Duration(seconds: 1));
+        t.store.failWrites = const FileSystemException('denied');
+        await folderBack(t.nb, t.file, t.bytes);
+        await idle(t.nb);
+        final rec = t.nb.recoveryStoreForTest!;
+        final ai = rec.indexEntries.single;
+        final before = utf8.decode(t.bytes), added = box('bx', text: 'undone since');
+        final older = readPage(before).insertNode(added);
+        final first = await rec.write(folder: ai.folder, page: older, baseText: before, time: ai.time.subtract(const Duration(seconds: 1)), freshSlot: true);
+        if (after != null) {
+          final over = after.endsWith('before the AI write') ? older : ai.page.insertNode(added);
+          final newer = NotedPage.fromParts(over.top, over.meta, [for (final n in over.nodes) if (n.id != 'bx') n]).insertNode(box('by', text: 'last'));
+          await rec.write(folder: ai.folder, page: newer, baseText: writePage(over), time: ai.time.add(const Duration(seconds: 1)), freshSlot: true);
+        }
+        final mine = after == null ? 1 : 2;
+        await t.nb.createPage();
+        await t.nb.open(t.a);
+        await t.nb.retrySave();
+        await until(() => t.nb.trouble.canDiscardKept, what: 'Discard kept changes', within: const Duration(seconds: 30) * realIoScale);
+        t.nb.questioner = (q, title) async {
+          if (changed) {
+            final json = jsonDecode(first.file.readAsStringSync()) as Map<String, dynamic>;
+            first.file.writeAsStringSync(jsonEncode({...json, 'time': first.time.subtract(const Duration(seconds: 1)).toIso8601String()}));
+          }
+          return true;
+        };
+        var refused = 0;
+        rec.hook = (point) async {
+          if (!changed && point == 'delete' && refused++ == 0) throw const FileSystemException('denied');
+        };
+        String? said;
+        for (var i = 0; i < 50 && (said == null || said.startsWith('Noted is still trying')); i++) {
+          await until(() => !t.nb.isBusy(t.a), what: 'replays of the page to end');
+          said = await t.nb.discardKept().then((_) => 'discarded', onError: (Object e) => (e as NotebookException).message);
+        }
+
+        expect(said, startsWith("Couldn't remove"));
+        expect([for (final f in entryFiles()) (jsonDecode(f.readAsStringSync()) as Map).containsKey('ai')], List.filled(mine, false), reason: 'the AI write is gone, the edits stay');
+        rec.hook = null;
+        t.store.failWrites = null;
+        final next = await restart(t.nb);
+        await replayAll(next);
+        final page = t.file.readAsStringSync();
+        expect(textIn(t.file.readAsBytesSync()), 'old', reason: 'nothing is published');
+        expect(page.contains('undone since'), after == null, reason: 'the box that was added first');
+        expect(page.contains('last'), after != null);
+        expect(page, isNot(contains('"conflicts"')));
+      });
+    }
+
     test('22b. Retry pressed while a replay of the page runs still starts the backoff, which ends in the unlandable preview', () async {
-      final t = await kept(backoff: const Duration(milliseconds: 20));
+      final t = await kept(backoff: const Duration(seconds: 2) * realIoScale); // longer than the set-up, whose failed writes start it too
       t.store.failWrites = const FileSystemException('denied');
       // The first replay fails and starts the backoff by itself, so the one after it is held open: Retry is pressed
       // while that runs, before the write has failed for as long as the offer takes.
@@ -5230,9 +5408,9 @@ void main() {
         time: DateTime.now(),
         ai: origin,
       );
-      await t.nb.recoverNowForTest();
-      final waiting = entryFiles().where((f) => f.path != held.path).single;
-      expect(jsonDecode(waiting.readAsStringSync())['folder'], folder.path, reason: 'it waits behind the held entry');
+      await replayPass(t.nb, t.a);
+      final waiting = entryFiles().where((f) => !samePath(f.path, held.path)).single;
+      expect(jsonDecode(waiting.readAsStringSync())['folder'], isPath(folder.path), reason: 'it waits behind the held entry');
       t.nb.questioner = (q, title) async => true;
 
       expect(await t.nb.deleteHeldAiWrite(t.nb.heldAiWrites.single.gen), isTrue);
@@ -5243,7 +5421,7 @@ void main() {
         final files = entryFiles();
         if (files.length != 1) return false;
         try {
-          return jsonDecode(files.single.readAsStringSync())['folder'] != folder.path;
+          return !samePath(jsonDecode(files.single.readAsStringSync())['folder'] as String, folder.path);
         } on FileSystemException {
           return false;
         }
@@ -5254,7 +5432,7 @@ void main() {
       final t = await kept();
       await service.revoke(t.codeId);
       await folderBack(t.nb, t.file, t.bytes);
-      await t.nb.recoverNowForTest();
+      await replayPass(t.nb, t.a);
       final b = await t.nb.addBinder(folder.path);
       final base = readPage(utf8.decode(t.bytes));
       final out = await t.nb.keepClosedForTest(base.withMeta(base.meta.withTitle('mine')), base, folder.path);
@@ -5264,7 +5442,7 @@ void main() {
       await t.nb.addHeldAiWrite(t.nb.heldAiWrites.single.gen);
 
       for (var i = 0; i < 6 && entryFiles().isNotEmpty; i++) {
-        await t.nb.recoverNowForTest();
+        await replayPass(t.nb, t.a);
       }
 
       expect(entryFiles(), isEmpty);
@@ -7825,6 +8003,7 @@ void main() {
       String? before,
       String? saved,
       String? after,
+      String? page,
       bool byServer = false,
       Duration ago = const Duration(minutes: 1),
     }) {
@@ -7848,6 +8027,7 @@ void main() {
           'before': ?before,
           'saved': ?saved,
           'after': ?after,
+          'page': ?page,
         })}\n',
         mode: FileMode.append,
       );
@@ -7948,7 +8128,7 @@ void main() {
           snapshotText: 'old$entry',
           newRev: 'r-other',
         );
-        earlier(t.code, 'started', before: savedRevision(t.a), after: boxContentRevision(after.data!.decode()));
+        earlier(t.code, 'started', before: savedRevision(t.a), after: boxContentRevision(after.data!.decode()), page: t.a);
         final other = writePage(p.replaceNode(after)).replaceAll(RegExp('"pageId"\\s*:\\s*"${t.a}"'), '"pageId":"other"');
         expect(readPage(other).id, 'other');
         file.writeAsStringSync(other);
@@ -7963,6 +8143,66 @@ void main() {
         expectDuplicate(await append(t.nb, t.code));
         expect(savedText(t.a), 'old$entry');
       });
+
+      test('$where: every row of a try names its page', () async {
+        final t = await page(closed);
+        expectLanded(await append(t.nb, t.code));
+        expect([for (final r in rows()) r['page']], [t.a, t.a]);
+      });
+
+      for (final moved in [false, true]) {
+        for (final byServer in [false, true]) {
+          final who = byServer ? 'the server' : 'the app', what = moved ? 'moved to a binder' : 'renamed';
+          // The page's id is in its file: a new title, or another binder, keeps it.
+          Future<String> changed(Notebook nb, String id) async {
+            if (moved) {
+              final b = await nb.addBinder(folder.path);
+              expect(await nb.moveToLocation(id, binderPath: b.path), isTrue, reason: 'set-up');
+            } else {
+              await nb.rename(id, 'Another title');
+            }
+            await nb.flush();
+            return moved ? '${folder.path}/$id.canvas' : fileOf(id).path;
+          }
+
+          String textAt(String path) =>
+              ((readPage(File(path).readAsStringSync()).node('ba')! as BoxRecord).data!.decode()! as Map)['text']! as String;
+
+          test('$where: $who stopped after the publish, and the page was $what since: a duplicate', () async {
+            final t = await page(closed);
+            earlier(t.code, 'started', before: 'bbbbbbbbbbbbbbbb', after: savedRevision(t.a), page: t.a, byServer: byServer);
+            final path = await changed(t.nb, t.a);
+            expectDuplicate(await append(t.nb, t.code));
+            expect(textAt(path), 'old');
+          });
+
+          test('$where: $who stopped before the publish, and the page was $what since: the retry lands once', () async {
+            final t = await page(closed);
+            earlier(t.code, 'started', before: savedRevision(t.a), after: 'aaaaaaaaaaaaaaaa', page: t.a, byServer: byServer);
+            final path = await changed(t.nb, t.a);
+            expectLanded(await append(t.nb, t.code));
+            expectDuplicate(await append(t.nb, t.code));
+            expect(textAt(path), 'old$entry');
+          });
+        }
+      }
+
+      for (final at in ['before', 'after']) {
+        test('$where: the try was for another page, the box here as it was $at it: it cannot be told, nothing is written', () async {
+          final t = await page(closed);
+          final now = savedRevision(t.a);
+          earlier(
+            t.code,
+            'started',
+            before: at == 'before' ? now : 'bbbbbbbbbbbbbbbb',
+            after: at == 'after' ? now : 'aaaaaaaaaaaaaaaa',
+            page: 'another',
+          );
+          final file = fileOf(t.a).readAsStringSync();
+          expectError(await append(t.nb, t.code), AiLinkCode.saveFailed, aiEntryUnsureText);
+          expect(fileOf(t.a).readAsStringSync(), file);
+        });
+      }
 
       test('$where: other content under the same id is refused', () async {
         final t = await page(closed);
@@ -7998,7 +8238,7 @@ void main() {
           final way = Directory('${data.path}/$which')..createSync();
           expectError(await append(t.nb, t.code), AiLinkCode.busy, aiEntryLogText);
           expect(savedText(t.a), 'old');
-          way.deleteSync();
+          await userDelete(way);
           expectLanded(await append(t.nb, t.code));
         });
       }
@@ -8078,6 +8318,60 @@ void main() {
       });
     }
 
+    // The publish answers nothing, and sync made a newer version of the page from
+    // the one that landed before anything looked.
+    for (final closed in [false, true]) {
+      for (final saysTaken in [false, true]) {
+        test('${closed ? 'closed' : 'open'} page: the publish landed, was replaced and then ${saysTaken ? 'said taken' : 'threw'}: '
+            'unsure, one copy, and the same id again is a duplicate', () async {
+          final t = await page(closed);
+          final path = fileOf(t.a).path;
+          final sent = loseNextPublish(
+            isAt(path),
+            Lost.replaced,
+            saysTaken: saysTaken,
+            newer: (mine) {
+              final p = readPage(mine);
+              final b = p.node('bb')! as BoxRecord;
+              return writePage(
+                p.replaceNode(b.withContent(data: RawJson.encode({'by': 'sync', 'text': 'b-sync'}), dataVersion: 1, snapshotText: 'b-sync', newRev: 'sync-rev')),
+              );
+            },
+          );
+          final first = await append(t.nb, t.code);
+          expect(sent, isNotEmpty);
+          if (closed) {
+            expectError(first, AiLinkCode.saveFailed, aiPublicationUnsureText);
+            expect(sent, hasLength(1), reason: 'never written over theirs');
+          }
+          keepAnswers();
+          await t.nb.checkFile(path);
+          await t.nb.flush();
+          expect((copies(savedText(t.a)), savedText(t.a, 'bb')), (1, 'b-sync'));
+          expectDuplicate(await append(t.nb, t.code));
+          expect(copies(savedText(t.a)), 1);
+        });
+      }
+    }
+
+    // Landed without an answer, or not landed: the append is there once.
+    for (final closed in [false, true]) {
+      for (final (lost, saysTaken) in [(Lost.landed, false), (Lost.landed, true), (Lost.notLanded, false)]) {
+        test('${closed ? 'closed' : 'open'} page: the publish ${lost.name}, ${saysTaken ? 'said taken' : 'threw'}: one copy, and the same id again is a duplicate', () async {
+          final t = await page(closed);
+          final path = fileOf(t.a).path;
+          final sent = loseNextPublish(isAt(path), lost, saysTaken: saysTaken);
+          expectLanded(await append(t.nb, t.code));
+          expect(sent, hasLength(lost == Lost.landed ? 1 : 2));
+          keepAnswers();
+          await t.nb.flush();
+          expect(copies(savedText(t.a)), 1);
+          expectDuplicate(await append(t.nb, t.code));
+          expect(copies(savedText(t.a)), 1);
+        });
+      }
+    }
+
     test('R-4: closed page: the file cannot be read from the publication\'s final check to the reread: unsure, started, and the retry is a duplicate', () async {
       final t = await page(true);
       final path = fileOf(t.a).path;
@@ -8126,9 +8420,7 @@ void main() {
       expectError(first, AiLinkCode.saveFailed, aiPublicationUnsureText);
       expect(states(), ['started'], reason: 'never landed on an unconfirmed publication');
       // Sync renames the older page over the publication.
-      File('${fileOf(t.a).path}.older')
-        ..writeAsStringSync(before)
-        ..renameSync(fileOf(t.a).path);
+      await userMove(File('${fileOf(t.a).path}.older')..writeAsStringSync(before), fileOf(t.a).path);
       // The copy the first try left is taken in in the background, and until it
       // is, recovery holds something of the page and a retry can't be told.
       await until(
@@ -8138,6 +8430,180 @@ void main() {
       expectLanded(await append(t.nb, t.code));
       expect(copies(savedText(t.a)), 1, reason: 'the append is in the file again, once');
     });
+
+    // The race of V-3, held still: the older page that sync puts back leaves a
+    // conflict copy, and the retry comes while the merged copy is being kept in
+    // recovery, before it has its mark. That copy counts as an edit held back
+    // only when its box may hold the entry.
+    for (final (holds, what) in [
+      ('nothing', 'with the box as the file has it: the retry restores the append'),
+      ('box', 'holding the entry: unsure, and never written twice'),
+      ('version', 'recording the entry as another version: unsure, and never written twice'),
+    ]) {
+      test('V-3: closed page: a retry while recovery takes in a merged conflict copy $what', () async {
+        final t = await page(true);
+        final before = fileOf(t.a).readAsStringSync();
+        final rec = t.nb.recoveryStoreForTest!;
+        addTearDown(() {
+          t.nb.asideFinalReadHookForTest = null;
+          storedReadObserver = null;
+          noFileStampsForTest = false;
+          rec.hook = null;
+        });
+        late String published;
+        t.nb.asideFinalReadHookForTest = (_) async {
+          t.nb.asideFinalReadHookForTest = null;
+          published = fileOf(t.a).readAsStringSync();
+          noFileStampsForTest = true;
+          storedReadObserver = (_) {
+            storedReadObserver = null;
+            noFileStampsForTest = false;
+          };
+        };
+        final first = await append(t.nb, t.code);
+        noFileStampsForTest = false;
+        storedReadObserver = null;
+        expectError(first, AiLinkCode.saveFailed, aiPublicationUnsureText);
+        bool copyThere() => pages.listSync().any((e) => e.path.contains('-conflict-'));
+        // The copy the first append left is merged and marked before the next.
+        await until(() => !copyThere() && t.nb.consumedCopiesForTest.length == 1);
+        final marked = t.nb.consumedCopiesForTest.keys.toSet();
+
+        final retried = Completer<AiLinkResponse>();
+        rec.hook = (point) async {
+          if (point != 'verify') return;
+          rec.hook = null;
+          expect(
+            [for (final e in rec.indexEntries) if (e.consumed != null && !marked.contains(e.gen)) e.pageId],
+            [t.a],
+            reason: 'the copy is in recovery',
+          );
+          expect(t.nb.consumedCopiesForTest.keys.toSet(), marked, reason: 'and has no mark yet');
+          await userMove(File('${fileOf(t.a).path}.older')..writeAsStringSync(before), fileOf(t.a).path);
+          retried.complete(append(t.nb, t.code));
+          await retried.future;
+        };
+        final old = readPage(before);
+        final copyText = switch (holds) {
+          'box' => published,
+          'version' => writePage(
+            old.replaceNode(
+              (old.node('ba')! as BoxRecord).withConflicts([
+                BoxConflict.other(node: (readPage(published).node('ba')! as BoxRecord).toRaw(), at: 1),
+              ]),
+            ),
+          ),
+          _ => before,
+        };
+        final copy = File('${pages.path}/${t.a}-conflict-0a0b0c0d.canvas')..writeAsStringSync(copyText);
+        await t.nb.checkFile(copy.path);
+        expect(retried.isCompleted, isTrue, reason: 'the retry met the copy');
+        final second = await retried.future;
+        if (holds == 'nothing') {
+          expectLanded(second);
+          expect(states(), ['started', 'started', 'landed']);
+          await t.nb.recheckConsumedCopiesForTest();
+          expect(savedText(t.a), 'old$entry', reason: 'the append is in the file, once');
+          return;
+        }
+        expectError(second, AiLinkCode.saveFailed, aiEntryUnsureText);
+        expect(states(), ['started']);
+        expect(savedText(t.a), 'old');
+        // The app holds the entry, and puts it back itself.
+        await t.nb.recheckConsumedCopiesForTest();
+        final box = savedBox(t.a);
+        expect(copies(box.data!.text) + copies(box.conflicts.map((c) => c.raw.text).join()), greaterThan(0), reason: 'not lost');
+        if (holds == 'box') {
+          expect(savedText(t.a), 'old$entry');
+          expectDuplicate(await append(t.nb, t.code));
+          expect(savedText(t.a), 'old$entry', reason: 'the append is in the file, once');
+        }
+      });
+    }
+
+    // The same after the merge, once the copy has its mark: it is kept until a
+    // later look finds the page holds it. Written again, the entry would come
+    // back beside itself as another version when the copy is merged again.
+    for (final (holds, what) in [
+      ('nothing', 'with the box as the file has it: the retry lands'),
+      ('entry', 'holding the entry: unsure until Noted puts it back, and never written twice'),
+      ('version', 'recording the entry as another version: unsure, and never written twice'),
+    ]) {
+      test('V-3: closed page: sync puts the older page back after a conflict copy was merged, $what', () async {
+        final t = await page(true);
+        final before = fileOf(t.a).readAsStringSync();
+        Future<void> older() => userMove(File('${fileOf(t.a).path}.older')..writeAsStringSync(before), fileOf(t.a).path);
+        // The first append is published and can't be confirmed.
+        late String published;
+        addTearDown(() {
+          t.nb.asideFinalReadHookForTest = null;
+          storedReadObserver = null;
+          noFileStampsForTest = false;
+        });
+        t.nb.asideFinalReadHookForTest = (_) async {
+          t.nb.asideFinalReadHookForTest = null;
+          published = fileOf(t.a).readAsStringSync();
+          noFileStampsForTest = true;
+          storedReadObserver = (_) {
+            storedReadObserver = null;
+            noFileStampsForTest = false;
+          };
+        };
+        expectError(await append(t.nb, t.code), AiLinkCode.saveFailed, aiPublicationUnsureText);
+        noFileStampsForTest = false;
+        storedReadObserver = null;
+        final copy = File('${pages.path}/${t.a}-conflict-0a0b0c0d.canvas');
+        await until(() => !pages.listSync().any((e) => e.path.contains('-conflict-')) && t.nb.consumedCopiesForTest.length == 1);
+        await t.nb.recheckConsumedCopiesForTest();
+        expect(t.nb.consumedCopiesForTest, isEmpty, reason: 'only the next copy is kept');
+
+        final old = readPage(before);
+        copy.writeAsStringSync(switch (holds) {
+          'entry' => published,
+          'version' => writePage(
+            old.replaceNode(
+              (old.node('ba')! as BoxRecord).withConflicts([
+                BoxConflict.other(node: (readPage(published).node('ba')! as BoxRecord).toRaw(), at: 1),
+              ]),
+            ),
+          ),
+          _ => before,
+        });
+        await t.nb.checkFile(copy.path);
+        expect(copy.existsSync(), isFalse);
+        expect(t.nb.consumedCopiesForTest, hasLength(1), reason: 'merged and marked');
+        await older();
+
+        final second = await append(t.nb, t.code);
+        if (holds == 'nothing') {
+          expectLanded(second);
+          expect(states(), ['started', 'started', 'landed']);
+        } else {
+          for (final r in [second, await append(t.nb, t.code)]) {
+            expectError(r, AiLinkCode.saveFailed, aiEntryUnsureText);
+          }
+          expect(states(), ['started']);
+          expect(savedText(t.a), 'old', reason: 'nothing was written');
+        }
+        // The look at the copy: Noted puts back what the page lacks of it.
+        await t.nb.recheckConsumedCopiesForTest();
+        final box = savedBox(t.a);
+        if (holds == 'version') {
+          expect(savedText(t.a), 'old');
+          expect(box.conflicts, hasLength(1), reason: 'the version the copy recorded');
+          return;
+        }
+        expect(savedText(t.a), 'old$entry', reason: 'the append is in the file, once');
+        if (holds == 'nothing') {
+          expect(box.conflicts, isEmpty, reason: 'and no other version beside it');
+          return;
+        }
+        expectDuplicate(await append(t.nb, t.code));
+        await t.nb.recheckConsumedCopiesForTest();
+        expect(t.nb.consumedCopiesForTest, isEmpty, reason: 'the page holds the copy: it is retired');
+        expect(savedText(t.a), 'old$entry');
+      });
+    }
 
     // Verification R-4 (V-4): the original bytes are back when the publication
     // is checked, and the published candidate returns at the next reread,
@@ -8443,13 +8909,14 @@ void main() {
       await nb.createPage();
       expectLanded(await append(nb, code));
       final log = appLog().readAsStringSync();
-      final gone = pages.renameSync('${root.path}/elsewhere');
+      final gone = Directory('${root.path}/elsewhere');
+      await userMove(pages, gone.path);
       await nb.checkFolders();
       final r = await append(nb, code);
       expect(r, isA<AiLinkError>());
       expect((r as AiLinkError).code, isNot(AiLinkCode.saveFailed));
       expect(appLog().readAsStringSync(), log);
-      gone.renameSync(pages.path);
+      await userMove(gone, pages.path);
       expect(entry.allMatches(savedBox(a).snapshotText), hasLength(1));
     });
 
@@ -8460,7 +8927,7 @@ void main() {
       expectLanded(await append(t.nb, t.code));
       expect(appLog().readAsStringSync(), isNot(contains('wombat')));
       expect({for (final r in rows()) ...r.keys}, {
-        't', 'code', 'box', 'entry', 'content', 'attempt', 'state', 'before', 'saved', 'after', //
+        't', 'code', 'box', 'entry', 'content', 'attempt', 'state', 'before', 'saved', 'after', 'page', //
       });
     });
 
@@ -8475,6 +8942,16 @@ void main() {
       service.entries.trim();
       expect(states(), ['landed', 'started', 'landed']);
       expectDuplicate(await append(await restart(t.nb), t.code), revision: 'aaaaaaaaaaaaaaaa');
+    });
+
+    test('a trim keeps a row as it was written, with keys this version does not know', () async {
+      final t = await page(false);
+      earlier(t.code, 'landed', ago: const Duration(hours: 25));
+      earlier(t.code, 'landed', after: 'aaaaaaaaaaaaaaaa', page: t.a);
+      final line = jsonEncode({...rows().last, 'later': {'k': 1}});
+      appLog().writeAsStringSync('${appLog().readAsLinesSync().first}\n$line\n');
+      service.entries.trim();
+      expect(appLog().readAsLinesSync(), [line]);
     });
 
     test('the trim of the server\'s log keeps every entry row of the last 24 hours, and the activity does not list them', () async {
@@ -9020,4 +9497,29 @@ class _SwitchLock extends RecoveryLock {
 
   @override
   bool ensure() => !broken;
+}
+
+/// Once [stopped], a question about [path] never ends; one asked synchronously,
+/// which would hang the app, is counted.
+base class _StoppedPath extends IOOverrides {
+  _StoppedPath(this.path, this.onAsk);
+  final String path;
+  final void Function() onAsk;
+  bool stopped = false;
+
+  int asked = 0, blocked = 0;
+
+  @override
+  Future<FileSystemEntityType> fseGetType(String p, bool followLinks) {
+    if (!stopped || !samePath(p, path)) return super.fseGetType(p, followLinks);
+    asked++;
+    scheduleMicrotask(onAsk);
+    return Completer<FileSystemEntityType>().future;
+  }
+
+  @override
+  FileSystemEntityType fseGetTypeSync(String p, bool followLinks) {
+    if (stopped && samePath(p, path)) blocked++;
+    return super.fseGetTypeSync(p, followLinks);
+  }
 }

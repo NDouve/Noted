@@ -16,6 +16,7 @@ import 'package:noted/src/notebook.dart';
 import 'package:noted/src/recovery_store.dart';
 import 'package:noted_core/noted_core.dart';
 import 'support/notebook_folder.dart';
+import 'support/user_move.dart';
 
 /// A store whose reads throw while [fail] says so.
 class _FlakyReadStore extends PageStore {
@@ -127,6 +128,10 @@ void main() {
       buildModules(),
       storeFactory: storeFactory ?? plain,
       saveDelay: const Duration(hours: 1),
+      // The tests run the replays themselves. A backoff tick (2 s after a read
+      // that failed) marks the page busy at any moment, and a move then refuses.
+      backoffFirst: const Duration(hours: 1),
+      backoffMax: const Duration(hours: 1),
       bindersFile: File('${root.path}/app/binders.json'),
       recoveryDirectory: rec,
       folderCheckInterval: Duration.zero,
@@ -170,7 +175,7 @@ void main() {
     nb.dispose();
     opened.remove(nb);
     // The helper page is no longer wanted: the folder holds only P.
-    pageFile(a, other).deleteSync();
+    await userDelete(pageFile(a, other));
     return (id: id, baseText: text, xs: xs, parent: q);
   }
 

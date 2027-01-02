@@ -387,4 +387,55 @@ void main() {
       expect(refused, isEmpty);
     });
   });
+
+  group('Redo after a commit without a step', () {
+    CanvasController undone() {
+      final c = controllerOf([_box('a', 'old|day'), _box('b', 'y')]);
+      c.editBox('a', 'edited|day', undo: const _SetText('old|day'));
+      c.undo();
+      expect(textOf(c, 'a'), 'old|day');
+      expect(c.canRedo, isTrue);
+      return c;
+    }
+
+    test('an edit ends it, and no later commit brings it back', () {
+      final c = undone();
+      c.commit('a', 'typed|day');
+      expect(c.canRedo, isFalse);
+      c.commit('a', 'typed|day'); // nothing changed
+      c.recordEditOver('a', isEdit: false);
+      expect(c.canRedo, isFalse);
+      c.redo();
+      expect(textOf(c, 'a'), 'typed|day');
+      c.commit('a', 'typed|week');
+      c.recordEditOver('a', isEdit: false);
+      expect(c.canRedo, isFalse);
+    });
+
+    test('a commit that was no edit keeps it, also when told twice', () {
+      final c = undone();
+      c.commit('a', 'old|week');
+      c.recordEditOver('a', isEdit: false);
+      c.recordEditOver('a', isEdit: false);
+      expect(c.canRedo, isTrue);
+    });
+
+    test('another view goes into the whole versions that a redo puts back, one after another', () {
+      Object? week(Object? data) => (data! as String).replaceAll('|day', '|week');
+      final c = controllerOf([_box('a', 'one|day'), _box('b', 'y')]);
+      c.replaceBoxData({'a': 'two|day', 'b': 'z'});
+      c.replaceBoxData({'a': 'three|day'});
+      c
+        ..undo()
+        ..undo();
+      expect((textOf(c, 'a'), textOf(c, 'b')), ('one|day', 'y'));
+      c.commit('a', 'one|week');
+      c.committedView('a', show: week);
+      c.redo();
+      expect((textOf(c, 'a'), textOf(c, 'b')), ('two|week', 'z'));
+      c.redo();
+      expect(textOf(c, 'a'), 'three|week');
+      expect(refused, isEmpty);
+    });
+  });
 }

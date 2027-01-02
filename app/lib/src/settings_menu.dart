@@ -19,18 +19,27 @@ import 'about_dialog.dart';
 import 'app_commands.dart';
 import 'app_settings.dart';
 import 'connect_ai_dialog.dart';
+import 'device_storage.dart' show isMobilePlatform;
 import 'microsoft_account.dart';
 import 'notebook.dart';
-import 'webdav_sync.dart' show WebDavScope;
+import 'problem_report_dialog.dart';
+import 'update/app_update.dart';
+import 'update/update_ui.dart';
 
 /// The gear at the bottom of the sidebar: a menu to choose the theme, the
 /// toolbar and the default folders for new pages and binders.
 class SettingsMenu extends StatelessWidget {
-  const SettingsMenu({super.key, required this.settings, this.notebook, this.microsoft});
+  const SettingsMenu({super.key, required this.settings, this.notebook, this.microsoft, this.update});
+
+  /// The app's own updating; its switch shows in a copy that can update.
+  final AppUpdate? update;
+
+  static const String _updatesId = 'check-updates';
 
   static const String _aboutId = 'about-noted';
   static const String _accountsId = 'accounts';
   static const String _connectAiId = 'connect-ai';
+  static const String _reportId = 'report-problem';
 
   final AppSettings settings;
 
@@ -46,7 +55,7 @@ class SettingsMenu extends StatelessWidget {
     final nb = notebook;
     final canPick = nb != null && nb.pickFolder != null;
     return ListenableBuilder(
-      listenable: Listenable.merge([settings, ?nb]),
+      listenable: Listenable.merge([settings, ?nb, ?update]),
       builder: (context, _) => Align(
         alignment: Alignment.centerLeft,
         child: PopupMenuButton<String>(
@@ -56,6 +65,22 @@ class SettingsMenu extends StatelessWidget {
           onSelected: (id) {
             if (id == _aboutId) {
               unawaited(showAboutNoted(context));
+              return;
+            }
+            if (id == _updatesId) {
+              final messenger = ScaffoldMessenger.maybeOf(context);
+              try {
+                settings.checkForUpdates = !settings.checkForUpdates;
+              } on SettingsSaveException catch (e) {
+                messenger?.hideCurrentSnackBar();
+                messenger?.showSnackBar(SnackBar(content: Text(e.message), showCloseIcon: true));
+              }
+              return;
+            }
+            if (id == _reportId && nb != null) {
+              unawaited(
+                showProblemReport(context, notebook: nb, settings: settings, microsoftSignIn: microsoft != null),
+              );
               return;
             }
             if (id == _accountsId && microsoft != null) {
@@ -148,8 +173,9 @@ class SettingsMenu extends StatelessWidget {
                   icon: Icons.folder_open_rounded,
                 ),
               ],
-              if (nb?.aiAccess != null || microsoft != null || WebDavScope.maybeOf(context) != null)
-                const NotedMenuDivider(),
+              if (update?.canUpdate ?? false)
+                checkForUpdatesEntry(value: _updatesId, on: settings.checkForUpdates),
+              const NotedMenuDivider(),
               if (nb?.aiAccess != null)
                 const NotedMenuItem<String>(
                   key: ValueKey('settings-connect-ai'),
@@ -164,13 +190,20 @@ class SettingsMenu extends StatelessWidget {
                   label: 'Accounts',
                   icon: Icons.account_circle_outlined,
                 ),
-              if (microsoft != null || WebDavScope.maybeOf(context) != null)
+              // A desktop window has these in its Help menu too.
+              if (isMobilePlatform && nb != null)
                 const NotedMenuItem<String>(
-                  key: ValueKey('settings-about'),
-                  value: _aboutId,
-                  label: 'About Noted',
-                  icon: Icons.info_outline_rounded,
+                  key: ValueKey('settings-report-problem'),
+                  value: _reportId,
+                  label: 'Report a problem…',
+                  icon: Icons.bug_report_outlined,
                 ),
+              const NotedMenuItem<String>(
+                key: ValueKey('settings-about'),
+                value: _aboutId,
+                label: 'About Noted',
+                icon: Icons.info_outline_rounded,
+              ),
             ];
           },
         ),
@@ -185,7 +218,7 @@ class SettingsMenu extends StatelessWidget {
       await action();
     } on NotebookException catch (e) {
       messenger?.hideCurrentSnackBar();
-      messenger?.showSnackBar(SnackBar(content: Text(e.message)));
+      messenger?.showSnackBar(SnackBar(content: Text(e.message), showCloseIcon: true));
     }
   }
 }

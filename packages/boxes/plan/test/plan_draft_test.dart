@@ -505,13 +505,37 @@ void main() {
       }
 
       for (final what in _unwritables) {
-        testWidgets('$what the box: that isn\'t touched, and it is in a new box', (t) async {
+        testWidgets('$what the box: what was typed and that version are both kept', (t) async {
           final w = await _typed(t, field);
           final next = _unwritable(w.record!, what);
           w.c.applyExternal(w.c.page.replaceNode(next), save: false);
           await w.settle();
+          if (what.startsWith('a mark')) {
+            // Nothing in the clear goes in it: a new box has it.
+            expect(w.record!.toRaw(), next.toRaw());
+            expect(_kept(w), [field.typed]);
+            expect(t.takeException(), isNull);
+            return;
+          }
+          // A sealed box stays as it is, with what was typed as the other version.
+          final box = w.record!, other = box.conflicts.single.node!;
+          final mine = next.isSealed ? readNode(other, fallbackId: w.id) as BoxRecord : box;
+          expect(field.has(const PlanCodec().decode(mine.data!.decode(), 1)), isTrue);
+          expect(next.isSealed ? box.withConflicts(const []).toRaw() : other, next.toRaw());
+          expect(_kept(w), isEmpty);
+          expect(t.takeException(), isNull);
+        });
+
+        testWidgets('$what the box, with a refused text in it: that isn\'t touched, and it isn\'t lost', (t) async {
+          final w = await _typed(t, field, text: field.wrong);
+          final next = _unwritable(w.record!, what);
+          w.c.applyExternal(w.c.page.replaceNode(next), save: false);
+          await w.settle();
           expect(w.record!.toRaw(), next.toRaw());
-          expect(_kept(w), [field.typed]);
+          // Beside a sealed box there is none in the clear: a notice has it.
+          final isSealed = next.isSealed;
+          expect(_kept(w).join(), isSealed ? '' : field.wrong);
+          expect(find.byKey(const ValueKey('typed-text-notice')), isSealed ? findsOneWidget : findsNothing);
           expect(t.takeException(), isNull);
         });
       }

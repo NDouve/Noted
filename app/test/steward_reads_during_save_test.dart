@@ -360,10 +360,7 @@ void main() {
     expect(titleOnDisk(other), before, reason: 'the rename waits for the reading under way');
     // The writer goes first: a reading that starts now waits too.
     final second = walk(2, hit);
-    await Future<void>.delayed(Duration.zero);
-    for (var i = 0; i < 50 && byWalk[2] == null; i++) {
-      await Future<void>.delayed(const Duration(milliseconds: 10));
-    }
+    await until(() => byWalk[2] != null, what: 'the second reading to reach the gate');
     expect(byWalk[2]?.first, 'waiting', reason: 'a new reading waits for the waiting write');
     expect(byWalk[2], isNot(contains('reading')));
     holdFirst!.complete();
@@ -431,9 +428,8 @@ void main() {
     final renaming = nb.rename(other, 'Renamed');
     await writeWaiting.future.guard('the rename did not wait for the reading');
     final second = walk(2, hit);
-    for (var i = 0; i < 200 && byWalk[2] == null; i++) {
-      await Future<void>.delayed(const Duration(milliseconds: 10));
-    }
+    await until(() => byWalk[2] != null, what: 'the second reading to reach the gate');
+    // no-fixed-wait: lets a reading that wrongly goes on show itself
     await Future<void>.delayed(const Duration(milliseconds: 50));
     expect(byWalk[2]?.first, 'waiting', reason: 'the second reading waits behind the write');
     // Held back with nothing else running: settling must still see the write

@@ -16,6 +16,7 @@ import 'package:noted/src/notebook.dart';
 import 'package:noted_core/noted_core.dart';
 import 'support/notebook_folder.dart';
 import 'support/marked_file.dart';
+import 'support/user_move.dart';
 
 /// A store whose pages in [offline] can't be read, like files not downloaded.
 class _OfflineStore extends PageStore {
@@ -195,10 +196,10 @@ void main() {
         case 'edited':
           d.writeAsStringSync('${d.readAsStringSync()} ');
         case 'replaced':
-          d.deleteSync();
+          await userDelete(d);
           Directory(d.path).createSync();
         case 'removed':
-          d.deleteSync();
+          await userDelete(d);
       }
       await expectLater(
         nb.deleteOriginals(kept),

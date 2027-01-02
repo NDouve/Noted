@@ -130,6 +130,8 @@ class PageAttachments extends ChangeNotifier
     bool Function()? readOnlyNow,
     this.mutate,
     this.requestDownload,
+    this.findElsewhere,
+    this.onStored,
     DateTime Function()? clock,
   }) : _storage = storage,
        _watch = watch,
@@ -181,6 +183,17 @@ class PageAttachments extends ChangeNotifier
       throw _Refused(_messageOf(e) ?? 'This page is read-only', pageFolder.path);
     }
   }
+
+  /// Looks for the file of this name, missing from [folder] or not whole there,
+  /// where another file of the page may have it, and copies it into [folder].
+  /// Whether it did.
+  final Future<bool> Function(String fileName)? findElsewhere;
+
+  /// Hears each file that was stored for a box, with its bytes: the page that
+  /// names it is not saved yet. [atName] is the stamp of the file in the page's
+  /// folder that was found or written with them under that name; null when they
+  /// went beside what has it or to the recovery folder.
+  final void Function(String fileName, Uint8List bytes, {required FileStamp? atName})? onStored;
 
   /// The folder that holds the page file.
   final Directory pageFolder;
@@ -522,7 +535,9 @@ class PageAttachments extends ChangeNotifier
       throw StorageBusy(StorageBusyReason.dataless, [path]);
     }
 
-    Future<void> into(Directory d) async {
+    // The stamp of the file at [name] in [d] that holds the good bytes, taken
+    // before they were read there or published; null: they are not there.
+    Future<FileStamp?> into(Directory d) async {
       final target = _in(d, name);
       if (notDownloaded(target.path)) refuseNotDownloaded(target.path);
       // Made in its own turn too: a held folder gets no assets folder.
@@ -532,24 +547,27 @@ class PageAttachments extends ChangeNotifier
       if (type != FileSystemEntityType.notFound) {
         if (type != FileSystemEntityType.file) {
           await keepBeside(d, 'is not a plain file');
-          return;
+          return null;
         }
+        final stamp = fileStamp(target.path);
         final c = await checkAttachmentFile(target, hash, bytes.length);
-        if (c.state == AttachmentState.ok) return;
+        if (c.state == AttachmentState.ok) return stamp;
         if (c.notDownloaded) refuseNotDownloaded(target.path);
         if (c.state == AttachmentState.syncing) {
           await keepBeside(d, 'is incomplete or still changing');
-          return;
+          return null;
         }
         final r = await _mutateIn(d, () => setAsideDamaged(target, c.found!));
         if (r.name == null) {
           await keepBeside(
             d,
-            'is damaged and could not be set aside (it is at "${r.leftAt}")',
+            r.leftAt == name
+                ? 'is damaged and could not be set aside (it is at "$name")'
+                : 'is damaged and may have been kept as "${r.leftAt}", but the file there now may be another one',
             tellIfNoCopy: true,
             once: true,
           );
-          return;
+          return null;
         }
         damagedKeptAs = r.name;
       }
@@ -557,8 +575,9 @@ class PageAttachments extends ChangeNotifier
       // extensionless write can never clobber a real attachment called
       // `<hash>.tmp`).
       bool wrote;
+      FileStamp? stamp;
       try {
-        wrote = await _mutateIn(d, () => writeNewAttachmentFile(target, bytes, hash));
+        wrote = await _mutateIn(d, () => writeNewAttachmentFile(target, bytes, hash, onStamp: (s) => stamp = s));
       } on StorageBusy {
         if (damagedKeptAs != null) {
           notify('A damaged copy of a file in this page\'s folder was kept as "$damagedKeptAs".');
@@ -576,7 +595,7 @@ class PageAttachments extends ChangeNotifier
             'A damaged copy of a file was found in this page\'s folder. It was kept as "$damagedKeptAs" and the good copy was saved.',
           );
         }
-        return;
+        return stamp;
       }
       if (damagedKeptAs != null) {
         notify('A damaged copy of a file in this page\'s folder was kept as "$damagedKeptAs".');
@@ -589,21 +608,24 @@ class PageAttachments extends ChangeNotifier
         throw FileSystemException('The file could not be written', target.path);
       }
       if (now == FileSystemEntityType.file) {
+        stamp = fileStamp(target.path);
         final again = await checkAttachmentFile(target, hash, bytes.length);
-        if (again.state == AttachmentState.ok) return;
+        if (again.state == AttachmentState.ok) return stamp;
         if (again.notDownloaded) refuseNotDownloaded(target.path);
       }
       await keepBeside(
         d,
         now == FileSystemEntityType.file ? 'is incomplete or still changing' : 'is not a plain file',
       );
+      return null;
     }
 
+    FileStamp? atName;
     try {
       if (!await pageFolder.exists()) {
         throw FileSystemException('The page folder is not available', pageFolder.path);
       }
-      await into(folder);
+      atName = await into(folder);
       _startWatching();
     } on StorageBusy catch (e) {
       // The folder's coordination refused: nothing was written, and a refusal
@@ -624,6 +646,7 @@ class PageAttachments extends ChangeNotifier
       debugPrint('Keeping $name for recovery: $e');
       await into(r);
     }
+    onStored?.call(name, bytes, atName: atName);
     filesChanged();
   }
 
@@ -647,7 +670,13 @@ class PageAttachments extends ChangeNotifier
   }) async {
     _checks++;
     try {
-      return await _checkNow(fileName, size, keepBytes: keepBytes, pageFolderOnly: pageFolderOnly);
+      final v = await _checkNow(fileName, size, keepBytes: keepBytes, pageFolderOnly: pageFolderOnly);
+      final find = findElsewhere;
+      if (find == null || v.state == AttachmentState.ok || _disposed || _ro || !isAttachmentFileName(fileName)) return v;
+      if (notDownloaded(_in(folder, fileName).path) || !await find(fileName)) return v;
+      filesChanged();
+      final now = await _checkNow(fileName, size, keepBytes: keepBytes, pageFolderOnly: pageFolderOnly);
+      return VerifiedAttachment(now.state, bytes: now.bytes, keptAs: now.keptAs ?? v.keptAs, leftAt: now.leftAt ?? v.leftAt);
     } finally {
       _checks--;
     }
@@ -720,7 +749,7 @@ class PageAttachments extends ChangeNotifier
               break;
             }
             if (r.leftAt != fileName) {
-              _setAside[fileName] = aside ??= (name: r.leftAt, recovery: d.path != folder.path);
+              _setAside[fileName] = aside ??= (name: r.name, recovery: d.path != folder.path);
               filesChanged();
             }
             if (r.name == null && r.leftAt == fileName) {
@@ -981,7 +1010,8 @@ class PageAttachments extends ChangeNotifier
         await for (final e in d.list(followLinks: false)) {
           final n = e.path.split(_sep).last;
           if (e is! File || !n.startsWith('$fileName$damagedMarker')) continue;
-          if (n == same) return (name: n, recovery: recovery);
+          // Its name alone doesn't tell: another writer's file may have it.
+          if (n == same && !notDownloaded(e.path) && (await ContentIdentity.ofFile(e.path)).sha256 == hash) return (name: n, recovery: recovery);
           other ??= (name: null, recovery: recovery);
         }
       } on FileSystemException catch (e) {

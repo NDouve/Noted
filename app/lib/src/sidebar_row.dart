@@ -22,7 +22,7 @@ class SidebarChevron extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final m = NotedMetrics.of(context);
-    return Tooltip(
+    return NotedTooltip(
       message: collapsed ? 'Expand' : 'Collapse',
       child: InkResponse(
         onTap: onPressed,
@@ -60,6 +60,7 @@ class SidebarRow extends StatelessWidget {
     this.muted = false,
     this.subtitle,
     this.status,
+    this.wholeStatus = false,
     this.conflict = false,
     this.conflictKey,
     this.chevron,
@@ -89,6 +90,9 @@ class SidebarRow extends StatelessWidget {
   /// A `small` line under the title: "On another device". Under a [subtitle] it
   /// is never cut: it wraps.
   final String? status;
+
+  /// The status takes the lines it needs, instead of one with an ellipsis.
+  final bool wholeStatus;
   final bool conflict;
   final Key? conflictKey;
 
@@ -163,10 +167,8 @@ class SidebarRow extends StatelessWidget {
                         if (status != null)
                           Text(
                             status!,
-                            overflow: subtitle == null ? TextOverflow.ellipsis : null,
-                            style: type.small.copyWith(
-                              color: muted ? scheme.onSurfaceVariant : colors.textDisabled,
-                            ),
+                            overflow: wholeStatus || subtitle != null ? null : TextOverflow.ellipsis,
+                            style: type.small.copyWith(color: disabled ? colors.textDisabled : scheme.onSurfaceVariant),
                           ),
                       ],
                     ),

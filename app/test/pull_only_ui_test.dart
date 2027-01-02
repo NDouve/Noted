@@ -15,7 +15,6 @@ import 'package:noted/src/notebook.dart';
 import 'package:noted/src/sidebar_tree_rows.dart';
 import 'package:noted_core/noted_core.dart';
 
-import 'support/real_io.dart';
 import 'support/settle_saves.dart';
 import 'support/notebook_folder.dart';
 
@@ -27,10 +26,7 @@ void main() {
   late String inBinder; // a page of the pull-only binder
 
   Future<void> settle(WidgetTester tester) async {
-    for (var i = 0; i < 6; i++) {
-      await tester.pump(const Duration(milliseconds: 300));
-      await tester.runAsync(() => realIoPause(50));
-    }
+    await settleIdle(tester, [nb], step: const Duration(milliseconds: 300));
     await tester.pumpAndSettle();
   }
 
@@ -68,10 +64,7 @@ void main() {
 
   Future<void> finish(WidgetTester tester) async {
     await tester.pumpWidget(const SizedBox());
-    for (var i = 0; i < 4; i++) {
-      await tester.pump(const Duration(milliseconds: 100));
-      await tester.runAsync(() => realIoPause(30));
-    }
+    await settleIdle(tester, [nb], turns: 4);
     await settleSaves(tester, nb);
     await tester.runAsync(() async {
       nb.dispose();
@@ -98,6 +91,23 @@ void main() {
       },
     );
   }
+
+  testWidgets('kept edits of a pull-only binder that is gone: the row does not say they are saved when it is back', (tester) async {
+    await start(tester, pullOnly: true);
+    await tester.runAsync(() async {
+      await nb.recoveryStoreForTest!.write(
+        folder: work.path,
+        page: NotedPage.create(PageMeta.create(id: inBinder, title: 'Kept', order: 0)),
+        baseText: null,
+        time: DateTime.now(),
+      );
+      work.renameSync(awayFrom(work.path));
+      await nb.checkFolders();
+    });
+    await settle(tester);
+    expect(find.text('Changes to 1 page kept'), findsOneWidget);
+    await finish(tester);
+  });
 
   testWidgets('a pull-only binder cover: the fields are read-only and say why', (tester) async {
     await start(tester, pullOnly: true);

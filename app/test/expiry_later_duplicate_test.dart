@@ -18,6 +18,8 @@ import 'package:noted_canvas/noted_canvas.dart';
 import 'package:noted_core/noted_core.dart';
 
 import 'support/notebook_folder.dart';
+import 'support/real_io.dart';
+import 'support/user_move.dart';
 
 Map<String, Object?> doc(String text) => {
   'document': {
@@ -117,7 +119,7 @@ void main() {
     int ms = 5000,
     String what = 'the condition',
   }) async {
-    final end = DateTime.now().add(Duration(milliseconds: ms));
+    final end = DateTime.now().add(Duration(milliseconds: ms) * realIoScale);
     while (!ok()) {
       if (DateTime.now().isAfter(end)) fail('timed out waiting for $what');
       await Future<void>.delayed(const Duration(milliseconds: 20));
@@ -134,7 +136,7 @@ void main() {
     final canonical = '${dir.path}$sep$p.canvas';
     final pText = File(canonical).readAsStringSync();
     final b = '${dir.path}${sep}chosen.canvas';
-    File(canonical).renameSync(b);
+    await userMove(File(canonical), b);
     await nb.checkFile(canonical);
     await nb.checkFile(b);
     await nb.adoptUnlistedPageFile(b, p);
@@ -179,7 +181,7 @@ void main() {
     }
     expect(nb.tree[p], isNotNull, reason: 'the duplicate is promoted');
     await until(
-      () => asset(p, x).existsSync() || asset(p, dir).existsSync(),
+      () => [x, dir].any((d) => asset(p, d).existsSync() && asset(p, d, 2).existsSync()),
       what: 'the attachments beside the promoted page',
     );
     final at = asset(p, x).existsSync() ? x : dir;
@@ -257,7 +259,7 @@ void main() {
     await keptRuns(1);
     await nb.checkFile(damaged); // run 2
     await keptRuns(2);
-    File(damaged).deleteSync(); // the obstruction is gone
+    await userDelete(File(damaged)); // the obstruction is gone
     final paused = Completer<void>();
     final gate = Completer<void>();
     hook = (point, path) async {
@@ -286,7 +288,7 @@ void main() {
     }
     expect(nb.tree[p], isNotNull, reason: 'the duplicate is promoted');
     await until(
-      () => asset(p, x).existsSync() || asset(p, dir).existsSync(),
+      () => [x, dir].any((d) => asset(p, d).existsSync() && asset(p, d, 2).existsSync()),
       what: 'the attachments beside the promoted page',
     );
     final at = asset(p, x).existsSync() ? x : dir;

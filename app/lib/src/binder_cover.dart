@@ -5,7 +5,7 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
-import 'package:noted_canvas/noted_canvas.dart' show NotedMetrics;
+import 'package:noted_canvas/noted_canvas.dart' show NotedMetrics, NotedTooltip;
 import 'package:noted_core/noted_core.dart';
 
 import 'binder_colors.dart';
@@ -123,6 +123,16 @@ class _BinderCoverState extends State<BinderCover> {
     _description.dispose();
     _owner.dispose();
     super.dispose();
+  }
+
+  @override
+  void didUpdateWidget(BinderCover old) {
+    super.didUpdateWidget(old);
+    // The binder's folder got another name: what is typed stays, for the new one.
+    if (old.path == widget.path) return;
+    widget.notebook.unregisterCoverTyping(old.path);
+    widget.notebook.registerCoverTyping(widget.path, _typing);
+    _takeExternalChanges();
   }
 
   void _save() {
@@ -255,7 +265,7 @@ class _BinderCoverState extends State<BinderCover> {
                     runSpacing: NotedMetrics.of(context).space2,
                     children: [
                       for (final hex in binderPalette)
-                        Tooltip(
+                        NotedTooltip(
                           message: hex,
                           child: InkResponse(
                             key: ValueKey('cover-color-$hex'),

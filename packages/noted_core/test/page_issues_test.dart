@@ -1518,6 +1518,21 @@ void main() {
         expect(boxOf(two, 'a').conflicts, [record(b)]);
       });
 
+      // Place both on another device leaves what the placed version revokes on the box;
+      // a file put back, or an older build, does not.
+      test('a copy box placed beside its box is held only while the box itself holds what it revokes', () {
+        BoxRecord note(String text) => version(text, type: 'noted.note');
+        final n = note('C !1'), codecs = CodecRegistry()..register(const _Revoking());
+        String? held(BoxRecord on, {CodecRegistry? by, BoxRecord? copy}) =>
+            consumedCopyHeld(pageOf([on, (copy ?? n).withId('placed')]), pageOf([copy ?? n]), topOfChain: false, codecs: by);
+        expect(held(note('A'), by: codecs), contains('older'));
+        expect(held(note('A !2'), by: codecs), contains('older'));
+        expect(held(note('A !2 !1'), by: codecs), isNull);
+        expect(held(recording(note('A'), '[${entry(note('D !1'))}]'), by: codecs), isNull, reason: 'a version recorded on it holds them');
+        expect(held(note('A !1'), by: CodecRegistry()), contains('older'), reason: 'not known here');
+        expect(held(version('A'), by: registry(), copy: version('C')), isNull, reason: 'a type without settings');
+      });
+
       test('a version another box holds is asked for until this one holds what it revokes', () {
         BoxRecord note(String text) => version(text, type: 'noted.note');
         final n = note('C !1');

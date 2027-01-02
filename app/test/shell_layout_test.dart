@@ -7,6 +7,7 @@ import 'dart:io';
 import 'package:desktop_drop/desktop_drop.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:noted/main.dart';
@@ -24,6 +25,7 @@ import 'package:noted/src/status_strip.dart';
 import 'package:noted_canvas/noted_canvas.dart';
 import 'package:noted_core/noted_core.dart';
 
+import 'support/real_io.dart';
 import 'support/settle_saves.dart';
 import 'support/shell_world.dart';
 import 'support/trouble_world.dart';
@@ -556,6 +558,36 @@ void main() {
       return f.evaluate().isEmpty ? null : t.widget<Text>(f).data;
     }
 
+    // VIS-02.
+    for (final scale in [1.0, 1.5, 2.0]) {
+      testWidgets('the strip holds its line with text at $scale', (t) async {
+        t.platformDispatcher.textScaleFactorTestValue = scale;
+        addTearDown(t.platformDispatcher.clearTextScaleFactorTestValue);
+        late Notebook nb;
+        await t.runAsync(() async {
+          nb = tw.make(pick: () async => null);
+          await tw.editedPage(nb);
+          tw.storeFor(tw.pages).failWith = accessDenied();
+          await nb.flush();
+        });
+        await t.pumpWidget(host(nb));
+        final strip = find.byKey(const ValueKey('status-strip'));
+        final line = find.byKey(const ValueKey('status-strip-text'));
+        expect(t.getSize(strip).height, 34);
+        final text = t.renderObject<RenderParagraph>(find.descendant(of: line, matching: find.byType(RichText)));
+        final need = text.getMaxIntrinsicHeight(double.infinity);
+        expect(need, moreOrLessEquals(16 * scale, epsilon: 0.5));
+        // The rule on top takes one pixel.
+        expect(text.size.height, greaterThanOrEqualTo(need - 0.5));
+        expect(need, lessThanOrEqualTo(33));
+        expect(t.takeException(), isNull);
+        await t.runAsync(() async {
+          tw.storeFor(tw.pages).failWith = null;
+          await nb.retrySave();
+        });
+      });
+    }
+
     testWidgets('a save that fails, then a retry that works', (t) async {
       late Notebook nb;
       await t.runAsync(() async {
@@ -619,13 +651,7 @@ void main() {
         expect(line(t), isNot(startsWith('Read-only')));
         await t.runAsync(() async {
           tw.storeFor(tw.pages).failWith = null;
-          for (
-            var i = 0;
-            i < 100 && nb.trouble.kind != TroubleKind.saved;
-            i++
-          ) {
-            await Future<void>.delayed(const Duration(milliseconds: 50));
-          }
+          await realIoUntil(() => nb.trouble.kind == TroubleKind.saved, 'the kept changes to land', limit: const Duration(seconds: 20));
         });
         await t.pump();
         expect(nb.trouble.kind, TroubleKind.saved);

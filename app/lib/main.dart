@@ -28,6 +28,7 @@ import 'package:noted_core/noted_core.dart';
 import 'src/ai/ai_access_service.dart';
 import 'src/ai/ai_approval_dialog.dart';
 import 'src/ai/ai_link_authority.dart' show AiLookupBusy;
+import 'src/exit_requests.dart';
 import 'src/known_folders.dart';
 import 'src/ai/ai_link_server.dart';
 import 'src/ai/ai_running_lock.dart';
@@ -46,6 +47,7 @@ import 'src/notebook.dart';
 import 'src/onedrive_sync.dart';
 import 'src/open_files.dart';
 import 'src/previous_versions_dialog.dart';
+import 'src/problem_log.dart';
 import 'src/recovery_lock.dart';
 import 'src/recovery_notice.dart';
 import 'src/recovery_store.dart';
@@ -54,6 +56,8 @@ import 'src/secure_clipboard.dart';
 import 'src/steward_actions.dart';
 import 'src/title_bar.dart';
 import 'src/tracker_proposals.dart';
+import 'src/update/app_update.dart';
+import 'src/update/update_document.dart';
 import 'src/webdav_sync.dart';
 import 'src/window_channel.dart';
 import 'src/working_copies.dart';
@@ -153,6 +157,7 @@ Future<void> main(List<String> args) async {
   // second MainActivity never starts a second engine.
   debugPrint('NOTED_MAIN_START');
   WidgetsFlutterBinding.ensureInitialized();
+  installProblemLog();
   // Android: publishes by rename where SELinux refuses `link`. Before any
   // storage is read or written (the order is checked by a test).
   useRenamePublishOnAndroid();
@@ -181,7 +186,7 @@ Future<void> main(List<String> args) async {
   // reason lets Noted run with recovery refused (state 4 with the cause).
   final recoveryLock = RecoveryLock.besides(defaultRecoveryDirectory(defaultBindersFile()));
   if (recoveryLock.acquireSync() == RecoveryLockResult.heldByOther) {
-    runApp(AlreadyOpenApp(hadFiles: args.isNotEmpty));
+    runApp(AlreadyOpenApp(hadFiles: openArgs(args).isNotEmpty));
     return;
   }
   // --- end -------------------------------------------------------------------
@@ -206,6 +211,12 @@ Future<void> main(List<String> args) async {
   final cleaner = KeychainCleaner(settings);
   // Mobile builds: the WebDAV pull. It waits for the clean-up step.
   final webdav = buildWebDavSync(notebook, cleaner);
+  // Windows only; null elsewhere.
+  final update = createAppUpdate(
+    document: NotebookDocument(notebook),
+    settings: settings,
+    close: () async => appWindow?.close(),
+  );
   await openWhenOwned(
     notebook,
     defaultAiDataFolder(),
@@ -215,6 +226,7 @@ Future<void> main(List<String> args) async {
     microsoft: microsoft,
     sync: sync,
     webdav: webdav,
+    update: update,
     args: args,
     // The clean-up can write settings.json: not before the lock.
     onOwned: () {
@@ -568,6 +580,7 @@ Future<({AiRunningLock? lock, AiLinkServer? link})> openWhenOwned(
   MicrosoftAccount? microsoft,
   OneDriveSync? sync,
   WebDavSync? webdav,
+  AppUpdate? update,
   List<String> args = const [],
   VoidCallback? onOwned,
 }) async {
@@ -587,9 +600,11 @@ Future<({AiRunningLock? lock, AiLinkServer? link})> openWhenOwned(
   final link = lock != null && startLink ? await startAiLink(notebook, dataFolder) : null;
   // The custom frame goes on just before the first frame of the app screen.
   final window = await startCustomFrame(channel: appWindow);
-  show(NotedApp(notebook: notebook, settings: settings, aiLink: link, runningLock: lock, openFiles: openFiles, microsoft: microsoft, sync: sync, webdav: webdav, window: window));
+  show(NotedApp(notebook: notebook, settings: settings, aiLink: link, runningLock: lock, openFiles: openFiles, microsoft: microsoft, sync: sync, webdav: webdav, window: window, update: update));
   // A load that fails or hangs shows its error screen, with Retry.
   await notebook.loadChecked();
+  // The setup waits for this start, and starts Noted with --after-update.
+  if (update != null) unawaited(update.start(afterUpdate: args.contains('--after-update')));
   // Only once a load has succeeded (this one, or a later Retry): it adds its
   // folder to the loaded notebook and starts polling. start() is idempotent.
   for (final CloudSync? s in [sync, webdav]) {
@@ -625,9 +640,11 @@ Future<AiLinkServer?> startAiLink(Notebook notebook, Directory dataFolder) async
 /// What the app does to the notebook before it exits: writes unsaved edits,
 /// then drops a delete that Undo could still reach (its Deleted bar goes away
 /// with the window without ever reporting that it closed). False: the user chose
-/// to stay (the question Your changes will be lost), and nothing is dropped.
-Future<bool> saveBeforeExit(Notebook notebook) async {
+/// to stay (the question Your changes will be lost) or [mayGo], asked last, says
+/// no; nothing is dropped then.
+Future<bool> saveBeforeExit(Notebook notebook, {bool Function()? mayGo}) async {
   if (!await notebook.prepareToExit()) return false;
+  if (!(mayGo?.call() ?? true)) return false;
   await notebook.discardPendingDelete();
   return true;
 }
@@ -675,9 +692,12 @@ Future<void> showAttachmentsOwedOnExit(Notebook notebook, GlobalKey<NavigatorSta
 }
 
 class NotedApp extends StatefulWidget {
-  const NotedApp({super.key, required this.notebook, this.settings, this.aiLink, this.runningLock, this.openFiles, this.microsoft, this.sync, this.webdav, this.window});
+  const NotedApp({super.key, required this.notebook, this.settings, this.aiLink, this.runningLock, this.openFiles, this.microsoft, this.sync, this.webdav, this.window, this.update});
 
   final Notebook notebook;
+
+  /// The app's own updating (Windows); null: none.
+  final AppUpdate? update;
 
   /// The runner's custom frame (Windows); the home draws the title bar. Null: none.
   final WindowChannel? window;
@@ -710,6 +730,7 @@ class NotedApp extends StatefulWidget {
 
 class _NotedAppState extends State<NotedApp> {
   late final AppLifecycleListener _lifecycle;
+  final _exit = ExitRequests();
   final _navigatorKey = GlobalKey<NavigatorState>();
   late final AppSettings _settings = widget.settings ?? AppSettings(null);
 
@@ -733,38 +754,66 @@ class _NotedAppState extends State<NotedApp> {
       final context = _navigatorKey.currentContext;
       if (context != null) ScaffoldMessenger.maybeOf(context)?.showSnackBar(SnackBar(content: Text(message)));
     };
+    // The answer is onExitRequested's below; the runner's own path to it
+    // depends on Windows (see takeClose). Also when the custom frame couldn't be
+    // turned on (widget.window is null then).
+    unawaited((widget.window ?? appWindow)?.takeClose(() => unawaited(ServicesBinding.instance.exitApplication(AppExitType.cancelable))));
     _lifecycle = AppLifecycleListener(
       // Write unsaved edits before the window closes.
-      onExitRequested: () async {
+      onExitRequested: () => _exit.answer(() async {
         // Logged so a normal close (Alt+F4, the close button) can be told
         // apart from a crash in the `flutter run` console.
         debugPrint('Noted: window close requested; saving before exit.');
-        // --- Saving at quit has a time limit (R-1 v5) ---------------------------
-        // What doesn't save goes to recovery as on leaving a page; the question
-        // "Your changes will be lost" can cancel the quit (and keeps a pending delete).
-        if (!await saveBeforeExit(widget.notebook)) return AppExitResponse.cancel;
-        try {
-          await showRecoveryNoticeOnExit(widget.notebook, _navigatorKey);
-        } on Object catch (e) {
-          debugPrint('The exit notice failed: $e');
+        final update = widget.update;
+        update?.exitStarted();
+        // After the save began: the app stays open and works as before.
+        AppExitResponse stay() {
+          widget.notebook.setExiting(false);
+          update?.exitCancelled();
+          return AppExitResponse.cancel;
         }
+
         try {
-          await showAttachmentsOwedOnExit(widget.notebook, _navigatorKey);
+          // Before the notebook is made ready to close: a "no" leaves it as it is.
+          if (!(update?.mayExit(beforeSave: true) ?? true)) {
+            update?.exitCancelled();
+            return AppExitResponse.cancel;
+          }
+          // --- Saving at quit has a time limit (R-1 v5) ---------------------------
+          // What doesn't save goes to recovery as on leaving a page; the question
+          // "Your changes will be lost" can cancel the quit (and keeps a pending delete).
+          // An update's setup must be able to hear from this exit: asked before
+          // the delete is dropped, while everything still runs.
+          if (!await saveBeforeExit(widget.notebook, mayGo: update?.mayExit)) return stay();
+          try {
+            await showRecoveryNoticeOnExit(widget.notebook, _navigatorKey);
+          } on Object catch (e) {
+            debugPrint('The exit notice failed: $e');
+          }
+          try {
+            await showAttachmentsOwedOnExit(widget.notebook, _navigatorKey);
+          } on Object catch (e) {
+            debugPrint('The attachments exit notice failed: $e');
+          }
+          // --- end ---------------------------------------------------------------
+          // Encrypted boxes lock and the secure copy is cleared (0010).
+          await appEncryptedAccess?.quit();
+          await widget.aiLink?.dispose();
+          widget.runningLock?.release();
+          // Last: an update's setup is told whether to install.
+          await update?.beforeExit();
+          return AppExitResponse.exit;
         } on Object catch (e) {
-          debugPrint('The attachments exit notice failed: $e');
+          debugPrint('Noted: the exit failed, so the app stays open: $e');
+          return stay();
         }
-        // --- end ---------------------------------------------------------------
-        // Encrypted boxes lock and the secure copy is cleared (0010).
-        await appEncryptedAccess?.quit();
-        await widget.aiLink?.dispose();
-        widget.runningLock?.release();
-        return AppExitResponse.exit;
-      },
+      }),
       onHide: widget.notebook.coverHidden,
       // A binder list that could not be read is read again.
       onResume: () {
         unawaited(widget.notebook.retrySettings());
         widget.notebook.retryCovers();
+        widget.notebook.lookForMissingBinders();
       },
     );
   }
@@ -801,7 +850,7 @@ class _NotedAppState extends State<NotedApp> {
       themeMode: _settings.themeMode,
       builder: (context, child) {
         final copy = appEncryptedAccess?.clipboard;
-        final screen = InputModeScope(child: child!);
+        final screen = InputModeScope(child: NotedMessenger(child: child!));
         final app = OneDriveScope(
           sync: widget.sync,
           child: WebDavScope(
@@ -853,7 +902,7 @@ class _NotedAppState extends State<NotedApp> {
         ...noteLocalizationsDelegates,
       ],
       supportedLocales: const [Locale('en')],
-      home: Home(notebook: widget.notebook, settings: _settings, microsoft: widget.microsoft, window: widget.window),
+      home: Home(notebook: widget.notebook, settings: _settings, microsoft: widget.microsoft, window: widget.window, update: widget.update),
     );
   }
 }

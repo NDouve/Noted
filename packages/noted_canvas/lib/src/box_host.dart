@@ -15,6 +15,7 @@ import 'package:noted_core/noted_core.dart';
 import 'attachment_store.dart';
 import 'box_module.dart';
 import 'canvas_controller.dart';
+import 'commit_over.dart';
 import 'geometry.dart';
 import 'issue_tap_target.dart';
 import 'noted_colors.dart';
@@ -289,11 +290,15 @@ class _BoxHostState extends State<BoxHost> {
     BoxModule<Object?>? module;
     LiveBox? live;
     if (node is BoxRecord) {
-      final r = _resolve(node);
+      final had = _resolution, r = _resolve(node);
       if (r is LiveBox && !widget.disallowedTypes.contains(node.typeId)) {
         live = r;
         _shown = node;
+        moduleEditsOf(c).remove(node.id);
+        editsOverOf(c)[node.id]?.isOpen = false;
         _placed = null;
+        // Given the same data again, the editor still has what was typed.
+        if (!identical(r, had)) forgetTypedApart(c, node.id);
         module = c.modules.moduleFor(node.typeId);
       }
     }
@@ -357,6 +362,7 @@ class _BoxHostState extends State<BoxHost> {
             autoHeight: fill == null && c.isAutoHeight(node as BoxRecord),
             autofocus: _autofocus || (_focusWhenReady && selected && !hidden),
             commit: (data) => _commit(node.id, liveBox.codec, data),
+            commitEndingContentHistory: (data) => _commit(node.id, liveBox.codec, data, endContentHistory: true),
             // A box that fills the area keeps its bounds in the page.
             requestBounds: fill != null ? (_) {} : (r) => _requestBounds(node.id, r),
             find: widget.find?.boxFind,
@@ -404,6 +410,10 @@ class _BoxHostState extends State<BoxHost> {
     final lit = !focused && (selected || editing || member);
     final showGrip = editable && (_hover || selected || editing);
     final top = boxGripHeight + band;
+    // The chip and the label tag grow with their text, as far as they stay within
+    // the grip strip above the frame.
+    final chipScaler = MediaQuery.textScalerOf(context).clamp(maxScaleFactor: 2);
+    final chipHeight = math.max(_badgeHeight, chipScaler.scale(type.small.fontSize!) + 4);
 
     return Positioned(
       left: b.x - widget.childOrigin.dx - m,
@@ -422,8 +432,9 @@ class _BoxHostState extends State<BoxHost> {
         child: Stack(
           clipBehavior: Clip.none,
           children: [
-            // The frame's fill, and the selection ring (shadow-selected).
-            // A frameless box (drawing) has neither.
+            // The frame's fill, its shadow (shadow-box) and the selection ring
+            // (shadow-selected). A frameless box (drawing) has none of them,
+            // nor has Focus view a shadow.
             if (!frameless)
               Positioned(
                 left: m,
@@ -436,7 +447,11 @@ class _BoxHostState extends State<BoxHost> {
                     decoration: BoxDecoration(
                       color: scheme.surface,
                       borderRadius: fill == null ? metrics.borderLg : null,
-                      boxShadow: lit ? metrics.shadowSelected : null,
+                      boxShadow: focused
+                          ? null
+                          // A later shadow is painted over an earlier one: the ring is
+                          // last, or the shadow darkens it.
+                          : [...metrics.shadowBox, if (lit) ...metrics.shadowSelected],
                     ),
                   ),
                 ),
@@ -644,8 +659,8 @@ class _BoxHostState extends State<BoxHost> {
             if (labelText case final text?)
               Positioned(
                 left: m + metrics.space2,
-                top: tagTop,
-                height: _badgeHeight,
+                top: tagTop + (_badgeHeight - chipHeight) / 2,
+                height: chipHeight,
                 child: IgnorePointer(
                   child: Semantics(
                     label: sealed ? '$text, sealed, can only be read' : 'Label $text',
@@ -663,6 +678,7 @@ class _BoxHostState extends State<BoxHost> {
                             widthFactor: 1,
                             child: Text(
                               text,
+                              textScaler: chipScaler,
                               style: type.small.copyWith(
                                 height: 1,
                                 fontWeight: FontWeight.w600,
@@ -684,8 +700,8 @@ class _BoxHostState extends State<BoxHost> {
                 // icon.
                 right: m + metrics.space2 + (fill == null ? 0 : _fillBand),
                 // Centered on the top edge of the frame.
-                top: tagTop,
-                height: _badgeHeight,
+                top: tagTop + (_badgeHeight - chipHeight) / 2,
+                height: chipHeight,
                 child: IssueTapTarget(
                   key: ValueKey('issue-chip-${node.id}'),
                   label: conflicted
@@ -707,6 +723,7 @@ class _BoxHostState extends State<BoxHost> {
                               // missing in a release build).
                               Text(
                                 conflicted ? '! Conflict' : '! Landed',
+                                textScaler: chipScaler,
                                 style: type.small.copyWith(
                                   height: 1,
                                   fontWeight: FontWeight.w600,
@@ -1030,14 +1047,14 @@ class _BoxHostState extends State<BoxHost> {
     widget.controller.endGesture(widget.node.id);
   }
 
-  void _commit(String id, BoxCodec<Object?> codec, Object? data) {
+  void _commit(String id, BoxCodec<Object?> codec, Object? data, {bool endContentHistory = false}) {
     final c = widget.controller;
-    final base = _shown;
+    final base = moduleEditsOf(c).remove(id) ?? _shown;
     final now = c.page.node(id);
     if (base != null && now is BoxRecord && _replaced(base, now) && !c.readOnly && !c.disallowedTypes.contains(base.typeId)) {
-      return _commitOver(c, base, codec, data);
+      return _commitOver(c, base, codec, data, endContentHistory: endContentHistory);
     }
-    final next = c.commit(id, data);
+    final next = c.commit(id, data, endContentHistory: endContentHistory);
     if (next == null) return;
     _took(next, codec, data);
   }
@@ -1050,70 +1067,39 @@ class _BoxHostState extends State<BoxHost> {
   }
 
   // Whether the page's box holds other content than the module was given or
-  // last committed ([sameBoxContent], 0203), or was sealed since.
+  // last committed ([sameBoxContent], 0203), or the same content sealed or at a
+  // newer data version since, which a plain commit would refuse.
   static bool _replaced(BoxRecord shown, BoxRecord now) =>
-      !identical(now, shown) && (!sameBoxContent(now, shown) || (now.isSealed && !shown.isSealed));
+      !identical(now, shown) && (!sameBoxContent(now, shown) || now.isSealed != shown.isSealed);
 
   // The box was replaced (a sync, an AI write) and the module hasn't been
-  // rebuilt with it, so its [data] doesn't know the replacement. It is merged
-  // as another device's change is: both changes, or this one with the
-  // replacement recorded as a conflict (0051).
-  void _commitOver(CanvasController c, BoxRecord base, BoxCodec<Object?> codec, Object? data) {
+  // rebuilt with it, so its [data] doesn't know the replacement ([commitOver]).
+  void _commitOver(CanvasController c, BoxRecord base, BoxCodec<Object?> codec, Object? data, {bool endContentHistory = false}) {
     // A sealed box is shown read-only and never written.
     if (base.isSealed) return;
     // Stamped as the controller stamps an edit.
     final now = DateTime.now().millisecondsSinceEpoch;
     final mine = commitBox(base, codec, data, device: c.deviceName, at: c.deviceName == null ? null : now);
-    final page = c.page;
-    final theirs = page.node(base.id)! as BoxRecord;
-    final from = page.replaceNode(base);
-    final edited = page.replaceNode(mine);
-    final merged = mergePage(
-      from,
-      edited,
-      page,
-      c.modules.codecs,
-      theirsTime: theirs.editedAt ?? now,
-      markLanded: false,
-    ).page;
     _shown = mine;
-    if (mergeLosesRecord(base: from, mine: edited, theirs: page, merged: merged) != null) {
-      // The box holds a recorded version this build can't read, which the
-      // merge would drop (invariant 2): it stays as it is, with this version
-      // beside it as Place both puts it.
-      return _placeBeside(c, theirs, mine, codec, now);
+    final theirs = c.page.node(base.id)! as BoxRecord;
+    final copy = commitOver(c, base, mine, codec, now: now, placed: _placed, endContentHistory: endContentHistory);
+    if (copy != null) {
+      _placed = copy;
+      return;
     }
-    c.commitMerged(merged);
     // This version stayed: the module goes on with it. Otherwise the next
     // build hands it the merged one.
     final after = c.page.node(base.id);
-    if (after is BoxRecord && !_replaced(mine, after)) _took(after, codec, data);
-  }
-
-  // Puts [mine] beside [theirs]. The copy placed for the module's last commit
-  // is replaced (this one holds that edit too), but only as it was placed: one
-  // the user changed since stays, and another is placed.
-  void _placeBeside(CanvasController c, BoxRecord theirs, BoxRecord mine, BoxCodec<Object?> codec, int now) {
-    var page = c.page;
-    final last = _placed;
-    final again = last != null && identical(page.node(last.id), last);
-    if (again) page = page.removeNode(last.id);
-    final other = BoxConflict.other(node: mine.withoutConflicts().toRaw(), at: now);
-    page = placeBoth(
-      page.replaceNode(theirs.withoutConflicts().withConflict(other)),
-      theirs.id,
-      codec: codec,
-    ).replaceNode(theirs);
-    final at = page.indexOf(theirs.id) + 1;
-    var copy = page.nodes[at] as BoxRecord;
-    if (again) {
-      page = page.removeNode(copy.id);
-      copy = copy.withId(last.id);
-      page = page.insertNode(copy, at);
+    if (after is BoxRecord && !after.isSealed && !identical(after, theirs)) {
+      // A further edit before the module is built goes over the same change.
+      final last = editsOverOf(c)[base.id];
+      if (last != null && last.isOpen && identical(last.result, theirs)) {
+        last.result = after;
+      } else {
+        editsOverOf(c)[base.id] = EditOver(theirs, after);
+      }
     }
-    c.commitMerged(page);
-    final placed = c.page.node(copy.id);
-    _placed = placed is BoxRecord ? placed : null;
+    if (after is BoxRecord && !_replaced(mine, after)) _took(after, codec, data);
   }
 
   void _requestBounds(String id, Rect r) {

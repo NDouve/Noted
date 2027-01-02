@@ -14,6 +14,7 @@ import 'package:noted/src/notebook.dart';
 import 'package:noted_core/noted_core.dart';
 import 'support/page_save.dart';
 import 'support/notebook_folder.dart';
+import 'support/user_move.dart';
 
 void main() {
   late Directory root;
@@ -179,11 +180,11 @@ void main() {
     (t) async {
       // A binder whose folder is gone: its pages are not listed as a basis.
       final gone = Directory('${root.path}/Away');
-      final away = Directory('${root.path}/Elsewhere');
+      final away = Directory(awayFrom(gone.path)); // not beside it, where it would be found again (0280)
       await t.runAsync(() async {
         await gone.create();
         await nb.addBinder(gone.path);
-        await gone.rename(away.path);
+        await userMove(gone, away.path);
         await nb.load();
       });
       expect(nb.everythingReadable, isFalse);
@@ -194,7 +195,7 @@ void main() {
       expect(settings.aiAccessNoteShown, isFalse);
 
       await t.runAsync(() async {
-        await away.rename(gone.path);
+        await userMove(away, gone.path);
         await nb.load();
       });
       expect(nb.everythingReadable, isTrue);

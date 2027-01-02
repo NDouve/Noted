@@ -17,6 +17,7 @@ import 'package:noted/src/notebook.dart';
 import 'package:noted_canvas/noted_canvas.dart';
 import 'package:noted_core/noted_core.dart';
 
+import 'support/real_io.dart';
 import 'support/settle_saves.dart';
 import 'support/shell_world.dart';
 
@@ -106,7 +107,8 @@ void main() {
     ];
     addTearDown(() => FileClipboard.read = () async => const []);
     Future<void> until(bool Function() done) async {
-      for (var i = 0; i < 100 && !done(); i++) {
+      final going = inRealTime();
+      while (!done() && going()) {
         await t.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 20)));
         await t.pump();
       }

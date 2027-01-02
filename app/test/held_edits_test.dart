@@ -23,10 +23,12 @@ import 'package:noted_core/noted_core.dart';
 
 import 'support/real_io.dart';
 import 'support/notebook_folder.dart';
+import 'support/user_move.dart';
 
 enum _Swap { other, damaged, missing }
 
 void main() {
+  TestWidgetsFlutterBinding.ensureInitialized(); // an editor's commit asks the scheduler
   final sep = Platform.pathSeparator;
   late Directory root;
   late Directory pages;
@@ -78,7 +80,11 @@ void main() {
     keptNotices = [];
     disposed = false;
     // A file where the recovery folder should be: nothing can be kept.
-    if (recoveryBlocked) File(rec.path).writeAsStringSync('not a folder');
+    if (recoveryBlocked) {
+      File(rec.path).writeAsStringSync('not a folder');
+      // A new binder isn't made while what recovery keeps can't be read: there is one.
+      await BinderStore(folder).create(Binder.create(title: 'Work', color: binderPalette.first));
+    }
     nb = make();
     keptSub = nb.keptNotices.listen(keptNotices.add);
     await nb.load();
@@ -130,14 +136,14 @@ void main() {
     }
   }
 
-  void swap(_Swap s) {
+  FutureOr<void> swap(_Swap s) {
     switch (s) {
       case _Swap.other:
         binderFile().writeAsStringSync(otherBinder.write());
       case _Swap.damaged:
         binderFile().writeAsStringSync('{ not json');
       case _Swap.missing:
-        binderFile().deleteSync();
+        return userDelete(binderFile());
     }
   }
 
@@ -151,7 +157,7 @@ void main() {
           await start();
           final original = binderFile().readAsStringSync();
           final box = addBox();
-          swap(kind);
+          await swap(kind);
           final swapped = snapshot(folder);
           await check();
           expect(
@@ -191,6 +197,30 @@ void main() {
           await stop();
         },
       );
+    }
+
+    for (final pending in [false, true]) {
+      test('an open draft${pending ? ' and a pending edit' : ''} is kept in one entry, with one notice', () async {
+        await start();
+        final boxes = [if (pending) addBox()];
+        final c = nb.current!;
+        late final VoidCallback draft;
+        draft = () {
+          c.removeEditorCommit(draft);
+          boxes.add(addBox());
+        };
+        c.addEditorCommit(draft);
+        swap(_Swap.other);
+        await check();
+        expect(boxes, hasLength(pending ? 2 : 1));
+        final page = kept().single.page;
+        expect([for (final b in boxes) page.node(b) != null], everyElement(isTrue));
+        expect(keptNotices.where((n) => n.pageId == pageId), hasLength(1));
+        await nb.useThisBinder(folder.path);
+        await nb.flush();
+        await realIoUntil(() => boxes.every((b) => fileHas(pageId, b)) && kept().isEmpty, 'the edits to land');
+        await stop();
+      });
     }
 
     test('nothing is captured when nothing was pending', () async {
@@ -380,9 +410,10 @@ void main() {
     await stop();
   });
 
-  test('10. Remove binder while held asks; Cancel keeps it; the entries stay; re-adding lands them', () async {
+  test('10. Remove binder while held asks; Cancel keeps it; the entries stay; only their own binder gets them', () async {
     await start();
     final box = addBox();
+    final own = binderFile().readAsStringSync();
     swap(_Swap.other);
     await check();
     answer = false;
@@ -396,11 +427,20 @@ void main() {
     await nb.removeBinder(folder.path);
     expect(nb.binders, isEmpty);
     expect(kept(), hasLength(1), reason: 'the kept changes are never deleted');
+    final before = pageFile(pageId).readAsStringSync();
+    await nb.addBinder(folder.path);
+    await nb.flush();
+    await nb.recoverNowForTest();
+    expect(pageFile(pageId).readAsStringSync(), before, reason: 'the other binder got the edits');
+    expect(kept(), hasLength(1));
+    expect(nb.canOpenKept(nb.recoveryDamaged.single.path), isTrue);
+    await nb.removeBinder(folder.path);
+    binderFile().writeAsStringSync(own);
     await nb.addBinder(folder.path);
     await nb.flush();
     await realIoUntil(
       () => fileHas(pageId, box) && kept().isEmpty,
-      'the edits to land after re-adding',
+      'the edits to land once their own binder is back',
     );
     await stop();
   });
@@ -959,7 +999,7 @@ void main() {
     await start();
     final original = binderFile().readAsStringSync();
     final box = addBox();
-    swap(_Swap.missing);
+    await swap(_Swap.missing);
     await check();
     expect(kept().single.folder.toLowerCase(), folder.path.toLowerCase());
     // The page's file in another binder, which lists it now.
@@ -1052,7 +1092,7 @@ void main() {
       ..writeAsStringSync(text);
     final drop = File('${folder.path}${sep}noted-binder-LAPTOP-2.json')
       ..writeAsStringSync(text);
-    swap(_Swap.missing);
+    await swap(_Swap.missing);
     await check();
     await nb.refreshBinderCopies(folder.path);
     expect(section().hold, BinderHold.missing);

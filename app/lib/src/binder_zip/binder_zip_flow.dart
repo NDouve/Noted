@@ -47,10 +47,21 @@ Future<String?> saveBinderZip(
   BinderSection b, {
   required List<String> Function() roots,
   required ExportWriter writer,
+}) => nb.holdingFolderNames(() => _saveBinderZip(nb, b, roots: roots, writer: writer)); // its folder keeps its name until then
+
+Future<String?> _saveBinderZip(
+  Notebook nb,
+  BinderSection b, {
+  required List<String> Function() roots,
+  required ExportWriter writer,
 }) async {
   assert(Notebook.binderZipJobKind == null, 'a share started inside a binder .zip job');
   nb.binderZipRefuseWhileHeld();
-  // What the open cover has typed counts as an edit, as hiding the cover does.
+  // A draft open in the page is in the zip too, and what the open cover has
+  // typed counts as an edit, as hiding the cover does.
+  final hasTyped = nb.commitTyped();
+  final open = nb.currentId;
+  if (!hasTyped && open != null && nb.binderOfPage(open) == b.path) return Notebook.typedRefusedMessage;
   nb.binderZipTakeCoverTyping(b.path);
   await nb.flush();
   // A save that failed leaves its edits in the editor or recovery: refused.

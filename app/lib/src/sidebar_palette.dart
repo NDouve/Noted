@@ -3,7 +3,7 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 import 'package:flutter/material.dart';
-import 'package:noted_canvas/noted_canvas.dart' show contrastRatio;
+import 'package:noted_canvas/noted_canvas.dart' show DesignColors, contrastRatio;
 
 /// The contrast the accent of a binder (its icon and the current-page mark)
 /// must have against the sidebar surface, the binder's hover band and its
@@ -64,33 +64,35 @@ class SidebarPalette {
   final int currentPercent;
   final int accentPercent;
 
-  static const light = SidebarPalette(
-    surface: Color(0xFFF7F8FA),
-    ink: Color(0xFF222832),
-    muted: Color(0xFF545D69),
-    separator: Color(0xFFD9DEE5),
-    guide: Color(0xFFCDD4DE),
-    hover: Color(0xFFECEFF3),
-    focusRing: Color(0xFF1751B0),
+  static final light = SidebarPalette._fromTokens(
+    DesignColors.light,
     bandPercent: 8,
     bandHoverPercent: 12,
     currentPercent: 18,
     accentPercent: 68,
   );
 
-  static const dark = SidebarPalette(
-    surface: Color(0xFF1B1D21),
-    ink: Color(0xFFE6EAF0),
-    muted: Color(0xFFA7AFBC),
-    separator: Color(0xFF353B45),
-    guide: Color(0xFF3C424D),
-    hover: Color(0xFF282C33),
-    focusRing: Color(0xFFA4CAFF),
+  static final dark = SidebarPalette._fromTokens(
+    DesignColors.dark,
     bandPercent: 12,
     bandHoverPercent: 18,
     currentPercent: 26,
     accentPercent: 80,
   );
+
+  SidebarPalette._fromTokens(
+    DesignColors c, {
+    required this.bandPercent,
+    required this.bandHoverPercent,
+    required this.currentPercent,
+    required this.accentPercent,
+  }) : surface = c.bgSidebar,
+       ink = c.text,
+       muted = c.textMuted,
+       separator = c.border,
+       guide = c.border,
+       hover = c.surfaceHover,
+       focusRing = c.accent;
 
   static SidebarPalette of(Brightness brightness) =>
       brightness == Brightness.dark ? dark : light;

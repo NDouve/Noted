@@ -14,6 +14,7 @@ import 'package:noted/src/ai/ai_access_service.dart';
 import 'package:noted/src/ai/ai_link_authority.dart';
 import 'package:noted/src/notebook.dart';
 import 'package:noted/src/previous_versions_dialog.dart';
+import 'package:noted/src/recovery_store.dart';
 import 'package:noted/src/steward_actions.dart';
 import 'package:noted/src/steward_history.dart';
 import 'package:noted_box_steward/noted_box_steward.dart';
@@ -192,6 +193,20 @@ void main() {
       refused(await replace(p1, box, text: 'again', rev: null), AiLinkCode.badRequest, p1, box, text: newText, left: 1);
       expect((await replace(p1, box, text: 'again')).ok, isTrue);
       expect(records(), hasLength(2));
+    });
+
+    test('a correction leaves what is known of the kept edits of a removed binder with the same page as it is', () async {
+      await boot();
+      final box = await note();
+      final file = File(nb.pageFileForTest(p1)!), text = file.readAsStringSync(), was = readPage(text);
+      final store = nb.recoveryStoreForTest!;
+      final e = await store.write(folder: '${root.path}/Removed', page: was.withMeta(was.meta.withTitle('Undone')), baseText: text, time: DateTime.utc(2026), landed: RecoveryLanded.settle(out: text, superseded: true));
+      await nb.refreshRecoveryIndexForTest();
+      expect(nb.supersededCountForTest, 1, reason: 'set-up');
+      final left = e.file.readAsStringSync();
+      expect((await replace(p1, box)).ok, isTrue);
+      expect(file.readAsStringSync(), isNot(text), reason: 'set-up');
+      expect(e.file.readAsStringSync(), left, reason: "the mark of the other folder's entry changed");
     });
 
     test('the steward\'s own old text put back over the user\'s is still not marked as its own', () async {

@@ -23,9 +23,10 @@ import 'package:noted_core/src/storage/dataless.dart'
 import 'support/armed_module.dart';
 import 'support/busy_retry.dart';
 import 'support/notebook_folder.dart';
-import 'support/real_io.dart' show realIoUntil;
+import 'support/real_io.dart' show realIoScale, realIoUntil;
 import 'support/marked_file.dart';
 import 'support/raw_fields.dart';
+import 'support/trouble_world.dart' show until;
 
 Map<String, Object?> doc(String text) => {
   'document': {
@@ -81,9 +82,16 @@ class FailingStore extends PageStore {
   }
 }
 
+/// Runs every coordinated call's body at once.
+class _PassThrough implements StorageCoordinator {
+  @override
+  Future<T> coordinate<T>(CoordinatedWrite write, Future<T> Function() body) =>
+      body();
+}
+
 void main() {
   const id = 'p1';
-  const within = Duration(seconds: 5);
+  final within = const Duration(seconds: 5) * realIoScale;
   final sep = Platform.pathSeparator;
   late Directory dir;
   late Directory recDir;
@@ -732,6 +740,9 @@ void main() {
         isTrue,
         reason: 'nothing was retired',
       );
+      // The leave did not wait for its save. While that runs the page is busy, and a
+      // check only lists the original; the next one after it merges.
+      await realIoUntil(() => nb.unsavedDescription == null, "the leave's save to end");
       // The page is closed and shown from the copy, which gives way to its
       // original (design 2026-12-02-01): the copy's own check merges nothing and
       // looks at the original, which gives the page back to it; the copy is then
@@ -873,6 +884,71 @@ void main() {
       expect(File(copyPath()).existsSync(), isFalse);
       expect(nb.pendingReconcileForTest, isEmpty);
     });
+  });
+
+  // One CoordinationCheck for the merge: taken before the page is written, and
+  // handed to the delete of the copy.
+  test('the root is released after the merged page is written: the copy stays, and goes once the root is back', () async {
+    await start();
+    final root = dir.resolveSymbolicLinksSync();
+    registerCoordinator(root, _PassThrough());
+    addTearDown(() => debugResetCoordination([root]));
+    final a = originalArrives();
+    var released = 0;
+    nb.syncHook = (point, path) async {
+      if (point == 'own-copy-published' && ++released == 1) {
+        unregisterCoordinator(root);
+      }
+    };
+    await nb.checkFile(copyPath()).timeout(within);
+    nb.syncHook = null;
+    expect(released, 1);
+    expect(nb.pageFileForTest(id), originalPath(), reason: 'merged');
+    expect(ids(read(originalPath())), {baseBox.id, a.id});
+    expect(
+      File(copyPath()).existsSync(),
+      isTrue,
+      reason: 'deleted with no coordination',
+    );
+    final p = nb.pendingReconcileForTest.single;
+    expect(p.kind, PendingKind.transient);
+    expect(p.ownedCopy, copyPath());
+    registerCoordinator(root, _PassThrough());
+    await nb.checkFolders().timeout(within);
+    await until(
+      () => !File(copyPath()).existsSync(),
+      what: 'the copy to be retired',
+    );
+    await nb.flush();
+    expect(nb.pendingReconcileForTest, isEmpty);
+    final boxes = [for (final n in read(originalPath()).nodes) n.id];
+    expect(boxes..sort(), [baseBox.id, a.id]..sort(), reason: 'none doubled');
+  });
+
+  // Codex discovery (folder-access) R-2: the merged page rides the round's check.
+  test('R-2 (discovery): the root is released before the merged page is written: nothing is written, and it merges once the root is back', () async {
+    await start();
+    final root = dir.resolveSymbolicLinksSync();
+    registerCoordinator(root, _PassThrough());
+    addTearDown(() => debugResetCoordination([root]));
+    final a = originalArrives();
+    final e = type('E');
+    final was = File(originalPath()).readAsStringSync();
+    var released = 0;
+    nb.syncHook = (point, path) async {
+      if (point == 'own-copy-merged' && ++released == 1) unregisterCoordinator(root);
+    };
+    await nb.checkFile(copyPath()).timeout(within);
+    nb.syncHook = null;
+    expect(released, 1);
+    expect(File(originalPath()).readAsStringSync(), was, reason: 'written with no coordination');
+    expect(File(copyPath()).existsSync(), isTrue);
+    expect(nb.trouble.isTrouble, isFalse);
+    registerCoordinator(root, _PassThrough());
+    await nb.checkFolders().timeout(within);
+    await until(() => !File(copyPath()).existsSync(), what: 'the copy to be merged');
+    await nb.flush();
+    await expectMerged(a, [e]);
   });
 
   // Area-2 2026-12-21, R-5.

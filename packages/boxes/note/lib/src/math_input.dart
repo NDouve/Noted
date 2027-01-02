@@ -73,7 +73,7 @@ final SelectionMenuItem mathMenuItem = SelectionMenuItem(
     // A table cell holds one block, so a cell that has text gets an inline
     // equation at the caret instead.
     if (_inCell(node) && delta.isNotEmpty) {
-      await _insertMathInline(
+      await insertMathInline(
         editorState,
         node,
         selection.end.offset,
@@ -93,40 +93,64 @@ bool _canHoldMathBlock(Node node) => node.path.length == 1 || _inCell(node);
 
 /// Asks for a formula, then puts it in [node] at [offset] as an inline
 /// equation.
-Future<void> _insertMathInline(
+@visibleForTesting
+Future<void> insertMathInline(
   EditorState editor,
   Node node,
   int offset,
   BuildContext dialogContext,
 ) => givingCaretBack(editor, node, () async {
   if (!dialogContext.mounted) return;
+  // Where the formula was put, and which, once it was.
+  int? placed;
+  String? stored;
+  bool there() {
+    final delta = node.delta;
+    if (editor.isDisposed || node.parent == null || delta == null) return false;
+    final at = placed;
+    return at == null || at < delta.length && delta.slice(at, at + 1).firstOrNull?.attributes?[NoteFormat.formulaKey] == stored;
+  }
+  Future<void> put(String formula) async {
+    if (!there() || formula == stored) return;
+    final delta = node.delta!;
+    stored = formula;
+    final tx = editor.transaction;
+    if (placed case final at? when formula.isEmpty) {
+      placed = null;
+      tx.deleteText(node, at, 1);
+    } else if (placed case final at?) {
+      tx.formatText(node, at, 1, {NoteFormat.formulaKey: formula});
+    } else {
+      final at = placed = math.min(offset, delta.length);
+      tx.insertText(
+        node,
+        at,
+        NoteFormat.inlineMathChar,
+        attributes: {NoteFormat.formulaKey: formula},
+      );
+    }
+    // The selection moves once the dialog is closed: it takes the keyboard.
+    await editor.apply(tx, withUpdateSelection: false);
+  }
+
   final formula = await showMathDialog(
     dialogContext,
     initial: '',
     block: false,
     editor: editor,
+    store: (formula) {
+      if (!there()) return false;
+      unawaited(put(formula)); // applied at once
+      return true;
+    },
   );
-  final delta = node.delta;
-  if (formula == null ||
-      formula.isEmpty ||
-      node.parent == null ||
-      editor.isDisposed) {
-    return;
-  }
-  if (delta == null) return;
-  final at = math.min(offset, delta.length);
-  await editor.apply(
-    editor.transaction
-      ..insertText(
-        node,
-        at,
-        NoteFormat.inlineMathChar,
-        attributes: {NoteFormat.formulaKey: formula},
-      )
-      ..afterSelection = Selection.collapsed(
-        Position(path: node.path, offset: at + 1),
-      ),
-  );
+  if (formula != null && (formula.isNotEmpty || placed != null)) await put(formula);
+  if (stored == null || !there()) return;
+  final caret = switch (placed) {
+    final at? => at + 1,
+    null => math.min(offset, node.delta!.length),
+  };
+  await editor.updateSelectionWithReason(Selection.collapsed(Position(path: node.path, offset: caret)));
 });
 
 /// Replaces [node] (when empty) or follows it with an equation block and a

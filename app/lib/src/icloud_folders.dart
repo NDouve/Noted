@@ -30,6 +30,9 @@ CloudPlatform cloudPlatformOfThisDevice() =>
 /// The name of `folder-access.json`.
 const String folderAccessFileName = 'folder-access.json';
 
+// An older list a write kept beside it ([replaceIfUnchanged]).
+final RegExp _keptAccessName = RegExp(r'^folder-access-(?:conflict|recovered)-[0-9a-f]{8}\.json$');
+
 /// What the folder rows and the load say (the design's words).
 class CloudFolderTexts {
   const CloudFolderTexts._();
@@ -195,7 +198,7 @@ class ChannelCoordinator implements StorageCoordinator {
     try {
       await _channel.invoke(method, {'id': id});
     } on Object catch (e) {
-      debugPrint('Noted: $method($id) failed: $e');
+      debugPrint('Noted: a folder call failed: $method($id): $e');
     }
   }
 
@@ -404,7 +407,7 @@ class CloudVersionIssue {
 /// The words of the action on an attachment's other-version row.
 const String keepInICloudText = 'Keep it in iCloud';
 
-enum _VKind { page, binder, attachment, template, other }
+enum _VKind { page, binder, inbox, attachment, template, other }
 
 final RegExp _versionTemp = RegExp(r'^\.(.+)\.noted-version-[0-9a-f]{16}\.tmp$');
 
@@ -527,6 +530,11 @@ class IcloudFolders extends ChangeNotifier {
   /// A test seam awaited at the start of every write of the list.
   @visibleForTesting
   Future<void> Function()? beforeListWrite;
+
+  /// A test seam awaited once a list is published, before the one it replaced
+  /// goes.
+  @visibleForTesting
+  Future<void> Function(String path)? beforeListFinalCheck;
   final DateTime Function() _now;
 
   late final ChannelCoordinator coordinator;
@@ -588,6 +596,13 @@ class IcloudFolders extends ChangeNotifier {
 
   /// The entries now on record.
   List<CloudFolderEntry> get entries => List.unmodifiable(_entries);
+
+  /// Whether a folder inside [path] has an entry. By real paths: an entry holds one, and
+  /// [path] may go through a link.
+  bool hasEntryInside(String path) {
+    final k = _k(path);
+    return _entries.any((e) => _k(e.path) != k && _isUnderKey(_k(e.path), k));
+  }
 
   Future<void> _onEvent(String method, Map<Object?, Object?> args) async {
     if (method == 'changed') {
@@ -674,7 +689,11 @@ class IcloudFolders extends ChangeNotifier {
       final reset = _channel.invoke('reset').then<void>((_) {}, onError: (Object e) => debugPrint('Noted: reset failed: $e'));
       coordinator.ready = reset;
       await reset;
-      final read = await _serialized(() => _readList());
+      final read = await _serialized(() async {
+        final r = await _readList();
+        if (r.bytes != null && !r.refused) await _retireKept(r.entries, r.bytes!);
+        return r;
+      });
       _entries = List.of(read.entries);
       final live = <CloudFolderEntry>[];
       for (final e in List.of(_entries)) {
@@ -892,12 +911,13 @@ class IcloudFolders extends ChangeNotifier {
 
   /// Removes every entry that is none of [retained] (the paths of the binder
   /// folders, the standalone folders, the default page folder and the default
-  /// binder folder) and not an ancestor of one, by real path. The caller calls
+  /// binder folder) and not an ancestor of one, by real path. A folder picked or
+  /// made since the app started stays: what it was picked for may not be listed
+  /// yet; an unused one goes at the next launch. The caller calls
   /// it only once the 0164 hold lifted and `settings.json` and `binders.json`
   /// both read. Nothing is removed while `folder-access.json` is unreadable.
   Future<void> prune(Iterable<String> Function() retained) async {
     if (!active) return;
-    final seen = Map<String, int>.of(_generation);
     await start();
     final gone = <CloudFolderEntry>[];
     final ok = await _mutate((list) {
@@ -907,7 +927,7 @@ class IcloudFolders extends ChangeNotifier {
       final keep = <CloudFolderEntry>[];
       for (final e in list) {
         final ek = _k(e.path);
-        if (keys.any((k) => _isUnderKey(k, ek)) || (_generation[ek] ?? 0) != (seen[ek] ?? 0)) {
+        if (keys.any((k) => _isUnderKey(k, ek)) || _generation.containsKey(ek)) {
           keep.add(e);
         } else {
           gone.add(e);
@@ -1201,7 +1221,7 @@ class IcloudFolders extends ChangeNotifier {
   }
 
   // Every file under [dir] that can have versions Noted lands or lists (a page,
-  // a binder file, a template or an attachment, or a leftover of one), into
+  // a binder file, an inbox, a template or an attachment, or a leftover of one), into
   // [files]; each folder that holds a version temp (its path is landed as a
   // folder), into [folders].
   void _collectVersionable(Directory dir, List<String> files, List<String> folders) {
@@ -1214,7 +1234,7 @@ class IcloudFolders extends ChangeNotifier {
         } else if (e is File) {
           if (_isVersionTemp(e.path)) {
             hasTemp = true;
-          } else if (!name.startsWith('.') && _kindOf(_targetOf(name).name) != _VKind.other) {
+          } else if (!name.startsWith('.') && _kindOf(dir.path, _targetOf(name).name) != _VKind.other) {
             files.add(e.path);
           }
         }
@@ -1245,7 +1265,7 @@ class IcloudFolders extends ChangeNotifier {
   void _askVersions(String path) {
     if (_disposed || !_trigger('event') || _entryFor(path) == null || !mayLand(path)) return;
     final name = path.split(RegExp(r'[\\/]')).last;
-    if (name.startsWith('.') || _isVersionTemp(path) || _kindOf(_targetOf(name).name) == _VKind.other) return;
+    if (name.startsWith('.') || _isVersionTemp(path) || _kindOf(File(path).parent.path, _targetOf(name).name) == _VKind.other) return;
     _versionAsk.add(path);
     _versionAskTimer ??= Timer(versionAskDelay, _flushAsk);
   }
@@ -1440,7 +1460,7 @@ class IcloudFolders extends ChangeNotifier {
       final t = _targetOf(name);
       _setIssue(
         path,
-        CloudVersionIssue(path, CloudVersionIssueKind.otherVersion, ids: l.others, keepable: _kindOf(t.name) == _VKind.attachment),
+        CloudVersionIssue(path, CloudVersionIssueKind.otherVersion, ids: l.others, keepable: _kindOf(File(path).parent.path, t.name) == _VKind.attachment),
       );
     } else {
       _clearIssue(path);
@@ -1479,19 +1499,30 @@ class IcloudFolders extends ChangeNotifier {
     return (name: name, leftover: false);
   }
 
-  _VKind _kindOf(String targetName) {
+  // An `Inbox.md` is a binder's inbox only beside its binder file (0279); any
+  // other file of that name is the user's.
+  _VKind _kindOf(String dir, String targetName) {
     if (targetName.endsWith(PageStore.extension)) return _VKind.page;
     if (targetName == binderFileName) return _VKind.binder;
+    if (targetName == inboxFileName) {
+      final binder = '$dir$_sep$binderFileName';
+      return File(binder).existsSync() || hasStub(binder) ? _VKind.inbox : _VKind.other;
+    }
     if (targetName.endsWith('.notedtemplate')) return _VKind.template;
     if (attachmentNameHash(targetName) != null) return _VKind.attachment;
     return _VKind.other;
   }
 
-  // `<stem>-icloud-<h>.canvas` or `noted-binder-icloud-<h>.json`, with the
+  // `<stem>-icloud-<h>.canvas`, `noted-binder-icloud-<h>.json` or
+  // `Inbox-icloud-<h>.md` (an explicit copy, which the inbox lists), with the
   // first 8 hex of the hash, then the first 16.
   List<String> _copyNames(String dir, String targetName, _VKind kind, String hash) {
-    final stem = kind == _VKind.binder ? 'noted-binder' : targetName.substring(0, targetName.length - PageStore.extension.length);
-    final ext = kind == _VKind.binder ? '.json' : PageStore.extension;
+    final ext = switch (kind) {
+      _VKind.binder => '.json',
+      _VKind.inbox => '.md',
+      _ => PageStore.extension,
+    };
+    final stem = targetName.substring(0, targetName.length - ext.length);
     return [for (final n in [8, 16]) '$dir$_sep$stem-icloud-${hash.substring(0, n)}$ext'];
   }
 
@@ -1511,15 +1542,18 @@ class IcloudFolders extends ChangeNotifier {
 
   // Publishes [tmp] under the first free name that holds [bytes]: an equal
   // file already there is adopted and the temp removed; both names taken by
-  // unequal files give null.
+  // unequal files give null, and so does one that may have been published and
+  // replaced since: the other name is not tried, the version stays unresolved.
   Future<({String path, bool adopted})?> _publishCopy(File tmp, Uint8List bytes, List<String> names) async {
     for (final n in names) {
-      if (await publishExclusive(tmp, n)) return (path: n, adopted: false);
+      final answer = await publishForAnswer(tmp, n);
+      if (answer == PublishAnswer.landed) return (path: n, adopted: false);
       final have = await _readOrNull(n);
       if (have != null && _bytesEqual(have, bytes)) {
         await _removeTemp(tmp.path, bytes);
         return (path: n, adopted: true);
       }
+      if (answer == PublishAnswer.unknown) return null;
     }
     return null;
   }
@@ -1540,7 +1574,7 @@ class IcloudFolders extends ChangeNotifier {
     final dir = File(path).parent.path;
     final target = _targetOf(path.split(RegExp(r'[\\/]')).last);
     out.leftover = target.leftover;
-    final kind = _kindOf(target.name);
+    final kind = _kindOf(dir, target.name);
     // Temps left by a landing that was cut short, before anything new is made.
     await _landTemps(dir, out);
     if (isDataless(path)) {
@@ -1599,6 +1633,7 @@ class IcloudFolders extends ChangeNotifier {
         switch (kind) {
           case _VKind.page:
           case _VKind.binder:
+          case _VKind.inbox:
             await _landPageVersion(path, id, tmp, dir, target.name, kind, out);
           case _VKind.attachment:
             await _landAttachmentVersion(path, id, tmp, target.name, out, sole: list.length == 1);
@@ -1889,7 +1924,9 @@ class IcloudFolders extends ChangeNotifier {
     if (m == null) return;
     final name = m.group(1)!;
     final target = _targetOf(name);
-    final kind = _kindOf(target.name);
+    // An inbox's temp is made only beside a binder file, and may be the last copy
+    // of its version: it is placed even if the binder file is gone now.
+    final kind = target.name == inboxFileName ? _VKind.inbox : _kindOf(dir, target.name);
     // A leftover temp that is not downloaded (or can't be read) is left for the
     // next sweep.
     final read = await readStored(t.path, ask: askDownload);
@@ -1903,6 +1940,7 @@ class IcloudFolders extends ChangeNotifier {
     switch (kind) {
       case _VKind.page:
       case _VKind.binder:
+      case _VKind.inbox:
         final hash = contentHash(bytes);
         final current = await _readOrNull(path);
         if (current != null && contentHash(current) == hash) {
@@ -2075,24 +2113,57 @@ class IcloudFolders extends ChangeNotifier {
 
   /// Applies [change] to the list on disk and writes it with
   /// [replaceIfUnchanged]; false if nothing could be written (unreadable and
-  /// not copied, or a write that failed). With [onlyIfReadable], a list that
-  /// isn't readable is never replaced.
+  /// not copied, or a write that failed), or a list that was written isn't there
+  /// any more. With [onlyIfReadable], a list that isn't readable is never
+  /// replaced.
   Future<bool> _mutate(List<CloudFolderEntry> Function(List<CloudFolderEntry>) change, {bool onlyIfReadable = false}) {
     return _serialized(() async {
       await beforeListWrite?.call();
       _keyCache.clear();
+      // The list a try published without being able to confirm it, the one it was
+      // made from, and the older lists the tries kept.
+      Uint8List? published, from;
+      final kept = <String>[];
+      // Whether the file holds what was published: then the change isn't made
+      // twice, and the list it was made from may go.
+      Future<bool> landed([Uint8List? now]) async {
+        try {
+          final out = published;
+          if (out == null) return false;
+          final bytes = now ?? await file.readAsBytes();
+          final entries = _bytesEqual(bytes, out) ? _parse(bytes) : null;
+          if (entries == null) return false;
+          _entries = entries;
+          await _retireKept(entries, bytes, madeFrom: from);
+          return true;
+        } on FileSystemException {
+          return false;
+        } finally {
+          if (now == null) await dropEqualKept(kept);
+        }
+      }
+
       for (var attempt = 0; attempt < 4; attempt++) {
         final _Read r;
         try {
           r = await _readList(startNew: !onlyIfReadable);
         } on Object catch (e) {
           debugPrint('Noted: reading folder-access.json failed: $e');
+          return landed();
+        }
+        if (r.refused) return landed();
+        if (r.bytes != null && await landed(r.bytes)) return true;
+        // Another list came after the published one: what it says about a folder
+        // of this change may be newer, and is not written over.
+        if (published != null && !_sameAbout(_parse(from!)!, _parse(published)!, r.entries)) {
+          _entries = List.of(r.entries);
+          await dropEqualKept(kept);
           return false;
         }
-        if (r.refused) return false;
         final next = change(List.of(r.entries));
         if (_sameEntries(next, r.entries) && r.bytes != null) {
           _entries = next;
+          await dropEqualKept(kept);
           return true;
         }
         final bytes = utf8.encode(jsonEncode({'version': 1, 'folders': [for (final x in next) x.toJson()]}));
@@ -2101,12 +2172,25 @@ class IcloudFolders extends ChangeNotifier {
           await file.parent.create(recursive: true);
           await tmp.writeAsBytes(bytes, flush: true);
           if (r.bytes == null) {
-            if (!await publishExclusive(tmp, file.path)) {
+            final answer = await publishForAnswer(tmp, file.path);
+            if (answer != PublishAnswer.landed) {
+              if (answer == PublishAnswer.unknown) {
+                // As a replace that can't be confirmed, over an empty list.
+                published = bytes;
+                from = utf8.encode(jsonEncode({'version': 1, 'folders': <Object>[]}));
+              }
               await _dropTemp(tmp, Uint8List.fromList(bytes));
               continue; // it appeared meanwhile
             }
           } else {
-            final res = await replaceIfUnchanged(tmp, file.path, r.bytes);
+            final res = await replaceIfUnchanged(tmp, file.path, r.bytes, beforeFinalCheck: beforeListFinalCheck);
+            if (res.outcome == ReplaceOutcome.publishedUnconfirmed || res.mayBeInstalled) {
+              published = bytes;
+              from = r.bytes;
+            }
+            kept.addAll([?res.keptPath, ...res.alsoKept]);
+            // Unconfirmed too: read again, and applied only to a list that says the
+            // same as before about the folders it changes.
             if (res.outcome != ReplaceOutcome.replaced) {
               await _dropTemp(tmp, Uint8List.fromList(bytes));
               continue;
@@ -2115,12 +2199,44 @@ class IcloudFolders extends ChangeNotifier {
         } on Object catch (e) {
           debugPrint('Noted: writing folder-access.json failed: $e');
           await _dropTemp(tmp, Uint8List.fromList(bytes));
-          return false;
+          return landed();
         }
         _entries = next;
+        await dropEqualKept(kept);
         return true;
       }
-      return false;
+      return landed();
+    });
+  }
+
+  // Deletes the older lists kept beside the file (`folder-access-conflict-*`,
+  // `-recovered-*`) that the list on disk, [entries] in [bytes], makes
+  // redundant: every folder of it is in the list with the same bookmark, or it
+  // is the list [madeFrom] the present one was made from. Any other stays.
+  Future<void> _retireKept(List<CloudFolderEntry> entries, Uint8List bytes, {Uint8List? madeFrom}) async {
+    try {
+      for (final f in await file.parent.list(followLinks: false).toList()) {
+        if (f is! File || !_keptAccessName.hasMatch(f.path.split(RegExp(r'[\\/]')).last)) continue;
+        final old = await f.readAsBytes();
+        final list = _parse(old);
+        final held =
+            (madeFrom != null && _bytesEqual(old, madeFrom)) ||
+            (list != null && list.every((o) => entries.any((e) => e.path == o.path && e.bookmark == o.bookmark)));
+        if (!held) continue;
+        await deleteFileIfMatches(f.path, bytes: old, stillRedundant: () => _bytesEqual(file.readAsBytesSync(), bytes));
+      }
+    } on FileSystemException {
+      // Looked at again at the next start.
+    }
+  }
+
+  // Whether [now] says about every folder that differs between [from] and
+  // [made], the list a change made of it, what one of the two says.
+  bool _sameAbout(List<CloudFolderEntry> from, List<CloudFolderEntry> made, List<CloudFolderEntry> now) {
+    String of(List<CloudFolderEntry> list, String path) => jsonEncode([for (final x in list) if (_same(x.path, path)) x.toJson()]);
+    return {for (final x in [...from, ...made]) x.path}.every((p) {
+      final a = of(from, p), b = of(made, p), c = of(now, p);
+      return a == b || c == a || c == b;
     });
   }
 
@@ -2128,8 +2244,9 @@ class IcloudFolders extends ChangeNotifier {
 
   // Reads the list. A missing file is an empty list. An unreadable one is
   // copied to `folder-access-unreadable-<16 hex>.json` (read back equal) and,
-  // with [startNew], a new list is started against its bytes (R5.3).
-  Future<_Read> _readList({bool startNew = true}) async {
+  // with [startNew], a new list is started against its bytes (R5.3). A new list
+  // that can't be confirmed on disk is read back once ([again]).
+  Future<_Read> _readList({bool startNew = true, bool again = false}) async {
     Uint8List bytes;
     try {
       bytes = await file.readAsBytes();
@@ -2147,7 +2264,8 @@ class IcloudFolders extends ChangeNotifier {
     final tmp = File('${copy.path}.tmp');
     try {
       await tmp.writeAsBytes(bytes, flush: true);
-      if (!await publishExclusive(tmp, copy.path) || !_bytesEqual(await copy.readAsBytes(), bytes)) {
+      // Read back, so an answer that was lost doesn't matter.
+      if (await publishForAnswer(tmp, copy.path) == PublishAnswer.taken || !_bytesEqual(await copy.readAsBytes(), bytes)) {
         await _dropTemp(tmp, bytes);
         _listState = CloudListState.unavailable;
         return _Read(const [], bytes, refused: true);
@@ -2163,6 +2281,14 @@ class IcloudFolders extends ChangeNotifier {
     try {
       await t2.writeAsBytes(fresh, flush: true);
       final res = await replaceIfUnchanged(t2, file.path, bytes);
+      // The unreadable list is in [copy]: the ones kept with the same bytes may go.
+      await dropEqualKept([copy.path, ?res.keptPath, ...res.alsoKept]);
+      if ((res.outcome == ReplaceOutcome.publishedUnconfirmed || res.mayBeInstalled) && !again) {
+        if (res.mayBeInstalled) await _dropTemp(t2, fresh);
+        final now = await _readList(again: true);
+        if (now.bytes != null && _bytesEqual(now.bytes!, fresh)) _listState = CloudListState.restarted;
+        return now;
+      }
       if (res.outcome != ReplaceOutcome.replaced) {
         await _dropTemp(t2, fresh);
         _listState = CloudListState.unavailable;
@@ -2219,4 +2345,6 @@ class IcloudFolders extends ChangeNotifier {
   }
 }
 
-Future<bool> _publishProbe(File tmp, String target) => publishExclusive(tmp, target);
+// A drive that loses the answer is not one to rely on: only a sure yes passes.
+Future<bool> _publishProbe(File tmp, String target) async =>
+    await publishForAnswer(tmp, target) == PublishAnswer.landed;

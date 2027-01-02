@@ -14,6 +14,7 @@ import 'package:noted_core/noted_core.dart';
 import 'support/alias_helpers.dart';
 import 'package:noted_mcp/noted_mcp.dart';
 
+import 'support/ended_app.dart';
 import 'support/notebook_folder.dart';
 
 // Reload equivalence of the steward's write tools (design 2026-12-06-lane-
@@ -124,6 +125,7 @@ void main() {
       await nb.flush();
       nb.dispose();
       service.dispose();
+      await endedWork(nb); // the folder is put back next
     }
   }
 

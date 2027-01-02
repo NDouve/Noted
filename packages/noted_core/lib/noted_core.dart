@@ -25,6 +25,7 @@ export 'src/ai/box_revision.dart';
 export 'src/ai/project_binding.dart';
 export 'src/ai/ai_token.dart';
 export 'src/attachments/attachments.dart';
+export 'src/attachments/json_attachments.dart';
 export 'src/binder/binder.dart';
 export 'src/binder/binder_store.dart';
 export 'src/box_api/box_codec.dart';
@@ -48,6 +49,7 @@ export 'src/format/code_box_text.dart';
 export 'src/format/export_links.dart';
 export 'src/format/inbox_file.dart';
 export 'src/format/inbox_state.dart';
+export 'src/format/inbox_tidy.dart';
 export 'src/format/noted_link.dart';
 export 'src/format/note_blocks_build.dart';
 export 'src/format/note_html.dart';
@@ -59,9 +61,10 @@ export 'src/format/page_format.dart'
     hide pageParseCount, resetPageParseCount;
 export 'src/format/page_splice.dart';
 export 'src/format/snapshot_box_text.dart';
+export 'src/json/keep_stored.dart' show encodeKeepingStored;
 export 'src/json/raw_json.dart';
 export 'src/merge/conflict_copy.dart' hide recordedForm;
-export 'src/merge/page_issues.dart';
+export 'src/merge/page_issues.dart' hide holdsRestrictionsOf;
 export 'src/merge/page_merge.dart' hide fitFrame;
 export 'src/merge/replaced_versions.dart';
 export 'src/model/bounds.dart';
@@ -106,6 +109,10 @@ export 'src/storage/dataless.dart'
         statLayoutFor;
 export 'src/storage/exclusive_move.dart'
     hide
+        createFolderExclusiveUncoordinated,
+        debugNoFolderIdentity,
+        debugCreateFolderErrno,
+        debugMoveAnswer,
         debugMoveStrategy,
         debugMoveVolumeOf,
         debugNoReplaceErrno,
@@ -126,11 +133,14 @@ export 'src/storage/exclusive_publish.dart'
         PublishRefused,
         nonLinkPublisher,
         posixFolderIdentity,
+        nonLinkPublisherInDoubt,
         publicationStamp,
         publicationStampOfWindows,
+        publishAnswerOf,
         publishExclusiveUncoordinated,
         readWindowsMetadata,
         WindowsMetadata,
+        publishForAnswerUncoordinated,
         windowsPath;
 export 'src/storage/file_stamp.dart' show FileStamp, fileStamp, noFileStampsForTest, stampDoubtForTest;
 export 'src/storage/folder_locks.dart';

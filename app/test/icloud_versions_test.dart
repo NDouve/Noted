@@ -18,7 +18,21 @@ import 'package:noted_core/src/storage/exclusive_publish.dart' show debugPublish
 
 import 'support/fake_cloud_folder_channel.dart';
 import 'support/icloud_world.dart';
+import 'support/lost_publish.dart';
+import 'support/same_path.dart';
 import 'support/scripted_coordinator.dart';
+
+// Says when the next turn at a folder is asked for.
+class _AskedLocks extends FolderLocks {
+  Completer<void>? next;
+
+  @override
+  Future<T> run<T>(Directory folder, Future<T> Function() job) {
+    next?.complete();
+    next = null;
+    return super.run(folder, job);
+  }
+}
 
 void main() {
   late IcloudWorld w;
@@ -32,11 +46,39 @@ void main() {
   tearDown(() => w.dispose());
 
   List<int> b(String s) => utf8.encode(s);
-  String slashes(String s) => s.replaceAll(r'\', '/');
   String h8(String s) => contentHash(b(s)).substring(0, 8);
   String h16(String s) => contentHash(b(s)).substring(0, 16);
   List<String> temps() => [for (final n in w.names()) if (n.contains('.noted-version-')) n];
   String text(String relative) => File(w.path(relative)).readAsStringSync();
+
+  // The flake it is for: a teardown deleted the folder a landing still wrote to.
+  test('the end of a test waits for the landing under way', () async {
+    final own = IcloudWorld();
+    await own.init();
+    final locks = own.locks = _AskedLocks();
+    final f = await own.picked();
+    final file = own.write('p1.canvas', 'current');
+    own.channel.addVersion(file.path, b('theirs'));
+    final copied = Completer<void>();
+    final go = Completer<void>();
+    f.landingStep = (step, path) async {
+      if (step != 'copied') return;
+      copied.complete();
+      await go.future;
+    };
+    final landing = f.landVersions([file.path]);
+    await copied.future;
+    final asked = locks.next = Completer<void>();
+    var ended = false;
+    final ending = own.dispose().whenComplete(() => ended = true);
+    await Future.any([asked.future, ending]);
+    expect(ended, isFalse, reason: 'the landing is still under way');
+    expect(own.root.existsSync(), isTrue);
+    go.complete();
+    await ending;
+    await landing;
+    expect(own.root.existsSync(), isFalse);
+  });
 
   group('landing a version (R5.8)', () {
     test('it is copied to a temp in the target\'s folder, published by its hash, verified, then resolved', () async {
@@ -59,7 +101,7 @@ void main() {
       expect(seen.single, matches(RegExp(r'[\\/]\.p1\.canvas\.noted-version-[0-9a-f]{16}\.tmp$')));
       expect(File(seen.single).parent.path, w.drive.path, reason: 'the temp is in the target\'s own folder');
       expect(temps(), isEmpty);
-      expect(landed.single.published.map(slashes), [slashes(w.path('p1-icloud-${h8('theirs')}.canvas'))]);
+      expect(landed.single.published.map(pathKey), [pathKey(w.path('p1-icloud-${h8('theirs')}.canvas'))]);
       expect(landed.single.resolved, 1);
       expect(channel.methods, isNot(contains('removeOtherVersions')));
       expect(f.versionIssues, isEmpty);
@@ -72,6 +114,38 @@ void main() {
       await f.landVersions([file.path]);
       expect(text('noted-binder-icloud-${h8('binder B')}.json'), 'binder B');
       expect(channel.unresolvedOf(file.path), isEmpty);
+    });
+
+    test('T14 the inbox of a binder lands as Inbox-icloud-<h>.md, a copy the inbox merges', () async {
+      final f = await w.picked();
+      final file = w.write('Inbox.md', 'inbox A');
+      w.write('noted-binder.json', 'binder');
+      channel.addVersion(file.path, b('inbox B'));
+      await f.landVersions([file.path]);
+      final copy = 'Inbox-icloud-${h8('inbox B')}.md';
+      expect(text(copy), 'inbox B');
+      expect(text('Inbox.md'), 'inbox A');
+      expect(inboxCopyKindOf(copy), InboxCopyKind.explicit);
+      expect(channel.unresolvedOf(file.path), isEmpty);
+      expect(temps(), isEmpty);
+    });
+
+    test('T14 an Inbox.md with no binder file beside it is left alone, its version too', () async {
+      final f = await w.picked();
+      final file = w.write('Inbox.md', 'mine');
+      channel.addVersion(file.path, b('mine too'));
+      await f.landVersions([file.path]);
+      expect(w.names(), ['Inbox.md']);
+      expect(channel.unresolvedOf(file.path), hasLength(1));
+    });
+
+    test('T14 the temp of an inbox version is placed, never removed, when the binder file is gone', () async {
+      final f = await w.picked();
+      w.write('Inbox.md', 'inbox A');
+      w.write('.Inbox.md.noted-version-0123456789abcdef.tmp', 'inbox B');
+      await f.landVersions([w.drive.path]);
+      expect(text('Inbox-icloud-${h8('inbox B')}.md'), 'inbox B');
+      expect(temps(), isEmpty);
     });
 
     test('a version equal to the current file is resolved with no copy', () async {
@@ -101,6 +175,46 @@ void main() {
       await f.landVersions([file.path]);
       expect(text('p1-icloud-${h16('theirs')}.canvas'), 'theirs');
       expect(text('p1-icloud-${h8('theirs')}.canvas'), 'something else');
+      expect(channel.unresolvedOf(file.path), isEmpty);
+    });
+
+    for (final saysTaken in [false, true]) {
+      final how = saysTaken ? 'says taken' : 'throws';
+      test('a copy that landed and then $how: one copy, and the version is resolved', () async {
+        final f = await w.picked();
+        final file = w.write('p1.canvas', 'current');
+        channel.addVersion(file.path, b('theirs'));
+        final sent = loseNextPublish((to) => to.contains('-icloud-'), Lost.landed, saysTaken: saysTaken);
+        await f.landVersions([file.path]);
+        expect(sent, hasLength(1));
+        expect(w.names(), unorderedEquals(['p1-icloud-${h8('theirs')}.canvas', 'p1.canvas']));
+        expect(channel.unresolvedOf(file.path), isEmpty);
+      });
+
+      test('a copy that landed, was replaced and then $how: no second copy, the version stays and is listed', () async {
+        final f = await w.picked();
+        final file = w.write('p1.canvas', 'current');
+        channel.addVersion(file.path, b('theirs'));
+        final sent = loseNextPublish((to) => to.contains('-icloud-'), Lost.replaced, saysTaken: saysTaken, newer: (_) => 'newer');
+        await f.landVersions([file.path]);
+        expect(sent, hasLength(1));
+        expect(text('p1-icloud-${h8('theirs')}.canvas'), 'newer');
+        expect(w.names(), unorderedEquals(['p1-icloud-${h8('theirs')}.canvas', 'p1.canvas']));
+        expect(channel.unresolvedOf(file.path), hasLength(1));
+        expect(f.versionIssues, isNotEmpty);
+      });
+    }
+
+    test('a copy that did not land: the version stays, and the next look lands it', () async {
+      final f = await w.picked();
+      final file = w.write('p1.canvas', 'current');
+      channel.addVersion(file.path, b('theirs'));
+      loseNextPublish((to) => to.contains('-icloud-'), Lost.notLanded);
+      await f.landVersions([file.path]);
+      expect(channel.unresolvedOf(file.path), hasLength(1));
+      await f.landVersions([file.path]);
+      expect(text('p1-icloud-${h8('theirs')}.canvas'), 'theirs');
+      expect(w.names(), hasLength(2));
       expect(channel.unresolvedOf(file.path), isEmpty);
     });
 
@@ -545,11 +659,11 @@ void main() {
       expect(channel.callsOf('coordinate').length, before + 1, reason: 'one call');
       final intents = channel.intentsById.values.last;
       expect(
-        [for (final i in intents) '${i['kind']} ${slashes('${i['path']}')}'],
+        [for (final i in intents) '${i['kind']} ${pathKey('${i['path']}')}'],
         unorderedEquals([
-          'write ${slashes(w.drive.path)}',
-          'move ${slashes(left.path)}',
-          'move ${slashes(other.path)}',
+          'write ${pathKey(w.drive.path)}',
+          'move ${pathKey(left.path)}',
+          'move ${pathKey(other.path)}',
         ]),
       );
       expect(left.existsSync() && other.existsSync(), isTrue, reason: 'nothing consumed, the leftover without versions too');
@@ -659,7 +773,12 @@ void main() {
     };
     for (final r in releases.entries) {
       test('${r.key}: the aside, its page and its unresolved version stay as they were; the next life lands the version', () async {
-        final f = await w.picked();
+        var f = await w.picked();
+        if (r.key == 'the folders are pruned') {
+          // A folder picked since the app started is never pruned.
+          f.dispose();
+          f = await w.relaunched();
+        }
         w.write('p1.canvas', 'A');
         final left = w.write('p1.canvas.2b061d.cas-old', 'A');
         final versionId = channel.addVersion(left.path, b('X'));
@@ -898,7 +1017,7 @@ void main() {
       f.dispose();
       final g = await w.relaunched();
       await g.landAllVersions();
-      expect(slashes(g.versionIssues.single.path), slashes(other.path));
+      expect(pathKey(g.versionIssues.single.path), pathKey(other.path));
       expect(other.existsSync(), isTrue);
     });
 

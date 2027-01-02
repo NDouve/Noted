@@ -101,13 +101,15 @@ void main() {
     await nb.discardPendingDelete();
     await stop(nb);
 
-    await Directory('${dir.path}/work').rename('${dir.path}/away');
+    // Not beside where it was: there the binder would follow its renamed folder.
+    await Directory('${dir.path}/elsewhere').create();
+    await Directory('${dir.path}/work').rename('${dir.path}/elsewhere/away');
     nb = await start();
     expect(nb.currentId, other);
     await stop(nb);
     expect(loosePages(), 0);
 
-    await Directory('${dir.path}/away').rename('${dir.path}/work');
+    await Directory('${dir.path}/elsewhere/away').rename('${dir.path}/work');
     nb = await start();
     expect(nb.currentId, last);
     await stop(nb);

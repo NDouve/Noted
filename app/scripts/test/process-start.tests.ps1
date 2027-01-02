@@ -21,7 +21,8 @@
 $scripts = Split-Path -Parent $PSScriptRoot
 
 # What each file may start without Start-CheckedProcess, by the text of the
-# first word of the command (or 'Start-Process explorer.exe').
+# first word of the command (or 'Start-Process explorer.exe'), or of the whole
+# call for a .Start().
 $allowed = @{
   # Scriptblocks the installer calls (a test hook, a retry body, the source finder).
   'mcp-install.ps1'           = @('$hook')
@@ -32,6 +33,21 @@ $allowed = @{
   'run-integration-tests.ps1' = @('$isAndroid', '$refuseAndroid')
   # Windows' own tools, never a Noted or test file.
   'install-shortcuts.ps1'     = @('"$env:SystemRoot\System32\ie4uinit.exe"', 'Start-Process explorer.exe')
+  # The Inno Setup compiler, 32-bit, so Start-CheckedProcess refuses it:
+  # Invoke-WithoutDialogs checks the image and sets the error mode (and is the
+  # one caller of the scriptblock).
+  'build-installer.ps1'       = @('$iscc', '$Body')
+  # Setup and Uninstall are 32-bit too, started by one function through the
+  # same wrapper; that, the scriptblocks of a test row and of the waits, and
+  # the local web server that stands in for GitHub.
+  'installer.runner.ps1'      = @('Start-Process -FilePath $Path -ArgumentList $Arguments -WorkingDirectory $Folder -NoNewWindow -PassThru', '$Body', '$Condition', '$Want', '$listener.Start()')
+  # package-windows.ps1 or a copy of it, in process: it refuses before it starts anything.
+  'build-installer.smoke.ps1' = @('$package')
+  # The maintainer's gh and dart, and the signing tool, which get a key on
+  # stdin as exact bytes. The maintainer runs it by hand.
+  'update-keys.ps1'           = @('[Diagnostics.Process]::Start($info)', '$dart[0].Source')
+  # PowerShell itself with that script, and the signing tool built for the test.
+  'update-keys.smoke.ps1'     = @('$pwshExe', '$Tool')
   # The scripts under test (in process), powershell.exe, the .NET compiler,
   # and a scriptblock.
   'ScratchGuard.ps1'          = @('$Script', '$ps', '$csc', '$safe', '$Query', '([scriptblock]::Create($text))')
@@ -76,7 +92,7 @@ function Get-UnroutedStart([string]$Text, [string]$File) {
     $member = "$($m.Member.Extent.Text)".Trim("'", '"').ToLowerInvariant()
     if ($member -ne 'start') { continue }
     $inLauncher = ($File -eq $launcher.File) -and ((Get-Enclosing $m) -eq $launcher.Function)
-    if (-not $inLauncher) { $found += "line $($m.Extent.StartLineNumber): $($m.Extent.Text) starts a process" }
+    if (-not $inLauncher -and $ok -notcontains $m.Extent.Text) { $found += "line $($m.Extent.StartLineNumber): $($m.Extent.Text) starts a process" }
   }
   foreach ($o in $ast.FindAll({ param($n) $n -is [Management.Automation.Language.CommandAst] }, $true)) {
     if ($o.GetCommandName() -eq 'New-Object' -and $o.Extent.Text -match '(?i)diagnostics\.process\b(?!startinfo)') {

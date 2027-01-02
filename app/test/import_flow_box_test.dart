@@ -21,6 +21,7 @@ import 'package:noted/src/import/import_limits.dart';
 import 'package:noted_canvas/noted_canvas.dart';
 import 'package:noted_core/noted_core.dart';
 
+import 'support/real_io.dart';
 import 'support/shell_world.dart';
 
 Future<R> _inline<R>(R Function() work) async => work();
@@ -176,7 +177,8 @@ void main() {
     }
 
     Future<void> until(WidgetTester t, bool Function() done) async {
-      for (var i = 0; i < 300 && !done(); i++) {
+      final going = inRealTime();
+      while (!done() && going()) {
         await t.pump(const Duration(milliseconds: 50));
         await t.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 10)));
       }

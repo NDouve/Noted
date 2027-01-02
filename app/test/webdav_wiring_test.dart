@@ -25,6 +25,7 @@ import 'package:noted_core/noted_core.dart' show PageStore;
 import 'package:noted_sync/noted_sync.dart';
 
 import 'support/onedrive_world.dart';
+import 'support/real_io.dart';
 import 'support/webdav_world.dart';
 import 'support/notebook_folder.dart';
 
@@ -211,6 +212,11 @@ void main() {
         addTearDown(runner.dispose);
         final engine = (runner as EngineRunner).engine;
         expect(engine.locks, same(nb.folderLocks));
+        // A pull makes a binder folder only under the notebook's claim.
+        final claim = await engine.claimBinderFolder!('${top.path}/wc/Theirs');
+        expect(nb.claimsForTest, 1);
+        claim!.release();
+        expect(nb.claimsForTest, 0);
         expect(engine.driver, isA<WebDavDriver>());
         expect((engine.driver as WebDavDriver).idKind, DavIdKind.fileId);
         expect(engine.driver.rootId, '0042');
@@ -532,6 +538,7 @@ void main() {
         unawaited(c.cleanKeychainOnce());
         msStart = ms.start(settings: AppSettings(file), cleaner: c);
         davStart = w.sync.start();
+        await realIoUntil(() => w.log.isNotEmpty, 'the step');
         await Future<void>.delayed(const Duration(milliseconds: 50));
         expect(w.log, ['keychain'], reason: 'WebDAV waits for the step');
         gate!.complete();

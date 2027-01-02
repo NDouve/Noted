@@ -23,6 +23,7 @@ import 'package:noted_core/noted_core.dart';
 
 import 'support/busy_retry.dart';
 import 'support/notebook_folder.dart';
+import 'support/user_move.dart';
 
 Map<String, Object?> _doc(String text) => {
   'document': {
@@ -308,7 +309,7 @@ void main() {
       final nb = w.pull();
       await nb.load();
       await nb.open(w.pS);
-      File('${w.work.path}/$binderFileName').deleteSync();
+      await userDelete(File('${w.work.path}/$binderFileName'));
       await nb.filesChanged(['${w.work.path}/$binderFileName']);
       await expectLater(nb.open(w.pB), _refused);
     });
@@ -576,11 +577,66 @@ void main() {
       expect(nb.binders.single.available, isTrue);
       expect(nb.currentId, w.pB);
     });
+
+    // The sync engine publishes the binder file before the pages and their files,
+    // so a stop or a slow pull leaves part of a binder there.
+    test('a half-pulled binder is listed and shows its pages as they come; nothing in it is written, promoted or merged', () async {
+      final nb = w.pull();
+      await nb.load();
+      final half = Directory('${w.acct.path}/Half');
+      const parent = 'cccc00000000000a', child = 'cccc00000000000b';
+      String page(String id, String title, {String? under}) =>
+          writePage(NotedPage.create(PageMeta.create(id: id, title: title, order: 0, parentId: under)));
+      // One step of the pull, then everything the app does about it.
+      Future<void> step(Notebook nb, String path, String text) async {
+        File(path).parent.createSync(recursive: true);
+        await w.engineWrite(nb, path, text);
+        final before = hashTree(w.ro);
+        await nb.discoverBinders();
+        await nb.filesChanged([path]);
+        await nb.checkFolders();
+        await nb.flush();
+        expect(hashTree(w.ro), before, reason: 'only the pull writes there, after $path');
+      }
+
+      BinderSection listed(Notebook nb) => nb.binders.singleWhere((b) => b.title == 'Half');
+      final id = Binder.create(title: 'Half', color: 'blue');
+      await step(nb, '${half.path}/$binderFileName', id.write());
+      expect(listed(nb).available, isTrue, reason: 'listed with its binder file alone');
+      expect(listed(nb).tree.roots, isEmpty);
+      // The subpage comes first: shown, though its parent isn't there yet.
+      await step(nb, w.path(half, child), page(child, 'Child', under: parent));
+      expect(nb.binderOfPage(child), listed(nb).path);
+      expect(listed(nb).tree[child], isNotNull);
+      await nb.open(child);
+      expect(nb.current!.readOnly, isTrue);
+      // The same after a restart half way.
+      await nb.flush();
+      final again = w.pull();
+      final half2 = hashTree(w.ro);
+      await again.load();
+      await again.checkFolders();
+      expect(hashTree(w.ro), half2);
+      expect(listed(again).tree[child], isNotNull);
+      // A copy of the parent before the parent: a page until the original is there,
+      // then a duplicate, never merged.
+      final copy = '${half.path}/$parent (1).canvas';
+      await step(again, copy, page(parent, 'Old parent'));
+      await step(again, w.path(half, parent), page(parent, 'Parent'));
+      expect(again.pageTitleOf(parent), 'Parent');
+      expect(File(copy).readAsStringSync(), page(parent, 'Old parent'));
+      expect(listed(again).tree[child]!.parentId, parent);
+      await step(again, '${half.path}/${assetsFolderName(parent)}/a.bin', 'late');
+      expect(listed(again).available, isTrue);
+      expect(w.rec.existsSync() ? w.rec.listSync() : const [], isEmpty, reason: 'nothing kept for it either');
+      final file = jsonDecode(savedText(w.settings)) as Map<String, Object?>;
+      expect((file['removedBinders'] as List?) ?? const [], isEmpty);
+    });
   });
 
   group('G6: a pull-only binder that moved', () {
     Future<Directory> rename(String from, String to) async {
-      await busyRetry(() async => Directory(from).renameSync(to));
+      await userMove(Directory(from), to);
       return Directory(to);
     }
 
@@ -598,7 +654,7 @@ void main() {
       expect(nb.binderOfPage(w.pB), nb.binders.single.path);
       expect(nb.binderOfPage(w.pB2), nb.binders.single.path);
       expect(nb.binders.single.available, isTrue);
-      final file = jsonDecode(w.settings.readAsStringSync()) as Map<String, Object?>;
+      final file = jsonDecode(savedText(w.settings)) as Map<String, Object?>;
       expect((file['removedBinders'] as List?) ?? const [], isEmpty);
       expect((file['binderIds']! as Map).values, [id]);
       expect(newPath, isNotEmpty);
@@ -610,8 +666,8 @@ void main() {
       await nb.open(w.pB);
       // The binder file and one page move; the open page's file stays.
       final moved = Directory('${w.acct.path}/Work moved')..createSync();
-      File('${w.work.path}/$binderFileName').renameSync('${moved.path}/$binderFileName');
-      File(w.path(w.work, w.pB2)).renameSync(w.path(moved, w.pB2));
+      await userMove(File('${w.work.path}/$binderFileName'), '${moved.path}/$binderFileName');
+      await userMove(File(w.path(w.work, w.pB2)), w.path(moved, w.pB2));
       await nb.discoverBinders();
       expect(nb.binders.single.path.endsWith('Work moved'), isTrue);
       expect(nb.currentId, isNot(w.pB));
@@ -627,10 +683,10 @@ void main() {
       final text = File('$oldPath/$binderFileName').readAsStringSync();
       File('${w.acct.path}/Copy 1/$binderFileName').writeAsStringSync(text);
       File('${w.acct.path}/Copy 2/$binderFileName').writeAsStringSync(text);
-      File('$oldPath/$binderFileName').deleteSync();
+      await userDelete(File('$oldPath/$binderFileName'));
       await nb.discoverBinders();
       expect(nb.binders.single.path, oldPath, reason: 'two places hold the id');
-      File('${w.acct.path}/Copy 2/$binderFileName').deleteSync();
+      await userDelete(File('${w.acct.path}/Copy 2/$binderFileName'));
       Directory('${w.acct.path}/Copy 2').deleteSync();
       // A place no earlier pass read (reads are reused while the file is unchanged).
       await rename('${w.acct.path}/Copy 1', '${w.acct.path}/Copy 3');
@@ -644,21 +700,26 @@ void main() {
       expect(nb.binders.single.path.endsWith('Copy 3'), isTrue, reason: 'exactly one, every file read');
     });
 
-    test('a binder outside any read-only root is never re-homed', () async {
+    test('a binder outside any read-only root that moved to another folder is never re-homed; renamed beside its old place it is found by id (0280)', () async {
       final nb = w.pull(roots: const []);
       await nb.load();
       final oldPath = w.work.path;
-      await rename(oldPath, '${w.acct.path}/Work moved');
+      final elsewhere = (Directory(nb.defaultBinderFolderPath)..createSync(recursive: true)).path;
+      await rename(oldPath, '$elsewhere/Work moved');
       await nb.checkFolders();
       await nb.discoverBinders();
       expect(nb.binders.single.path, oldPath, reason: 'as before: listed where it was, with a note of where it went');
       expect(nb.binderMovedTo(oldPath), isNotEmpty);
+      await rename('$elsewhere/Work moved', '${w.acct.path}/Work moved');
+      await nb.checkFolders();
+      expect(nb.binders.single.path, endsWith('Work moved'));
+      expect(nb.binders.single.available, isTrue);
     });
   });
 
   group('review follow-ups', () {
     Future<Directory> rename(String from, String to) async {
-      await busyRetry(() async => Directory(from).renameSync(to));
+      await userMove(Directory(from), to);
       return Directory(to);
     }
 
@@ -676,7 +737,7 @@ void main() {
         // Only the copy holds the page when the notebook loads.
         final orig = w.path(w.work, w.pB2);
         final copyPath = '${w.work.path}/${w.pB2}-DESKTOP-9.canvas';
-        File(orig).renameSync(copyPath);
+        await userMove(File(orig), copyPath);
         final nb = w.pull();
         await nb.load();
         expect(nb.binderOfPage(w.pB2), w.work.path);
@@ -730,7 +791,7 @@ void main() {
       await nb.filesChanged([away, orig]);
       expect(nb.isPullOnlyPage(w.pB), isTrue);
       expect(boxTexts(nb.current!.page).containsKey('bwritable00001'), isFalse);
-      File(away).deleteSync();
+      await userDelete(File(away));
       await nb.filesChanged([away]);
       // Into another pull-only folder, with new content and attachments beside it.
       final src = Directory('${w.work.path}/${assetsFolderName(w.pB)}');
@@ -781,7 +842,7 @@ void main() {
       final copy = File('$path/$binderFileName.1-2.tmp')..writeAsStringSync(text);
       await nb.refreshBinderCopies(path);
       final row = nb.binderCopyRows(nb.binders.single).single;
-      File('$path/$binderFileName').deleteSync(); // so only the pull-only guard refuses Put back
+      await userDelete(File('$path/$binderFileName')); // so only the pull-only guard refuses Put back
       await nb.refreshBinderCopies(path);
       final after = nb.binderCopyRows(nb.binders.single).single;
       expect(after.canDelete, isFalse);
@@ -905,8 +966,8 @@ void main() {
       await nb.load();
       await nb.open(w.pB);
       final moved = Directory('${w.acct.path}/Work moved')..createSync();
-      File('${w.work.path}/$binderFileName').renameSync('${moved.path}/$binderFileName');
-      File(w.path(w.work, w.pB2)).renameSync(w.path(moved, w.pB2));
+      await userMove(File('${w.work.path}/$binderFileName'), '${moved.path}/$binderFileName');
+      await userMove(File(w.path(w.work, w.pB2)), w.path(moved, w.pB2));
       await nb.discoverBinders();
       expect(nb.discoveryNotes.map((n) => n.reason), contains(contains('stayed in the old folder')));
       await busyRetry(() async => w.work.deleteSync(recursive: true));
@@ -917,7 +978,7 @@ void main() {
       final nb = w.pull();
       await nb.load();
       await nb.open(w.pB);
-      File('${w.work.path}/$binderFileName').deleteSync();
+      await userDelete(File('${w.work.path}/$binderFileName'));
       await nb.checkFolders();
       expect(nb.binders.single.missing, isTrue);
       expect(nb.currentId, w.pB);
@@ -1121,7 +1182,7 @@ void main() {
       await nb.load();
       await nb.open(w.pB);
       final orig = w.path(w.work, w.pB);
-      File(orig).deleteSync();
+      await userDelete(File(orig));
       await nb.filesChanged([orig]);
       await nb.open(w.pB2);
       expect(nb.pageTitleOf(w.pB), isNotNull);

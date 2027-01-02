@@ -194,6 +194,9 @@ int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev,
     ::DispatchMessage(&msg);
   }
 
+  // Dart quits with the window still open; the engine goes before COM does.
+  window.Destroy();
+
   ::CoUninitialize();
   return EXIT_SUCCESS;
 }

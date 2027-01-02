@@ -16,6 +16,7 @@ import 'exclusive_publish.dart'
         debugLinkErrno,
         debugPublishAsAndroid,
         nonLinkPublisher,
+        nonLinkPublisherInDoubt,
         windowsPath;
 import 'file_stamp.dart';
 import 'folder_walk.dart';
@@ -37,6 +38,11 @@ enum MoveOutcome {
   /// The platform can't rename this pair: another volume, or a cloud file
   /// system that refuses it. Nothing moved; the caller copies instead.
   cannotRename,
+
+  /// The call failed, nothing is at the source any more, and what is at the
+  /// target isn't known to be what was there: it may have moved and been
+  /// replaced since. The caller neither moves nor writes it again.
+  unknown,
 }
 
 /// How [moveExclusive] makes the call on POSIX. A seam for tests: set
@@ -65,6 +71,10 @@ MoveStrategy? debugMoveStrategy;
 /// without calling. Null in production. Not exported by `noted_core.dart`.
 int? debugNoReplaceErrno;
 
+/// A test seam: the code a move's OS call answers, given its own and the two
+/// paths (a lost answer). Null in production. Not exported by `noted_core.dart`.
+int Function(int code, String from, String to)? debugMoveAnswer;
+
 /// Moves the file or folder [from] to [to] only if nothing is at [to] at the
 /// moment of moving: it never replaces and never deletes. Both must be on one
 /// volume for a rename to work; another volume gives
@@ -72,8 +82,10 @@ int? debugNoReplaceErrno;
 ///
 /// Before the call, [to] is lstat-ed: a present target is
 /// [MoveOutcome.targetExists] and no call is made. On a failure it is lstat-ed
-/// again (a present target is the reason), and otherwise the OS error decides
-/// (see [moveOutcomeForErrorCode]).
+/// again: the source itself there is [MoveOutcome.moved], another file with the
+/// source gone is [MoveOutcome.unknown], whatever the OS said, and any other
+/// present target is the reason. Otherwise the OS error decides (see
+/// [moveOutcomeForErrorCode]).
 ///
 /// Throws a [FileSystemException] when [from] is missing, when [to]'s folder
 /// is missing (on Windows also when a held source made the call fail with a
@@ -262,9 +274,11 @@ MoveOutcome moveExclusiveUncoordinated(
   }
   if (Platform.isWindows) checkWindowsName(to);
   if (_taken(to)) return (MoveOutcome.targetExists, _eexist);
-  final int code;
+  final source = fileStamp(from);
+  int code;
   try {
     code = _callOs(from, to, hook, force ?? debugMoveStrategy);
+    if (debugMoveAnswer case final f?) code = f(code, from, to);
   } on FileSystemException {
     rethrow;
   } catch (e) {
@@ -272,7 +286,13 @@ MoveOutcome moveExclusiveUncoordinated(
     throw FileSystemException('Exclusive move failed: $e', to);
   }
   if (code == 0) return (MoveOutcome.moved, 0);
-  if (_taken(to)) return (MoveOutcome.targetExists, code);
+  if (_taken(to)) {
+    final there = fileStamp(to);
+    if (source != null && there != null && source.volume == there.volume && source.fileId == there.fileId) {
+      return (MoveOutcome.moved, 0);
+    }
+    return (_isAbsent(from) ? MoveOutcome.unknown : MoveOutcome.targetExists, code);
+  }
   if (_isAbsent(from)) {
     if (checkDataless) _requireDownloaded(from);
     throw FileSystemException('The source is missing', from);
@@ -576,7 +596,11 @@ const int _eexistErrno = 17;
 bool publishByRename(String from, String to, void Function()? hook, {bool retainLink = false}) {
   final linked = _linkOnce(from, to, hook, retainLink);
   if (linked == 0) return true;
-  if (linked == _eexistErrno || _taken(to)) return false;
+  if (linked == _eexistErrno) return false;
+  if (_taken(to)) {
+    nonLinkPublisherInDoubt = true;
+    return false;
+  }
   if (linked != _eacces && linked != _eperm) {
     throw FileSystemException(
       'Exclusive publish failed: link (errno $linked)',
@@ -597,6 +621,9 @@ bool publishByRename(String from, String to, void Function()? hook, {bool retain
     case MoveOutcome.moved:
       return true;
     case MoveOutcome.targetExists:
+      return false;
+    case MoveOutcome.unknown:
+      nonLinkPublisherInDoubt = true;
       return false;
     case MoveOutcome.busy:
     case MoveOutcome.cannotRename:
@@ -644,6 +671,283 @@ int _linkOnce(String from, String to, void Function()? hook, bool retainLink) {
 // comparison of volumes, decide (see `_outcomeWithoutCode`).
 const int _unknownError = -1;
 const int _eexist = -2; // lstatRename found the target
+
+// --- Creating a folder without taking an existing one -----------------------
+
+/// What [createFolderExclusiveMade] did.
+enum CreateOutcome {
+  /// The folder was made by this call.
+  created,
+
+  /// Something is at the path (before the call, or the call failed and
+  /// something is there now). Untouched.
+  exists,
+
+  /// The call failed for a reason that may pass. Nothing was made.
+  busy,
+}
+
+typedef _MkdirWinC = Int32 Function(Pointer<Uint16>, Pointer<Void>);
+typedef _MkdirWinD = int Function(Pointer<Uint16>, Pointer<Void>);
+typedef _MkdirC = Int32 Function(Pointer<Uint8>, Uint32);
+typedef _MkdirD = int Function(Pointer<Uint8>, int);
+
+/// A test seam: makes the OS call of [createFolderExclusiveMade] fail with this
+/// error code without calling. Null in production. Not exported by
+/// `noted_core.dart`.
+int? debugCreateFolderErrno;
+
+/// The OS call of [createFolderExclusiveMade], without the coordination hook. Not
+/// exported by the package's libraries.
+CreateOutcome createFolderExclusiveUncoordinated(String path) {
+  if (Platform.isWindows) checkWindowsName(path);
+  if (_taken(path)) return CreateOutcome.exists;
+  final int code;
+  try {
+    code = _mkdirOs(path);
+  } on FileSystemException {
+    rethrow;
+  } catch (e) {
+    throw FileSystemException('Creating the folder failed: $e', path);
+  }
+  if (code == 0) return CreateOutcome.created;
+  if (_taken(path)) return CreateOutcome.exists;
+  if (_isAbsent(folderOf(path))) {
+    throw FileSystemException('The parent folder is missing', path);
+  }
+  // A refusal that waiting won't change (access denied, a read-only place) is
+  // an error with the system's reason; anything else may pass (busy).
+  final denied = _deniedReason(code);
+  if (denied != null) throw FileSystemException('The folder can\'t be made: $denied', path, OSError(denied, code));
+  return CreateOutcome.busy;
+}
+
+// The reason for a mkdir error code that waiting won't change, or null.
+String? _deniedReason(int code) {
+  if (Platform.isWindows) {
+    return switch (code) {
+      5 => 'Access is denied',
+      19 => 'The media is write protected',
+      _ => null,
+    };
+  }
+  return switch (code) {
+    1 => 'Operation not permitted',
+    13 => 'Permission denied',
+    30 => 'Read-only file system',
+    _ => null,
+  };
+}
+
+int _mkdirOs(String path) {
+  final fake = debugCreateFolderErrno;
+  if (fake != null) return fake;
+  if (Platform.isWindows) {
+    final k32 = DynamicLibrary.open('kernel32.dll');
+    final create = k32.lookupFunction<_MkdirWinC, _MkdirWinD>('CreateDirectoryW');
+    final lastError = k32.lookupFunction<_LastErrorC, _LastErrorD>(
+      'GetLastError',
+      isLeaf: true,
+    );
+    final a = allocWide(windowsPath(path));
+    lastError();
+    try {
+      if (create(a, nullptr) != 0) return 0;
+      final e = lastError();
+      return e == 0 ? _unknownError : e;
+    } finally {
+      freeNative(a.cast());
+    }
+  }
+  final libc = DynamicLibrary.process();
+  final mkdir = libc.lookupFunction<_MkdirC, _MkdirD>('mkdir');
+  final errno = _errnoReader(libc);
+  final a = allocCString(path);
+  try {
+    if (mkdir(a, 0x1ff) == 0) return 0; // 0777, as Directory.create
+    final e = errno().value;
+    return e == 0 ? _unknownError : e;
+  } finally {
+    freeNative(a);
+  }
+}
+
+// --- The folder a creation made ----------------------------------------------
+
+/// A test seam: true makes [madeFolder] record no identity, as on a file
+/// system that gives none (FAT, exFAT). Not exported by `noted_core.dart`.
+bool debugNoFolderIdentity = false;
+
+/// A folder [createFolderExclusiveMade] made, with the identity (volume and file
+/// id) it had right after, when the platform and file system give one. A volume
+/// may give a removed folder's id to the next one made (ext4), so a folder
+/// deleted and made again can pass for this one.
+final class MadeFolder {
+  const MadeFolder._(this.path, this.volume, this.fileId);
+
+  final String path;
+
+  /// Null when no identity could be read (FAT, exFAT, some network shares).
+  final int? volume;
+  final String? fileId;
+
+  /// Whether the identity was read: without it, [madeFolderIntact] can only
+  /// check that a plain, empty folder is there (a same-named empty folder put
+  /// in its place goes unnoticed).
+  bool get hasIdentity => fileId != null;
+}
+
+/// The folder at [path] as [createFolderExclusiveMade] just made it: called right
+/// after [CreateOutcome.created]. Never throws.
+MadeFolder madeFolder(String path) {
+  if (debugNoFolderIdentity) return MadeFolder._(path, null, null);
+  try {
+    final s = rawFileInfo(path)?.stamp;
+    return MadeFolder._(path, s?.volume, s?.fileId);
+  } catch (_) {
+    return MadeFolder._(path, null, null);
+  }
+}
+
+/// Whether [made] is still the folder the creation made, checked synchronously
+/// so a caller can run it immediately before its first publication (in a
+/// `beforeOsCall`): a plain folder (not a link, junction, reparse point,
+/// placeholder or stubbed name), with the identity it had when that was read,
+/// and empty except for the files named in [allow] (a temporary file the
+/// caller wrote there), each of which must be a plain file. Never throws: any
+/// error is false.
+bool madeFolderIntact(MadeFolder made, {Set<String> allow = const {}}) {
+  try {
+    final info = rawFileInfo(made.path);
+    if (info == null || !info.isDirectory || info.isLink || info.reparse || info.placeholder) return false;
+    if (hasStub(made.path)) return false;
+    if (made.hasIdentity) {
+      final s = info.stamp;
+      if (s == null || s.volume != made.volume || s.fileId != made.fileId) return false;
+    }
+    final allowed = {for (final a in allow) _leaf(a).toLowerCase()};
+    for (final e in Directory(made.path).listSync(followLinks: false)) {
+      if (!allowed.contains(_leaf(e.path).toLowerCase())) return false;
+      if (FileSystemEntity.typeSync(e.path, followLinks: false) != FileSystemEntityType.file) return false;
+    }
+    return true;
+  } catch (_) {
+    return false;
+  }
+}
+
+String _leaf(String p) => p.split(RegExp(r'[\\/]')).last;
+
+/// Makes the folder [path] only if nothing is there at the moment of the call:
+/// an existing folder, file or link is [CreateOutcome.exists] and is never
+/// touched (`Directory.create` succeeds on an existing folder, so it can't
+/// tell). The parent must exist; a missing parent throws a
+/// [FileSystemException], as does a name Windows can't use.
+///
+/// Windows: `CreateDirectoryW`. POSIX: `mkdir(2)`. One coordinated call (a
+/// write on the parent's folder), made in the caller's isolate; a
+/// [StorageBusy] is [CreateOutcome.busy].
+///
+/// Host-only, like [moveExclusive]: it is outside the MCP server's import
+/// graph.
+///
+/// The made folder's identity is read inside the
+/// same coordinated body, immediately after the OS call succeeded: a folder put
+/// in its place while the coordinator returns is not taken for it. `folder` is
+/// set only for [CreateOutcome.created].
+///
+/// [stillAllowed], when given, is asked inside the grant, synchronously right
+/// before the OS call: false makes nothing and is [CreateOutcome.busy].
+///
+/// [expect] is the caller's coordination check: when it no longer holds nothing
+/// is made, and it is [CreateOutcome.busy].
+Future<({CreateOutcome outcome, MadeFolder? folder})> createFolderExclusiveMade(
+  String path, {
+  bool Function()? stillAllowed,
+  CoordinationCheck? expect,
+}) async {
+  try {
+    return await coordinated(
+      CoordinatedWrite([CoordinationIntent(folderOf(path), CoordinationKind.write)]),
+      () async {
+        if (stillAllowed != null && !stillAllowed()) return (outcome: CreateOutcome.busy, folder: null);
+        final outcome = createFolderExclusiveUncoordinated(path);
+        return (outcome: outcome, folder: outcome == CreateOutcome.created ? madeFolder(path) : null);
+      },
+      expect: expect,
+    );
+  } on StorageBusy {
+    return (outcome: CreateOutcome.busy, folder: null);
+  }
+}
+
+/// Whether [made] is still the folder the creation made, whatever is in it now:
+/// a plain folder with the identity it had when that was read. A folder made
+/// with no identity can't be told from another one: false. Never throws.
+bool madeFolderSame(MadeFolder made) {
+  if (!made.hasIdentity) return false;
+  try {
+    final info = rawFileInfo(made.path);
+    if (info == null || !info.isDirectory || info.isLink || info.reparse || info.placeholder) return false;
+    final s = info.stamp;
+    return s != null && s.volume == made.volume && s.fileId == made.fileId;
+  } catch (_) {
+    return false;
+  }
+}
+
+/// Removes the folder [made] (never recursively) under the coordinator, only
+/// when, inside the grant and immediately before the OS call, it has an
+/// identity, [madeFolderIntact] holds (the same plain, empty folder) and
+/// [stillAllowed] (the caller's live check, such as writability) says yes.
+/// True when removed; false when anything refused, and the folder is left.
+/// Throws [StorageBusy] (also when [expect], the caller's coordination check, no
+/// longer holds) or a [FileSystemException] from the call.
+Future<bool> removeMadeFolderIfIntact(MadeFolder made, {bool Function()? stillAllowed, CoordinationCheck? expect}) => coordinated(
+  CoordinatedWrite([
+    CoordinationIntent(folderOf(made.path), CoordinationKind.write),
+    CoordinationIntent(made.path, CoordinationKind.delete),
+  ]),
+  () async {
+    if (!made.hasIdentity) return false;
+    if (stillAllowed != null && !stillAllowed()) return false;
+    if (!madeFolderIntact(made)) return false;
+    Directory(made.path).deleteSync();
+    return true;
+  },
+  expect: expect,
+);
+
+/// Whether a plain folder is at [path]: not a link, junction or other reparse
+/// point, nor a placeholder. For a folder with no identity. Never throws.
+bool plainFolder(String path) {
+  try {
+    final info = rawFileInfo(path);
+    return info != null && info.isDirectory && !info.isLink && !info.reparse && !info.placeholder;
+  } catch (_) {
+    return false;
+  }
+}
+
+/// Removes the folder at [path], whoever made it, only when it is plain and
+/// empty (asked inside the grant, right before the OS call, after
+/// [stillAllowed]). Never recursive, so content that arrives in between makes
+/// the call fail instead. True when removed; false when anything refused, and
+/// the folder is left. Throws [StorageBusy] (also when [expect], the caller's
+/// coordination check, no longer holds) or a [FileSystemException] from the call.
+Future<bool> removeEmptyFolder(String path, {bool Function()? stillAllowed, CoordinationCheck? expect}) => coordinated(
+  CoordinatedWrite([
+    CoordinationIntent(folderOf(path), CoordinationKind.write),
+    CoordinationIntent(path, CoordinationKind.delete),
+  ]),
+  () async {
+    if (stillAllowed != null && !stillAllowed()) return false;
+    if (!madeFolderIntact(madeFolder(path))) return false;
+    Directory(path).deleteSync();
+    return true;
+  },
+  expect: expect,
+);
 
 // --- Placeholders and sync roots (H) ----------------------------------------
 

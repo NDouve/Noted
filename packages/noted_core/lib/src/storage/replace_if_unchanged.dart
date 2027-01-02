@@ -13,11 +13,11 @@ import '../merge/conflict_copy.dart';
 import 'coordination.dart';
 import 'dataless.dart';
 import 'drop_verified.dart';
-import 'exclusive_publish.dart' show PublishRefused, publishExclusiveUncoordinated;
+import 'exclusive_publish.dart' show PublishAnswer, PublishRefused, publishForAnswerUncoordinated;
 import 'file_stamp.dart' show publicationIdentity;
 import 'stored_read.dart';
 
-export 'drop_verified.dart' show isSharingViolation, verifiedSuffix;
+export 'drop_verified.dart' show debugSharingAsWindows, isSharingViolation, verifiedSuffix;
 
 /// The ending of the unique name a file is moved to while it is being replaced.
 /// [PageStore.scan] puts any such file left behind back (see [sweepAsideFiles]).
@@ -47,10 +47,6 @@ void Function(String target)? debugBeforeCompare;
 /// folder and before it decides whether the folder is coordinated. Null in
 /// production.
 Future<void> Function()? debugSweepExists;
-
-/// A test seam: true (or false) decides whether an error counts as a Windows
-/// sharing violation on any platform. Null in production (the platform decides).
-bool? debugSharingAsWindows;
 
 const List<Duration> _asideDelays = [
   Duration(milliseconds: 100),
@@ -102,13 +98,13 @@ enum ReplaceOutcome {
   /// if even that failed, under its set-aside name for [sweepAsideFiles].
   supersededKept,
 
-  /// A page file (`.canvas`) whose new file was published, but the target could
-  /// not be confirmed to hold exactly what was published at the aside's final
-  /// check: replaced again, gone, unreadable, not downloaded, or its identity
-  /// changed or in doubt. (On a volume that gives no identity at all, the
-  /// published bytes confirm it.) The publication may or may not have landed: the
-  /// caller neither counts the write as landed nor as certainly not landed
-  /// (it reads the target again). The aside is kept as for [supersededKept]
+  /// The new file was published, but the target could not be confirmed to hold
+  /// exactly what was published at the aside's final check: replaced again,
+  /// gone, unreadable, not downloaded, or its identity changed or in doubt. (On
+  /// a volume that gives no identity at all, the published bytes confirm it.)
+  /// The publication may or may not have landed: the caller neither counts the write as landed nor as certainly not landed
+  /// (it reads the target again) and never applies its change again by itself:
+  /// what is there now may be a newer version. The aside is kept as for [supersededKept]
   /// (a changed one as a `-recovered-` copy; null [ReplaceResult.keptPath]
   /// when it vanished).
   publishedUnconfirmed,
@@ -144,9 +140,10 @@ class ReplaceResult {
   /// the file: the caller should not reread and retry.
   final bool refused;
 
-  /// With [refused]: an earlier OS call of the same publish failed in a way that
-  /// does not rule out that it installed the new file (see
-  /// [PublishNotInstalled]), whatever is at the target now.
+  /// With [refused] or [ReplaceOutcome.supersededKept]: an earlier OS call of the
+  /// same publish failed in a way that does not rule out that it installed the
+  /// new file (see [PublishNotInstalled]), whatever is at the target now. False
+  /// for every other outcome.
   final bool mayBeInstalled;
 
   /// The write was refused by `stillAllowed`; the original is kept at
@@ -156,6 +153,12 @@ class ReplaceResult {
       keptPath = keptPath,
       alsoKept = const [],
       refused = true;
+
+  /// [ReplaceOutcome.supersededKept], with the original at [keptPath].
+  const ReplaceResult.superseded(this.keptPath, {this.mayBeInstalled = false})
+    : outcome = ReplaceOutcome.supersededKept,
+      alsoKept = const [],
+      refused = false;
 
   bool get replaced => outcome == ReplaceOutcome.replaced;
 
@@ -195,7 +198,7 @@ Future<String?> _keepAsConflictCopy(
   for (var attempt = 0; attempt < 8; attempt++) {
     final path = '$dir$sep${conflictCopyName(name, label: label, extension: ext, random: _random)}';
     try {
-      if (await publishExclusiveUncoordinated(file, path, beforeOsCall: _refuseUnless(allowed))) {
+      if (await _publishKept(file, path, _refuseUnless(allowed))) {
         await _dropLeftoverLink(file, path, target, allowed: allowed);
         return path;
       }
@@ -207,6 +210,18 @@ Future<String?> _keepAsConflictCopy(
     }
   }
   return null;
+}
+
+/// Publishes [file], a set-aside or kept file, at [target]. Also true when it
+/// went there without an answer and something else is there by now: nothing is
+/// left to put anywhere. False when the name is taken and [file] stays.
+Future<bool> _publishKept(File file, String target, void Function()? hook) async {
+  final answer = await publishForAnswerUncoordinated(file, target, beforeOsCall: hook);
+  if (answer != PublishAnswer.unknown) return answer == PublishAnswer.landed;
+  if (FileSystemEntity.typeSync(target, followLinks: false) == FileSystemEntityType.notFound) {
+    throw FileSystemException('Could not publish the file', target);
+  }
+  return FileSystemEntity.typeSync(file.path, followLinks: false) == FileSystemEntityType.notFound;
 }
 
 /// A `beforeOsCall` hook that refuses ([PublishRefused]) unless [allowed] says
@@ -275,6 +290,12 @@ Future<void> _dropLeftoverLink(
 /// if, under a name no one else knows, it still holds [bytes] or [identity], and
 /// (for a delete) the copy [stillRedundant] speaks for still does. On any doubt
 /// the file is kept.
+///
+/// With [readInTurns] (and [identity]), the full reads of the aside and of the
+/// file at [publicationPath], which must hold [publishing], are made
+/// asynchronously before the last check, which then only asks whether each still
+/// has the identity, size and time it was read with. A file that hasn't, or a
+/// volume that gives no identity, is read whole there as always.
 Future<DropResult> _dropAside(
   File aside,
   String target, {
@@ -289,21 +310,61 @@ Future<DropResult> _dropAside(
   bool Function()? publicationHolds,
   String? publicationPath,
   Object? Function(String path)? stampOf,
-}) => dropVerified(
-  aside,
-  _dropName(target),
-  (f) async => !isDataless(f.path) && await _matches(f, bytes, identity),
-  (f) => _matchesSync(f, bytes, identity),
-  stillRedundant: stillRedundant,
-  stillAllowed: stillAllowed,
-  publicationHolds: publicationHolds,
-  publicationPath: publicationPath,
-  stampOf: stampOf,
-  beforeRename: beforeAsideDelete,
-  beforeFinalCheck: beforeFinalCheck,
-  afterFinalRead: afterFinalRead,
-  late: late,
-);
+  bool readInTurns = false,
+  ContentIdentity? publishing,
+}) {
+  Object? published, dropped;
+  FileSystemException? busy; // why the published file couldn't be read in turns
+  bool still(String path, Object? read) => read != null && publicationIdentity(path) == read;
+  return dropVerified(
+    aside,
+    _dropName(target),
+    (f) async {
+      if (readInTurns) {
+        published = busy = null;
+        try {
+          if (publishing != null) published = await _stampHolding(publicationPath!, publishing);
+        } on StorageBusy {
+          // Not downloaded: the last check says so.
+        } on FileSystemException catch (e) {
+          busy = e;
+        }
+        dropped = await _stampHolding(f.path, identity!);
+        if (dropped != null) return true;
+      }
+      return !isDataless(f.path) && await _matches(f, bytes, identity);
+    },
+    (f) => still(f.path, dropped) || _matchesSync(f, bytes, identity),
+    stillRedundant: stillRedundant,
+    stillAllowed: stillAllowed,
+    publicationHolds: publicationHolds == null
+        ? null
+        : () {
+            if (publicationPath != null && still(publicationPath, published)) return true;
+            if (busy != null) throw busy!;
+            try {
+              return publicationHolds();
+            } on StorageBusy {
+              return false; // not downloaded
+            }
+          },
+    publicationPath: publicationPath,
+    stampOf: stampOf,
+    beforeRename: beforeAsideDelete,
+    beforeFinalCheck: beforeFinalCheck,
+    afterFinalRead: afterFinalRead,
+    late: late,
+  );
+}
+
+// The stamp of the file at [path] when it was the same before and after a read
+// that found [content]; null otherwise, and where there are no stamps.
+Future<Object?> _stampHolding(String path, ContentIdentity content) async {
+  final before = publicationIdentity(path);
+  if (before == null || before == noStampsHere) return null;
+  if (await ContentIdentity.ofFile(path) != content) return null;
+  return publicationIdentity(path) == before ? before : null;
+}
 
 /// A fresh name for a verified file about to be dropped. It ends in
 /// [verifiedSuffix], so a leftover is swept like any other verified aside.
@@ -362,11 +423,10 @@ String _asideName(String target) =>
 /// gap: between the last check and the unlink (microseconds) a writer that
 /// follows the file to its new name, or writes it in place, is not detected.
 ///
-/// For a page file (a [target] ending in `.canvas`) the length and SHA-256 of
-/// [tmp] are taken before anything is displaced, and the aside is dropped only
-/// if, synchronously before the aside's final read and with the same file
-/// identity before, after and at the unlink, the target still holds exactly
-/// that (R-2). Otherwise the aside is kept and the outcome is
+/// When a file is displaced, the length and SHA-256 of [tmp] are taken before
+/// anything is moved, and the aside is dropped only if, synchronously before the
+/// aside's final read and with the same file identity before, after and at the
+/// unlink, the target still holds exactly that (R-2). Otherwise the aside is kept and the outcome is
 /// [ReplaceOutcome.publishedUnconfirmed]: a later file at the target, even one
 /// that contains this write, is not proof that it landed, nor that it didn't.
 ///
@@ -394,6 +454,12 @@ String _asideName(String target) =>
 /// [deleteFileIfMatches]; without it the link is removed unchecked. Windows
 /// moves and Android renames consume [tmp] either way.
 ///
+/// [readInTurns], with [identity], is for a file that may be very large and is
+/// neither a page, a binder file nor a recovery file: nothing holds the isolate
+/// while the files are hashed. The last check before the aside goes then compares
+/// identities, sizes and times with those the files were read with, so a rewrite in
+/// place that also puts the time back is not seen.
+///
 /// It is one coordinated call (see `coordination.dart`): a write on the
 /// target's folder and a move of the target. A [StorageBusy] means nothing was
 /// written.
@@ -413,7 +479,9 @@ Future<ReplaceResult> replaceIfUnchanged(
   bool Function()? stillRedundant,
   CoordinationCheck? expect,
   bool retainLink = false,
+  bool readInTurns = false,
 }) async {
+  if (readInTurns && identity == null) throw ArgumentError('readInTurns needs an identity');
   if (expected != null && identity != null) {
     throw ArgumentError('give at most one of expected and identity');
   }
@@ -438,14 +506,16 @@ Future<ReplaceResult> replaceIfUnchanged(
       stillRedundant,
       expect,
       retainLink,
+      readInTurns,
     ),
     expect: expect,
   );
 }
 
-/// [publishExclusiveUncoordinated] with the retries of a replace, and with
+/// [publishForAnswerUncoordinated] with the retries of a replace, and with
 /// [stillAllowed] asked right before the OS call. Null: refused, nothing
-/// published. Each failed try is noted in [tries] as it fails, so nothing that
+/// published. False: not known to be published, and something is at [target];
+/// [tries] says whether it surely wasn't. Each failed try is noted in [tries] as it fails, so nothing that
 /// ends the call later loses it.
 Future<bool?> _publishAllowed(
   File tmp,
@@ -458,7 +528,8 @@ Future<bool?> _publishAllowed(
   if (stillAllowed == null) {
     return _retry(
       () => tries.noting(
-        () => publishExclusiveUncoordinated(tmp, target, beforeOsCall: beforePublish, retainLink: retainLink),
+        target,
+        () => publishForAnswerUncoordinated(tmp, target, beforeOsCall: beforePublish, retainLink: retainLink),
       ),
     );
   }
@@ -466,7 +537,8 @@ Future<bool?> _publishAllowed(
   final ok = await _retry(() async {
     try {
       return await tries.noting(
-        () => publishExclusiveUncoordinated(
+        target,
+        () => publishForAnswerUncoordinated(
           tmp,
           target,
           beforeOsCall: () {
@@ -486,13 +558,20 @@ Future<bool?> _publishAllowed(
 
 /// What the failed tries of one publish say together.
 class _PublishTries {
-  /// A try failed without a definite refusal by the OS: it may have installed
-  /// the file. Never taken back.
+  /// A try failed without a definite refusal by the OS, or gave no answer
+  /// ([PublishAnswer.unknown]): it may have installed the file. Never taken back.
   bool uncertain = false;
 
-  Future<bool> noting(Future<bool> Function() attempt) async {
+  /// A try gave no answer.
+  bool unanswered = false;
+
+  Future<bool> noting(String target, Future<PublishAnswer> Function() attempt) async {
     try {
-      return await attempt();
+      final answer = await attempt();
+      if (answer != PublishAnswer.unknown) return answer == PublishAnswer.landed;
+      uncertain = unanswered = true;
+      if (FileSystemEntity.typeSync(target, followLinks: false) != FileSystemEntityType.notFound) return false;
+      throw FileSystemException('Could not publish the file', target);
     } on PublishRefused {
       rethrow; // asked before the OS call: nothing was tried
     } on Object catch (e) {
@@ -518,6 +597,7 @@ Future<ReplaceResult> _replaceIfUnchanged(
   bool Function()? stillRedundant,
   CoordinationCheck? expect,
   bool retainLink,
+  bool readInTurns,
 ) async {
   // R-10: the caller's coordination check rides with every OS call below.
   beforeRestore = _hookAndCheck(beforeRestore, expect);
@@ -530,19 +610,23 @@ Future<ReplaceResult> _replaceIfUnchanged(
   if (expected == null && identity == null) {
     // One attempt, no retry, when the caller asked for no last check.
     final bool? ok = stillAllowed == null
-        ? await publishExclusiveUncoordinated(tmp, target, beforeOsCall: beforePublish, retainLink: retainLink)
+        ? await tries.noting(
+            target,
+            () => publishForAnswerUncoordinated(tmp, target, beforeOsCall: beforePublish, retainLink: retainLink),
+          )
         : await _publishAllowed(tmp, target, beforePublish, stillAllowed, retainLink, tries);
     if (ok == null) {
       // Nothing was displaced: a lapsed coordination is busy, as at the entry.
       _requireHolds(expect, target);
       return ReplaceResult.refused(null, tries.uncertain);
     }
+    if (!ok && tries.uncertain) return const ReplaceResult(ReplaceOutcome.publishedUnconfirmed);
     return ReplaceResult(ok ? ReplaceOutcome.replaced : ReplaceOutcome.changed);
   }
-  // R-2: what a page file publishes, taken from the finished file before
-  // anything is displaced (a failure here moves nothing). The aside is dropped
-  // only while the target still holds exactly this.
-  final ContentIdentity? publishing = target.endsWith('.canvas') ? ContentIdentity.ofFileSync(tmp.path) : null;
+  // R-2: what is published, taken from the finished file before anything is
+  // displaced (a failure here moves nothing). The aside is dropped only while
+  // the target still holds exactly this.
+  final publishing = readInTurns ? await ContentIdentity.ofFile(tmp.path) : ContentIdentity.ofFileSync(tmp.path);
   var aside = File(_asideName(target));
   // The compare and the move aside, tried again from the compare while another
   // process holds the file (nothing has moved yet, so each try starts clean).
@@ -648,6 +732,14 @@ Future<ReplaceResult> _replaceIfUnchanged(
         FileSystemEntity.typeSync(target, followLinks: false) == FileSystemEntityType.notFound;
     final kept = await _putBack(aside, target, beforeRestore);
     if (!tries.uncertain && nothingSeen && kept == null) throw PublishNotInstalled(e.message, e.path, e.osError);
+    // Another file came to the name after a try that gave no answer: never a
+    // plain failure, which the caller would take for "not written".
+    if (tries.unanswered &&
+        e is! StorageBusy &&
+        kept != null &&
+        FileSystemEntity.typeSync(target, followLinks: false) != FileSystemEntityType.notFound) {
+      return ReplaceResult.superseded(kept, mayBeInstalled: true);
+    }
     rethrow;
   }
   // The caller no longer wants the write: the original goes back as it was.
@@ -662,7 +754,7 @@ Future<ReplaceResult> _replaceIfUnchanged(
   // copy next to the target, which the conflict-copy merge picks up.
   if (!ok) {
     final copy = await _keepAsConflictCopy(aside, target, 'conflict', allowed: holds);
-    return ReplaceResult(ReplaceOutcome.supersededKept, copy ?? aside.path);
+    return ReplaceResult.superseded(copy ?? aside.path, mayBeInstalled: tries.uncertain);
   }
   // Verified equal to what the caller expected: drop it, re-checked under a
   // name only this call knows (see [_dropAside]); anything in doubt is kept.
@@ -688,10 +780,12 @@ Future<ReplaceResult> _replaceIfUnchanged(
           },
     // R-2: the target must still hold exactly what was published, read
     // synchronously between two identity stamps before the aside's final
-    // read; a throw counts as false.
-    publicationHolds: publishing == null ? null : () => ContentIdentity.ofFileSync(target) == publishing,
-    publicationPath: publishing == null ? null : target,
-    stampOf: publishing == null ? null : publicationIdentity,
+    // read; a read that fails is tried again for a moment.
+    publicationHolds: () => ContentIdentity.ofFileSync(target) == publishing,
+    publicationPath: target,
+    stampOf: publicationIdentity,
+    readInTurns: readInTurns,
+    publishing: publishing,
   );
   // The publication can't be confirmed (replaced, gone, unreadable, not
   // downloaded): the version set aside may be the only durable copy (0128), so
@@ -741,13 +835,14 @@ Future<ReplaceResult> _replaceIfUnchanged(
 ///
 /// One coordinated call (a write on the folder, a move of each leftover it
 /// will consume) when a leftover is listed. A [StorageBusy] is caught here:
-/// nothing is consumed and it returns normally.
+/// nothing is consumed and it returns normally, after [onRefused].
 Future<List<String>> sweepAsideFiles(
   Directory directory, {
   String extension = '.canvas',
   bool Function(String targetName)? only,
   CoordinationCheck? expect,
   bool Function()? stillAllowed,
+  void Function()? onRefused,
 }) async {
   final out = <String>[];
   // The caller decided to sweep, and how (coordinated or not), with [expect];
@@ -792,6 +887,7 @@ Future<List<String>> sweepAsideFiles(
     // started, [out] holds what was consumed so far. Either way the leftover
     // is listed by the scan like any file it couldn't handle.
     if (!started) out.clear();
+    onRefused?.call();
   } on FileSystemException {
     // The coordinator failed after the body started (it is no longer a
     // StorageBusy): keep what was consumed; a scan must not throw for it.
@@ -865,7 +961,7 @@ Future<void> _sweepNamed(
     final verified = t.verified;
     final dir = f.parent.path;
     try {
-      if (await publishExclusiveUncoordinated(f, '$dir$sep$targetName', beforeOsCall: _refuseUnless(allowed))) {
+      if (await _publishKept(f, '$dir$sep$targetName', _refuseUnless(allowed))) {
         out.add('$dir$sep$targetName');
         continue;
       }
@@ -1004,7 +1100,7 @@ Future<ReplaceResult> _restore(
   final bool ok;
   try {
     ok = await _retry(
-      () => publishExclusiveUncoordinated(aside, target, beforeOsCall: hook),
+      () => _publishKept(aside, target, hook),
     );
   } on FileSystemException catch (e) {
     throw FileSystemException(
@@ -1189,6 +1285,39 @@ Future<DeleteResult> deleteFileIfUnchanged(
   expect: expect,
 );
 
+/// Of [kept], the files one run of tries kept beside its target, leaves one per
+/// distinct content: a later one equal to an earlier one is deleted while the
+/// earlier one still holds the same, and its path leaves the list. A file that
+/// can't be read or deleted now stays, and stays listed.
+Future<void> dropEqualKept(List<String> kept, {CoordinationCheck? expect}) async {
+  final first = <ContentIdentity, String>{};
+  for (final path in List.of(kept)) {
+    try {
+      final identity = await ContentIdentity.ofFile(path);
+      final held = first.putIfAbsent(identity, () => path);
+      if (held == path) continue;
+      final r = await deleteFileIfMatches(
+        path,
+        identity: identity,
+        stillRedundant: () {
+          try {
+            return ContentIdentity.ofFileSync(held) == identity;
+          } on Object {
+            return false;
+          }
+        },
+        expect: expect,
+      );
+      if (r.outcome == DeleteOutcome.changed) continue;
+      kept.remove(path);
+      if (r.keptPath != null) kept.add(r.keptPath!);
+      kept.addAll(r.alsoKept);
+    } on FileSystemException {
+      // Kept.
+    }
+  }
+}
+
 /// Deletes the file at [target] (any file: a page or an attachment) only if it
 /// holds exactly [bytes], or has the content [identity], at the moment of
 /// deleting; give exactly one. The file is first moved aside to a unique name
@@ -1232,6 +1361,9 @@ Future<DeleteResult> deleteFileIfUnchanged(
 /// [beforeRestore], and [beforeAsideDelete], [beforeFinalCheck] and
 /// [afterFinalRead], as in [replaceIfUnchanged].
 ///
+/// [readInTurns] is that of [replaceIfUnchanged]: for a file that may be very
+/// large and is neither a page, a binder file nor a recovery file.
+///
 /// It is one coordinated call: a write on the target's folder and a delete of
 /// the target. A [StorageBusy] means nothing was written.
 Future<DeleteResult> deleteFileIfMatches(
@@ -1247,10 +1379,12 @@ Future<DeleteResult> deleteFileIfMatches(
   Future<void> Function(String path)? beforeFinalCheck,
   Future<void> Function(String path)? afterFinalRead,
   CoordinationCheck? expect,
+  bool readInTurns = false,
 }) async {
   if ((bytes == null) == (identity == null)) {
     throw ArgumentError('give exactly one of bytes and identity');
   }
+  if (readInTurns && identity == null) throw ArgumentError('readInTurns needs an identity');
   return coordinated(
     CoordinatedWrite([
       CoordinationIntent(folderOf(target), CoordinationKind.write),
@@ -1269,6 +1403,7 @@ Future<DeleteResult> deleteFileIfMatches(
       beforeFinalCheck,
       afterFinalRead,
       expect,
+      readInTurns,
     ),
     expect: expect,
   );
@@ -1287,6 +1422,7 @@ Future<DeleteResult> _deleteFileIfMatches(
   Future<void> Function(String path)? beforeFinalCheck,
   Future<void> Function(String path)? afterFinalRead,
   CoordinationCheck? expect,
+  bool readInTurns,
 ) async {
   // R-10, as in the replace.
   beforeRestore = _hookAndCheck(beforeRestore, expect);
@@ -1363,6 +1499,7 @@ Future<DeleteResult> _deleteFileIfMatches(
     beforeAsideDelete: beforeAsideDelete,
     beforeFinalCheck: beforeFinalCheck,
     afterFinalRead: afterFinalRead,
+    readInTurns: readInTurns,
   );
   if (drop.kind == DropKind.failed) {
     // A file that arrived at the old name is newer data: it goes back first.
@@ -1415,7 +1552,7 @@ Future<({bool restored, String? kept})> _keepForDelete(
   bool Function()? allowed,
 }) async {
   try {
-    if (await _retry(() => publishExclusiveUncoordinated(file, target, beforeOsCall: hook))) {
+    if (await _retry(() => _publishKept(file, target, hook))) {
       return (restored: true, kept: null);
     }
   } on FileSystemException {

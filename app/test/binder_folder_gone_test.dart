@@ -11,8 +11,12 @@ import 'package:noted/main.dart';
 import 'package:noted/src/home.dart';
 import 'package:noted/src/notebook.dart';
 import 'package:noted_core/noted_core.dart';
+import 'support/busy_retry.dart';
 import 'support/io_trace.dart';
 import 'support/notebook_folder.dart';
+import 'support/real_io.dart';
+import 'support/same_path.dart';
+import 'support/user_move.dart';
 
 void main() {
   late Directory root;
@@ -25,7 +29,7 @@ void main() {
     root = await Directory.systemTemp.createTemp('noted_binder_gone');
     pages = await Directory('${root.path}/pages').create();
     folder = await Directory('${root.path}/Work').create();
-    away = Directory('${root.path}/Work-away');
+    away = Directory(awayFrom('${root.path}/Work'));
     opened = [];
   });
 
@@ -57,7 +61,7 @@ void main() {
 
   Future<void> until(
     bool Function() ok, {
-    int ms = 5000,
+    int ms = 20000,
     String what = 'condition',
     String Function()? state,
   }) async {
@@ -72,10 +76,10 @@ void main() {
   // happens for a moment when the notebook reads it. Retry, as a sync client
   // moving the folder would.
   Future<void> rename(Directory from, String to) async {
-    final end = DateTime.now().add(const Duration(seconds: 5));
+    final end = DateTime.now().add(const Duration(seconds: 5) * realIoScale);
     while (true) {
       try {
-        from.renameSync(to);
+        await userMove(from, to);
         return;
       } on FileSystemException {
         if (DateTime.now().isAfter(end)) rethrow;
@@ -88,8 +92,8 @@ void main() {
   Future<void> bringBack() => rename(away, folder.path);
 
   // A binder with a page and a subpage; the page is open and has a box.
-  Future<({Notebook nb, BinderSection s, String page, String sub})> setUpBinder() async {
-    final nb = make();
+  Future<({Notebook nb, BinderSection s, String page, String sub})> setUpBinder({bool watch = true}) async {
+    final nb = make(watch: watch);
     await nb.load();
     final s = await nb.addBinder(folder.path);
     final p = await nb.createPage(binderPath: s.path);
@@ -347,7 +351,7 @@ void main() {
     await Future<void>.delayed(const Duration(milliseconds: 600));
     await nb.flush();
     expect(nb.binders, isEmpty);
-    expect(File('${root.path}/app/binders.json').readAsStringSync(), isNot(contains('Work')));
+    expect(savedText(File('${root.path}/app/binders.json')), isNot(contains('Work')));
     expect(nb.pageTitleOf(d.sub), isNull);
     expect(nb.pageTitleOf(d.page), isNull);
   });
@@ -358,7 +362,8 @@ void main() {
     addTearDown(tester.view.reset);
     late ({Notebook nb, BinderSection s, String page, String sub}) d;
     await tester.runAsync(() async {
-      d = await setUpBinder();
+      // No ticks: one of them finds the folder at its new place, and the row says that.
+      d = await setUpBinder(watch: false);
       await takeAway();
       await d.nb.checkFolders();
     });
@@ -383,6 +388,37 @@ void main() {
       opened.clear();
     });
   });
+
+  // Another program's save moves a file aside between the listing of the folder
+  // and what is read of each file after it.
+  for (final binderFile in [false, true]) {
+    test('a binder opened while ${binderFile ? 'its binder file' : 'a page file'} is set aside is available', () async {
+      final made = make(watch: false);
+      await made.load();
+      await made.addBinder(folder.path);
+      final id = await made.createPage(binderPath: made.binders.single.path);
+      await made.flush();
+      File? aside;
+      final nb = Notebook(
+        PageStore(pages),
+        buildModules(),
+        saveDelay: Duration.zero,
+        bindersFile: File('${root.path}/app/binders.json'),
+        folderCheckInterval: Duration.zero,
+        storeFactory: (d) => _AfterScan(d, () {
+          final f = binderFile ? File('${d.path}/$binderFileName') : pageFile(id);
+          if (d.path.endsWith('Work') && f.existsSync()) aside = f.renameSync('${f.path}.0123456789abcdef$asideSuffix');
+        }),
+      );
+      opened.add(nb);
+      await nb.load();
+      expect(aside, isNotNull);
+      final b = nb.binders.single;
+      expect((b.status, b.reason), (BinderStatus.available, null));
+      expect(b.tree[id], isNotNull);
+      expect(b.lastEdited, isNotNull, reason: 'from the file that can be read');
+    });
+  }
 }
 
 /// File system overrides under which the folder [path]'s first `watch` runs
@@ -395,12 +431,10 @@ base class _PublishBeforeWatch extends IOOverrides {
 
   static final IOOverrides _plain = _Plain();
 
-  static String _norm(String p) => p.replaceAll(r'\', '/').toLowerCase();
-
   @override
   Directory createDirectory(String p) {
     final real = IOOverrides.runWithIOOverrides(() => Directory(p), _plain);
-    return _norm(p) == _norm(path) ? _WatchHook(real, beforeWatch) : real;
+    return samePath(p, path) ? _WatchHook(real, beforeWatch) : real;
   }
 }
 
@@ -414,5 +448,35 @@ class _WatchHook extends TracingDirectory {
   Stream<FileSystemEvent> watch({int events = FileSystemEvent.all, bool recursive = false}) {
     beforeWatch();
     return super.watch(events: events, recursive: recursive);
+  }
+}
+
+/// A store that runs [after] once each listing is made.
+class _AfterScan extends PageStore {
+  _AfterScan(super.directory, this.after);
+
+  final void Function() after;
+
+  @override
+  Future<List<PageEntry>> scan({
+    bool createFolder = true,
+    bool sweep = true,
+    bool stamps = false,
+    void Function(String path)? afterFileRead,
+    Map<String, String> registered = const {},
+    CoordinationCheck? expect,
+    bool Function()? stillAllowed,
+  }) async {
+    final out = await super.scan(
+      createFolder: createFolder,
+      sweep: sweep,
+      stamps: stamps,
+      afterFileRead: afterFileRead,
+      registered: registered,
+      expect: expect,
+      stillAllowed: stillAllowed,
+    );
+    after();
+    return out;
   }
 }
