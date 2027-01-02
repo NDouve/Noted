@@ -143,7 +143,8 @@ bool _leave(BuildContext context) {
   return true;
 }
 
-// A title in at most two lines, with the whole of it as a tooltip where it is cut.
+// A title in at most two lines, with the whole of it as a tooltip where it is cut. It is
+// the one tooltip of a node that is there: a list row, or the header.
 class _KeptTitle extends StatelessWidget {
   const _KeptTitle(this.title, {this.textKey, this.style});
 
@@ -164,7 +165,7 @@ class _KeptTitle extends StatelessWidget {
       final cut = painter.didExceedMaxLines;
       painter.dispose();
       final text = Text(title, key: textKey, style: style, maxLines: 2, overflow: TextOverflow.ellipsis);
-      return cut ? Tooltip(message: title, child: text) : text;
+      return cut ? NotedTooltip(message: title, ownNode: false, child: text) : text;
     },
   );
 }
@@ -451,6 +452,7 @@ class _KeptPageViewState extends State<KeptPageView> {
                   children: [
                     Expanded(
                       child: Semantics(
+                        container: true,
                         header: true,
                         child: _KeptTitle(_page?.title ?? '', textKey: const ValueKey('kept-page-title'), style: type.boxTitle),
                       ),
