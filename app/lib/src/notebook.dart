@@ -5327,7 +5327,8 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   // now, read synchronously: for the last checks of a write.
   bool _typeAllowedOnDisk(PageMeta m, String typeId) {
     final loc = _placeOf(m.id);
-    return typeAllowedAboveSync(m, typeId, filesOf: _pathId.keysOf, binderFile: _isStandaloneLoc(loc) ? null : _binderStore(Directory(loc)).file.path);
+    final own = File(_pathId.keyOf(m.id) ?? '').parent.path; // a page above elsewhere, on a silent drive, counts as one that can't be read (0316)
+    return typeAllowedAboveSync(m, typeId, filesOf: (id) => _pathId.keysOf(id).where((f) => File(f).parent.path == own || !_gate.isSilent(File(f).parent.path)), binderFile: _isStandaloneLoc(loc) ? null : _binderStore(Directory(loc)).file.path);
   }
 
   // Whether page [id] counts as Guarded for the pages under it (0109), by what

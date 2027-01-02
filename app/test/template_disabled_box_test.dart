@@ -6,6 +6,7 @@
 // also of a type the page disallows (run-diff-7 R-2): enabling the type on a
 // page made from the template gives the steward no access.
 
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -15,7 +16,9 @@ import 'package:noted/src/notebook.dart';
 import 'package:noted_box_flow/noted_box_flow.dart';
 import 'package:noted_core/noted_core.dart';
 
+import 'support/counting_io.dart';
 import 'support/notebook_folder.dart';
+import 'support/same_path.dart';
 import 'support/spy_modules.dart';
 
 void main() {
@@ -40,6 +43,34 @@ void main() {
     await deleteTestFolder(root);
   });
 
+
+  // 0316: the folder of a page above may be on a drive that went silent since.
+  test('the page above is in another folder, whose drive is silent: no call that blocks there, and the box counts as off', () async {
+    final page = nb.currentId!;
+    final other = Directory('${root.path}/other')..createSync();
+    final loc = await nb.addStandaloneFolder(other.path);
+    final above = await nb.createPage(folderPath: loc);
+    await nb.open(page);
+    nb.current!.insertBox(commitBox(createBox(codec, const Bounds(40, 40, 600, 300)), codec, (stewardNewFlowData([
+      {'op': 'addItem', 'id': 'p1', 'title': 'Core'},
+    ], code: 'CODE1') as FlowOpsApplied).data.withTop({flowReviewKey: {'of': 'May'}})));
+    await nb.flush();
+    final f = File('${root.path}/pages/$page.canvas');
+    final p = readPage(f.readAsStringSync());
+    f.writeAsStringSync(writePage(p.withMeta(p.meta.withParent(above))));
+    await nb.checkFile(f.path);
+    Object? review(NotedTemplate t) => (jsonDecode(t.page.nodes.whereType<BoxRecord>().single.data!.text) as Map)[flowReviewKey];
+    expect(review(await nb.savePageAsTemplate(page, name: 'A')), isNull, reason: 'decoded: a template has no review');
+
+    nb.driveGateForTest
+      ..limit = const Duration(milliseconds: 60)
+      ..question = (d) => samePath(d, other.path) ? Completer<Object?>().future : Future.value();
+    expect(await nb.driveGateForTest.answers(other.path, hold: false), isFalse);
+    final io = IoLog();
+    final made = await countingIo(io, () => nb.savePageAsTemplate(page, name: 'B'));
+    expect(io.blockingIn(other.path), isEmpty);
+    expect(review(made), isNotNull, reason: 'not decoded');
+  });
   test('a template made with the flow type disallowed carries no owner and no level, and keeps the content', () async {
     final owned = (stewardNewFlowData([
       {'op': 'addItem', 'id': 'p1', 'title': 'Core'},
