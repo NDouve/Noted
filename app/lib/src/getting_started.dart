@@ -40,6 +40,9 @@ const String _folderName = 'Getting started';
 // else in it.
 const String _idPrefix = '6e6f74656400';
 
+// The same for the box ids: new ones keep a copied box link in its own copy.
+const String _boxPrefix = 'b00000000000';
+
 /// Where the asset is unpacked from. Tests replace it.
 @visibleForTesting
 Directory Function() gettingStartedTempRoot = () => Directory.systemTemp;
@@ -183,11 +186,12 @@ Future<String> _freeTitle(Notebook notebook, String parent) async {
 
 // The files of [asset] as a binder titled [title] with ids of its own: by their
 // path in a `.zip`. Only the binder file and the pages are rewritten, and in
-// them only the ids (and the title).
+// them only the ids of binder, pages and boxes (and the title).
 Map<String, Uint8List> _ownCopy(Uint8List asset, String title) {
   final zip = ZipReader(asset, ImportLimits.desktop);
   final prefix = newId().substring(0, _idPrefix.length);
-  String own(String text) => text.replaceAll(_idPrefix, prefix);
+  final boxPrefix = newId().substring(0, _boxPrefix.length);
+  String own(String text) => text.replaceAll(_idPrefix, prefix).replaceAll(_boxPrefix, boxPrefix);
   return {
     for (final name in zip.names)
       '$title/${own(name.substring(name.indexOf('/') + 1))}': switch (name.split('/').last) {

@@ -22,7 +22,8 @@ final int _time = DateTime.utc(2026).millisecondsSinceEpoch;
 final RegExp _fixedId = RegExp(r'^(6e6f74656400|[a-e]0{11})[0-9a-f]{4}$');
 
 // This computer's name, its user and home folder, from the environment. A name
-// shorter than 4 letters is not looked for: it would hit ordinary words.
+// shorter than 4 letters is not looked for: it would hit ordinary words. Nor is
+// one that is a device label of the sample: it stands there for every computer.
 List<(String, Pattern)> _mine() {
   final env = Platform.environment;
   final names = {
@@ -32,7 +33,7 @@ List<(String, Pattern)> _mine() {
   return [
     for (final e in names.entries)
       for (final n in {...e.value.nonNulls})
-        if (n.length >= 4)
+        if (n.length >= 4 && !_devices.any((d) => d.toLowerCase() == n.toLowerCase()))
           (e.key, RegExp('(?<![A-Za-z0-9])${RegExp.escape(n)}(?![A-Za-z0-9])', caseSensitive: false)),
     // With `/` for every separator, as the text is read below.
     for (final h in {env['HOME'], env['USERPROFILE']}.nonNulls)

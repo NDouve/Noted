@@ -737,10 +737,17 @@ void main() {
     final id = Binder.parse(File('$folder$_sep$binderFileName').readAsStringSync()).id;
     final prefix = id.substring(0, 12);
     expect(prefix, isNot('6e6f74656400'));
-    String shipped(String text) => text.replaceAll(prefix, '6e6f74656400');
-    final files = {
+    final own = {
       for (final f in Directory(folder).listSync(recursive: true).whereType<File>())
-        shipped('Getting started/${f.path.substring(folder.length + 1).replaceAll(_sep, '/')}'): f.readAsBytesSync(),
+        f.path.substring(folder.length + 1).replaceAll(_sep, '/'): f,
+    };
+    expect(own.keys.where((path) => path.contains('6e6f74656400')), isEmpty, reason: 'file and folder names');
+    final aPage = own.entries.firstWhere((e) => e.key.endsWith(PageStore.extension)).value;
+    final boxPrefix = readPage(aPage.readAsStringSync()).nodes.first.id.substring(0, 12);
+    expect(boxPrefix, isNot('b00000000000'), reason: 'box ids of its own');
+    String shipped(String text) => text.replaceAll(prefix, '6e6f74656400').replaceAll(boxPrefix, 'b00000000000');
+    final files = {
+      for (final MapEntry(key: path, value: f) in own.entries) shipped('Getting started/$path'): f.readAsBytesSync(),
     };
     expect(files.keys.toSet(), made.keys.toSet());
     for (final MapEntry(key: name, value: bytes) in files.entries) {
@@ -749,6 +756,7 @@ void main() {
       } else if (name.endsWith(PageStore.extension)) {
         // No id of the shipped sample is left, so none of its pages is linked to.
         expect(utf8.decode(bytes), isNot(contains('6e6f74656400')), reason: name);
+        expect(utf8.decode(bytes), isNot(contains('b00000000000')), reason: name);
         expect(shipped(utf8.decode(bytes)), utf8.decode(made[name]!), reason: name);
       } else {
         expect(bytes, made[name], reason: name);
