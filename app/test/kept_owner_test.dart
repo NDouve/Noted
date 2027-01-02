@@ -428,4 +428,118 @@ void main() {
     expect(pages, hasLength(2), reason: 'set-up');
     expect(SpyCalls.total(spyDrawing), 0);
   });
+
+  // Both binders have the page, under pages above with one id in each (the one at [far] is a copy).
+  for (final (off, levels) in [for (final l in [1, 2]) for (final o in ['nothing', 'above, in its own folder', 'above, in the first binder', 'unreadable above']) (o, l)]) {
+    group('a page $levels below the top, in the copy of a binder; off: $off:', () {
+      const box = 'd000000000000001';
+      final ids = ['aaaaaaaaaaaaaaaa', 'bbbbbbbbbbbbbbbb'].take(levels).toList();
+      final strict = off.contains('own') || off.contains('unreadable');
+      late String its;
+      late NotedPage base;
+      NotedPage drawn(List<double> ys) => base.replaceNode(withStrokes(base.node(box)! as BoxRecord, [for (final y in ys) spyStroke('s$y', y)]));
+      BoxRecord boxOf(NotedPage p) => p.nodes.whereType<BoxRecord>().single;
+      BoxRecord inFile() => boxOf(readPage(File('$far/$page.canvas').readAsStringSync()));
+      Future<RecoveryEntry> edit(List<double> ys, {int month = 1, RecoveryLanded? landed}) => store().write(
+        folder: its, page: drawn(ys), baseText: writePage(base), time: DateTime.utc(2026, month), freshSlot: true, landed: landed);
+
+      void writeAbove(String at, {required bool typeOff}) {
+        for (final (i, id) in ids.indexed) {
+          final top = id == ids.last;
+          final m = PageMeta.create(id: id, title: 'Above $i', order: 0).withParent(top ? null : ids[i + 1]);
+          File('$at/$id.canvas').writeAsStringSync(writePage(NotedPage.create(top && typeOff ? m.withBoxType(spyDrawing, false) : m)));
+        }
+      }
+
+      // [listed]: the first binder has the page too; else it is in neither, as its file came back unseen.
+      Future<void> beside(List<double> there, {bool listed = true, bool unfinished = false}) async {
+        final was = readPage(text);
+        base = was.withMeta(was.meta.withParent(ids.first)).insertNode(spyDrawingBox(box, [spyStroke('s30.0', 30)]));
+        // Once kept beside, the page is listed: the tree has only its own binder's above then.
+        if (!unfinished || !strict) writeAbove(work, typeOff: off.contains('first binder'));
+        listed ? File('$work/$page.canvas').writeAsStringSync(writePage(base)) : await userDelete(File('$work/$page.canvas'));
+        await restart();
+        Directory(far).createSync();
+        File('$far/$binderFileName').writeAsStringSync(other.write());
+        writeAbove(far, typeOff: off.contains('own'));
+        if (off.contains('unreadable')) File('$far/${ids.last}.canvas').writeAsStringSync('{');
+        File('$far/$page.canvas').writeAsStringSync(writePage(drawn(there)));
+        await nb.addBinder(far);
+        its = nb.binders.firstWhere((b) => b.path != folder).path;
+        await nb.flush();
+        if (!listed) {
+          final file = File('$far/$page.canvas'), now = file.readAsStringSync();
+          await userDelete(file);
+          await nb.filesChanged({file.path});
+          await nb.checkFolders();
+          if (unfinished) {
+            File('$far/$page.canvas.1700000000000000-0.tmp').writeAsStringSync(writePage(drawn([30, 60]).withMeta(base.meta.withTitle('Of the save'))));
+            await restart();
+            await nb.unfinishedIdleForTest;
+          }
+          file.writeAsStringSync(now);
+        }
+        expect(nb.binderOfPage(page), listed ? folder : null, reason: 'set-up');
+        if (!unfinished || !strict) expect(nb.binderOfPage(ids.last), folder, reason: 'set-up');
+        SpyCalls.reset();
+      }
+
+      void expectBox(BoxRecord b, {bool counted = true}) {
+        if (counted || !strict) expect(SpyCalls.total(spyDrawing), strict ? 0 : greaterThan(0), reason: 'read or not');
+        expect(b.isConflicted, strict, reason: 'merged or not');
+        expect(b.data!.text.contains('"s60.0"') && b.data!.text.contains('"s90.0"'), !strict);
+      }
+
+      test('opening its kept edits', () async {
+        await beside([30]);
+        await edit([30, 60]);
+        await edit([30, 90], month: 2);
+        await replay();
+        SpyCalls.reset();
+        await nb.openKept(nb.recoveryDamaged.firstWhere((u) => nb.canOpenKept(u.path)).path);
+        expect(nb.currentId, isNot(page), reason: 'set-up');
+        expectBox(boxOf(nb.current!.page));
+        expect(nb.disallowedBoxTypesFor(nb.currentId!).contains(spyDrawing), strict);
+        expect(nb.boxTypeAvailabilityFor(nb.currentId!, spyDrawing).allowed, !strict);
+        expect(nb.current!.fileDisallowedTypes.contains(spyDrawing), strict);
+      });
+
+      test('an edit kept beside one that is there', () async {
+        await beside([30]);
+        for (final y in [60.0, 90.0]) {
+          expect((await nb.keepClosedForTest(drawn([30, y]), base, its)).kind, KeepKind.kept);
+        }
+        expectBox(boxOf(readPage(read(files().single)['page'] as String)));
+      });
+
+      test('an edit that lands in its file', () async {
+        await beside([30, 90], listed: false);
+        await edit([30, 60]);
+        SpyCalls.reset();
+        await replay();
+        // Once landed the page is listed: its entry goes by the tree, where the one above is the first binder's.
+        expectBox(inFile(), counted: false);
+      });
+
+      test('whether an entry may go that its file holds no more', () async {
+        await beside([30, 90]);
+        await edit([30, 60], landed: RecoveryLanded.settle(out: File('$far/$page.canvas').readAsStringSync(), superseded: true));
+        await nb.refreshRecoveryIndexForTest();
+        SpyCalls.reset();
+        await replay();
+        expect(SpyCalls.total(spyDrawing), strict ? 0 : greaterThan(0));
+        expect(files(), strict ? isNotEmpty : isEmpty);
+      });
+
+      if (!off.contains('unreadable')) {
+        test('an unfinished save kept beside it', () async {
+          await beside([30, 90], listed: false, unfinished: true);
+          SpyCalls.reset();
+          await nb.keepUnfinishedSave(nb.unfinishedSaves.single.path);
+          expect([for (final f in Directory(far).listSync().whereType<File>()) if (f.path.endsWith('.canvas')) f], hasLength(levels + 2), reason: 'set-up');
+          expect(SpyCalls.total(spyDrawing), strict ? 0 : greaterThan(0));
+        });
+      }
+    });
+  }
 }

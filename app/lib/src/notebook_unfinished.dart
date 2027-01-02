@@ -927,6 +927,7 @@ extension NotebookUnfinishedSaves on Notebook {
   ) async {
     final id = saved.id;
     final st = _storeOf(loc);
+    final at = await _rulesRead(_rulesAt(loc), id, [now]);
     final copy =
         NotedTemplate.forPage(
           name: saved.meta.title,
@@ -939,7 +940,7 @@ extension NotebookUnfinishedSaves on Notebook {
               ),
             ),
             modules.codecs,
-            skipTypes: _typesOffUnder(id, [now.meta], at: _rulesAt(loc)),
+            skipTypes: _typesOffUnder(id, [now.meta], at: at),
             dropTypes: const {stewardBoxTypeId, stewardInboxTypeId},
           ),
         ).instantiatePage(

@@ -3550,6 +3550,48 @@ void main() {
       expect(reasons(nb), hasLength(1));
     });
 
+    for (final off in [false, true]) {
+      test('2a. the same for a subpage in the copy of a binder, whose page above is ${off ? 'off in its own folder: held, nothing decoded' : 'on: the edit lands'}', () async {
+        const above = 'aaaaaaaaaaaaaaaa';
+        final m = PageMeta.create(id: above, title: 'Above', order: 0);
+        final first = Directory('${folder.path}-first')..createSync();
+        addTearDown(() => deleteTestFolder(first));
+        File('${first.path}/$above.canvas').writeAsStringSync(writePage(NotedPage.create(m)));
+        final nb = make(recovery: recDir());
+        await nb.load();
+        final one = await nb.addBinder(first.path);
+        File('${folder.path}/$above.canvas').writeAsStringSync(writePage(NotedPage.create(off ? m.withBoxType('test.ai', false) : m)));
+        final s = await nb.addBinder(folder.path);
+        final p = await nb.createPage(binderPath: s.path);
+        nb.current!.insertBox(box('ba', text: 'old'));
+        await nb.flush();
+        final code = await issue('ba');
+        await nb.createPage(binderPath: s.path); // p is closed now
+        await nb.flush();
+        final file = File('${folder.path}/$p.canvas');
+        final was = readPage(file.readAsStringSync());
+        final page = was.withMeta(was.meta.withParent(above));
+        await userDelete(file);
+        await nb.filesChanged({file.path});
+        await nb.checkFolders();
+        await idle(nb);
+        expect((nb.binderOfPage(p), nb.binderOfPage(above)), (null, one.path), reason: 'set-up');
+        await nb.recoveryStoreForTest!.write(
+          folder: folder.path,
+          page: page.replaceNode(box('ba', text: 'new')),
+          baseText: writePage(page),
+          time: DateTime.now(),
+          ai: RecoveryAiOrigin(code: stored(code).id, hash: stored(code).hash, box: 'ba', mode: 'replace'),
+        );
+        file.writeAsStringSync(writePage(page));
+        _Codec.decodes = 0;
+        await replay(nb);
+        expect(file.readAsStringSync(), contains(off ? 'old' : 'new'));
+        expect(entryFiles(), hasLength(off ? 1 : 0));
+        if (off) expect((_Codec.decodes, reasons(nb).length), (0, 1));
+      });
+    }
+
     // R-2 (2026-12-20): the replay's write is not marked landed while the file
     // does not hold it; the entry retires only once it does, and lands once.
     test('2b. the older version put back during the replay\'s cleanup: no early landed mark, the append lands once', () async {

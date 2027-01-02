@@ -222,6 +222,52 @@ List<List<PageMeta>> chainsAsRead(
   if (moved) listed ? there() : [known.first, if (inFolder()) unlistedParent(known.first.parentId!, types)],
 ];
 
+/// The header [m] of a page that is not the one listed with its id, then those
+/// above it in its own folder: the [listed] ones there, else those read ahead
+/// ([readAbove]; null: surely no such page, which ends the chain as in the page
+/// tree, 0027). One that is neither couldn't be read: [types] are off there.
+/// A parent without the shape of a page id ([ids]) is none, and a loop ends at
+/// its first repeat.
+List<PageMeta> chainBeside(
+  PageMeta m, {
+  required RegExp ids,
+  required PageMeta? Function(String id) listed,
+  required Map<String, PageMeta?> above,
+  required Iterable<String> types,
+}) {
+  final chain = [m], seen = {m.id};
+  for (var to = m.parentId; to != null && seen.add(to) && ids.hasMatch(to); to = chain.last.parentId) {
+    final h = listed(to) ?? above[to];
+    if (h == null && above.containsKey(to)) break;
+    chain.add(h ?? unlistedParent(to, types));
+  }
+  return chain;
+}
+
+/// [above] with what [read] finds of the pages above [headers] that [chainBeside]
+/// would look for. One it can't tell of (null) is left out.
+Future<Map<String, PageMeta?>> readAbove(
+  Iterable<PageMeta> headers, {
+  required RegExp ids,
+  required PageMeta? Function(String id) listed,
+  required Map<String, PageMeta?> above,
+  required Future<({PageMeta? meta})?> Function(String id) read,
+}) async {
+  final out = {...above};
+  for (final m in headers) {
+    final seen = {m.id};
+    for (var to = m.parentId; to != null && seen.add(to) && ids.hasMatch(to);) {
+      if (listed(to) == null && !out.containsKey(to)) {
+        final r = await read(to);
+        if (r == null) break;
+        out[to] = r.meta;
+      }
+      to = (listed(to) ?? out[to])?.parentId;
+    }
+  }
+  return out;
+}
+
 /// The strictest AI access of a page among its [chains], each judged by itself.
 AiAccess strictestAccess(Iterable<List<PageMeta>> chains, Binder? binder) =>
     chains.map((c) => effectiveAiAccess(c, binder: binder).value).reduce(AiAccess.strictest);
