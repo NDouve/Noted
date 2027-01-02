@@ -1275,7 +1275,7 @@ extension NotebookFolders on Notebook {
       final stands = rec.standsNow(c.key.freshGen);
       final standing = index.where((e) => e.key == stands).firstOrNull;
       final gone = standing == null;
-      final landed = standing != null && rec.isLanded(standing.gen, standing.ai);
+      final landed = standing != null && rec.isLanded(standing.name, standing.ai);
       if (copy && !landed && !_listSaved(c.to, c.id)) continue;
       if (_disposed || !_carriedKept.remove(c)) continue;
       if (!copy && !gone && !landed) {
@@ -1332,7 +1332,7 @@ extension NotebookFolders on Notebook {
           if (_sameEdit(o, e)) o,
       ];
       // A copy marked as landed is only waiting to be deleted: it may be one that was taken back.
-      if (copies.isEmpty || copies.any((o) => rec.isLanded(o.gen, o.ai) || o.isDone)) return false;
+      if (copies.isEmpty || copies.any((o) => rec.isLanded(o.name, o.ai) || o.isDone)) return false;
       if (!await rec.transaction((tx) => tx.verify(copies.first)) || _loc[e.pageId] != listed || _locOfFolder(e.folder) != null) return false;
       return await _twoKeys(rec, e, e.folder) ?? false;
     } on Object catch (ex) {

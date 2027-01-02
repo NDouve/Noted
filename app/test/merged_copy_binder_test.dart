@@ -411,7 +411,7 @@ void main() {
     test('two files of one key, and the one of the page\'s binder landed: the other binder\'s stays', () async {
       final two = await twoThere();
       final text = File(two.first).readAsStringSync(), own = (await entries()).firstWhere((e) => e.file.path == two.own);
-      nb.recoveryStoreForTest!.markLanded(own.gen, own.ai); // as a save does whose entry could not be deleted
+      nb.recoveryStoreForTest!.markLanded(own.name, own.ai); // as a save does whose entry could not be deleted
       for (final pass in ['the first pass', 'the second', 'the third']) {
         await due();
         expect(File(two.own).existsSync(), isFalse, reason: 'landed');

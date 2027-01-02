@@ -2214,12 +2214,12 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   // the page, or is none of those [e] was made over. Without that a start merges [x]
   // again, over a page that has [e] already, and so [e] isn't marked or let go before.
   bool _marked(RecoveryStore rec, RecoveryEntry x, RecoveryEntry e) =>
-      x.landed != null || !_hasLanded(x) && !rec.isLanded(x.gen, x.ai) && x.pageText != e.baseText;
+      x.landed != null || !_hasLanded(x) && !rec.isLanded(x.name, x.ai) && x.pageText != e.baseText;
 
   // Whether [e] can go while the older [x] stays: a start would settle [x] from the
   // page as it is now, not from the one before [e].
   bool _standsAlone(RecoveryStore rec, RecoveryEntry x, RecoveryEntry e) {
-    if (rec.isLanded(x.gen, x.ai) || !_marked(rec, x, e)) return false;
+    if (rec.isLanded(x.name, x.ai) || !_marked(rec, x, e)) return false;
     final mark = x.landed;
     if (mark == null) return true;
     return mark == (_markOf(x.key) ?? mark) && (mark.out != e.baseText || e.baseText == e.pageText);
@@ -2233,7 +2233,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       RecoveryEntry? now() => rec.indexEntries.where((x) => x.key == old.key && !x.isDone).firstOrNull;
       final x = now();
       if (x == null) continue;
-      if (rec.isLanded(x.gen, x.ai)) {
+      if (rec.isLanded(x.name, x.ai)) {
         await _deleteGens(rec, [x.key], null);
       } else if (_superseded.containsKey(x.key)) {
         await _retireSuperseded(rec, x);
@@ -2310,7 +2310,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       if (mark == null || _disposed || _lockProblem() != null) return;
       final e = rec.indexEntries.where((x) => x.key == gen).firstOrNull;
       if (e == null || e.landed == mark) return;
-      if (_doneEntry(e) || rec.isLanded(e.gen, e.ai)) return; // done is terminal: a stale settle state never replaces it
+      if (_doneEntry(e) || rec.isLanded(e.name, e.ai)) return; // done is terminal: a stale settle state never replaces it
       if (_olderThan(rec, e).any((x) => !_marked(rec, x, e))) return; // its turn comes after theirs
       await rec.writeLandedMark(e, mark);
     } on Object catch (ex) {
@@ -2489,7 +2489,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   // An AI write held back (see [_isHeldAi]) is not waiting either: it doesn't
   // make its page a preview, block reopening or refuse a keep.
   bool _waitingEntry(RecoveryStore rec, RecoveryEntry e) =>
-      !rec.isLanded(e.gen, e.ai) && !_superseded.containsKey(e.key) && !_consumedCopies.containsKey(e.key) && !_isHeldAi(e) && !_isKeptCopy(e);
+      !rec.isLanded(e.name, e.ai) && !_superseded.containsKey(e.key) && !_consumedCopies.containsKey(e.key) && !_isHeldAi(e) && !_isKeptCopy(e);
 
   // An AI write kept in recovery (0229, amended) --------------------------------
 
@@ -2628,7 +2628,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   // not held: the entry waits as any kept entry does.
   bool _isHeldAi(RecoveryEntry e) {
     if (e.ai == null || e.isDone) return false;
-    if (_recovery?.isLanded(e.gen, e.ai) ?? false) return false;
+    if (_recovery?.isLanded(e.name, e.ai) ?? false) return false;
     if (_aiHeld.containsKey(e.key)) return true;
     if (e.landed != null || _landedText.containsKey(e.key) || _superseded.containsKey(e.key)) return false;
     if (_aiApproved.contains(e.key)) return false;
@@ -3036,7 +3036,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       if (rec != null)
         for (final e in rec.indexEntries)
           if (e.pageId == id)
-            '${e.key} landed=${rec.isLanded(e.gen, e.ai)} consumed=${_consumedCopies.containsKey(e.key)} waiting=${_waitingEntry(rec, e)} hasBase=${e.baseText != null}',
+            '${e.key} landed=${rec.isLanded(e.name, e.ai)} consumed=${_consumedCopies.containsKey(e.key)} waiting=${_waitingEntry(rec, e)} hasBase=${e.baseText != null}',
     ];
     final open = _current?.page.id == id;
     return 'busy=${_busy[id]} detached=${_detached[id]} open=$open trouble=${_trouble.pageId == id ? _trouble.kind : 'none'} '
@@ -3902,7 +3902,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     final key = _key(path);
     return {
       for (final e in rec.indexEntries)
-        if (_key(e.folder) == key && isKeptEdit(e) && !rec.isLanded(e.gen, e.ai) && !_superseded.containsKey(e.key)) e.pageId,
+        if (_key(e.folder) == key && isKeptEdit(e) && !rec.isLanded(e.name, e.ai) && !_superseded.containsKey(e.key)) e.pageId,
     }.length;
   }
 
@@ -7913,7 +7913,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
         if (_consumedCopies[x.key] case final m? when x.consumed != m.record) await _persistConsumed(rec, m);
       }
       for (final e in _byTime(_following.contains(_key(fromFolder)) ? rec.entriesFor(fromFolder, p) : _entriesIn(rec, fromFolder, p))) {
-        if (rec.isLanded(e.gen, e.ai)) {
+        if (rec.isLanded(e.name, e.ai)) {
           landed.add(e.key);
         } else if (_superseded.containsKey(e.key) || _unadoptable.contains(e.key) || _isKeptCopy(e) && (!copies || preexisting)) {
           // Superseded (or a kept copy): neither merged nor carried to the new key (a copy would
@@ -8007,7 +8007,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       }
       done.addAll(mine);
     }
-    if (landed.isNotEmpty) await _deleteGens(rec, landed, null, only: (e) => rec.isLanded(e.gen, e.ai));
+    if (landed.isNotEmpty) await _deleteGens(rec, landed, null, only: (e) => rec.isLanded(e.name, e.ai));
     return done;
   }
 
@@ -12133,7 +12133,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     final rec = _recovery;
     if (rec != null) {
       for (final e in rec.indexEntries) {
-        if (_key(e.folder) == key && isKeptEdit(e) && !rec.isLanded(e.gen, e.ai) && !_superseded.containsKey(e.key)) return true;
+        if (_key(e.folder) == key && isKeptEdit(e) && !rec.isLanded(e.name, e.ai) && !_superseded.containsKey(e.key)) return true;
       }
     }
     return false;
@@ -19430,7 +19430,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
             rec.indexEntries.any(
               (e) =>
                   e.pageId == pageId &&
-                  !rec.isLanded(e.gen, e.ai) &&
+                  !rec.isLanded(e.name, e.ai) &&
                   !_superseded.containsKey(e.key) &&
                   !nothingOfIt(e),
             ));
@@ -22015,7 +22015,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   ) async {
     final text = writePage(published.page);
     for (final e in entries) {
-      if (session.own.containsKey(e.key) && !rec.isLanded(e.gen, e.ai) && e.baseText == published.over && e.pageText == text) return e.key;
+      if (session.own.containsKey(e.key) && !rec.isLanded(e.name, e.ai) && e.baseText == published.over && e.pageText == text) return e.key;
     }
     final time = DateTime.now().toUtc();
     final gen = rec.generationFor(folder, time, published.over, text);
@@ -22087,7 +22087,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       final stay = <String>{}; // could not go: nor can the newer ones ([_olderFirst])
       for (final e in rest) {
         if (e.key == written.key || e.key == first) continue;
-        if (!session.own.containsKey(e.key) && !rec.isLanded(e.gen, e.ai)) continue;
+        if (!session.own.containsKey(e.key) && !rec.isLanded(e.name, e.ai)) continue;
         if (e.ai != null && !done.contains(e.key)) continue; // an AI-origin entry is never deleted by a keep
         if (_superseded.containsKey(e.key)) continue; // only its guarded delete removes it
         if ((_landedText.containsKey(e.key) || _unadoptable.contains(e.key)) && !done.contains(e.key)) continue; // a settle entry is kept
@@ -22163,7 +22163,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     final done = {for (final e in entries) if (e.isDone) e.key};
     final consumed = _notFolded(entries);
     for (final e in sorted) {
-      if (rec.isLanded(e.gen, e.ai) || _superseded.containsKey(e.key) || consumed.contains(e.key) || _isKeptCopy(e)) continue; // deleted, never merged
+      if (rec.isLanded(e.name, e.ai) || _superseded.containsKey(e.key) || consumed.contains(e.key) || _isKeptCopy(e)) continue; // deleted, never merged
       final NotedPage eb;
       if (e.baseText == null) {
         eb = NotedPage.create(e.page.meta);
@@ -22273,12 +22273,12 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   // deleted before one that it was made over, and joins them when it can't go. One
   // that stays only for a file it holds is replaced by a kept copy ([_keepAsCopy]).
   Future<bool> _deleteStoodFor(RecoveryStore rec, RecoveryTx tx, RecoveryEntry e, bool Function() survives, Set<String> stay) async {
-    final landed = e.isDone || rec.isLanded(e.gen, e.ai);
+    final landed = e.isDone || rec.isLanded(e.name, e.ai);
     bool held() => landed || survives();
     if (!e.isDone && _olderThan(rec, e).any((x) => stay.contains(x.key))) {
       stay.add(e.key);
       final stands = held();
-      if (stands) rec.markLanded(e.gen, e.ai);
+      if (stands) rec.markLanded(e.name, e.ai);
       return stands;
     }
     RetireOutcome? outcome;
@@ -22298,7 +22298,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       marked = await _markDone(tx, e, stillAllowed: held);
       stands = marked || held();
     }
-    if (stands) rec.markLanded(e.gen, e.ai);
+    if (stands) rec.markLanded(e.name, e.ai);
     if (!marked) stay.add(e.key);
     return stands;
   }
@@ -22467,7 +22467,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       // the page justified the delete (then they simply stay).
       if (!justified) {
         for (final e in entries) {
-          rec.markLanded(e.gen, e.ai);
+          rec.markLanded(e.name, e.ai);
         }
         for (final g in gens) {
           session?.own.remove(g);
@@ -22480,7 +22480,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
         for (final e in entries) {
           if (waits(e)) {
             if (!justified) {
-              rec.markLanded(e.gen, e.ai);
+              rec.markLanded(e.name, e.ai);
               session?.own.remove(e.key);
             }
             continue;
@@ -22492,7 +22492,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
           } on Object catch (ex) {
             debugPrint('Deleting a kept generation failed: $ex');
             if (!justified && !await _keepAsCopy(rec, tx, e)) {
-              rec.markLanded(e.gen, e.ai);
+              rec.markLanded(e.name, e.ai);
               await _markDone(tx, e);
             }
           } finally {
@@ -22514,7 +22514,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       debugPrint('Deleting kept generations failed: $ex');
       if (!justified) {
         for (final e in entries) {
-          rec.markLanded(e.gen, e.ai);
+          rec.markLanded(e.name, e.ai);
           if (!waits(e)) await _markDoneOutside(rec, e);
           session?.own.remove(e.key);
         }
@@ -22818,7 +22818,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     await _persistMissing(rec);
     // Landed leftovers are deleted, never merged (0130).
     if (rec.landedEntries.isNotEmpty) {
-      await _deleteGens(rec, [for (final e in rec.landedEntries) e.key], null, only: (e) => rec.isLanded(e.gen, e.ai));
+      await _deleteGens(rec, [for (final e in rec.landedEntries) e.key], null, only: (e) => rec.isLanded(e.name, e.ai));
     }
     await _keptFollowOpen(rec, onlyLoc);
     // Entries under a key other than the one their page is listed in go
@@ -22845,7 +22845,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       for (final e in todo) {
         if (_disposed) return;
         tried.add(e.key);
-        if (e.isDone || rec.isLanded(e.gen, e.ai)) continue; // only ever deleted
+        if (e.isDone || rec.isLanded(e.name, e.ai)) continue; // only ever deleted
         if (!rec.indexEntries.any((x) => x.key == e.key)) continue; // retired since the listing
         if (_isKeptCopy(e)) {
           await _retireCopy(rec, e);
@@ -22940,7 +22940,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       if (_locOfFolder(e.folder) == null) await _dropCarried(rec, e);
     }
     for (final e in [...rec.entriesOfPage(id)]..sort((a, b) => a.time.compareTo(b.time))) {
-      if (rec.isLanded(e.gen, e.ai) || carried.contains(e.key) || _isKeptCopy(e)) continue;
+      if (rec.isLanded(e.name, e.ai) || carried.contains(e.key) || _isKeptCopy(e)) continue;
       final loc = _locOfFolder(e.folder);
       if (loc == null || _isLocked(loc)) {
         all = false;
@@ -23011,7 +23011,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
         _replayHardFailure.remove(e.pageId);
         _noteWriteFailing(e.pageId, null);
         // The notice goes once the last kept entry of the page has replayed.
-        if (!rec.entriesOfPage(e.pageId).any((x) => x.key != e.key && isKeptEdit(x) && !rec.isLanded(x.gen, x.ai) && !_superseded.containsKey(x.key))) {
+        if (!rec.entriesOfPage(e.pageId).any((x) => x.key != e.key && isKeptEdit(x) && !rec.isLanded(x.name, x.ai) && !_superseded.containsKey(x.key))) {
           _clearKeptNotice(e.pageId);
         }
         return true;
@@ -23127,7 +23127,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       _dropConsumed(e.key);
     }
     if (_lockProblem() != null) {
-      if (!guarded) rec.markLanded(e.gen, e.ai);
+      if (!guarded) rec.markLanded(e.name, e.ai);
       return !guarded;
     }
     // Another entry that stands for [e] takes its place in the order: a move keeps the
@@ -23143,7 +23143,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     } on Object catch (ex) {
       debugPrint('Deleting a replayed recovery entry failed: $ex');
       if (!guarded && !await _keepAsCopyApart(rec, e)) {
-        rec.markLanded(e.gen, e.ai);
+        rec.markLanded(e.name, e.ai);
         await _markDoneOutside(rec, e);
       }
     } finally {
@@ -23195,7 +23195,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       if (!_disposed) _backoff.schedule();
       return false;
     }
-    rec.markLanded(e.gen, e.ai);
+    rec.markLanded(e.name, e.ai);
     _forgetRetired(e.key);
     again();
     return true;
@@ -31876,7 +31876,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       final adopt = _checkInstall(id, loc, st, target, token, inBinder);
       if (text != null) _dropStaleSuperseded(id, text);
       final entries = rec == null ? const <RecoveryEntry>[] : _entriesIn(rec, folder, id);
-      final landed = [for (final e in entries) if (rec != null && rec.isLanded(e.gen, e.ai)) e];
+      final landed = [for (final e in entries) if (rec != null && rec.isLanded(e.name, e.ai)) e];
       // A consumed copy's entry is not an edit waiting: the page opens editable.
       final pending = rec == null ? 0 : entries.where((e) => _waitingEntry(rec, e)).length;
       final NotedPage page;
@@ -31926,7 +31926,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     if (first.absent) first = await _retryOpenAbsent(id, token, target, readJob);
     if (first.landed.isNotEmpty && rec != null) {
       // Landed already: deleted, never merged (0130).
-      await _deleteGens(rec, [for (final e in first.landed) e.key], null, only: (e) => rec.isLanded(e.gen, e.ai));
+      await _deleteGens(rec, [for (final e in first.landed) e.key], null, only: (e) => rec.isLanded(e.name, e.ai));
     }
     if (first.done) return;
     if (first.ownsBusy) {
@@ -32611,7 +32611,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       }
       if (rec != null && lockOk) {
         if (!_firstListRuns(rec)) await _recoverPending();
-        await _deleteGens(rec, [for (final e in rec.landedEntries) e.key], null, only: (e) => rec.isLanded(e.gen, e.ai));
+        await _deleteGens(rec, [for (final e in rec.landedEntries) e.key], null, only: (e) => rec.isLanded(e.name, e.ai));
         // A held AI write is not waiting: it doesn't keep the backoff going.
         if (rec.indexEntries.any((e) => _keepsBackoff(rec, e))) again = true;
       } else if (rec != null && !lockOk) {
@@ -33191,7 +33191,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     setExiting(true, draining: true);
     final rec = _recovery;
     if (rec != null && rec.landedEntries.isNotEmpty) {
-      await _deleteGens(rec, [for (final e in rec.landedEntries) e.key], null, only: (e) => rec.isLanded(e.gen, e.ai)).timeout(
+      await _deleteGens(rec, [for (final e in rec.landedEntries) e.key], null, only: (e) => rec.isLanded(e.name, e.ai)).timeout(
         const Duration(seconds: 3),
         onTimeout: () {},
       );

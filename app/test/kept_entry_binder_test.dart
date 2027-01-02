@@ -424,7 +424,7 @@ void main() {
       final copy = writePage(e.page);
       await nb.recoveryStoreForTest!.transaction((tx) => tx.write(folder: folder, page: e.page, baseText: copy, time: DateTime.utc(2026, 2), freshSlot: true, binder: third, landed: RecoveryLanded.settle(out: copy, superseded: true)));
       await nb.removeBinder(folder);
-      nb.recoveryStoreForTest!.markLanded(e.gen);
+      nb.recoveryStoreForTest!.markLanded(e.name);
       await nb.addBinder(work);
       await replay();
       await restart();
@@ -541,7 +541,7 @@ void main() {
     await nb.filesChanged({'$at/$loose.canvas', '$work/$loose.canvas'});
     await nb.checkFolders();
     final own = await store.write(folder: folder, page: edit, baseText: writePage(was), time: DateTime.utc(2026, 2), freshSlot: true);
-    expect((own.editHash, own.file.path == theirs.file.path), (theirs.editHash, false), reason: 'set-up');
+    expect((own.gen, own.file.path == theirs.file.path), (theirs.gen, false), reason: 'set-up');
     final old = await store.write(folder: at, page: edit, baseText: writePage(was), time: DateTime.utc(2026)), there = File('$work/$loose.canvas');
     final text = there.readAsStringSync();
     store.hook = (point) async {
