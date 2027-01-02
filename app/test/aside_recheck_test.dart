@@ -240,10 +240,14 @@ void main() {
       addTearDown(() => nb.asideFinalReadHookForTest = null);
       final second = c.createBoxAt(const Bounds(10, 300, 0, 0));
       c.commit(second.id, modules.codecs.codecFor('noted.note')!.decode(doc('also mine'), 1));
+      // As in case 9: the listing can miss a file whose delete is renaming it.
+      var retired = false;
+      nb.syncHook = (point, _) async => retired |= point == 'copy-deleted';
       await nb.flush();
       expect(fired, isTrue);
       await until(
         () =>
+            retired &&
             nodeIds(nb.current!.page).containsAll({mine.id, second.id, theirBox.id}) &&
             names().every((n) => n == '$id.canvas'),
       );

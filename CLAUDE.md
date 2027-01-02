@@ -96,7 +96,7 @@ When the maintainer says **curate**, update `docs/decisions.md` and nothing else
 - binder folders named after their binders, following renames (the maintainer, 2026-12-14)
 - remote AI access (the maintainer, 2026-12-14): one connector core with several deployments (local, a standalone Docker connector, the user's own cloud account such as Cloudflare Workers, later hosting from the desktop app); HTTPS with OAuth; a revocable grant per AI connection; immediate reads; remote writes as queued change requests that a running Noted applies through its normal save path; "Connect an AI" setup for local clients. Direct remote writes wait for their own sign-off
 - the Windows installer and updates from inside Noted (the maintainer, 2026-12-30)
-- the redesign (the maintainer, 2026-12-31): Professional Studio colours and depth (0359), the left navigation, the inspector and AI Workspace, toolbars with presets the user builds, the context menu, box headers, settings by scope, Drafting mode, and phone and tablet layouts. Drafting and the Curator's levels don't hold up the first public Windows build
+- the redesign (the maintainer, 2026-12-31): Professional Studio colours and depth (0359), the left navigation, the inspector and AI Workspace, toolbars with presets the user builds, the context menu, box headers, settings by scope, Drafting mode, and phone and tablet layouts. Drafting, the Curator's levels and rules, and phone and tablet don't hold up the first public Windows build
 
 **Out of scope until the maintainer starts the next phase:**
 - binder passwords and binder encryption
@@ -106,5 +106,6 @@ When the maintainer says **curate**, update `docs/decisions.md` and nothing else
 - Word, PowerPoint and Excel clones, and an embedded LibreOffice
 - the Map box's 3D globe (a later module, 0270)
 - reMarkable
+- scripted toolbars
 
 **Dev loop:** run the app on Windows with `flutter run -d windows`. Test interactively with a mouse and keyboard. Check typing on a page crowded with boxes, editing while zoomed, dragging and resizing boxes, drawing, and sync between two machines. These are the known risk areas.
