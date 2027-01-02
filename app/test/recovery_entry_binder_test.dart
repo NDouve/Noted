@@ -160,4 +160,29 @@ void main() {
     final m = meta(files().single);
     expect([m['folder'], m['binder']], [startsWith('@documents/'), a]);
   });
+
+  // What is asked about an unfinished write is asked for the binder that it is of.
+  for (final newer in [false, true]) {
+    test('an unfinished write of edits that another binder keeps too is asked about as its own, ${newer ? 'going over an older entry' : 'left by a newer one'}', () async {
+      final s = store();
+      now = a;
+      final first = await write(s, 'same', time: later);
+      now = b;
+      final own = await s.write(folder: '/Notes', page: _page('own'), baseText: null, time: newer ? t : later.add(const Duration(minutes: 1)), freshSlot: true);
+      final next = store();
+      final hash = (await next.list()).entries.firstWhere((e) => e.binder == a).key;
+      File('${first.file.path}.1-1.tmp').writeAsStringSync(jsonEncode({...meta(own.file), 'time': later.toIso8601String(), 'page': writePage(_page('same'))}));
+      next.notedBinder = (key) => key == hash ? a : null; // noted for a's entry, by its key
+      final said = <(String, String?)>[];
+      next.mayGo = (going, by, rest, looks) async {
+        for (final h in [going, ?by]) {
+          said.add((readPage(h.page).meta.title, h.binder));
+        }
+        return () => true;
+      };
+      await next.list();
+      expect(said, contains(('same', b)));
+      expect(said, isNot(contains(('same', a))));
+    });
+  }
 }

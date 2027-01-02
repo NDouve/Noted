@@ -81,4 +81,18 @@ class ConsumedCopy {
       ..clear()
       ..addAll(c.dismissed);
   }
+
+  // The copy's node [n] as the re-check requires it of the page [disk], without
+  // what the user settled since the merge (0120): the landed marker they dismissed
+  // and the versions they resolved away, [n] itself perhaps
+  // ([withoutSettledRecords]), unless [disk]'s box lacks what those revoke. Null
+  // when nothing of it is still open.
+  CanvasNode? settledOf(CanvasNode n, NotedPage disk, CodecRegistry codecs) {
+    if (n is! BoxRecord) return n;
+    final b = dismissed.contains(n.id) && n.landed != null ? n.withoutLanded() : n;
+    final r = resolved[n.id];
+    if (r == null) return b;
+    final on = disk.node(n.id);
+    return withoutSettledRecords(b, r, disk, codec: codecs.codecFor(on is BoxRecord ? on.typeId : n.typeId), kept: settledOn[n.id]);
+  }
 }

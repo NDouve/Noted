@@ -455,4 +455,151 @@ void main() {
       expect(File(two.first).readAsStringSync(), text);
     });
   });
+
+  // Binder A with the merged copy's entry is taken out of the list; a copy of its
+  // folder, which lists a page of the same id, is opened.
+  for (final own in [false, true]) {
+    group('the binder is removed, and a copy of its folder ${own ? 'with an id of its own' : 'with the same id'} is opened', () {
+      late Directory there;
+      late String text;
+
+      File thereFile() => File('${there.path}$sep$pageId.canvas');
+
+      Future<void> copied() async {
+        await start();
+        final e = (await entries()).single;
+        text = e.file.readAsStringSync();
+        nb.questioner = (_, _) async => true;
+        await nb.removeBinder(folder.path);
+        there = await Directory('${root.path}${sep}Copy').create();
+        for (final f in folder.listSync().whereType<File>()) {
+          f.copySync('${there.path}$sep${f.path.split(sep).last}');
+        }
+        if (own) File('${there.path}$sep$binderFileName').writeAsStringSync(otherBinder.write());
+        await nb.addBinder(there.path);
+        expect(nb.binderOfPage(pageId), there.path, reason: 'set-up: the copy lists the page');
+        expect((await entries()).single.file.readAsStringSync(), text, reason: 'set-up');
+      }
+
+      // The first binder is listed again, and a sync client has put its page back as it
+      // was before the merge: the entry is all there is of the copy's box.
+      Future<void> firstAgain(String before) async {
+        await nb.removeBinder(there.path);
+        pageFile(pageId).writeAsStringSync(before);
+        await nb.addBinder(folder.path);
+        await due();
+        await due();
+      }
+
+      for (final restarted in [false, true]) {
+        test('a box deleted in the copy\'s page is not left out of the first one\'s merge${restarted ? ', also after a restart' : ''}', () async {
+          await copied();
+          await nb.open(pageId);
+          final before = writePage(nb.current!.page.removeNode(extra.id));
+          nb.current!.delete(extra.id);
+          await nb.flush();
+          await nb.open(standalone);
+          expect(readPage(thereFile().readAsStringSync()).node(extra.id), isNull, reason: 'set-up');
+          expect((await entries()).single.file.readAsStringSync(), text, reason: 'the mark went into the first binder\'s entry');
+          if (restarted) await restart();
+          await firstAgain(before);
+          expect(onDisk().node(extra.id), isNotNull, reason: 'the box of the copy is lost');
+        });
+      }
+
+      test('a change of the copy\'s page does not start the first one\'s merge again, which a sync client kept undoing', () async {
+        await copied();
+        await nb.removeBinder(there.path);
+        await nb.addBinder(folder.path);
+        final before = writePage(onDisk().removeNode(extra.id));
+        for (var i = 0; i < 8 && !nb.consumedCopiesForTest.values.single; i++) {
+          pageFile(pageId).writeAsStringSync(before);
+          await due();
+        }
+        expect(nb.consumedCopiesForTest.values, [true], reason: 'set-up: no more rounds');
+        await nb.removeBinder(folder.path);
+        await nb.addBinder(there.path);
+        thereFile().writeAsStringSync(before);
+        await nb.checkFile(thereFile().path);
+        expect(nb.consumedCopiesForTest.values, [true]);
+      });
+      test('the copy\'s page is deleted and Noted closed: the first one\'s entry stays, and is merged into its page', () async {
+        await copied();
+        final before = writePage(onDisk().removeNode(extra.id));
+        pageFile(pageId).writeAsStringSync(before); // a sync client put it back: only the entry has the box
+        await nb.delete(pageId);
+        await nb.discardPendingDelete();
+        expect(thereFile().existsSync(), isFalse, reason: 'set-up');
+        expect([for (final e in await entries()) e.file.readAsStringSync()], [text]);
+        await restart();
+        await due();
+        expect([for (final e in await entries()) e.file.readAsStringSync()], [text]);
+        await firstAgain(before);
+        expect(onDisk().node(extra.id), isNotNull, reason: 'the box of the copy is lost');
+      });
+    });
+  }
+
+  // The entry goes where its page goes, so the page's own changes count for it there.
+  for (final (how, renamed, saved) in [
+    ('moved there', false, true),
+    ('as its binder\'s folder was renamed', true, true),
+    ('as its binder\'s folder was renamed, and the list can\'t be saved', true, false),
+  ]) {
+    group('the page is in another folder now, $how: its entry is still its own', () {
+      late String at;
+      Directory block() => Directory('${root.path}${sep}binders.json.tmp');
+
+      NotedPage there() => readPage(File('$at$sep$pageId.canvas').readAsStringSync());
+
+      Future<void> goes() async {
+        await start();
+        at = '${root.path}${sep}Elsewhere';
+        if (!saved) block().createSync();
+        if (renamed) {
+          await userMove(folder, at);
+          await nb.checkFolders();
+          expect(nb.binderOfPage(pageId), at, reason: 'set-up: the folder was followed');
+        } else {
+          await Directory(at).create();
+          await nb.moveToFolder(pageId, at);
+        }
+        expect({for (final e in await entries()) e.folder}, {at, if (!saved) folder.path}, reason: 'set-up: the old one goes once the list is saved');
+      }
+
+      // The list can be saved again, and is.
+      Future<void> saves() async {
+        if (saved) return;
+        await deleteTestFolder(block());
+        await nb.addBinder((await Directory('${root.path}${sep}Third').create()).path); // saves the list
+        await nb.checkFolders();
+      }
+
+      test('a box deleted there stays deleted, and the entry goes', () async {
+        await goes();
+        await nb.open(pageId);
+        nb.current!.delete(extra.id);
+        await nb.flush();
+        await nb.open(standalone);
+        await saves();
+        expect((await entries()).single.consumed!.deleted, [extra.id]);
+        await restart();
+        await due();
+        await due();
+        expect(there().node(extra.id), isNull);
+        expect(await entries(), isEmpty);
+      });
+
+      test('the page deleted there and Noted closed: the entry goes', () async {
+        await goes();
+        await nb.delete(pageId);
+        await nb.discardPendingDelete();
+        await saves();
+        await restart();
+        await due();
+        expect(File('$at$sep$pageId.canvas').existsSync(), isFalse);
+        expect(await entries(), isEmpty);
+      });
+    });
+  }
 }

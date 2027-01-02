@@ -758,7 +758,7 @@ class RecoveryStore {
     return out;
   }
 
-  HeldPage _heldBy(_Env e) => (folder: e.folder, pageId: e.id, page: e.text, base: e.base, binder: notedBinder?.call(_keyOfEnv(e)) ?? e.binder);
+  HeldPage _heldBy(_Env e, [String? path]) => (folder: e.folder, pageId: e.id, page: e.text, base: e.base, binder: notedBinder?.call(_keyOfEnv(e, path)) ?? e.binder);
   HeldPage _heldByEntry(RecoveryEntry e) => (folder: e.folder, pageId: e.pageId, page: e.pageText, base: e.baseText, binder: notedBinder?.call(e.key) ?? e.binder);
 
   static int _tmpCounter = 0;
@@ -2173,7 +2173,7 @@ class RecoveryStore {
             if (_standsFrom(e, env.rawKey, env.text, env.base, env.timeOk ? env.time : null)) {
               // Older, but it may hold what the entry only refers to: then it
               // takes the next free name.
-              final mayGo = await _askMayGo(_heldBy(env), f.path, looks, _heldBy(e));
+              final mayGo = await _askMayGo(_heldBy(env, f.path), f.path, looks, _heldBy(e));
               if (!mayGo()) {
                 if (looks == null) break; // for a listing that may look
                 continue;
@@ -2189,7 +2189,7 @@ class RecoveryStore {
               // The copies its writer made of what [e] alone holds let it be replaced:
               // beside it, both would be merged. The first listing has no index yet.
               final others = [for (final x in envs!) if (x.id == env.id && x.key == env.key && x.path != target.path) _heldBy(x)];
-              final mayGo = await _askMayGo(_heldBy(e), target.path, looks, _heldBy(env), others);
+              final mayGo = await _askMayGo(_heldBy(e), target.path, looks, _heldBy(env, f.path), others);
               if (!mayGo()) continue;
               await _settleTmp(f, text, target.path, e, replace: true, mayGo: mayGo);
               _noteReplaced(target.path, _keyOfEnv(e), _keyOfEnv(env, target.path));
