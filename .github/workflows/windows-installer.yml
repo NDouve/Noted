@@ -21,6 +21,8 @@ on:
       - app/scripts/update-keys.ps1
       - app/scripts/test/update-keys.smoke.ps1
       - app/lib/main.dart
+      - app/lib/src/exit_requests.dart
+      - app/lib/src/window_channel.dart
       - app/lib/src/update/**
       - LICENSE
       - .github/workflows/windows-installer.yml
@@ -41,6 +43,8 @@ on:
       - app/scripts/update-keys.ps1
       - app/scripts/test/update-keys.smoke.ps1
       - app/lib/main.dart
+      - app/lib/src/exit_requests.dart
+      - app/lib/src/window_channel.dart
       - app/lib/src/update/**
       - LICENSE
       - .github/workflows/windows-installer.yml
