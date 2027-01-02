@@ -187,6 +187,67 @@ void main() {
     });
   }
 
+  // Undo can bring such a stroke back (RV-15): the merge keeps the box as it is
+  // here, and nothing in it tells. What the user has then is that it goes again.
+  test('saved during the drag, the layout changed here, and the same stroke erased elsewhere: erased again, it stays gone', () async {
+    final nb = await start();
+    final page = nb.currentId!;
+    NotedPage saved() => readPage(file(page).readAsStringSync());
+    Future<void> arrives(Notebook nb, NotedPage theirs) async {
+      file(page).writeAsBytesSync(utf8.encode(writePage(theirs)));
+      await nb.checkFile(file(page).path);
+    }
+
+    BoxRecord drawing(double y, String id) =>
+        commitBox(createBox(codec, Bounds(500, y, 200, 100)), codec, DrawingData(strokes: [line(id, 50)]));
+    // The drag goes down x = 200: across S, past the other stroke of its box.
+    final rest = Stroke(id: 'rest', points: Float64List.fromList([10, 80, 0.5, 0, 40, 80, 0.5, 10]));
+    final box = commitBox(createBox(codec, const Bounds(100, 100, 200, 100)), codec, DrawingData(strokes: [line('S', 50), rest]));
+    nb.current!.insertBox(box);
+    await nb.flush();
+    final before = saved();
+
+    // The other device erases S and draws in a box of its own, without our save.
+    final was = before.node(box.id)! as BoxRecord;
+    final erasedThere = commitBox(was, codec, DrawingData(strokes: [rest], erased: const {'S'}));
+    final theirBox = drawing(100, 'theirs');
+    final theirs = before.replaceNode(erasedThere).insertNode(theirBox);
+
+    final ourBox = drawing(300, 'ours');
+    erase(nb, during: () async {
+      await nb.flush();
+      expect(ink(saved()), {box.id: ['rest']});
+      final c = nb.current!;
+      final now = c.page.node(box.id)! as BoxRecord;
+      c.applyExternal(c.page.replaceNode(now.withLayoutChange(RawJson.encode({'pinned': true}), newRev: newId())).insertNode(ourBox));
+      await arrives(nb, theirs);
+    });
+    await finish!;
+    nb.current!.undo();
+
+    void nothingLost(NotedPage p, {List<String> more = const []}) {
+      expect(ink(p).keys, unorderedEquals([box.id, theirBox.id, ourBox.id]));
+      expect(ink(p)[box.id], unorderedEquals(['rest', ...more]), reason: 'S is gone, and only S');
+      expect(ink(p)[theirBox.id], ['theirs']);
+      expect(ink(p)[ourBox.id], ['ours']);
+    }
+
+    erase(nb);
+    nothingLost(nb.current!.page);
+    await nb.flush();
+    nothingLost(saved());
+    final fresh = await start();
+    await fresh.open(page);
+    nothingLost(fresh.current!.page);
+
+    // The other device draws on, in its own version of the drawing.
+    final drawn = commitBox(erasedThere, codec, DrawingData(strokes: [rest, line('more', 20)], erased: const {'S'}));
+    await arrives(fresh, theirs.replaceNode(drawn).insertNode(ourBox));
+    await fresh.flush();
+    nothingLost(fresh.current!.page, more: ['more']);
+    nothingLost(saved(), more: ['more']);
+  });
+
   test('two pages: Undo on the second leaves the first as it was saved', () async {
     final nb = await start();
     final first = nb.currentId!;
