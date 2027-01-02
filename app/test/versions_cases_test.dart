@@ -554,6 +554,28 @@ void main() {
       await w.wait(0, const Duration(minutes: 2));
     });
 
+    // Nothing in the files says yet that a choice was made, so merging the copy
+    // again is what brings back the version the other device kept.
+    keeps('two devices keep different versions, and the file of the one deleted a box since: both stay', (w) async {
+      const now = Delivery.current;
+      for (final step in const [
+        Step(1, StepKind.typeOver, a: 1, b: 42),
+        Step(1, StepKind.type, a: 1, b: 32),
+        Step(1, StepKind.deliver, delivery: now),
+        Step(0, StepKind.insert, a: 18, b: 11, c: 39),
+        Step(0, StepKind.deliver, delivery: now),
+        Step(1, StepKind.deliver, delivery: now),
+        Step(0, StepKind.delete, a: 2, b: 28),
+        Step(0, StepKind.deliver, delivery: now),
+        Step(1, StepKind.deliver, delivery: now),
+        Step(1, StepKind.deliver, delivery: now),
+        Step(1, StepKind.settle, a: 18, b: 42),
+        Step(0, StepKind.settle, a: 25, b: 48),
+      ]) {
+        await w.step(step);
+      }
+    });
+
     keeps('an accepted merge is not asked about again when the page is left', (w) async {
       await merged(w);
       expect(await w.settle(0, _code, Choice.merge), isTrue);

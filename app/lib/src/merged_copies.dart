@@ -140,11 +140,15 @@ class ConsumedCopy {
       // Followed only from the version it is, so never to a file put back.
       final follows = r == null || base != null && held != null && sameBoxVersion(base, held);
       if (r != null) r.removeAll(recordsStillOpen(r, n, o.mineBoxes));
-      // The version that gave way matters only where the copy holds it.
+      // The version shown before Keep the other is settled where the copy holds
+      // it as a direct edit of the one kept: merging it again would take the kept
+      // one away. Any other redo records it beside the kept one, which stays,
+      // and is what brings it back when another device chose it: a file doesn't
+      // say yet that a choice was made.
       final gave = o.gaveWay[n.id], copied = page.node(n.id);
       final s = [
         ...?o.settled[n.id],
-        if (gave != null && copied is BoxRecord && recordsStillOpen([gave], copied, [copied]).isNotEmpty) gave,
+        if (gave != null && copied is BoxRecord && sameBoxVersion(copied, base!) && n.rev != null && copied.ancestorRev == n.rev) gave,
       ];
       if (s.isNotEmpty) (resolved[n.id] ??= {}).addAll(s);
       if (resolved[n.id]?.isEmpty ?? false) resolved.remove(n.id);
@@ -262,9 +266,8 @@ OwnEdits ownEditsOf(NotedPage base, NotedPage mine) {
     // A version chosen, or placed in a box of its own, is still open there;
     // one folded into an accepted merge is settled.
     settled[n.id] = recordsSettledBetween(b, n, mineBoxes);
-    // Keep the other version: a record left the box, which wasn't edited from
-    // base's (a merged result is, and holds it).
-    if (b.rev != null && n.ancestorRev == b.rev) continue;
+    // Keep the other version: a record left the box, and the version it showed
+    // is neither shown nor recorded.
     if (!b.conflicts.any((k) => recordsStillOpen([k], n, const []).isEmpty)) continue;
     final shown = BoxConflict.other(node: b.withoutConflicts().toRaw(), at: 0);
     if (recordsStillOpen([shown], n, mineBoxes).isEmpty) gaveWay[n.id] = shown;
