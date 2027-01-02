@@ -16,6 +16,7 @@ import 'package:noted_box_attachments/noted_box_attachments.dart';
 import 'package:noted_core/noted_core.dart';
 
 import 'support/notebook_folder.dart';
+import 'support/same_path.dart';
 import 'support/settle_saves.dart';
 import 'support/user_move.dart';
 
@@ -121,7 +122,7 @@ void main() {
     final there = Directory('${root.path}/Third')..createSync();
     final copy = File('${there.path}/$page.canvas')..writeAsStringSync(text);
     await nb.addStandaloneFolder(there.path);
-    await nb.openOtherVersion(nb.unreadable.firstWhere((u) => u.duplicateOf == page && u.path == copy.path));
+    await nb.openOtherVersion(nb.unreadable.firstWhere((u) => u.duplicateOf == page && samePath(u.path, copy.path)));
     await nb.open(loose);
     await replay();
     final row = nb.recoveryDamaged.firstWhere((u) => nb.canOpenKept(u.path));

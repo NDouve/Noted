@@ -9,6 +9,7 @@ import 'package:noted/main.dart';
 import 'package:noted/src/notebook.dart';
 import 'package:noted_core/noted_core.dart';
 import 'support/notebook_folder.dart';
+import 'support/same_path.dart';
 import 'support/user_move.dart';
 
 void main() {
@@ -118,7 +119,7 @@ void main() {
       await nb.load();
       await nb.checkFolders();
       expect(nb.pageTitleOf(a), 'typed $step');
-      expect(nb.folderOfPage(a), at);
+      expect(nb.folderOfPage(a), isPath(at));
       nb.dispose();
     });
   }

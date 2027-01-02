@@ -22,6 +22,7 @@ import 'package:noted_core/noted_core.dart';
 import 'support/ended_app.dart';
 import 'support/hung_save_model.dart';
 import 'support/real_io.dart';
+import 'support/same_path.dart';
 import 'support/trouble_world.dart';
 import 'support/user_move.dart';
 
@@ -756,8 +757,8 @@ void main() {
           if (f.key.contains('$id.canvas.') && f.key.endsWith('.tmp')) f.key: f.value,
       };
       expect(
-        [for (final f in w.pages.listSync()) if (f.path.contains(id)) f.path],
-        unorderedEquals([w.pageFile(id).path, ...temps.keys]),
+        [for (final f in w.pages.listSync()) if (f.path.contains(id)) pathKey(f.path)],
+        unorderedEquals([pathKey(w.pageFile(id).path), ...temps.keys.map(pathKey)]),
         reason: at,
       );
       for (final f in temps.entries) {

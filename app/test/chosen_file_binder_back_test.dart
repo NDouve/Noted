@@ -14,6 +14,7 @@ import 'package:noted/src/notebook.dart';
 import 'package:noted/src/open_files.dart';
 import 'package:noted_core/noted_core.dart';
 import 'support/notebook_folder.dart';
+import 'support/same_path.dart';
 import 'support/user_move.dart';
 
 void main() {
@@ -76,14 +77,14 @@ void main() {
     await nb.open(await nb.createPage(binderPath: folderOf('Third')));
   }
 
-  UnreadablePage row(String folder) => [for (final b in nb.binders) ...b.unreadable].singleWhere((u) => u.path.replaceAll(r'\', '/') == file(folder).path.replaceAll(r'\', '/'));
+  UnreadablePage row(String folder) => [for (final b in nb.binders) ...b.unreadable].singleWhere((u) => samePath(u.path, file(folder).path));
 
   Future<void> leave() async => nb.open(await nb.createPage(binderPath: nb.binders.firstWhere((b) => b.available).path));
 
   // P opens from [folder], and the next edit goes there and nowhere else.
   Future<void> shownFrom(String folder, {required String title}) async {
     final other = folder == 'From' ? 'To' : 'From', before = file(other).readAsStringSync();
-    expect(nb.folderOfPage(p), folderOf(folder));
+    expect(nb.folderOfPage(p), isPath(folderOf(folder)));
     await nb.open(p);
     expect(nb.current!.page.meta.title, title);
     await nb.rename(p, 'typed next');
@@ -100,7 +101,7 @@ void main() {
       test('the original chosen $how stays the page when the binder $binder comes back', () async {
         await moved();
         await choose();
-        expect(nb.folderOfPage(p), folderOf('From'), reason: 'set-up');
+        expect(nb.folderOfPage(p), isPath(folderOf('From')), reason: 'set-up');
         await leave();
         await away(binder);
         await back(binder);
@@ -115,10 +116,10 @@ void main() {
     await leave();
     await userMove(Directory(folderOf('From')), folderOf('Renamed'));
     await nb.checkFolders();
-    expect(nb.folderOfPage(p), folderOf('Renamed'));
+    expect(nb.folderOfPage(p), isPath(folderOf('Renamed')));
     await away('Third');
     await back('Third');
-    expect(nb.folderOfPage(p), folderOf('Renamed'));
+    expect(nb.folderOfPage(p), isPath(folderOf('Renamed')));
     await nb.open(p);
     await nb.rename(p, 'typed next');
     await nb.flush();
@@ -132,7 +133,7 @@ void main() {
     nb.dispose();
     await userMove(Directory(folderOf('To')), folderOf('app/off/deep/To'));
     await start();
-    expect(nb.folderOfPage(p), folderOf('From'), reason: 'set-up');
+    expect(nb.folderOfPage(p), isPath(folderOf('From')), reason: 'set-up');
     await openExistingFile(nb, file('From').path);
     await leave();
     await back('To');
@@ -146,7 +147,7 @@ void main() {
     nb.dispose();
     await start();
     await openExistingFile(nb, file('From').path);
-    expect(nb.folderOfPage(p), folderOf('From'), reason: 'set-up');
+    expect(nb.folderOfPage(p), isPath(folderOf('From')), reason: 'set-up');
     await leave();
     await back('To');
     await shownFrom('From', title: 'original');
@@ -158,7 +159,7 @@ void main() {
     nb.dispose();
     await userMove(Directory(folderOf('To')), folderOf('app/off/deep/To'));
     await start();
-    expect(nb.folderOfPage(p), folderOf('From'), reason: 'set-up');
+    expect(nb.folderOfPage(p), isPath(folderOf('From')), reason: 'set-up');
     await nb.open(p);
     await leave();
     await back('To');
@@ -190,7 +191,7 @@ void main() {
       await start();
       await nb.checkFolders();
       await nb.recoverNowForTest();
-      expect(nb.folderOfPage(p), folderOf('Renamed'));
+      expect(nb.folderOfPage(p), isPath(folderOf('Renamed')));
       await nb.open(p);
       expect(nb.current!.page.meta.title, last);
     });
@@ -216,7 +217,7 @@ void main() {
     await nb.rename(p, 'typed before it is found');
     await nb.checkFolders();
     expect(nb.binders.single.available, isTrue, reason: 'set-up');
-    expect(nb.folderOfPage(p), pages.path, reason: 'set-up: an open page is not exchanged');
+    expect(nb.folderOfPage(p), isPath(pages.path), reason: 'set-up: an open page is not exchanged');
     expect(nb.readOnlyReason, isNull);
     await nb.rename(p, 'typed after it is found');
     await nb.flush();
@@ -224,11 +225,11 @@ void main() {
 
     await start();
     await nb.checkFolders();
-    expect(nb.folderOfPage(p), folderOf('Renamed'));
+    expect(nb.folderOfPage(p), isPath(folderOf('Renamed')));
     await nb.open(p);
     expect(nb.current!.page.meta.title, 'moved');
     await nb.openOtherVersion(nb.unreadable.singleWhere((u) => u.duplicateOf == p));
     expect(nb.current!.page.meta.title, 'typed after it is found');
-    expect(nb.folderOfPage(p), pages.path);
+    expect(nb.folderOfPage(p), isPath(pages.path));
   });
 }
