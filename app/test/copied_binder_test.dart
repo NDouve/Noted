@@ -599,6 +599,33 @@ void main() {
     await realIoUntil(() => nb.currentId != shown && nb.currentId != null && !nb.trouble.isTrouble, 'another page');
   });
 
+  // What asks whether a page is still opening (a folder check that would show a moved
+  // page from its new place, a change to the page) must not go on taking it for one.
+  test('an open that the kept edits overtake is over: its page is no longer "still opening"', () async {
+    final (nb, row) = await firstAway(blank());
+    final other = await nb.createPage();
+    await nb.open(await nb.createPage());
+    final read = Completer<void>();
+    var reading = false;
+    nb.syncHook = (point, path) async {
+      if (point != 'open-read' || reading) return;
+      reading = true;
+      await read.future;
+    };
+    final opening = nb.open(other);
+    await realIoUntil(() => reading, 'the read of the page');
+    final kept = nb.openKept(row);
+    await pumpEventQueue(); // as far as it gets without the read
+    read.complete();
+    await opening;
+    await kept;
+    expect(nb.trouble.kind, TroubleKind.preview, reason: 'set-up');
+    // A change to it, with its file gone, says so, and not that it is still opening.
+    w.pages.listSync().whereType<File>().singleWhere((f) => f.path.endsWith('$other.canvas')).deleteSync();
+    final said = await nb.rename(other, 'renamed').then((_) => 'done', onError: (Object e) => '$e');
+    expect(said, isNot(contains('still opening')));
+  });
+
   test('types that the binder of the kept edits disallows are off in them', () async {
     final nb = await both(blank(), backoff: const Duration(hours: 1));
     await nb.setBinderBoxType(b2.path, FileCodec.id, false);

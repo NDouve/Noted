@@ -3441,7 +3441,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     final open = currentId; // before any question: a page opened during one stays
     for (final (:id, :from, :to) in _movedPages.entries) {
       final now = _locOfFolder(to), was = _loc[id];
-      UnreadablePage? moved() => id == but || id == currentId && id != open || was == null || now == null || was == now || _loc[id] != was || _movedPages.chosen.contains(id) || !from.any((f) => _locOfFolder(f) == was)
+      UnreadablePage? moved() => id == but || id != open && (id == currentId || id == _openingId) || was == null || now == null || was == now || _loc[id] != was || _movedPages.chosen.contains(id) || !from.any((f) => _locOfFolder(f) == was)
           ? null
           : _duplicatesAt(now, id).where((u) => _baseName(u.path) == '$id${PageStore.extension}').firstOrNull;
       // Asked first (0316): what follows waits for both drives; a silent one leaves the page as listed.
@@ -22760,7 +22760,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       return; // the user chose to stay on this page
     }
     final turn = ++_openTurn;
-    _openToken++; // an open that is still reading has been overtaken
+    _endOpenWait(); // an open that is still reading has been overtaken
     final rec = _recovery, e = _keptApart(path);
     if (rec == null || e == null) {
       // They landed, or went, while the page was left.

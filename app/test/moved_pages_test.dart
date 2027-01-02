@@ -185,8 +185,8 @@ void main() {
 
   // Runs [comesBack], which brings the binder and with it the new files of [ids],
   // holds the question about its folder that follows, opens [open] meanwhile, and
-  // lets the question answer.
-  Future<void> whileAsked(Notebook nb, List<String> ids, String? open, Future<Object?> Function() comesBack) async {
+  // lets the question answer. With [slow] the read of [open] ends only after that.
+  Future<void> whileAsked(Notebook nb, List<String> ids, String? open, Future<Object?> Function() comesBack, {bool slow = false}) async {
     final answer = Completer<Object?>();
     var held = false;
     bool listed() => nb.binders.any((b) => ids.every((id) => b.unreadable.any((u) => u.duplicateOf == id)));
@@ -201,11 +201,28 @@ void main() {
     final back = comesBack().whenComplete(() => done = true);
     await realIoUntil(() => held || done, 'the question about the binder folder');
     expect(held, isTrue, reason: 'set-up');
-    if (open != null) {
+    final read = Completer<void>();
+    Future<void>? opening;
+    if (open != null && slow) {
+      var reading = false;
+      nb.syncHook = (point, path) async {
+        if (point != 'open-read' || reading) return;
+        reading = true;
+        await read.future;
+      };
+      opening = nb.open(open);
+      await realIoUntil(() => reading, 'the read of the page');
+      expect(nb.currentId, isNot(open), reason: 'set-up');
+    } else if (open != null) {
       await nb.open(open);
       expect(nb.currentId, open, reason: 'set-up');
     }
     answer.complete(FileSystemEntityType.directory);
+    if (opening != null) {
+      await pumpEventQueue(); // what follows the answer, as far as it gets without the read
+      read.complete();
+      await opening;
+    }
     await back;
   }
 
@@ -253,6 +270,13 @@ void main() {
     test('$back: a moved page opened while its folders are asked stays open', () async {
       final (nb, ids, _, comesBack) = await world(1);
       await whileAsked(nb, ids, ids.single, comesBack);
+      await expectStays(nb, ids.single);
+      nb.dispose();
+    });
+
+    test('$back: a moved page still being read when its folders answered opens, and stays', () async {
+      final (nb, ids, _, comesBack) = await world(1);
+      await whileAsked(nb, ids, ids.single, comesBack, slow: true);
       await expectStays(nb, ids.single);
       nb.dispose();
     });
