@@ -57,8 +57,9 @@ class ConsumedCopy {
   bool headerTouched = false;
   RawJson? userAi;
   // The issues the user settled since the merge (0120), by box id: recorded
-  // versions they resolved away, and landed markers they dismissed. A redo
-  // and "held" leave them out, as for [touched].
+  // versions they resolved away, the copy's version that gave way to another,
+  // and landed markers they dismissed. A redo and "held" leave them out, as
+  // for [touched].
   final Map<String, Set<BoxConflict>> resolved = {};
   final Set<String> dismissed = {};
   // The version this app's own edits of a box of the copy end at, by box id
@@ -139,8 +140,13 @@ class ConsumedCopy {
       // Followed only from the version it is, so never to a file put back.
       final follows = r == null || base != null && held != null && sameBoxVersion(base, held);
       if (r != null) r.removeAll(recordsStillOpen(r, n, o.mineBoxes));
-      final s = o.settled[n.id];
-      if (s != null && s.isNotEmpty) (resolved[n.id] ??= {}).addAll(s);
+      // The version that gave way matters only where the copy holds it.
+      final gave = o.gaveWay[n.id], copied = page.node(n.id);
+      final s = [
+        ...?o.settled[n.id],
+        if (gave != null && copied is BoxRecord && recordsStillOpen([gave], copied, [copied]).isNotEmpty) gave,
+      ];
+      if (s.isNotEmpty) (resolved[n.id] ??= {}).addAll(s);
       if (resolved[n.id]?.isEmpty ?? false) resolved.remove(n.id);
       if (!resolved.containsKey(n.id)) {
         settledOn.remove(n.id);
@@ -224,6 +230,7 @@ typedef OwnEdits = ({
   Set<String> kept,
   Set<String> deleted,
   Map<String, List<BoxConflict>> settled,
+  Map<String, BoxConflict> gaveWay, // the version shown before Keep the other
   Set<String> cleared,
   Map<String, BoxRecord> baseBoxes,
   List<BoxRecord> mineBoxes,
@@ -239,26 +246,29 @@ OwnEdits ownEditsOf(NotedPage base, NotedPage mine) {
     for (final n in base.nodes)
       if (!kept.contains(n.id)) n.id,
   };
-  // Issues the user settled (0120): a recorded version in base's box and
-  // not in mine's, unless mine's box is that version (the user took it), and
-  // a landed marker base's box has and mine's doesn't. Back in mine: no
-  // longer settled.
+  // Issues the user settled (0120), by whichever choice: a recorded version in
+  // base's box that mine neither records nor shows in any box, the version
+  // base showed when the other one was kept, and a landed marker base's box
+  // has and mine doesn't. Back in mine: no longer settled.
   final baseBoxes = {for (final n in base.nodes) if (n is BoxRecord) n.id: n};
   final settled = <String, List<BoxConflict>>{};
+  final gaveWay = <String, BoxConflict>{};
   final cleared = <String>{};
   final mineBoxes = [for (final n in mine.nodes) if (n is BoxRecord) n];
   for (final n in mineBoxes) {
     final b = baseBoxes[n.id];
     if (b == null) continue;
     if (b.landed != null && n.landed == null) cleared.add(n.id);
-    // Only a plain "keep mine" settles a record: the box is still base's
-    // version, which records the other one no more, at any depth, and no box
-    // of mine holds it (Place both, a merged result or Keep theirs carry it
-    // forward, so it stays required: after a revert it may be recorded
-    // again, but it is never lost).
-    if (!sameBoxVersion(n, b)) continue;
+    // A version chosen, or placed in a box of its own, is still open there;
+    // one folded into an accepted merge is settled.
     settled[n.id] = recordsSettledBetween(b, n, mineBoxes);
+    // Keep the other version: a record left the box, which wasn't edited from
+    // base's (a merged result is, and holds it).
+    if (b.rev != null && n.ancestorRev == b.rev) continue;
+    if (!b.conflicts.any((k) => recordsStillOpen([k], n, const []).isEmpty)) continue;
+    final shown = BoxConflict.other(node: b.withoutConflicts().toRaw(), at: 0);
+    if (recordsStillOpen([shown], n, mineBoxes).isEmpty) gaveWay[n.id] = shown;
   }
   final ai = mine.meta.rawAiAccess;
-  return (kept: kept, deleted: ids, settled: settled, cleared: cleared, baseBoxes: baseBoxes, mineBoxes: mineBoxes, ai: ai, header: base.meta.rawAiAccess != ai);
+  return (kept: kept, deleted: ids, settled: settled, gaveWay: gaveWay, cleared: cleared, baseBoxes: baseBoxes, mineBoxes: mineBoxes, ai: ai, header: base.meta.rawAiAccess != ai);
 }

@@ -528,6 +528,41 @@ void main() {
       await w.wait(0, const Duration(minutes: 2));
     });
 
+    // The version of the conflict copy is the one shown, B's the one asked
+    // about; Keep the other version takes B's.
+    Future<void> keptOther(VersionsWorld w) async {
+      await w.typeOver(0, _code);
+      await w.move(1, _code);
+      await w.deliver(1);
+      await w.deliver(0);
+      expect(await w.settle(0, _code, Choice.keepOther), isTrue);
+    }
+
+    keeps('the other version kept, then a restart: it stays kept', (w) async {
+      await keptOther(w);
+      await w.restart(0);
+      await w.leave(0);
+      await w.wait(0, const Duration(minutes: 2));
+    });
+
+    keeps('the other version kept and taken back: the copy\'s is required again', (w) async {
+      await keptOther(w);
+      final kept = w.devices[0].read(_file)!;
+      await w.undo(0);
+      await w.leave(0);
+      await w.older(0, _file, kept);
+      await w.wait(0, const Duration(minutes: 2));
+    });
+
+    keeps('an accepted merge is not asked about again when the page is left', (w) async {
+      await merged(w);
+      expect(await w.settle(0, _code, Choice.merge), isTrue);
+      await w.leave(0);
+      await w.wait(0, const Duration(minutes: 2));
+      await w.open(0, firstPage);
+      expect(w.devices[0].questionOf(_code), isNull);
+    });
+
     // What happens today. Redo brings the text back while the page is open.
     test('an Undo of an encrypted box takes what was typed in it since, which is counted apart', () async {
       final w = await VersionsWorld.start(const Plan(steps: []), devices.make, open: keys.open);
