@@ -4137,7 +4137,7 @@ A dated record of Noted's product and technical decisions. Each entry gives the 
 
 ## 0315 — Older versions of page content are kept on each device for 30 days
 - **Date:** 2026-12-26
-- **Status:** Active (the maintainer). The 30-day store is not built: a task of its own, which starts from the store built and reviewed on `lane/safeguards`, which isn't merged. Protection for the open page is built, in memory only, with limits (0348). The design proposes to amend 0120 and 0204 (a new revision when a conflict is settled or a box is undone); that waits with the store.
+- **Status:** Active (the maintainer). The 30-day store is not built: a task of its own. The full store tried on `lane/safeguards` didn't pass its review and isn't in the app; the task adds to today's merge instead. Protection for the open page is built, in memory only, with limits (0348). The design proposes to amend 0120 and 0204 (a new revision when a conflict is settled or a box is undone); that waits with the store.
 - **Decision:** each device keeps older versions of page content for up to 30 days, so that an older file put back by sync doesn't replace newer text, also on a closed page or after a restart. They stay on the device. The design sets the limits.
 - **Rationale:** a sync client can put an older file back, and the newer text is then in no other place.
 - **Alternatives considered:** protecting only the page that is open, for as long as Noted runs (`lane/bug-pass`).
@@ -4147,10 +4147,10 @@ A dated record of Noted's product and technical decisions. Each entry gives the 
 - **Status:** Active (the maintainer). Built (lane `safeguards`, batch 2)
 - **Decision:** Noted asks a folder whether it answers before it saves there. After 3 seconds without an answer the text is kept in recovery.
 - **As built** (the build team, 2027-01-02):
-  - The question doesn't block the window. It is asked before a save, a folder check, a watcher event, discovery, an open, a delete, an Undo that writes, and a change of a closed page (`app/test/drive_gate_notebook_test.dart`, "ten ticks on a silent drive: no call that blocks, one question; its answer runs one tick").
+  - The question doesn't block the window. It is asked before a save, a folder check, a watcher event, discovery, an open, a delete, an Undo that writes, and a change of a closed page (`app/test/drive_gate_notebook_test.dart`, "ten ticks on a silent drive: no call that blocks, one question; its answer runs one tick", "a watcher event, checkFile and filesChanged on a silent drive: kept once, taken in on its answer", "discovery waits for a silent folder it looks in"; `app/test/drive_gate_actions_test.dart`, "an Undo makes no call that blocks, keeps the page held, and works once it answers", "a title, a background and a layout are on screen at once, with no call that blocks, and saved once it answers", "Noted closes while an open waits: no call that blocks").
   - Edits are kept in recovery and land once the drive answers; the bar says that the drive isn't responding (`app/test/drive_gate_save_test.dart`, "a silent drive: the bar says that it isn't responding").
   - A delete is refused and nothing is deleted later (`app/test/drive_gate_actions_test.dart`, "a delete is refused, makes no call that blocks, and deletes nothing later").
-  - Known limits: a drive that stops after it answered can still block the window; moves, templates and some inbox reads don't ask yet; on a phone, a change of a closed page that waits for the drive is lost when the system ends Noted.
+  - Known limits: a drive that stops after it answered can still block the window; moves, templates and some inbox reads don't ask yet; on a phone, a change of a closed page that waits for the drive is lost when the system ends Noted (no test).
 - **Rationale:** a save makes file calls that block the window, and a drive that hangs blocks them for as long as it hangs.
 - **Alternatives considered:** only a message (it can't be drawn while the window is blocked).
 
@@ -4771,22 +4771,22 @@ A dated record of Noted's product and technical decisions. Each entry gives the 
 ## 0373 — A folder scan never undoes a newer check
 - **Date:** 2027-01-02
 - **Status:** Active (the build team: the PM, lane `ai-gaps`, batch 2). Extends 0372.
-- **Decision:** a scan that is listed after a newer check of the same file doesn't undo what that check found (`app/test/parent_gone_test.dart`, "a scan of the binder that lands after a newer check of a file Guarded"). Of two scans of one folder, only the one begun last can let a page go from being Guarded under 0372 ("the first is listed after a newer check, the second has begun").
+- **Decision:** a scan that is listed after a newer check of the same file doesn't undo what that check found (`app/test/parent_gone_test.dart`, "a scan of the binder that lands after a newer check of a file Guarded"). Of two scans of one folder, only the one begun last can let a page go from being Guarded under 0372 ("the first is listed after a newer check, the second has begun", "no check between, the second counts: guarded after open, the first listed last", "no check between, the second counts: open after guarded").
 - **Rationale:** a scan reads files first and is listed later. What it read can be older than what Noted knows.
 - **Alternatives considered:** none recorded.
 
 ## 0374 — Filing receipts are kept beside the access log while it is shortened
 - **Date:** 2027-01-02
 - **Status:** Active (the build team: the PM, lane `ai-gaps`, batch 2). Extends 0339.
-- **Decision:** before Noted shortens the access log it writes the receipts that count to a file beside it, and deletes that file afterwards. Stopped at any byte of the overwrite, each receipt still reads as it was (`app/test/access_log_trim_test.dart`, "stopped anywhere of the overwrite, every receipt that counts is still read as it was (lines of one length)"). Without that file the log isn't shortened ("no copy can be written: no trim"). In one file the last row of an entry counts, also when the clock was set back (the same test with "the clock set back"); between the two files, the time (no test cited).
+- **Decision:** before Noted shortens the access log it writes the receipts that count to a file beside it, and deletes that file afterwards. Stopped at the tested points of the overwrite, each receipt still reads as it was (`app/test/access_log_trim_test.dart`, "stopped anywhere of the overwrite, every receipt that counts is still read as it was (lines of one length)"). When that file is needed and can't be written, the log isn't shortened ("no copy can be written: no trim"). In one file the last row of an entry counts, also when the clock was set back (the same test with "the clock set back"); between the two files, the time (`packages/noted_core/test/inbox_receipt_log_test.dart`, "between the files the newer by its time counts").
 - **Rationale:** a lost receipt lets the same entry be filed twice.
 - **Alternatives considered:** going by the time everywhere; a clock set back would bring an older state back.
 - **Known limit:** a shortening that is cut off can still lose a row that isn't a filing receipt.
 
 ## 0375 — Disconnect all finds the Readers that setup made by a mark
 - **Date:** 2027-01-02
-- **Status:** Active (the build team: the PM, lane `ai-gaps`, batch 2). Extends 0339.
-- **Decision:** a Reader code that the setup of a local AI app makes is marked in this device's saved codes. *Disconnect all* and the next save in the dialog go by the mark, so they also revoke a Reader whose saved name was removed and whose label was changed (`app/test/local_ai_service_test.dart`, "Disconnect all revokes a Reader whose saved name was removed and whose label was changed"). A Reader of an earlier Noted has no mark: without a saved name it isn't revoked, and *Disconnect all* names it ("a Reader of an earlier Noted without a saved name is kept and named by Disconnect all, not by a save").
+- **Status:** Active (the build team: the PM, lane `ai-gaps`, batch 2). Extends 0338.
+- **Decision:** a Reader code that the setup of a local AI app makes is marked in this device's saved codes. *Disconnect all* and the next save in the dialog go by the mark, so they also revoke a Reader whose saved name was removed and whose label was changed (`app/test/local_ai_service_test.dart`, "Disconnect all revokes a Reader whose saved name was removed and whose label was changed", "the next save revokes a Reader whose saved name was removed and whose label was changed"). A Reader of an earlier Noted has no mark: without a saved name it isn't revoked, and *Disconnect all* names it, if it is a binder's, hasn't expired and still has the label setup gave it ("a Reader of an earlier Noted without a saved name is kept and named by Disconnect all, not by a save").
 - **Rationale:** names and labels can be changed in the settings. A Reader found by them could stay after *Disconnect all*.
 - **Alternatives considered:** going by the saved name or the label.
 
