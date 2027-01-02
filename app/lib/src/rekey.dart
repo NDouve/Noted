@@ -34,8 +34,8 @@ class Rekey {
 ({DateTime time, RecoveryEntry? left}) slotForCopy(RecoveryStore rec, RecoveryEntry e, String toFolder, bool Function(RecoveryEntry x) usable) {
   final text = writePage(e.page);
   for (var time = e.time; ; time = time.add(const Duration(microseconds: 1))) {
-    final key = RecoveryEntry.keyOf(rec.generationFor(toFolder, time, e.baseText, text), e.ai);
-    final same = rec.entriesFor(toFolder, e.pageId).where((x) => x.key == key);
+    final hash = rec.generationFor(toFolder, time, e.baseText, text);
+    final same = rec.entriesFor(toFolder, e.pageId).where((x) => x.editHash == hash && x.ai == e.ai);
     final left = same.where(usable).firstOrNull;
     if (left != null || same.isEmpty) return (time: time, left: left);
   }
