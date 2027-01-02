@@ -16,6 +16,7 @@ import 'package:noted_mcp/src/rollover_plan.dart';
 
 import 'closed_test.dart' show token;
 import 'fixture.dart';
+import 'slow_compare.dart';
 
 // rollover_box while Noted is closed (task 8, 0244, 0249): copy to a sealed
 // archive box, verify from a fresh read, then clear the verified blocks, under
@@ -616,7 +617,8 @@ void main() {
     });
 
     // The publish of the page [id] [installs] its new text or not, then fails.
-    void failPublishOf(String id, {required bool installs}) {
+    // [first] runs as it starts, after the writer last asked.
+    void failPublishOf(String id, {required bool installs, void Function()? first}) {
       addTearDown(() {
         debugPublishAsAndroid = null;
         nonLinkPublisher = null;
@@ -626,6 +628,7 @@ void main() {
         hook?.call();
         final e = FileSystemException('failed', to, OSError('', Platform.isWindows ? 5 : 13));
         final ours = from.endsWith('.tmp') && to.endsWith('$id.canvas');
+        if (ours) first?.call();
         if (ours && !installs) throw e;
         if (File(to).existsSync()) return false;
         File(from).renameSync(to);
@@ -667,12 +670,8 @@ void main() {
 
     test('the clear is refused or may have been saved, and the copy goes: it is not said to stay', () async {
       for (final installs in [false, true]) {
-        failPublishOf(livePage, installs: installs);
-        final out = await roll(
-          seam: (step, w) async {
-            if (step == 'live-writer') w.afterAside = (_) async => replaceArchive((p) => p.removeNode(copies().single.id));
-          },
-        );
+        failPublishOf(livePage, installs: installs, first: () => replaceArchive((p) => p.removeNode(copies().single.id)));
+        final out = await roll();
         expect(copies(), isEmpty);
         expect(
           out.text,
@@ -1525,6 +1524,21 @@ void main() {
       });
     }
 
+    for (final (where, folder) in [('another binder', () => '${root.path}/Taxes'), ('a standalone folder', () => '${data.path}/pages')]) {
+      test('a page with a steward box in $where, nothing changes: done in one round', () async {
+        const other = 'd000000000000036';
+        final page = NotedPage.create(PageMeta.create(id: other, title: 'Else', order: 1));
+        File('${folder()}/$other.canvas').writeAsStringSync(
+          writePage(page.insertNode(box('stw2', stewardBoxTypeId, StewardBoxData.empty().json, const Bounds(0, 0, 300, 100)))),
+        );
+        final steps = <String>[];
+        final out = await roll(seam: (s, _) async => steps.add(s));
+        expect(out.isError, isFalse, reason: out.text);
+        expect([for (final s in steps) if (s.endsWith('-writer')) s], ['archive-writer', 'live-writer']);
+        expect(texts(copies().single), ['one', 'two', 'three']);
+      });
+    }
+
     test('an old iCloud stub beside a copy of the binder file, nothing changes: done as usual', () async {
       stubbedCopy();
       final out = await roll();
@@ -1581,6 +1595,114 @@ void main() {
         expect(copies(), hasLength(step == 'live-writer' ? 1 : 0));
       });
     }
+
+    // Once the page is moved aside, right before the new one is published (R-2).
+    group('once the page is moved aside:', () {
+      // A rollover with [change] the first time the page of [step] is moved aside,
+      // or every time. The answer and how often it was.
+      Future<(ToolOutput, int)> rollMoved(String step, void Function(int n) change, {bool always = false}) async {
+        var moved = 0;
+        final out = await roll(
+          seam: (s, w) async {
+            if (s != step) return;
+            w.beforePublish = () async {
+              if (moved++ == 0 || always) change(moved);
+            };
+          },
+        );
+        expect(moved, isPositive, reason: 'moved aside: ${out.text}');
+        return (out, moved);
+      }
+
+      void renameBinder(int n) =>
+          binderFile().writeAsStringSync(jsonEncode((jsonDecode(binderFile().readAsStringSync()) as Map)..['title'] = 'Renamed $n'));
+
+      for (final step in ['archive-writer', 'live-writer']) {
+        final isLive = step == 'live-writer';
+        final id = isLive ? livePage : archivePage;
+
+        test('closed writes are withdrawn at $step: that page is put back as it was', () async {
+          writeSteward(boxData());
+          final live = File(pagePath(livePage)).readAsBytesSync(), archive = File(pagePath(archivePage)).readAsBytesSync();
+          final off = boxData().withClosedWrites(false); // its page may be the one moved aside
+          final (out, moved) = await rollMoved(step, (_) => writeSteward(off));
+          expect(moved, 1);
+          expect(out.text, isLive ? startsWith(stewardClosedOffText) : stewardClosedOffText);
+          expect(File(pagePath(livePage)).readAsBytesSync(), live);
+          if (isLive) {
+            expect(texts(copies().single), ['one', 'two', 'three']);
+          } else {
+            expect(File(pagePath(archivePage)).readAsBytesSync(), archive, reason: 'no archive entry');
+          }
+          expect([...strays(livePage), ...strays(archivePage)], isEmpty);
+        });
+
+        test('the binder is renamed once at $step: one rollover, done', () async {
+          writeSteward(boxData());
+          final (out, moved) = await rollMoved(step, renameBinder);
+          expect(out.isError, isFalse, reason: out.text);
+          expect(moved, 2, reason: 'checked again once');
+          expect(texts(copies().single), ['one', 'two', 'three']);
+          expect(texts(liveBox()), ['']);
+          expect([...strays(livePage), ...strays(archivePage)], isEmpty);
+        });
+
+        test('the binder file changes every time at $step: it ends, and that page is as it was', () async {
+          writeSteward(boxData());
+          final before = File(pagePath(id)).readAsBytesSync();
+          final (out, moved) = await rollMoved(step, renameBinder, always: true);
+          expect(out.isError, isTrue);
+          expect(moved, isLive ? 3 : 2);
+          expect(File(pagePath(id)).readAsBytesSync(), before);
+          expect([...strays(livePage), ...strays(archivePage)], isEmpty);
+        });
+
+        test('another file comes to its path at $step: that file and the page beside it stay, and the answer is unsure', () async {
+          final before = File(pagePath(id)).readAsBytesSync();
+          final (out, moved) = await rollMoved(step, (_) => File(pagePath(id)).writeAsStringSync('theirs'));
+          expect(moved, 1);
+          expect(out.text, startsWith(aiPublicationUnsureText));
+          expect(File(pagePath(id)).readAsStringSync(), 'theirs');
+          expect(File(strays(id).single).readAsBytesSync(), before);
+        });
+      }
+
+      test('the archive page no longer holds the copy: the live page is put back as it was', () async {
+        final live = File(pagePath(livePage)).readAsBytesSync();
+        final (out, _) = await rollMoved('live-writer', (_) => replaceArchive((p) => p.removeNode(copies().single.id)));
+        expect(out.text, startsWith(aiRolloverUnverifiedText));
+        expect(File(pagePath(livePage)).readAsBytesSync(), live);
+        expect(strays(livePage), isEmpty);
+      });
+
+      test('the archive page is under the live page, which is at its aside: done, and nothing is left beside it', () async {
+        replaceArchive((p) => p.withMeta(p.meta.withParent(livePage)));
+        final (out, moved) = await rollMoved('live-writer', (_) {});
+        expect(out.isError, isFalse, reason: out.text);
+        expect(moved, 1);
+        expect(texts(copies().single), ['one', 'two', 'three']);
+        expect(texts(liveBox()), ['']);
+        expect(strays(livePage), isEmpty);
+      });
+    });
+
+    // No timer runs while the files are compared (0144).
+    test('the comparison before the archive is written takes longer than the time left: no archive entry', () async {
+      const limit = Duration(seconds: 2);
+      final archive = File(pagePath(archivePage)).readAsBytesSync();
+      final out = await roll(limit: limit, seam: (s, _) async => s == 'archive-writer' ? slowNextCompare(limit) : null);
+      expect(out.text, linkErrorOutput(AiLinkError(AiLinkCode.busy)).text);
+      expect(File(pagePath(archivePage)).readAsBytesSync(), archive);
+      expect(texts(liveBox()), ['one', 'two', 'three']);
+    });
+
+    test('the comparison after the archive is written takes longer than the time left: still done', () async {
+      const limit = Duration(seconds: 2);
+      final out = await roll(limit: limit, seam: (s, _) async => s == 'live-writer' ? slowNextCompare(limit) : null);
+      expect(out.isError, isFalse, reason: out.text);
+      expect(texts(copies().single), ['one', 'two', 'three']);
+      expect(texts(liveBox()), ['']);
+    });
   });
 }
 

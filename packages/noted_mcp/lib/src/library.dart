@@ -152,7 +152,7 @@ final class LibrarySources {
 ///
 /// Reading never writes: no folder is created, no file is changed.
 final class NotedLibrary {
-  NotedLibrary._(this.pages, this.folders, this.standalone, this.sources, this.ambiguous, this.allAmbiguous, [this.binders = const [], this.unusableBinders = const []]);
+  NotedLibrary._(this.pages, this.folders, this.standalone, this.sources, this.ambiguous, this.allAmbiguous, [this.binders = const [], this.unusableBinders = const [], this.pageFilesRead = const {}]);
 
   /// Every listed binder folder whose binder file could be used, in listing
   /// order, with or without readable pages.
@@ -167,6 +167,11 @@ final class NotedLibrary {
 
   /// Kept bytes and listings, only after a load with `keepSources`.
   final LibrarySources? sources;
+
+  /// Every page file the load listed, by its path: whether it could be read. One
+  /// that couldn't (not downloaded too, and the running lock) counts for its
+  /// name's ids only.
+  final Map<String, bool> pageFilesRead;
 
   /// The folders the library listed (standalone folders and binders). The
   /// closed-app writer may replace page files in these folders only.
@@ -197,6 +202,24 @@ final class NotedLibrary {
     return null;
   }
 
+  /// This library with the page file at [path] at [aside], where it was moved.
+  NotedLibrary withPageAt(String path, String aside) => NotedLibrary._(
+    [
+      for (final p in pages)
+        p.path != path
+            ? p
+            : LibraryPage(p.page, p.location, p.access, locked: p.locked, path: aside, disallowed: p.disallowed, restrictedBy: p.restrictedBy),
+    ],
+    folders,
+    standalone,
+    sources,
+    ambiguous,
+    allAmbiguous,
+    binders,
+    unusableBinders,
+    pageFilesRead,
+  );
+
   /// This library without the folders at [paths] ([LibraryLocation.path]), as if
   /// they weren't listed; an id with a copy in one stays [ambiguous].
   NotedLibrary without(Set<String> paths) => paths.isEmpty
@@ -210,6 +233,7 @@ final class NotedLibrary {
           allAmbiguous,
           [for (final b in binders) if (!paths.contains(b.path)) b],
           [for (final b in unusableBinders) if (!paths.contains(b.path)) b],
+          pageFilesRead,
         );
 
   /// Reads the folders listed by the app in [dataDir]: its `pages` folder,
@@ -457,7 +481,7 @@ final class NotedLibrary {
         }
       }
     }
-    return NotedLibrary._(pages, [...standalone, ...binderPaths], standalone, kept, ambiguous, allAmbiguous, binderLocations, unusableBinders);
+    return NotedLibrary._(pages, [...standalone, ...binderPaths], standalone, kept, ambiguous, allAmbiguous, binderLocations, unusableBinders, {for (final s in scans.values) ...s.read});
   }
 
   /// The library of a remote connector: the binder folders it serves, as read
@@ -879,6 +903,45 @@ final class NotedLibrary {
     return FileSystemEntity.typeSync(real, followLinks: false) == FileSystemEntityType.notFound ? real : null;
   }
 
+  /// The page file that the listed file [path] stands for: itself, or for a
+  /// `.<name>.icloud` stub the page `<name>`, a file that is there and can't be
+  /// read (the page file itself, if it is there too, speaks for itself). Null
+  /// when it is none.
+  static String? pageFileOf(String path) =>
+      stubTargetName(path.split(RegExp(r'[\\/]')).last) != null ? stubbedPagePath(path) : (path.endsWith('.canvas') ? path : null);
+
+  /// The page files of the folder [path] as a load lists them ([pageFileOf]),
+  /// none when it isn't there. Throws when it can't be listed.
+  static List<String> pageFilesNow(String path) {
+    final folder = Directory(path);
+    return [
+      if (folder.existsSync())
+        for (final e in folder.listSync())
+          if (e is File) ?pageFileOf(e.path),
+    ];
+  }
+
+  /// The page files in [dir], as a load lists them ([pageFileOf]), each with its
+  /// [fileSignature], and the listing's state.
+  static Future<(FolderState, List<(String, String)>)> listPages(Directory dir) async {
+    final names = <(String, String)>[];
+    try {
+      if (!await dir.exists()) return (FolderState.absent, names);
+      await for (final e in dir.list()) {
+        if (e is! File) continue;
+        final path = pageFileOf(e.path);
+        if (path != null) names.add((path, await fileSignature(e.path)));
+      }
+    } on FileSystemException {
+      return (FolderState.failed, const <(String, String)>[]);
+    }
+    return (FolderState.listed, names);
+  }
+
+  /// The ids the page file [path] with [bytes] (null: can't be read) counts for
+  /// ([fileIdsOf]).
+  static FileIds idsOf(String path, List<int>? bytes) => fileIdsOf(path, bytes, parsedId: bytes == null ? null : pageIdOf(bytes));
+
   /// The `*.canvas` files in [path]: each that reads as a page, and the ids
   /// every file counts for.
   static Future<_FolderScan> _scanFolder(LockIdentity identity, String path, LibrarySources? kept) async {
@@ -887,6 +950,7 @@ final class NotedLibrary {
     final refused = <String, List<PageMeta>>{};
     final carried = <String, FileIds>{};
     final stats = <String, String>{};
+    final read = <String, bool>{};
     try {
       if (!await dir.exists()) {
         kept?.listings[dir.path] = FolderListing(FolderState.absent);
@@ -894,25 +958,19 @@ final class NotedLibrary {
       }
       await for (final e in dir.list()) {
         if (e is! File) continue;
-        // A `.<name>.icloud` stub is listed as `<name>`: a file that is there
-        // and can't be read. (The file itself, if listed too, speaks for itself.)
-        if (stubTargetName(e.path.split(RegExp(r'[\\/]')).last) != null) {
-          final real = stubbedPagePath(e.path);
-          if (real == null) continue;
-          stats[real] = await fileSignature(e.path);
+        final real = pageFileOf(e.path);
+        if (real == null) continue;
+        stats[real] = await fileSignature(e.path);
+        // A stub, or a page that is not downloaded, is never read: it counts like
+        // an unreadable one (its name's ids, or any page without them).
+        if (real != e.path || isDataless(real)) {
           carried[real] = fileIdsOf(real, null);
-          continue;
-        }
-        if (!e.path.endsWith('.canvas')) continue;
-        stats[e.path] = await fileSignature(e.path);
-        // A page that is not downloaded is never read: it counts like an
-        // unreadable one (its name's ids, or any page without them).
-        if (isDataless(e.path)) {
-          carried[e.path] = fileIdsOf(e.path, null);
+          read[real] = false;
           continue;
         }
         final bytes = await identity.readBytes(e.path);
         kept?.files[e.path] = bytes;
+        read[e.path] = bytes != null;
         if (bytes != null) {
           carried[e.path] = _readFound(e.path, bytes, found, refused, kept);
           continue;
@@ -925,19 +983,22 @@ final class NotedLibrary {
       return _FolderScan(FolderState.failed, const [], const {});
     }
     kept?.listings[dir.path] = FolderListing(FolderState.listed, carried, stats);
-    return _FolderScan(FolderState.listed, found, carried, refused: refused);
+    return _FolderScan(FolderState.listed, found, carried, refused: refused, read: read);
   }
 }
 
 /// What listing one folder found.
 final class _FolderScan {
-  _FolderScan(this.state, this.found, this.carried, {this.refused = const {}});
+  _FolderScan(this.state, this.found, this.carried, {this.refused = const {}, this.read = const {}});
 
   final FolderState state;
 
   /// Every file that reads as a page (before [choosePages] drops copies).
   final List<(NotedPage, String)> found;
   final Map<String, FileIds> carried;
+
+  /// [NotedLibrary.pageFilesRead] of this folder.
+  final Map<String, bool> read;
 
   /// The files refused for a field that is there twice
   /// ([DuplicatePageFieldException]): by each id such a file may carry, every
