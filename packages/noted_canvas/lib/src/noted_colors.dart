@@ -51,7 +51,12 @@ class NotedColors extends ThemeExtension<NotedColors> {
     required this.toolRing,
     required this.readoutBackground,
     required this.onReadout,
-  });
+    Color? success,
+    Color? surfacePanel,
+    Color? paperLineStrong,
+  }) : _givenSuccess = success,
+       _givenSurfacePanel = surfacePanel,
+       _givenPaperLineStrong = paperLineStrong;
 
   /// The colors of the design tokens [c].
   factory NotedColors.fromTokens(DesignColors c) => NotedColors(
@@ -84,6 +89,9 @@ class NotedColors extends ThemeExtension<NotedColors> {
     // Debug input readout: inverted text/surface, translucent.
     readoutBackground: c.text.withValues(alpha: 0.85),
     onReadout: c.surface,
+    success: c.success,
+    surfacePanel: c.surfacePanel,
+    paperLineStrong: c.paperLineStrong,
   );
 
   /// The light theme's colors.
@@ -158,6 +166,18 @@ class NotedColors extends ThemeExtension<NotedColors> {
   /// The left margin rule of the ruled page background.
   final Color paperMargin;
 
+  /// The stronger every-fifth line of a page background.
+  Color get paperLineStrong => _givenPaperLineStrong ?? DesignColors.light.paperLineStrong;
+  final Color? _givenPaperLineStrong;
+
+  /// Ground of the Details panel.
+  Color get surfacePanel => _givenSurfacePanel ?? DesignColors.light.surfacePanel;
+  final Color? _givenSurfacePanel;
+
+  /// Something finished well, such as a done flow item.
+  Color get success => _givenSuccess ?? DesignColors.light.success;
+  final Color? _givenSuccess;
+
   /// Outline of tool feedback such as the eraser ring.
   final Color toolRing;
 
@@ -194,6 +214,9 @@ class NotedColors extends ThemeExtension<NotedColors> {
     Color? toolRing,
     Color? readoutBackground,
     Color? onReadout,
+    Color? success,
+    Color? surfacePanel,
+    Color? paperLineStrong,
   }) => NotedColors(
     bgSidebar: bgSidebar ?? this.bgSidebar,
     outlineControl: outlineControl ?? this.outlineControl,
@@ -222,6 +245,9 @@ class NotedColors extends ThemeExtension<NotedColors> {
     toolRing: toolRing ?? this.toolRing,
     readoutBackground: readoutBackground ?? this.readoutBackground,
     onReadout: onReadout ?? this.onReadout,
+    success: success ?? this.success,
+    surfacePanel: surfacePanel ?? this.surfacePanel,
+    paperLineStrong: paperLineStrong ?? this.paperLineStrong,
   );
 
   @override
@@ -256,6 +282,9 @@ class NotedColors extends ThemeExtension<NotedColors> {
       toolRing: l(toolRing, other.toolRing),
       readoutBackground: l(readoutBackground, other.readoutBackground),
       onReadout: l(onReadout, other.onReadout),
+      success: l(success, other.success),
+      surfacePanel: l(surfacePanel, other.surfacePanel),
+      paperLineStrong: l(paperLineStrong, other.paperLineStrong),
     );
   }
 }

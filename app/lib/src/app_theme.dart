@@ -3,7 +3,7 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 import 'package:flutter/material.dart';
-import 'package:noted_canvas/noted_canvas.dart' show defaultNarrowLayoutWidth, notedThemeData;
+import 'package:noted_canvas/noted_canvas.dart' show defaultNarrowLayoutWidth, notedPaperThemeData, notedThemeData;
 
 import 'device_storage.dart' show isMobilePlatform;
 
@@ -18,5 +18,10 @@ const double desktopNarrowLayoutWidth = 720;
 ThemeData buildNotedTheme(Brightness brightness, {bool touch = false, double? narrowBelow}) => notedThemeData(
   brightness,
   touch: touch,
-  narrowLayoutBelow: narrowBelow ?? (isMobilePlatform ? defaultNarrowLayoutWidth : desktopNarrowLayoutWidth),
+  narrowLayoutBelow: narrowBelow ?? _defaultNarrowBelow,
 );
+
+double get _defaultNarrowBelow => isMobilePlatform ? defaultNarrowLayoutWidth : desktopNarrowLayoutWidth;
+
+/// The theme of an export's picture: light, on white paper.
+ThemeData buildNotedPaperTheme() => notedPaperThemeData(narrowLayoutBelow: _defaultNarrowBelow);

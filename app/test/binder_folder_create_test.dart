@@ -22,6 +22,25 @@ import 'package:noted_core/src/storage/dataless.dart' show debugMarkDataless, de
 
 import 'support/notebook_folder.dart';
 
+/// Releases the root at the call that makes [folder]: before its body, or once
+/// the folder is there. The make names only the folder it goes into.
+class _ReleaseAtMake implements StorageCoordinator {
+  _ReleaseAtMake(this.release, this.folder, {required this.before});
+
+  final void Function() release;
+  final Directory folder;
+  final bool before;
+
+  @override
+  Future<T> coordinate<T>(CoordinatedWrite write, Future<T> Function() body) async {
+    final makes = !folder.existsSync() && write.intents.any((i) => i.path.endsWith('binders'));
+    if (makes && before) release();
+    final r = await body();
+    if (makes && !before) release();
+    return r;
+  }
+}
+
 // New binder takes no name a
 // recovery entry may replay into, and refuses while a recovery file can't be
 // read (verification-3 R-1 and R-6, D-8): on a phone here, on a desktop at the end
@@ -213,6 +232,30 @@ void main() {
       await nb.recoverNowForTest();
       expect(Directory(absent).existsSync(), isFalse, reason: 'nothing replays into the absent folder');
       expect(files(Directory(s.path)), [binderFileName]);
+    });
+
+    test('the root released before or after the folder is made: busy, nothing is written, and the retry goes on', () async {
+      await container('c');
+      final nb = build('c');
+      await nb.load();
+      final real = root.resolveSymbolicLinksSync();
+      for (final (name, before) in [('Early', true), ('Late', false)]) {
+        final folder = Directory(inBinders(nb, name));
+        registerCoordinator(
+          real,
+          _ReleaseAtMake(() => unregisterCoordinator(real), folder, before: before),
+        );
+        await expectLater(
+          nb.createBinder(name: name),
+          throwsA(
+            isA<NotebookException>().having((x) => x.message, 'message', 'Could not create the binder: the folder is busy. Try again.'),
+          ),
+        );
+        expect(folder.existsSync(), !before, reason: name);
+        if (!before) expect(folder.listSync(), isEmpty, reason: 'written with no coordination');
+        expect(nb.binders, isEmpty);
+      }
+      expect(last((await nb.createBinder(name: 'Early')).path), 'Early');
     });
 
     // D-8, each kind on its own: a file that can't be read now may be an old
@@ -707,6 +750,17 @@ void main() {
       expect(late.existsSync(), isTrue);
     });
 
+    test('the publish refused and the folder\'s coordination released: the empty folder is not removed', () async {
+      final nb = await ready();
+      coordinator.beforeGrant = () async => keep(nb, inBinders(nb, 'Plain'));
+      coordinator.afterFailure = () => unregisterCoordinator(nb.defaultBinderFolderPath);
+      await expectLater(nb.createBinder(name: 'Plain'), refusal);
+      expect(coordinator.afterFailure, isNull, reason: 'the publish was refused inside its grant');
+      final made = Directory(inBinders(nb, 'Plain'));
+      expect(made.existsSync(), isTrue, reason: 'removed with no coordination');
+      expect(made.listSync(), isEmpty);
+    });
+
     // 2026-12-20 run-diff R-1: sync puts another binder's file in the folder just made.
     Future<File> arrives(Notebook nb, String name) async {
       final dir = Directory(inBinders(nb, name))..createSync();
@@ -851,6 +905,9 @@ class _Pausing implements StorageCoordinator {
   final String root;
   Future<void> Function()? beforeMake;
   Future<void> Function()? beforeGrant;
+
+  /// Runs once, when a granted call failed.
+  void Function()? afterFailure;
   bool refuse = false;
 
   static String _n(String p) => p.replaceAll('\\', '/').replaceFirst(RegExp(r'/+$'), '').toLowerCase();
@@ -871,7 +928,14 @@ class _Pausing implements StorageCoordinator {
       beforeGrant = null;
       if (g != null) await g();
     }
-    return body();
+    try {
+      return await body();
+    } on Object {
+      final h = afterFailure;
+      afterFailure = null;
+      h?.call();
+      rethrow;
+    }
   }
 }
 

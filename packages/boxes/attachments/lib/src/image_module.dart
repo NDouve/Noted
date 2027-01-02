@@ -803,7 +803,7 @@ class _ImageBoxState extends State<_ImageBox> {
     } else if (_state == AttachmentState.syncing ||
         attachmentMissing(data.ref, widget.box.attachments)) {
       picture = ColoredBox(
-        color: scheme.surfaceContainerHighest,
+        color: scheme.surface,
         child: StillSyncing(
           name: data.ref.name,
           store: widget.box.attachments,
@@ -811,7 +811,7 @@ class _ImageBoxState extends State<_ImageBox> {
         ),
       );
     } else {
-      picture = ColoredBox(color: scheme.surfaceContainerHighest);
+      picture = ColoredBox(color: scheme.surface);
     }
     // The picture above, the alt text below it in its own strip
     // ([imageCaptionHeight]), so the caption never covers the picture. A
@@ -871,7 +871,7 @@ class _ImageBoxState extends State<_ImageBox> {
     final scheme = Theme.of(context).colorScheme;
     final m = NotedMetrics.of(context);
     return ColoredBox(
-      color: scheme.surfaceContainerHighest,
+      color: scheme.surface,
       child: Center(
         child: Row(
           mainAxisSize: MainAxisSize.min,

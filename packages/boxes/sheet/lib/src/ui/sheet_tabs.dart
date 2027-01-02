@@ -167,7 +167,7 @@ class SheetTabs extends StatelessWidget {
           if (add != null)
             SizedBox.square(
               dimension: height,
-              child: Tooltip(
+              child: NotedTooltip(
                 message: 'Add sheet',
                 child: Semantics(
                   button: true,

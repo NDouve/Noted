@@ -88,7 +88,7 @@ class FileLineButton extends StatelessWidget {
     );
     final short = this.short;
     if (short == null) return button(label);
-    return Tooltip(
+    return NotedTooltip(
       message: label,
       excludeFromSemantics: true,
       child: LayoutBuilder(
@@ -123,7 +123,7 @@ class _FileName extends StatelessWidget {
   Widget build(BuildContext context) => LayoutBuilder(
     builder: (context, box) {
       final text = Text(name, maxLines: 1, overflow: TextOverflow.ellipsis, style: style);
-      return _fits(context, name, style, box.maxWidth) ? text : Tooltip(message: name, child: text);
+      return _fits(context, name, style, box.maxWidth) ? text : NotedTooltip(message: name, child: text);
     },
   );
 }
@@ -180,7 +180,7 @@ Future<CopyEdit?> showEditedCopies(
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            if (shown == full(name)) intro else Tooltip(message: full(name), child: intro),
+            if (shown == full(name)) intro else NotedTooltip(message: full(name), child: intro),
             SizedBox(height: m.space2),
             Flexible(
               child: ListView(
@@ -206,10 +206,14 @@ Future<CopyEdit?> showEditedCopies(
                             ),
                           ),
                           if (canImport)
-                            TextButton(
-                              key: ValueKey('import-copy-${e.id}'),
-                              onPressed: () => Navigator.pop(context, e),
-                              child: const Text('Import as new version'),
+                            // Large text wraps here: half the width stays the name's.
+                            ConstrainedBox(
+                              constraints: const BoxConstraints(maxWidth: 240),
+                              child: TextButton(
+                                key: ValueKey('import-copy-${e.id}'),
+                                onPressed: () => Navigator.pop(context, e),
+                                child: const Text('Import as new version', textAlign: TextAlign.center),
+                              ),
                             ),
                         ],
                       ),

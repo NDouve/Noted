@@ -18,6 +18,9 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:noted/main.dart';
 import 'package:noted/src/notebook.dart';
 import 'package:noted_core/noted_core.dart';
+
+import '../../packages/noted_core/test/support/files_under.dart';
+import 'support/busy_retry.dart';
 import 'support/notebook_folder.dart';
 import 'support/page_reads.dart';
 
@@ -81,6 +84,7 @@ void main() {
   late List<String> notices;
   Future<void> Function(String, String)? hook;
   late _FailStore store;
+  late FolderLocks locks;
 
   setUp(() async {
     root = await Directory.systemTemp.createTemp('noted_set_aside');
@@ -92,6 +96,7 @@ void main() {
     notices = [];
     hook = null;
     store = _FailStore(pages);
+    locks = FolderLocks();
     storedReadObserver = pageReadsInto(reads);
     Notebook.pairLockLimit = const Duration(milliseconds: 150);
     Notebook.pairRetryDelay = const Duration(milliseconds: 10);
@@ -118,6 +123,7 @@ void main() {
       buildModules(),
       saveDelay: Duration.zero,
       bindersFile: File('${app.path}/binders.json'),
+      folderLocks: locks,
     );
     nb.syncHook = (point, path) async => hook?.call(point, path);
     nb.attachmentNotices.listen(notices.add);
@@ -154,7 +160,7 @@ void main() {
   ];
 
   Directory trashDir() => Directory('${app.path}/deleted-attachments');
-  List<File> trashFiles() => trashDir().existsSync() ? trashDir().listSync(recursive: true).whereType<File>().toList() : [];
+  List<File> trashFiles() => filesUnder(trashDir());
   File live(String id, int n, [Directory? dir]) => File('${(dir ?? pages).path}/${assetsFolderName(id)}/${hashName(n)}');
 
   Future<void> until(bool Function() ok, {int ms = 5000, String what = 'the condition'}) async {
@@ -468,17 +474,23 @@ void main() {
         final (nb, a, _) = await world(files: 1);
         final text = File('${pages.path}/$a.canvas').readAsStringSync();
         final deleted = await nb.delete(a);
+        var checked = false;
         hook = (point, path) async {
-          if (point == 'expiry-final-check') File('${pages.path}/$a.canvas').writeAsStringSync(text);
+          if (point != 'expiry-final-check') return;
+          checked = true;
+          File('${pages.path}/$a.canvas').writeAsStringSync(text);
         };
         nb.discardDeleted(deleted);
-        await quiet();
+        await until(() => checked, what: 'the final check');
+        // The final check runs under the folder's lock, with the file open:
+        // this turn comes once it has decided and closed the file.
+        await locks.run(pages, () async {});
         hook = null;
         final left = inPlaceSet
             ? inPlace(a).expand((d) => d.listSync()).whereType<File>().toList()
             : trashFiles();
         expect(left, hasLength(1), reason: 'the final check saw the page');
-        expect(left.single.readAsBytesSync(), bytesOf(1));
+        expect(await readBytesWhenFree(left.single), bytesOf(1));
       });
     }
   });
@@ -1052,7 +1064,7 @@ void main() {
       // (and the test seam that lets a test call it)
       expect(calls, [
         'static Future<void> removeDirForTest(Directory d) => _removeDir(d);',
-        'if (stash.isEmpty && keepTrash.isEmpty) await _removeDir(trash);',
+        'if (stash.isEmpty && keepTrash.isEmpty) await _removeDir(trash, expect: check);',
       ]);
       expect(text.contains('_removeSetAside'), isFalse);
       expect(text.contains('removeVerifiedSources'), isFalse, reason: 'no copy-then-delete');

@@ -47,6 +47,9 @@ final class FolderClaim {
   /// The folder, once this claim's caller has made it.
   MadeFolder? made;
 
+  /// The creation's one check, from making the folder to removing it (t2c). Null for a folder that was there.
+  CoordinationCheck? check;
+
   bool get _held => identical(_notebook._claims[_key], this);
 
   /// Why nothing may be made or published at [path] now, or null. Synchronous:
@@ -323,9 +326,10 @@ extension NotebookFolders on Notebook {
     final root = defaultBinderFolderPath;
     if (_pullOnly(root)) throw NotebookException(pullOnlyMessageFor(root));
     _assertTested(root);
+    final check = captureCoordinationCheck([root]);
     final builtin = settings?.defaultBinderFolder == null || Notebook._key(root) == Notebook._key(builtinBinderFolderPath);
     if (builtin) {
-      await createFolderCoordinated(Directory(root));
+      await createFolderCoordinated(Directory(root), expect: check);
     } else if (!await Directory(root).exists()) {
       throw const NotebookException('The default binder folder was not found. Choose another one in Settings.');
     }
@@ -340,9 +344,10 @@ extension NotebookFolders on Notebook {
       }
       final claim = names.claim(fit);
       if (claim == null) continue;
+      claim.check = check;
       try {
         await folderSeams.beforeCreate?.call(claim.path);
-        final r = await createFolderExclusiveMade(claim.path, stillAllowed: claim.valid);
+        final r = await createFolderExclusiveMade(claim.path, stillAllowed: claim.valid, expect: check);
         if (r.outcome == CreateOutcome.exists) {
           claim.release(); // taken since the listing: the next number
           continue;
@@ -372,8 +377,8 @@ extension NotebookFolders on Notebook {
     bool mayTouch() => _mayTouch(claim.path);
     try {
       made.hasIdentity
-          ? await removeMadeFolderIfIntact(made, stillAllowed: mayTouch)
-          : await removeEmptyFolder(made.path, stillAllowed: mayTouch);
+          ? await removeMadeFolderIfIntact(made, stillAllowed: mayTouch, expect: claim.check)
+          : await removeEmptyFolder(made.path, stillAllowed: mayTouch, expect: claim.check);
     } on StorageBusy catch (e) {
       debugPrint('The folder is busy; not removing the empty binder folder: ${e.message}');
     } on FileSystemException catch (e) {
@@ -502,7 +507,7 @@ extension NotebookFolders on Notebook {
         title: _folderName(claim.path),
         color: binderPalette[_binders.length % binderPalette.length],
       );
-      await _publishFirst(claim, fresh);
+      await _publishFirst(claim, fresh, expect: claim.check);
       left = claim.path;
       return (await _listClaimed(claim, made: fresh.id)).section;
     } on FileSystemException catch (e) {

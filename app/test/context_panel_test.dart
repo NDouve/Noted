@@ -123,6 +123,30 @@ void main() {
       await w.close(t);
     });
 
+    testWidgets("the panel's ground is surface-panel", (t) async {
+      final w = await ShellWorld.open(t, size: const Size(1400, 800));
+      final panel = t.widget<DecoratedBox>(find.byKey(const ValueKey('context-panel')));
+      expect((panel.decoration as BoxDecoration).color, DesignColors.light.surfacePanel);
+      await w.close(t);
+    });
+
+    testWidgets('a button with no fill shows its hover, focus and press on the panel', (t) async {
+      final w = await ShellWorld.open(t, size: const Size(1400, 800));
+      await w.addNote(t, 'n', 'hello');
+      w.nb.current!.select('n');
+      await w.settle(t);
+      final scheme = Theme.of(t.element(find.byType(Scaffold).first)).colorScheme;
+      final close = t.widget<IconButton>(find.byKey(const ValueKey('context-panel-close')));
+      final delete = t.widget<TextButton>(find.byKey(const ValueKey('panel-canvas.delete')));
+      for (final style in [close.style!, delete.style!]) {
+        for (final state in [WidgetState.hovered, WidgetState.focused, WidgetState.pressed]) {
+          expect(style.overlayColor!.resolve({state}), scheme.surface, reason: '$state');
+        }
+        expect(style.overlayColor!.resolve({}), isNull);
+      }
+      await w.close(t);
+    });
+
     testWidgets('actions are outlined with outline-control', (t) async {
       final w = await ShellWorld.open(t, size: const Size(1400, 800));
       final colors = NotedColors.of(t.element(find.byType(Scaffold).first));
