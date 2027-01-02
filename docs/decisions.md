@@ -4797,6 +4797,13 @@ A dated record of Noted's product and technical decisions. Each entry gives the 
 - **Rationale:** it was answered as no code, though the steward tools accept it.
 - **Alternatives considered:** saying that a code waits for approval; that would tell whoever holds it that it exists.
 
+## 0377 — The first public build is unsigned; what is signed later
+- **Date:** 2027-01-02
+- **Status:** Active (the maintainer, 2026-11-14 and 2026-12-30). Related: 0360 to 0363.
+- **Decision:** the first public Windows build is unsigned, and its page says what Windows shows. The application to the SignPath Foundation goes out right after it; once it is granted, later Windows builds are signed. Noted goes to the Microsoft Store only if it takes off. macOS and Linux builds stay unsigned. Android builds will be signed with one permanent key, before the first Android tester; until then CI's are debug-signed (0129). `docs/testing/signing.md` lists what Windows signing still needs. Signed update files (0362) are separate. No test covers this entry.
+- **Rationale:** the Foundation signs open-source projects for free, but only ones that are already released. An Android build with the permanent key can't be installed over a debug-signed one.
+- **Alternatives considered:** none recorded.
+
 ## Open items
 - **Apple build path:** resolved: CI builds the macOS app and an unsigned `.ipa` on GitHub's macOS runners (0093, 0134).
 - **Equation block sourcing:** resolved (0048).
