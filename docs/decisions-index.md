@@ -369,3 +369,7 @@ One line per entry of `decisions.md`: number, status, title. Generated from `dec
 - 0365 Active: An older Noted says so to the holder of a code
 - 0366 Active: Tooltips and menus in the accessibility tree
 - 0367 Active: Closing the window goes through Dart
+- 0368 Active: Encrypted boxes: the pen is refused, and a passphrase change ends Undo of the content
+- 0369 Active: Kept edits, moved pages and deleted pages stay where they belong
+- 0370 Active: Undo of an eraser drag when the drawing changed elsewhere
+- 0371 Active: What happens to typed text, files and answers that don't arrive
