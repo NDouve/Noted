@@ -310,7 +310,13 @@ void main() {
   ) async {
     final w = await ShellWorld.open(t);
     await _open(t, 'Help');
-    expect(_shown(t), ['app.help.gettingStarted', 'app.help.shortcuts', 'app.help.reportProblem', 'app.help.about']);
+    expect(_shown(t), [
+      'app.help.gettingStarted',
+      'app.help.gettingStartedCopy',
+      'app.help.shortcuts',
+      'app.help.reportProblem',
+      'app.help.about',
+    ]);
     await _choose(t, 'app.help.shortcuts');
     expect(find.text('Keyboard shortcuts'), findsWidgets);
     expect(find.byKey(const ValueKey('shortcuts-list')), findsOneWidget);
@@ -327,6 +333,7 @@ void main() {
     await _open(t, 'Help');
     expect(_shown(t), [
       'app.help.gettingStarted',
+      'app.help.gettingStartedCopy',
       'app.help.shortcuts',
       'app.help.accounts',
       'app.help.reportProblem',
