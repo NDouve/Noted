@@ -296,9 +296,9 @@ void main() {
   }
 
   // What the tap started reads and writes files, between frames.
-  Future<void> frames(WidgetTester tester, int count, {Finder? until}) async {
+  Future<void> frames(WidgetTester tester, int count, {Finder? until, Duration step = const Duration(milliseconds: 50)}) async {
     for (var i = 0; i < count && (until == null || until.evaluate().isEmpty); i++) {
-      await tester.pump(const Duration(milliseconds: 50));
+      await tester.pump(step);
       await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 10)));
     }
   }
@@ -316,7 +316,8 @@ void main() {
     if (says != null) {
       final inTime = inRealTime();
       while (find.textContaining(says).evaluate().isEmpty && inTime()) {
-        await frames(tester, 1);
+        // No faster than the real clock: the app gives a slow file a limit of time.
+        await frames(tester, 1, step: const Duration(milliseconds: 10));
       }
       expect(find.textContaining(says), findsOneWidget);
     }
