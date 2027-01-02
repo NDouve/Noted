@@ -388,6 +388,126 @@ void main() {
     });
   });
 
+  group('the same strokes as here are no proof that nothing came in:', () {
+    test('saved during the drag, and theirs erased S only, not made from that', () {
+      there.erase([110, 130]);
+      here.erase([110, 130, 131], during: {1: () => here.merge(here.c.page, there.c.page)});
+      refuses();
+      expect(here.ink, {'T', 'U', 'rest'});
+    });
+
+    for (final seen in [true, false]) {
+      test('after a merge that had S still${seen ? '' : ', both between two moves of the pointer'}', () {
+        there.add(_line('m', 140));
+        void second() {
+          // Saved here; then their own erase of S, made without that.
+          there.erase([110, 130]);
+          here.merge(here.c.page, there.c.page);
+        }
+
+        here.erase([110, 130, 131, 132], during: {
+          1: () {
+            here.merge(base, there.c.page);
+            if (!seen) second();
+          },
+          if (seen) 2: second,
+        });
+        refuses();
+        expect(here.ink, {'T', 'U', 'rest', 'm'});
+      });
+    }
+
+    test('only its layout changed there: S comes back', () {
+      final box = base.node('a')! as BoxRecord;
+      final theirs = base.replaceNode(box.withLayoutChange(RawJson.encode({'pinned': true}), newRev: newId()));
+      late String? was;
+      here.erase([110, 130, 131], during: {
+        1: () {
+          was = (here.c.page.node('a')! as BoxRecord).rev;
+          here.merge(base, theirs);
+          expect((here.c.page.node('a')! as BoxRecord).rev, isNot(was));
+        },
+      });
+      here.c.undo();
+      expect(here.refused, isEmpty);
+      expect(here.ink, {'S', 'T', 'U', 'rest'});
+    });
+  });
+
+  group('a merge that is not applied, with the same strokes and S still in theirs, hides no erase:', () {
+    // A version with S that differs from the base in the colour of a stroke only.
+    NotedPage stale(NotedPage page) => page.replaceNode(
+      commitBox(page.node('a')! as BoxRecord, _codec, DrawingData(strokes: [
+        for (final s in _codec.decode((page.node('a')! as BoxRecord).data!.decode(), 1).strokes)
+          if (s.id == 'rest') Stroke(id: 'rest', points: s.points, color: 0xFF123456) else s,
+      ])),
+    );
+    void workOut(NotedPage base, NotedPage mine, NotedPage theirs) {
+      final r = mergePage(base, mine, theirs, CodecRegistry()..register(_codec), theirsTime: 5);
+      expect(r.conflictedIds, isEmpty);
+    }
+
+    setUp(() => there.erase([110, 130]));
+
+    test('an older version of theirs, after the merge', () {
+      here.erase([110, 130, 131], during: {
+        1: () {
+          here.merge(base, there.c.page);
+          workOut(base, here.c.page, stale(base));
+        },
+      });
+      refuses();
+      expect(here.ink, {'T', 'U', 'rest'});
+    });
+
+    test('an older version of theirs, before the merge is applied', () {
+      here.erase([110, 130, 131], during: {
+        1: () {
+          final mine = here.c.page;
+          final r = mergePage(base, mine, there.c.page, CodecRegistry()..register(_codec), theirsTime: 5);
+          workOut(base, mine, stale(base));
+          here.c.applyExternal(r.page);
+        },
+      });
+      refuses();
+      expect(here.ink, {'T', 'U', 'rest'});
+    });
+
+    test('the same page copied in another binder', () {
+      final copy = _Device(base)..erase([110, 130]);
+      here.erase([110, 130, 131], during: {
+        1: () {
+          here.merge(base, there.c.page);
+          workOut(base, copy.c.page, stale(base));
+        },
+      });
+      refuses();
+      expect(here.ink, {'T', 'U', 'rest'});
+    });
+
+    // The other way round: what such a merge says of S doesn't count either.
+    for (final what in ['an older version of this page', 'another page']) {
+      test('nor does one of $what refuse S, erased here only', () {
+        here.erase([110, 130, 131], during: {
+          1: () {
+            if (what == 'another page') {
+              workOut(base, stale(base), there.c.page);
+            } else {
+              workOut(base, here.c.page, stale(there.c.page));
+              final box = here.c.page.node('a')! as BoxRecord;
+              final pinned = box.withLayoutChange(RawJson.encode({'pinned': true}), newRev: newId());
+              here.c.applyExternal(here.c.page.replaceNode(pinned));
+            }
+            here.merge(base, stale(base));
+          },
+        });
+        here.c.undo();
+        expect(here.refused, isEmpty);
+        expect(here.ink, {'S', 'T', 'U', 'rest'});
+      });
+    }
+  });
+
   for (final saved in [false, true]) {
     test('S gone from theirs without its id among the erased${saved ? ', after a save here' : ''}: refused', () {
       there.c.editBox(

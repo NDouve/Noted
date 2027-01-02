@@ -10,13 +10,14 @@ import 'drawing_codec.dart';
 /// doesn't tell which side erased a stroke; [base] and [theirs] do.
 typedef MergeNote = ({DrawingData base, DrawingData mine, DrawingData theirs, DrawingData merged});
 
-/// The merges of drawings made while this is open, for an eraser drag. In memory
-/// only, and nothing is noted while none is open. A merge noted here need not
-/// have been applied: [between] finds those that led to a drawing.
+/// Tells an eraser drag of each merge of a drawing, of any page, as it is made
+/// and before it can be applied, which it need not be. In memory only.
 final class MergeNotes {
-  MergeNotes() {
+  MergeNotes(this._onMerge) {
     _open.add(this);
   }
+
+  final void Function(MergeNote note) _onMerge;
 
   static final Set<MergeNotes> _open = {};
 
@@ -25,39 +26,19 @@ final class MergeNotes {
 
   static void add(MergeNote note) {
     for (final n in _open) {
-      n._notes.add(note);
+      n._onMerge(note);
     }
   }
 
-  final List<MergeNote> _notes = [];
+  void close() => _open.remove(this);
+}
 
-  /// The merges that led from [from] to [to], the oldest first, and whether they
-  /// reach back to [from]: when not, something else came in between.
-  ({List<MergeNote> notes, bool whole}) between(DrawingData from, DrawingData to) {
-    final notes = <MergeNote>[];
-    var at = to;
-    var before = _notes.length;
-    while (notes.isEmpty || !_same(at, from)) {
-      final i = before == 0 ? -1 : _notes.lastIndexWhere((n) => _same(n.merged, at), before - 1);
-      if (i < 0) break;
-      notes.insert(0, _notes[i]);
-      at = _notes[i].mine;
-      before = i;
-    }
-    return (notes: notes, whole: _same(at, from));
-  }
-
-  // By ids: a merge can still move the drawing's origin after the codec's part.
-  static bool _same(DrawingData a, DrawingData b) {
-    final ids = {for (final s in a.strokes) s.id};
-    return b.strokes.length == ids.length &&
-        b.strokes.every((s) => ids.contains(s.id)) &&
-        b.erased.length == a.erased.length &&
-        b.erased.containsAll(a.erased);
-  }
-
-  void close() {
-    _open.remove(this);
-    _notes.clear();
-  }
+/// Whether [a] and [b] have the same strokes and erased ones, by id: a merge can
+/// still move the drawing's origin after the codec's part.
+bool sameStrokeIds(DrawingData a, DrawingData b) {
+  final ids = {for (final s in a.strokes) s.id};
+  return b.strokes.length == ids.length &&
+      b.strokes.every((s) => ids.contains(s.id)) &&
+      b.erased.length == a.erased.length &&
+      b.erased.containsAll(a.erased);
 }
