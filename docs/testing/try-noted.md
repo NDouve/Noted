@@ -26,7 +26,7 @@ If you got the file from Noted's release page on GitHub, choose **More info**, t
 
 ## What to try
 
-The first time, Noted offers a small sample. Choose **Open the sample**, or later **Help > Getting started**. Then:
+The first time, Noted offers its guide: choose **Open the sample**, or later **Help > Getting started** (**Getting started: new copy** opens a fresh one). Then:
 
 - **Write:** make a page with **Ctrl+N**, click an empty spot and type. Make a list and a table. Move the box, and make it wider.
 - **Draw and add:** draw something. Drop a picture from a folder onto the page, or paste one.
