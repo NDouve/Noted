@@ -3427,14 +3427,14 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   final MovedPages _movedPages = MovedPages();
 
   // Shows each page that was moved from where the load listed it, if its own file at
-  // the other end is there too. The original stays, as its own row. Not the page [but].
+  // the other end is there too. The original stays, as its own row. Not [but] or a chosen one.
   Future<void> _showMoved([String? but]) async {
     for (final (:id, :from, :to) in _movedPages.entries) {
       final now = _locOfFolder(to), was = _loc[id];
-      if (id == but || was == null || now == null || was == now || !from.any((f) => _locOfFolder(f) == was)) continue;
+      if (id == but || was == null || now == null || was == now || _movedPages.chosen.contains(id) || !from.any((f) => _locOfFolder(f) == was)) continue;
       final row = _duplicatesAt(now, id).where((u) => _baseName(u.path) == '$id${PageStore.extension}').firstOrNull;
       try {
-        if (row != null) await adoptUnlistedPageFile(row.path, id);
+        if (row != null) await adoptUnlistedPageFile(row.path, id, asked: false);
       } on NotebookException catch (e) {
         debugPrint('Showing moved page $id failed: ${e.message}');
       }
@@ -5025,16 +5025,15 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
 
   /// Makes the page file at [path] (holding page [id]) the file listed for
   /// that id, when it sits in a folder or binder already joined but was never
-  /// listed (it arrived after the folder was scanned, before any watcher event
-  /// reached it). A different file listed for the id becomes a duplicate, as a
-  /// scan would list it. Nothing is written, renamed or deleted. Does nothing
-  /// for a file that is listed already (as a page or as unreadable), a sync
-  /// client's conflict copy (merged the usual way) or a folder not joined.
-  Future<void> adoptUnlistedPageFile(String path, String id) async {
+  /// listed (it arrived after the scan, before any watcher event). A different file listed
+  /// for the id becomes a duplicate. Nothing is written, renamed or deleted. Does nothing more
+  /// for a file listed already, a conflict copy or a folder not joined. [asked]: by the user.
+  Future<void> adoptUnlistedPageFile(String path, String id, {bool asked = true}) async {
     if (_deleteHolds(id)) {
       throw const NotebookException('This page was just deleted. Undo or close the Deleted bar first.');
     }
     final k = _key(path);
+    if (asked && _pathId[k] == id) _movedPages.chosen.add(id);
     if (_pathId.containsKey(k)) return;
     final listed = [
       ..._unreadable,
@@ -5126,6 +5125,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       }
     }
     _adoptedFiles[id] = path;
+    if (asked) _movedPages.chosen.add(id);
     _autoPromoted.remove(id);
     _standIn.remove(id);
     _pinned.remove(id);

@@ -21,6 +21,10 @@ class MovedPages {
   // By page id, the oldest first, with the fields this build doesn't know.
   final Map<String, ({String from, String to, List<String> also, Map<String, Object?> rest})> _moved = {};
 
+  /// The pages whose file the user chose since (0137): that stays until Noted closes,
+  /// so it isn't stored. A later move takes the file along.
+  final Set<String> chosen = {};
+
   // What this build can't read: entries, or the whole value when it is no object.
   final Map<String, Object?> _unread = {};
   Object? _noObject;
@@ -29,6 +33,7 @@ class MovedPages {
   void note(Iterable<String> ids, String from, String to) {
     for (final id in ids) {
       _unread.remove(id);
+      chosen.remove(id);
       final was = _moved.remove(id);
       _moved[id] = (from: from, to: to, also: _but([...?was?.also, ?was?.from, ?was?.to], from, to), rest: was?.rest ?? const {});
     }

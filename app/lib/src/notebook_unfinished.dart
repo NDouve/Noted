@@ -1015,7 +1015,7 @@ extension NotebookUnfinishedSaves on Notebook {
     if (!await _deleteTemp(u, stillRedundant: _pageHolds(copy, text).holds)) {
       debugPrint('An unfinished save stays beside the page made of it.');
     }
-    await adoptUnlistedPageFile(copy, u.pageId);
+    await adoptUnlistedPageFile(copy, u.pageId, asked: false);
     // A check of the new file may have listed it first: the page is still read
     // from it, not from the damaged one.
     if (_pathId[Notebook._key(copy)] == u.pageId &&
