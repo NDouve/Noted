@@ -5323,12 +5323,11 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   // Whether box type [typeId] is allowed on the page of [m], a header just read.
   bool _typeAsRead(PageMeta m, String typeId, Binder? binder, {String? at, bool aboveRead = false}) => allowedOnAll(typeId, _chainsAsRead(m, typeId: typeId, at: at, aboveRead: aboveRead), binder);
 
-  // Whether [typeId] is allowed above the page of [m] by the files as they are
-  // now, read synchronously: for the last checks of a write.
+  // Whether [typeId] is allowed above the page of [m] by the files now, read synchronously: for a write's last checks.
   bool _typeAllowedOnDisk(PageMeta m, String typeId) {
-    final loc = _placeOf(m.id);
-    final own = File(_pathId.keyOf(m.id) ?? '').parent.path; // a page above elsewhere, on a silent drive, counts as one that can't be read (0316)
-    return typeAllowedAboveSync(m, typeId, filesOf: (id) => _pathId.keysOf(id).where((f) => File(f).parent.path == own || !_gate.isSilent(File(f).parent.path)), binderFile: _isStandaloneLoc(loc) ? null : _binderStore(Directory(loc)).file.path);
+    final loc = _placeOf(m.id), own = File(_pathId.keyOf(m.id) ?? '').parent.path;
+    bool silent(String f) => File(f).parent.path != own && _gate.isSilent(File(f).parent.path); // 0316: that page can't be read
+    return typeAllowedAboveSync(m, typeId, filesOf: (id) => _pathId.keysOf(id, unread: silent), binderFile: _isStandaloneLoc(loc) ? null : _binderStore(Directory(loc)).file.path);
   }
 
   // Whether page [id] counts as Guarded for the pages under it (0109), by what

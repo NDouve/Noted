@@ -78,8 +78,12 @@ class PagePaths extends TrackedMap {
   /// The key [id] is registered at, if any.
   String? keyOf(String id) => _keys[id]?.first;
 
-  /// Every key [id] is registered at.
-  Iterable<String> keysOf(String id) => _keys[id] ?? const {};
+  /// Every key [id] is registered at; none when one of them is [unread], so that
+  /// one of several never counts as the only one.
+  Iterable<String> keysOf(String id, {bool Function(String key)? unread}) {
+    final keys = _keys[id] ?? const <String>{};
+    return unread != null && keys.any(unread) ? const {} : keys;
+  }
 }
 
 /// The pages that count as unreadable for the pages under them (0109) though a

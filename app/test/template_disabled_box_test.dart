@@ -13,6 +13,7 @@ import 'dart:io';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:noted/main.dart';
 import 'package:noted/src/notebook.dart';
+import 'package:noted/src/page_files.dart';
 import 'package:noted_box_flow/noted_box_flow.dart';
 import 'package:noted_core/noted_core.dart';
 
@@ -43,6 +44,16 @@ void main() {
     await deleteTestFolder(root);
   });
 
+  test('a page of several files, one of them unread, has none to read', () {
+    final paths = PagePaths((_) {})
+      ..['/a/p'] = 'p'
+      ..['/b/p'] = 'p'
+      ..['/a/q'] = 'q';
+    bool unread(String key) => key.startsWith('/b/');
+    expect(paths.keysOf('p'), {'/a/p', '/b/p'});
+    expect(paths.keysOf('p', unread: unread), isEmpty);
+    expect(paths.keysOf('q', unread: unread), {'/a/q'});
+  });
 
   // 0316: the folder of a page above may be on a drive that went silent since.
   test('the page above is in another folder, whose drive is silent: no call that blocks there, and the box counts as off', () async {
