@@ -24,6 +24,14 @@ final class FromTyping extends TryStart {
   final String line;
 }
 
+/// A window opened with the page, closed first with its button [key], which the
+/// page's sentences name.
+final class FromClosedWindow extends TryStart {
+  const FromClosedWindow(this.key);
+
+  final String key;
+}
+
 /// A part of the action: a command of the registry, or one of the few
 /// gestures that no command does.
 sealed class TryAction {
@@ -64,14 +72,13 @@ final class DragGrip extends TryAction {
   final double dy;
 }
 
-/// A line drawn across the page from one point to another.
-final class DrawLine extends TryAction {
-  const DrawLine(this.fromX, this.fromY, this.toX, this.toY);
+/// A circle drawn on the page, around ([x], [y]).
+final class DrawCircle extends TryAction {
+  const DrawCircle(this.x, this.y, this.radius);
 
-  final double fromX;
-  final double fromY;
-  final double toX;
-  final double toY;
+  final double x;
+  final double y;
+  final double radius;
 }
 
 /// [text] typed, then Enter if [enter].

@@ -211,7 +211,7 @@ final List<GuidePage> guidePages = () {
         ]),
       ],
       step: TryStep(
-        'click in the last line below, then press Insert table (Insert tab, if there are tabs): '
+        'click in the last line below, then press Table (Insert tab, if there are tabs): '
         'a table appears.',
         start: FromTyping(_box(7), 'Add a table here.'),
         actions: const [RunCommand('noted.note.insertTable')],
@@ -246,8 +246,8 @@ final List<GuidePage> guidePages = () {
       introHeight: 104,
       example: (top) => [drawing(_box(2, 2), _at(top, 320, 220))],
       step: const TryStep(
-        'press Pen and draw a line under the house: the line stays on the page.',
-        actions: [RunCommand('noted.drawing.pen'), DrawLine(80, 400, 320, 410)],
+        'press Pen and draw a sun above the tree: the sun stays on the page.',
+        actions: [RunCommand('noted.drawing.pen'), DrawCircle(290, 182, 15)],
         expect: StrokeAdded(),
       ),
     ),
@@ -263,7 +263,7 @@ final List<GuidePage> guidePages = () {
       example: (top) => [image(_box(9), _at(top, 240, 160), pictureRef, 'Two hills and a sun')],
       assets: {pictureRef.file!: picture},
       step: const TryStep(
-        'press Insert image ($_ifTabs) and choose a picture: it appears on the page.',
+        'press Image ($_ifTabs) and choose a picture: it appears on the page.',
         actions: [RunCommand('noted.image.insert')],
         expect: BoxAdded('noted.image'),
       ),
@@ -280,7 +280,7 @@ final List<GuidePage> guidePages = () {
       example: (top) => [file(_box(10), _at(top, 320, 64), pdfRef)],
       assets: {pdfRef.file!: pdf},
       step: const TryStep(
-        'press Insert file ($_ifTabs) and choose any file: a box with its name appears.',
+        'press File ($_ifTabs) and choose any file: a box with its name appears.',
         actions: [RunCommand('noted.file.insert')],
         expect: BoxAdded('noted.file'),
       ),
@@ -298,7 +298,7 @@ final List<GuidePage> guidePages = () {
         code(_box(11), _at(top, 480, 140), 'python', 'for day in ["Fri", "Sat", "Sun"]:\n    print(day)'),
       ],
       step: const TryStep(
-        'press Insert code block ($_ifTabs): an empty code block appears.',
+        'press Code block ($_ifTabs): an empty code block appears.',
         actions: [RunCommand('noted.code.insert')],
         expect: BoxAdded('noted.code'),
       ),
@@ -351,7 +351,7 @@ final List<GuidePage> guidePages = () {
         'A Flow box holds steps and the links between them.',
         'The same steps can show as a timeline, a flowchart, an org chart or a roadmap.',
       ],
-      introHeight: 83,
+      introHeight: 104,
       example: (top) => [
         flow(_box(14), _at(top, 660, 220), {
           'view': 'flow',
@@ -372,7 +372,8 @@ final List<GuidePage> guidePages = () {
         }),
       ],
       step: TryStep(
-        'press Timeline at the top of the box: the same steps show as a list.',
+        'press the Timeline icon at the top of the box (point at an icon to see its name): the same '
+        'steps show as a list.',
         actions: const [Press('flow-view-timeline')],
         expect: FlowShows(_box(14), 'timeline', ['Pack', 'Drive', 'Camp']),
       ),
@@ -545,8 +546,8 @@ final List<GuidePage> guidePages = () {
       filesPageId,
       'Files and backups',
       sentences: const [
-        'A binder is an ordinary folder, with one .canvas file for each page and a folder of '
-            'attached files beside a page that has them.',
+        'A binder is an ordinary folder, with one .canvas file for each page (named by an id, not by '
+            'its title) and a folder of attached files beside a page that has them.',
         'Back it up by copying the whole folder; a .zip, to share or to keep the pages and files, '
             'leaves out the inbox.',
         'Pages outside a binder need a backup of their own.',
@@ -579,6 +580,7 @@ final List<GuidePage> guidePages = () {
             'Noted has no server of its own.',
         'If both change the same note and Noted can\'t combine the changes, it keeps both versions '
             'until you choose, as on the note below.',
+        'Press Silence in the window that opens to read this page.',
       ],
       introHeight: 125,
       example: (top) => [
@@ -590,9 +592,9 @@ final List<GuidePage> guidePages = () {
         ),
       ],
       step: TryStep(
-        'press Keep this version in the window that opens (! Conflict on the note opens it again): '
-        'the mark goes away.',
-        actions: const [Press('conflict-keep-mine')],
+        'press ! Conflict on the note below, then Keep this version: the mark goes away.',
+        start: const FromClosedWindow('issues-silence'),
+        actions: [Press('issue-chip-${_box(21)}'), const Press('conflict-keep-mine')],
         expect: ConflictSettled(_box(21), _meetAt10),
       ),
     ),

@@ -9,6 +9,7 @@
 
 import 'dart:async';
 import 'dart:io';
+import 'dart:math' as math;
 
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
@@ -98,9 +99,11 @@ Future<void> _press(WidgetTester t, Finder button, String what) async {
   await pumpFrames(t);
 }
 
-// What a control says: the message of its tooltip without a shortcut, or its
-// first text.
+// What a control says: its first text, or, on a button that shows only an icon,
+// the message of its tooltip without a shortcut.
 String _label(WidgetTester t, Finder control) {
+  final texts = find.descendant(of: control, matching: find.byType(Text), matchRoot: true);
+  if (texts.evaluate().isNotEmpty) return t.widget<Text>(texts.first).data!;
   for (final f in [
     find.descendant(of: control, matching: find.byType(Tooltip), matchRoot: true),
     find.ancestor(of: control, matching: find.byType(Tooltip)),
@@ -110,8 +113,7 @@ String _label(WidgetTester t, Finder control) {
       if (message.isNotEmpty) return message;
     }
   }
-  final texts = find.descendant(of: control, matching: find.byType(Text), matchRoot: true);
-  return t.widget<Text>(texts.first).data!;
+  throw StateError('$control says nothing');
 }
 
 // Presses [button], whose label the Try [line] must hold.
@@ -166,11 +168,12 @@ Future<void> _act(WidgetTester t, _World w, TryAction action, String line) async
       await mouse.up();
       await mouse.removePointer();
       await pumpFrames(t);
-    case DrawLine(:final fromX, :final fromY, :final toX, :final toY):
+    case DrawCircle(:final x, :final y, :final radius):
       final origin = _origin(t, w);
-      final pen = await t.startGesture(origin + Offset(fromX, fromY), kind: PointerDeviceKind.mouse);
-      for (var i = 1; i <= 8; i++) {
-        await pen.moveTo(origin + Offset(fromX + (toX - fromX) * i / 8, fromY + (toY - fromY) * i / 8));
+      Offset at(int i) => origin + Offset(x, y) + Offset.fromDirection(i * math.pi / 8, radius);
+      final pen = await t.startGesture(at(0), kind: PointerDeviceKind.mouse);
+      for (var i = 1; i <= 16; i++) {
+        await pen.moveTo(at(i));
         await t.pump();
       }
       await pen.up();
@@ -456,6 +459,11 @@ void main() {
             break;
           case FromTyping(:final boxId, :final line):
             await _tapLine(t, _box(boxId), line);
+          case FromClosedWindow(:final key):
+            await pumpUntil(t, () => _button(key).evaluate().isNotEmpty, key);
+            expect(guide.sentences.join(' '), contains(_label(t, _button(key))), reason: 'the page says how');
+            await _press(t, _button(key), key);
+            expect(_button(key), findsNothing);
         }
         bool done() => _happened(t, w, guide, step.expect, before, pages);
         // Not so before the action.
