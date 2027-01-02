@@ -3436,15 +3436,15 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   final MovedPages _movedPages = MovedPages();
 
   // Shows each page that was moved from where the load listed it, if its own file at
-  // the other end is there too. The original stays, as its own row. Not [but] or a chosen one.
+  // the other end is there too. The original stays. Not [but], a chosen one or one opened meanwhile.
   Future<void> _showMoved([String? but]) async {
+    final open = currentId; // before any question: a page opened during one stays
     for (final (:id, :from, :to) in _movedPages.entries) {
       final now = _locOfFolder(to), was = _loc[id];
-      UnreadablePage? moved() => id == but || was == null || now == null || was == now || _loc[id] != was || _movedPages.chosen.contains(id) || !from.any((f) => _locOfFolder(f) == was)
+      UnreadablePage? moved() => id == but || id == currentId && id != open || was == null || now == null || was == now || _loc[id] != was || _movedPages.chosen.contains(id) || !from.any((f) => _locOfFolder(f) == was)
           ? null
           : _duplicatesAt(now, id).where((u) => _baseName(u.path) == '$id${PageStore.extension}').firstOrNull;
-      // Asked first (0316): what follows makes calls that wait for both drives. While one
-      // is silent the page stays as the load listed it.
+      // Asked first (0316): what follows waits for both drives; a silent one leaves the page as listed.
       if (moved() == null || !await _folderAnswers(_storeOrFolder(was!).directory.path) || !await _folderAnswers(to) || _disposed) continue;
       try {
         if (moved() case final row?) await adoptUnlistedPageFile(row.path, id, asked: false);
