@@ -368,7 +368,7 @@ void main() {
         final late = open;
         w.nb.dispose();
         await Future.wait(waits).timeout(const Duration(seconds: 10));
-        late[work]!.complete(null);
+        late[pathKey(work)]!.complete(null);
         await idle(w.nb);
         expect(looks, isEmpty);
         expect(checks(), 0);

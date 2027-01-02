@@ -908,7 +908,11 @@ void main() {
     nb.current!.insertBox(noteBox('own', 'mine'));
     await settle(t);
     expect(view, findsOneWidget, reason: 'changed');
-    await t.runAsync(() => nb.delete(other));
+    // Saved first: a last save over the leave limit is kept, and the delete asks about it.
+    await t.runAsync(() async {
+      await nb.flush();
+      await nb.delete(other);
+    });
     await settle(t, 8);
     expect(nb.currentId, isNot(other));
     expect(view, findsOneWidget, reason: 'deleted');
