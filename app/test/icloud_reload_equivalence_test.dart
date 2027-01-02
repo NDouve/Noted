@@ -67,6 +67,7 @@ import 'support/notebook_folder.dart' show deleteTestFolder, inFlightOf;
 import 'support/preservation.dart';
 import 'support/real_io.dart';
 import 'support/same_path.dart';
+import 'support/trouble_log.dart';
 
 const int _extraSeeds = int.fromEnvironment('ICLOUD_SEEDS', defaultValue: 0);
 const int _fixedSeeds = 40;
@@ -637,6 +638,9 @@ class _Sim {
     return hits.length <= last ? hits : hits.sublist(hits.length - last);
   }
 
+  /// What the notebooks said about their saves, printed when a seed fails.
+  final TroubleLog troubles = TroubleLog();
+
   int coordCalls = 0;
   int _segChannel = 0;
   int _segCoord = 0;
@@ -934,9 +938,10 @@ class _Sim {
 
   // Since the coordinator was put in place, the channel got one `coordinate`
   // for each call the coordinator had: the hook is called once per outermost
-  // call, and nothing else asks the channel.
+  // call, and nothing else asks the channel. A call that has just begun asks it
+  // a few microtasks later (it waits for the channel's `reset` first), so they
+  // are let run before the two are compared (CI 51682682471, seed 39).
   Future<void> checkSegment() async {
-    // A call the coordinator just had reaches the channel within this turn.
     await Future<void>.delayed(Duration.zero);
     final channel = w.channel.callsOf('coordinate').length - _segChannel;
     final ours = coordCalls - _segCoord;
@@ -991,6 +996,7 @@ class _Sim {
       storeFactory: (d) => _Store(d, this),
     );
     w.notebooks.add(n);
+    troubles.watch(n);
     // t2a: kill points inside a template save and an attachment copy.
     n.syncHook = _copyFaultHook;
     // t2a: kill points inside a template save and an attachment copy.
@@ -3265,6 +3271,7 @@ Future<void> _sequence(
       );
     } catch (e) {
       failure = e;
+      debugPrint('seed $seed:\n${s.troubles.describe()}');
       debugPrint(s.troubleNote());
       rethrow;
     } finally {
@@ -3606,6 +3613,39 @@ void main() {
         );
       }
     }
+  });
+
+  test('a coordinated call that has just begun is no difference between the coordinator and the channel', skip: onlySeeds, () async {
+    final s = _Sim(9039);
+    await IOOverrides.runWithIOOverrides(() async {
+      try {
+        await s.boot();
+        final begun = coordinated(CoordinatedWrite([CoordinationIntent(s.drivePath, CoordinationKind.write)]), () async {});
+        await s.checkSegment();
+        expect(s.violations, isEmpty);
+        await begun;
+      } finally {
+        await s.dispose();
+      }
+    }, TracingIoOverrides(_Recorder(s)));
+  });
+
+  test('a sequence that fails prints what its saves said', skip: onlySeeds, () async {
+    final printed = <String>[];
+    final before = debugPrint;
+    debugPrint = (m, {wrapWidth}) => printed.add('$m');
+    addTearDown(() => debugPrint = before);
+    await expectLater(
+      _sequence(
+        9040,
+        setUp: (s) => s
+          ..killKind = 'none'
+          ..violations.add('made to fail'),
+        plan: const [],
+      ),
+      throwsA(isA<TestFailure>()),
+    );
+    expect(printed.join('\n'), contains('--- save trouble ---\nnow: '));
   });
 
   group('an iCloud folder: a live notebook and a reload agree (R5.13)', () {

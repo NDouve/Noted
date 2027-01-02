@@ -10,6 +10,7 @@ import 'package:flutter/widgets.dart';
 import 'package:noted_core/noted_core.dart';
 
 import 'attachment_store.dart';
+import 'canvas_controller.dart';
 import 'canvas_tool.dart';
 import 'command_host.dart';
 import 'commands.dart';
@@ -83,7 +84,7 @@ abstract class BoxModule<D> {
   Widget buildEditor(BuildContext context, BoxContext<D> box);
 
   /// The data of a box holding the plain [text] someone typed, lines separated
-  /// by `\n` (Box API 0.35, additive). Where the default module gives it, typing
+  /// by `\n` (Box API 0.36, additive). Where the default module gives it, typing
   /// after naming a page starts such a box (0318), and its editor asks
   /// [CanvasController.takeTypedText] for the caret. Null: typing starts none.
   D? dataForTypedText(String text) => null;
@@ -165,6 +166,15 @@ abstract class BoxModule<D> {
   /// instead of opening the list of boxes under the point. Default: no links.
   bool linkAt(String boxId, Offset global) => false;
 
+  /// Whether box [id] shows private text on [canvas] now (Box API 0.35): text that
+  /// is stored encrypted and is readable only in its editor on the screen. The canvas
+  /// asks as a stroke starts in the box, and refuses it: the stroke would be stored
+  /// readable. The answer is for that moment: [origin] is the same object until the
+  /// box locks or its editor is replaced, and [lock] is what its own Lock button
+  /// runs. The canvas asks again before it uses either and keeps no [lock]. Default:
+  /// null, no private text.
+  ({Object origin, VoidCallback lock})? privateEditor(CanvasController canvas, String id) => null;
+
   /// The formats this box can be exported in (Box API 0.18), or none, which
   /// turns Export off for the box. The host adds JPEG and PDF after a listed
   /// PNG itself (and drops a `jpeg` or `pdf` listed here).
@@ -227,6 +237,7 @@ final class BoxBinding {
     required this.autoHeight,
     required this.autofocus,
     required this.commit,
+    this.commitEndingContentHistory,
     required this.requestBounds,
     this.find,
     this.attachments,
@@ -243,6 +254,10 @@ final class BoxBinding {
   final bool autoHeight;
   final bool autofocus;
   final void Function(Object? data) commit;
+
+  /// [commit], after which no Undo or Redo brings back what the box held before
+  /// (Box API 0.35), or null where the host keeps no history.
+  final void Function(Object? data)? commitEndingContentHistory;
   final void Function(Rect bounds) requestBounds;
 
   /// Find on page, or null where there is none (a conflict dialog preview).
@@ -274,6 +289,18 @@ extension BoxVisibility<D> on BoxContext<D> {
     final _TypedBoxContext<D> box => box._b.hidden,
     _ => false,
   };
+}
+
+/// A commit no Undo or Redo goes back over (Box API 0.35): what the box held
+/// before must not come back, for example under a passphrase it no longer has. An
+/// extension, so that code that implements [BoxContext] needs no change.
+extension BoxHistoryBoundary<D> on BoxContext<D> {
+  /// Commits [data] and ends Undo and Redo of this box's content before it. Steps on
+  /// its place and size, and its adding, stay. Where the host can't promise that
+  /// (a preview, a context of another kind), nothing is committed.
+  void commitEndingContentHistory(D data) {
+    if (this case final _TypedBoxContext<D> box) box._b.commitEndingContentHistory?.call(data);
+  }
 }
 
 final class _TypedBoxContext<D> implements BoxContext<D> {

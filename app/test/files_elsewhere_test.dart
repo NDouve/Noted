@@ -575,10 +575,14 @@ void main() {
     await attach(a, other);
     attachmentPublishHook = null;
     expect(replaced, isTrue, reason: 'set-up');
-    fileIn(binder, id, other).writeAsBytesSync(other); // where the check finds it
+    // The page is the one in the binder, where it was moved to; the check finds the file beside the older one.
+    expect(fileIn(binder, id, other).readAsBytesSync(), bytesOf('another PICTURE'), reason: 'set-up');
+    fileIn(w.pages, id, other)
+      ..createSync(recursive: true)
+      ..writeAsBytesSync(other);
     await a.flush();
     await a.checkFolders();
-    beside(id, other, pages: [w.pages]);
+    beside(id, other, pages: [binder]);
   });
 
   test("nothing is stored once the folder's coordination has changed", () async {

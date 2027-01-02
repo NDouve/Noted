@@ -16,6 +16,7 @@ import 'package:noted_core/noted_core.dart';
 import 'support/counting_io.dart';
 import 'support/notebook_folder.dart';
 import 'support/real_io.dart';
+import 'support/same_path.dart';
 
 void main() {
   late Directory root, pages, work;
@@ -126,7 +127,7 @@ void main() {
         ..limit = const Duration(milliseconds: 60)
         ..question = (f) {
           asked.add(f);
-          return f == '${root.path}/$silent' ? late.future : Future.value(FileSystemEntityType.directory);
+          return samePath(f, '${root.path}/$silent') ? late.future : Future.value(FileSystemEntityType.directory);
         };
       final log = IoLog();
       var loaded = false;
@@ -139,10 +140,23 @@ void main() {
         for (final c in log.blocking)
           if ('${c.stack}'.contains('adoptUnlistedPageFile')) c.path,
       ];
-      expect(asked, contains(silent == null ? work.path : '${root.path}/$silent'));
+      expect(asked, contains(isPath(silent == null ? work.path : '${root.path}/$silent')));
       expect(calls, silent == null ? isNotEmpty : isEmpty);
       expect(nb.pageTitleOf(a), silent == null ? 'typed after the move' : 'old title');
       nb.dispose();
+    });
+  }
+
+  for (final (what, also) in [('the folders it was in before', null), ('a value there that is no list of paths', {'x': 1})]) {
+    test('older: a move with $what is used and kept', () async {
+      final a = await moved();
+      final value = also ?? ['${root.path}/Before'];
+      change((json) => ((json['movedPages']! as Map)[a] as Map)['also'] = value);
+      final nb = await start();
+      expect(nb.pageTitleOf(a), 'typed after the move');
+      await nb.addStandaloneFolder((Directory('${root.path}/Extra')..createSync()).path);
+      nb.dispose();
+      expect(((read()['movedPages']! as Map)[a] as Map)['also'], value);
     });
   }
 }

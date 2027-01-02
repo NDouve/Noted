@@ -695,8 +695,9 @@ final class PageHistory {
   /// [before] to [after]: another device's merge, another editor, a header
   /// read back from disk. Every step on both stacks that expects a value that
   /// differs between the two pages (compared by stored bytes) becomes stale.
-  /// Own changes never call this.
-  void changedElsewhere(NotedPage before, NotedPage after) {
+  /// Own changes never call this. [own]: a box whose passphrase this device changed
+  /// in the same merge: its adding stays ([endContentHistory]).
+  void changedElsewhere(NotedPage before, NotedPage after, {String? own}) {
     if (_undo.isEmpty && _redo.isEmpty && _openMarks.isEmpty) return;
     final keys = _changedKeys(before, after, settings);
     if (keys.isEmpty) return;
@@ -706,6 +707,7 @@ final class PageHistory {
     for (final e in [..._undo, ..._redo]) {
       if (!e.expectsAny(keys)) continue;
       for (final m in e.members) {
+        if (m.change case _Added(:final id) when id == own) continue;
         if (m.change.expects.any(keys.contains)) m.stale = true;
       }
     }
@@ -720,6 +722,62 @@ final class PageHistory {
     final keys = {_nodeKey(id), _contentKey(id)};
     _ended = [..._redo];
     _redo.removeWhere((e) => e.expectsAny(keys));
+  }
+
+  /// Box [id]'s content got a boundary that no step crosses (its passphrase
+  /// changed): on both stacks, and in what [resumeRedo] would bring back, every
+  /// step that holds an earlier version of it goes. An independent group loses
+  /// only that part; a dependent one goes whole, so a copy it placed stays with no
+  /// step. The box's own adding, and steps on its place, size, order, marker or
+  /// label, stay: undoing the adding takes the version of that moment. Returns
+  /// whether Undo or Redo lost anything.
+  bool endContentHistory(String id) {
+    var lost = false;
+    // An undone step can be in [_ended] too: each is looked at once.
+    for (final e in {..._undo, ..._redo, ...?_ended}) {
+      final left = _withoutContent([for (final m in e.members) m.change], id, independent: e.independent);
+      final kept = <_Member>[];
+      for (final (i, m) in e.members.indexed) {
+        final change = left[i];
+        if (!identical(change, m.change)) lost = lost || _undo.contains(e) || _redo.contains(e);
+        if (change != null) kept.add(m..change = change);
+      }
+      if (kept.length == e.members.length) continue;
+      e.members
+        ..clear()
+        ..addAll(kept);
+    }
+    for (final steps in [_undo, _redo, ?_ended]) {
+      steps.removeWhere((e) => e.members.isEmpty);
+    }
+    return lost;
+  }
+
+  // What [endContentHistory] leaves of each of [changes], made together: null for
+  // one that goes. Beside a replacement, the adding of [id] is the copy that took
+  // that box's other version ("Place both"), so it goes with it.
+  static List<PageChange?> _withoutContent(List<PageChange> changes, String id, {required bool independent}) {
+    final placed = !independent && changes.any((c) => c is _Replaced);
+    PageChange? of(PageChange c) {
+      switch (c) {
+        case _ContentChanged(id: final x) when x == id:
+        case _Replaced(before: CanvasNode(id: final x)) when x == id:
+        case _Removed(node: CanvasNode(id: final x)) when x == id:
+          return null;
+        case _Added(id: final x) when x == id && placed:
+          return null;
+        case _Group():
+          final left = _withoutContent(c.changes, id, independent: c.independent);
+          if (c.changes.every(left.contains)) return c;
+          final rest = [...left.nonNulls];
+          return rest.isEmpty ? null : PageChange.group(rest, independent: c.independent);
+        default:
+          return c;
+      }
+    }
+
+    final left = [for (final c in changes) of(c)];
+    return independent || !left.contains(null) ? left : List.filled(left.length, null);
   }
 
   /// An edit that ended no Redo: there is no [endRedo] to take back.

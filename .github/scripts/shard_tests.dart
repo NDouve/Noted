@@ -2,88 +2,36 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-// Splits a package's test files into shards for the CI matrix.
+// Splits the tests into shards for the CI matrix.
 //
 //   dart shard_tests.dart <package dir> <shard> <shards>
 //
-// prints the files of shard <shard> (1-based) of <shards>, one per line, as
-// paths relative to the package dir with forward slashes. The files are every
-// *_test.dart under <package dir>/test. The slowest go first, each to the shard
-// with the least to do so far, so a new file can't put the slow ones together.
-// The split depends on the file names alone: it is the same on every OS, and
-// every file is in exactly one shard. CI compares the union of all shards with
-// a plain file listing (see the "Check the shards" step of ci.yml).
+// prints the test files of shard <shard> (1-based) of <shards>, one per line,
+// as paths relative to the package dir with forward slashes: every
+// *_test.dart under <package dir>/test.
+//
+//   dart shard_tests.dart --packages <shard> <shards>
+//
+// prints the package dirs of the shard: every packages/* and packages/boxes/*
+// that has a test/ dir.
+//
+//   dart shard_tests.dart --missing
+//
+// prints a warning line for each entry of the table that is not here (branches
+// differ, so it is never a failure).
+//
+// The slowest go first, each to the shard with the least to do so far, by the
+// times in shard_times.dart. The split depends on the names alone: it is the
+// same on every OS, and everything is in exactly one shard. CI compares the
+// union of all shards with a plain listing (see the "Check the shards" step of
+// ci.yml).
 import 'dart:io';
 
-/// The test files that take 30 s or more of a shard's time on Windows, in
-/// seconds from a file's first line in the log to its last (from the CI run of
-/// 2026-12-28; typed_leaves_noted, unreadable_page_open and page_issues_ui waited
-/// for nothing there, and have what they take since). A rough figure is enough.
-/// Two files run at once, so a shard takes about two thirds of its files' sum
-/// (782 s for 1118 in that run, 901 s for 1211).
-/// Add a file that has become slow; a renamed or removed one fails
-/// .github/scripts/test/shard_tests_test.dart.
-const Map<String, int> slowFiles = {
-  'test/hung_two_entries_move_test.dart': 550,
-  'test/reload_equivalence_test.dart': 520,
-  'test/icloud_reload_equivalence_test.dart': 500,
-  'test/hung_two_entries_ended_test.dart': 380,
-  'test/hung_save_model_test.dart': 370,
-  'test/hung_two_entries_typed_test.dart': 340,
-  'test/slow_save_test.dart': 290,
-  'test/typed_leaves_noted_test.dart': 290,
-  'test/steward_issue_publish_test.dart': 240,
-  'test/unreadable_page_open_test.dart': 240,
-  'test/working_copy_import_test.dart': 200,
-  'test/ai_write_test.dart': 190,
-  'test/newer_entry_lost_test.dart': 180,
-  'test/sidebar_tree_test.dart': 170,
-  'test/page_tree_view_test.dart': 160,
-  'test/title_notice_test.dart': 150,
-  'test/binder_writes_test.dart': 140,
-  'test/hung_two_entries_discard_test.dart': 130,
-  'test/steward_ownership_recover_test.dart': 120,
-  'test/search_ui_test.dart': 110,
-  'test/templates_test.dart': 110,
-  'test/context_panel_test.dart': 100,
-  'test/export_flow_test.dart': 100,
-  'test/sync_race_test.dart': 100,
-  'test/settings_save_failed_test.dart': 90,
-  'test/title_then_type_test.dart': 90,
-  'test/menu_focus_hold_test.dart': 80,
-  'test/tracker_proposals_test.dart': 80,
-  'test/alias_lifecycle_test.dart': 70,
-  'test/late_save_delete_test.dart': 70,
-  'test/binder_ui_test.dart': 60,
-  'test/copied_binder_test.dart': 60,
-  'test/import_flow_test.dart': 60,
-  'test/import_images_test.dart': 60,
-  'test/inbox_view_test.dart': 60,
-  'test/noted_link_open_test.dart': 60,
-  'test/publish_answer_sites_test.dart': 60,
-  'test/recovery_hung_folder_test.dart': 60,
-  'test/recovery_test.dart': 60,
-  'test/attachment_source_test.dart': 50,
-  'test/focus_view_bands_test.dart': 50,
-  'test/plan_pins_app_test.dart': 50,
-  'test/attachments_test.dart': 40,
-  'test/delete_undo_offered_test.dart': 40,
-  'test/encrypted_slow_save_test.dart': 40,
-  'test/sheet_import_flow_test.dart': 40,
-  'test/encrypted_ink_random_test.dart': 30,
-  'test/new_page_binder_test.dart': 30,
-  'test/open_mid_replace_test.dart': 30,
-  'test/recovery_store_test.dart': 30,
-  'test/settings_panel_test.dart': 30,
-  'test/steward_ai_level_test.dart': 30,
-  'test/steward_binder_settings_test.dart': 30,
-  'test/tracker_join_test.dart': 30,
-  'test/drive_gate_actions_test.dart': 30,
-  'test/kept_page_view_test.dart': 30,
-};
+import 'shard_times.dart';
 
-/// What any other file counts for: their mean.
-const int otherFile = 5;
+/// What package shard 1 does besides testing, once per OS: analyze, the script
+/// tests and the Windows PowerShell tests (seconds on Windows).
+const int onceSeconds = 170;
 
 List<String> testFiles(String dir) {
   final root = Directory('$dir/test');
@@ -99,47 +47,99 @@ List<String> testFiles(String dir) {
   return files;
 }
 
-int _seconds(String file) => slowFiles[file] ?? otherFile;
+List<String> packageDirs([String root = 'packages']) {
+  final dirs = <String>[];
+  for (final parent in [root, '$root/boxes']) {
+    if (!Directory(parent).existsSync()) continue;
+    for (final e in Directory(parent).listSync()) {
+      if (e is! Directory) continue;
+      final dir = e.path.replaceAll('\\', '/');
+      if (Directory('$dir/test').existsSync()) dirs.add(dir);
+    }
+  }
+  dirs.sort();
+  return dirs;
+}
 
-/// The files of [shard] (1-based) of [shards], sorted by path.
-List<String> shardOf(List<String> files, int shard, int shards) {
-  final slowestFirst = [...files]
+int fileSeconds(String file) => testSeconds[file] ?? otherFileSeconds;
+
+int packageSeconds(String dir) => testSeconds[dir] ?? otherPackageSeconds;
+
+/// The table entries that are not under [root], the repository.
+List<String> missingKeys([String root = '.']) => [
+  for (final k in testSeconds.keys)
+    if (k.startsWith('test/')
+        ? !File('$root/app/$k').existsSync()
+        : !Directory('$root/$k/test').existsSync())
+      k,
+];
+
+/// The [items] of each of [shards] shards, each sorted. [busy] is what a shard
+/// has to do already.
+List<List<String>> deal(
+  List<String> items,
+  int shards,
+  int Function(String) seconds, {
+  Map<int, int> busy = const {},
+}) {
+  final slowestFirst = [...items]
     ..sort((a, b) {
-      final by = _seconds(b).compareTo(_seconds(a));
+      final by = seconds(b).compareTo(seconds(a));
       return by != 0 ? by : a.compareTo(b);
     });
-  final load = List.filled(shards, 0);
-  final mine = <String>[];
-  for (final f in slowestFirst) {
+  final load = [for (var i = 0; i < shards; i++) busy[i] ?? 0];
+  final out = [for (var i = 0; i < shards; i++) <String>[]];
+  for (final item in slowestFirst) {
     var least = 0;
     for (var i = 1; i < shards; i++) {
       if (load[i] < load[least]) least = i;
     }
-    load[least] += _seconds(f);
-    if (least == shard - 1) mine.add(f);
+    load[least] += seconds(item);
+    out[least].add(item);
   }
-  return mine..sort();
+  for (final shard in out) {
+    shard.sort();
+  }
+  return out;
 }
 
-int main(List<String> args) {
-  if (args.length != 3) {
-    stderr.writeln('usage: shard_tests.dart <package dir> <shard> <shards>');
-    return 2;
+/// The files of [shard] (1-based) of [shards].
+List<String> shardOf(List<String> files, int shard, int shards) =>
+    deal(files, shards, fileSeconds)[shard - 1];
+
+/// The package dirs of [shard] (1-based) of [shards].
+List<String> packageShardOf(List<String> dirs, int shard, int shards) =>
+    deal(dirs, shards, packageSeconds, busy: {0: onceSeconds})[shard - 1];
+
+void main(List<String> args) {
+  if (args.length == 1 && args[0] == '--missing') {
+    for (final k in missingKeys()) {
+      stdout.writeln('::warning::shard_times.dart lists $k, which is not here.');
+    }
+    return;
   }
-  final dir = args[0].replaceAll('\\', '/').replaceAll(RegExp(r'/+$'), '');
+  if (args.length != 3) {
+    stderr.writeln('usage: shard_tests.dart <package dir>|--packages <shard> <shards>, or --missing');
+    exitCode = 2;
+    return;
+  }
   final shard = int.tryParse(args[1]);
   final shards = int.tryParse(args[2]);
   if (shard == null || shards == null || shards < 1 || shard < 1 || shard > shards) {
     stderr.writeln('shard must be 1..shards');
-    return 2;
+    exitCode = 2;
+    return;
   }
-  final all = testFiles(dir);
+  final packages = args[0] == '--packages';
+  final dir = args[0].replaceAll('\\', '/').replaceAll(RegExp(r'/+$'), '');
+  final all = packages ? packageDirs() : testFiles(dir);
   if (all.length < shards) {
-    stderr.writeln('${all.length} test files cannot fill $shards shards');
-    return 1;
+    stderr.writeln('${all.length} test files or packages cannot fill $shards shards');
+    exitCode = 1;
+    return;
   }
-  for (final f in shardOf(all, shard, shards)) {
+  final mine = packages ? packageShardOf(all, shard, shards) : shardOf(all, shard, shards);
+  for (final f in mine) {
     stdout.writeln(f);
   }
-  return 0;
 }

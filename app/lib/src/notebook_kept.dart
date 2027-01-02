@@ -20,13 +20,16 @@ extension NotebookKeptPages on Notebook {
     final key = Notebook._key(folder);
     return [
       for (final e in rec.indexEntries)
-        if (Notebook._key(e.folder) == key && _waitingEntry(rec, e) && _otherBinderOf(e)?.id == of) e,
+        if (Notebook._key(e.folder) == key && _waitingEntry(rec, e) && _otherIdOf(e) == of) e,
     ]..sort((a, b) => b.time.compareTo(a.time));
   }
 
+  // The id of the binder [e] is kept for, when it is another's ([_ofAnother]).
+  String? _otherIdOf(RecoveryEntry e) => _ofAnother(e) ? _keptBinders.idOf(e) : null;
+
   /// What is kept in [folder] for other binders than the one listed there.
   List<KeptForOther> keptForOthersIn(String folder) => [
-    for (final id in {for (final e in _keptIn(Notebook._key(folder))) ?_otherBinderOf(e)?.id})
+    for (final id in {for (final e in _keptIn(Notebook._key(folder))) ?_otherIdOf(e)})
       if (keptPagesIn(folder, of: id).length case final pages when pages > 0) KeptForOther(binderId: id, title: keptBinderTitle(folder, id), pages: pages),
   ];
 

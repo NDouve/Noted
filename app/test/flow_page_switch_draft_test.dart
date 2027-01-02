@@ -19,7 +19,6 @@ import 'package:noted_box_flow/noted_box_flow.dart';
 import 'package:noted_core/noted_core.dart';
 
 import 'support/notebook_folder.dart';
-import 'support/real_io.dart';
 import 'support/settle_saves.dart';
 
 void main() {
@@ -40,20 +39,11 @@ void main() {
   }
 
   Future<void> settle(WidgetTester tester) async {
-    for (var i = 0; i < 6; i++) {
-      await tester.pump(const Duration(milliseconds: 300));
-      await tester.runAsync(() => realIoPause(40));
-    }
-    await letWorkEnd(tester, nb);
+    await settleIdle(tester, [nb], step: const Duration(milliseconds: 300));
   }
 
   Future<void> until(WidgetTester tester, bool Function() done) async {
-    final going = inRealTime();
-    while (!done() && going()) {
-      await tester.pump(const Duration(milliseconds: 50));
-      await tester.runAsync(() => realIoPause(30));
-    }
-    if (!done()) fail('Gave up waiting for the condition.');
+    await pumpUntil(tester, done, 'the condition of the test');
     await settle(tester);
   }
 

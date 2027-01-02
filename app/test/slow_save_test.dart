@@ -130,12 +130,14 @@ void main() {
   bool kept(int n) => w.keptTexts().any((t) => t.contains('word $n.'));
   // The file work has ended, up to where a save stops, or waits for the clock. That
   // is seen, not timed, so a slow machine changes nothing.
+  // Recovery does not hang where this is used, so the clock waits for a slow step of it too:
+  // its limit of 10 s would pass at once in the time of [clock].
   Future<void> Function() ioOf(Notebook nb) => () async {
     // A poll, for longer than a step that is only slow takes.
     final inTime = inRealTime(const Duration(seconds: 8));
     for (var i = 0; inTime(); i++) {
       await Future<void>.delayed(const Duration(milliseconds: 8));
-      if (!await recoveryEnds(nb.recoveryStoreForTest!)) return;
+      if (!await recoveryEnds(nb.recoveryStoreForTest!)) continue;
       final unsaved = nb.unsavedDescription; // its autosave waits for the clock
       final busy = nb.inFlightForTest;
       if (i >= 2 && (busy == null || busy == unsaved)) return;

@@ -340,12 +340,12 @@ void main() {
       final now = readFile(pathIn(dir, nb.currentId!));
       final was = now.replaceNode(withStrokes(boxOf(now), [s1]));
       String off(NotedPage p) => writePage(p.withMeta(p.meta.withBoxType(spyDrawing, false)));
-      final entry = (folder: dir.path, pageId: now.id, page: off(was), base: null);
+      final entry = (folder: dir.path, pageId: now.id, page: off(was), base: null, binder: null);
       // A kept copy is read by the page's header, not its own.
-      final copy = (folder: dir.path, pageId: now.id, page: off(was), base: off(was));
-      final waiting = (folder: dir.path, pageId: now.id, page: off(now.replaceNode(withStrokes(boxOf(now), [s2]))), base: null);
+      final copy = (folder: dir.path, pageId: now.id, page: off(was), base: off(was), binder: null);
+      final waiting = (folder: dir.path, pageId: now.id, page: off(now.replaceNode(withStrokes(boxOf(now), [s2]))), base: null, binder: null);
       // What takes its place: nothing is given back to the page, which may read it.
-      final by = (folder: dir.path, pageId: now.id, page: writePage(now), base: null);
+      final by = (folder: dir.path, pageId: now.id, page: writePage(now), base: null, binder: null);
       SpyCalls.reset();
       await nb.recoveryStoreForTest!.mayGo!(own ? entry : copy, by, () => [if (!own) waiting], FolderLooks(const Duration(seconds: 5), () => Duration.zero, Timer.new));
       await pump();

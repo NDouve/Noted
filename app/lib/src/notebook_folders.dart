@@ -47,6 +47,9 @@ final class FolderClaim {
   /// The folder, once this claim's caller has made it.
   MadeFolder? made;
 
+  /// The creation's one check, from making the folder to removing it (t2c). Null for a folder that was there.
+  CoordinationCheck? check;
+
   bool get _held => identical(_notebook._claims[_key], this);
 
   /// Why nothing may be made or published at [path] now, or null. Synchronous:
@@ -352,9 +355,10 @@ extension NotebookFolders on Notebook {
     final root = defaultBinderFolderPath;
     if (_pullOnly(root)) throw NotebookException(pullOnlyMessageFor(root));
     _assertTested(root);
+    final check = captureCoordinationCheck([root]);
     final builtin = settings?.defaultBinderFolder == null || Notebook._key(root) == Notebook._key(builtinBinderFolderPath);
     if (builtin) {
-      await createFolderCoordinated(Directory(root));
+      await createFolderCoordinated(Directory(root), expect: check);
     } else if (!await Directory(root).exists()) {
       throw const NotebookException('The default binder folder was not found. Choose another one in Settings.');
     }
@@ -369,9 +373,10 @@ extension NotebookFolders on Notebook {
       }
       final claim = names.claim(fit);
       if (claim == null) continue;
+      claim.check = check;
       try {
         await folderSeams.beforeCreate?.call(claim.path);
-        final r = await createFolderExclusiveMade(claim.path, stillAllowed: claim.valid);
+        final r = await createFolderExclusiveMade(claim.path, stillAllowed: claim.valid, expect: check);
         if (r.outcome == CreateOutcome.exists) {
           claim.release(); // taken since the listing: the next number
           continue;
@@ -401,8 +406,8 @@ extension NotebookFolders on Notebook {
     bool mayTouch() => _mayTouch(claim.path);
     try {
       made.hasIdentity
-          ? await removeMadeFolderIfIntact(made, stillAllowed: mayTouch)
-          : await removeEmptyFolder(made.path, stillAllowed: mayTouch);
+          ? await removeMadeFolderIfIntact(made, stillAllowed: mayTouch, expect: claim.check)
+          : await removeEmptyFolder(made.path, stillAllowed: mayTouch, expect: claim.check);
     } on StorageBusy catch (e) {
       debugPrint('The folder is busy; not removing the empty binder folder: ${e.message}');
     } on FileSystemException catch (e) {
@@ -539,7 +544,7 @@ extension NotebookFolders on Notebook {
         title: _folderName(claim.path),
         color: binderPalette[_binders.length % binderPalette.length],
       );
-      await _publishFirst(claim, fresh);
+      await _publishFirst(claim, fresh, expect: claim.check);
       left = claim.path;
       return (await _listClaimed(claim, made: fresh.id)).section;
     } on FileSystemException catch (e) {
@@ -703,6 +708,8 @@ extension NotebookFolders on Notebook {
     if (_coverTypingPath == from) _coverTypingPath = to;
     if (_coverPending.remove(fromKey) case final waiting?) (_coverPending[toKey] ??= []).addAll(waiting);
     _carryOwed(from, to);
+    _movedPages.renamed((path) => Notebook._key(path) == fromKey, to);
+    _carriedKept.setAll(0, [for (final c in _carriedKept) c.to == from ? (key: c.key, file: c.file, to: to, id: c.id) : c]);
 
     _dropLandedIn(from);
     _asidePending.removeWhere((r) => r.loc == from); // they only wait to be deleted: the folder stays
@@ -819,7 +826,7 @@ extension NotebookFolders on Notebook {
   // Whether recovery keeps the open page, one of the folder [path], as it is now.
   bool _openKept(String path) {
     final text = writePage(_current!.page);
-    return _recovery?.entriesFor(path, _current!.page.id).any((e) => e.pageText == text) ?? false;
+    return _keptIn(Notebook._key(path)).any((e) => e.pageId == _current!.page.id && !_ofAnother(e) && e.pageText == text);
   }
 
   // A missing binder waits for the draft on its open page: looked for again when
@@ -979,7 +986,7 @@ extension NotebookFolders on Notebook {
           if (open != null) _heldTitles.given[open] = held.title;
         }
         if (open != null && !_trouble.isTrouble) await _flushSaves();
-        final kept = _recovery?.entriesFor(_storeOf(loc).directory.path, page).where(isKeptEdit) ?? const [];
+        final kept = _recovery?.entriesFor(_storeOf(loc).directory.path, page).where((e) => !_ofAnother(e) && isKeptEdit(e)) ?? const [];
         if (!await titleSaved(renamed ? now : held.title, kept, () => _afterSaves(() => _loadPage(_storeOf(loc), page))) || _disposed) continue;
       } on _TitleChanged {
         // The newer title is known now: settled as one that was there before.
@@ -1072,7 +1079,7 @@ extension NotebookFolders on Notebook {
       }
       await _binderSeam('find-kept-read', to);
       var kept = recovery.kept;
-      var carried = const <_Rekey>[];
+      var carried = const <Rekey>[];
       if (kept != null && (kept.reserves(from) || kept.reserves(to))) {
         final both = await _carryKept(kept, from, to, files, byUser: chosen != null);
         if (both == null) {
@@ -1115,6 +1122,10 @@ extension NotebookFolders on Notebook {
       await _saveSettings();
       if (_recovery case final rec? when carried.isNotEmpty) {
         final files = {for (final e in rec.indexEntries) e.key: e.file.path};
+        // Back in the folder it came from: an old entry that is the copy now stays.
+        for (final c in [..._carriedKept]) {
+          if (carried.any((k) => k.freshGen == c.key.old.key) && _carriedKept.remove(c)) rec.goesFirst.remove(c.file);
+        }
         _carriedKept.addAll([for (final k in carried) (key: k, file: files[k.freshGen]!, to: to, id: id)]);
         for (final c in _carriedKept) {
           rec.goesFirst[c.file] = c.key.old;
@@ -1181,7 +1192,7 @@ extension NotebookFolders on Notebook {
   // for [to] but the exact copies that a try which was stopped left: those are made again.
   // Null when it waits; then nothing new stays for [to]. The caller checks the returned
   // reservations in the step that lists the binder.
-  Future<({List<_Rekey> keys, FolderReservations kept})?> _carryKept(
+  Future<({List<Rekey> keys, FolderReservations kept})?> _carryKept(
     FolderReservations kept,
     String from,
     String to,
@@ -1208,7 +1219,7 @@ extension NotebookFolders on Notebook {
       if (entries.any((e) => Notebook._key(e.folder) != Notebook._key(from) || _superseded.containsKey(e.key) || _unadoptable.contains(e.key))) {
         return null;
       }
-      if (entries.any((e) => _otherBinderOf(e) != null)) return null; // another binder's, which had the folder before
+      if (entries.any((e) => _otherBinderOf(e) != null) || copies.any((c) => (_keptForId(c) ?? id) != id)) return null; // another binder's, which had the folder before
       if (rec.damagedAiWrites.any((d) => FolderReservations.within(d.folder, from) || FolderReservations.within(d.folder, to))) return null;
       if (copies.any((c) => Notebook._key(c.folder) != Notebook._key(to) || !entries.any((e) => _sameEdit(c, e)))) return null;
       // A stopped try's copies: that session had told the folder from a copy.
@@ -1232,12 +1243,12 @@ extension NotebookFolders on Notebook {
         }
         if (Notebook._isKeptCopy(c)) {
           await rec.transaction((tx) => _dropCopies(rec, tx, {c: e})); // [e] is the same: it stands for it
-        } else if (!await _deleteTwin(rec, c, e.key)) {
+        } else if (!await _deleteTwin(rec, c, e.key, e.file.path)) {
           return null;
         }
       }
       if (of(to).isNotEmpty || _disposed) return null;
-      final List<_Rekey> keys;
+      final List<Rekey> keys;
       try {
         keys = await _rekeyBegin([...pages], PageStore(Directory(from)), there, from, to, copies: true);
       } on NotebookException catch (e) {
@@ -1271,14 +1282,14 @@ extension NotebookFolders on Notebook {
   Future<void> _settleCarried(RecoveryStore rec) async {
     for (final c in [..._carriedKept]) {
       final index = rec.indexEntries;
-      final fresh = index.where((e) => e.key == c.key.freshGen).firstOrNull;
+      final fresh = c.key.freshIn(rec);
       final copy = fresh != null;
       // A copy that a listing only couldn't read is still there.
       if (!copy && File(c.file).existsSync() && !index.any((e) => e.file.path == c.file)) continue;
       final stands = rec.standsNow(c.key.freshGen);
       final standing = index.where((e) => e.key == stands).firstOrNull;
       final gone = standing == null;
-      final landed = standing != null && rec.isLanded(standing.gen, standing.ai);
+      final landed = standing != null && rec.isLanded(standing.name, standing.ai);
       if (copy && !landed && !_listSaved(c.to, c.id)) continue;
       if (_disposed || !_carriedKept.remove(c)) continue;
       if (!copy && !gone && !landed) {
@@ -1327,13 +1338,15 @@ extension NotebookFolders on Notebook {
     try {
       final listed = _loc[e.pageId];
       if (listed == null || _isLocked(listed) || _locOfFolder(e.folder) != null || Directory(e.folder).existsSync()) return false;
-      if (_binders.containsKey(listed) && !_listSaved(listed, _binderIds[Notebook._key(listed)])) return false; // see [_settleCarried]
+      final of = _keptBinders.idOf(e), now = _binderIds[Notebook._key(listed)];
+      if (_binders.containsKey(listed) && !_listSaved(listed, now)) return false; // see [_settleCarried]
+      if (of != null && of != now) return false; // the other binder's copy is of its own page
       final copies = [
-        for (final o in rec.entriesFor(_normalizePath(_storeOf(listed).directory.path), e.pageId))
+        for (final o in _entriesIn(rec, _normalizePath(_storeOf(listed).directory.path), e.pageId))
           if (_sameEdit(o, e)) o,
       ];
       // A copy marked as landed is only waiting to be deleted: it may be one that was taken back.
-      if (copies.isEmpty || copies.any((o) => rec.isLanded(o.gen, o.ai) || o.isDone)) return false;
+      if (copies.isEmpty || copies.any((o) => rec.isLanded(o.name, o.ai) || o.isDone)) return false;
       if (!await rec.transaction((tx) => tx.verify(copies.first)) || _loc[e.pageId] != listed || _locOfFolder(e.folder) != null) return false;
       return await _twoKeys(rec, e, e.folder) ?? false;
     } on Object catch (ex) {

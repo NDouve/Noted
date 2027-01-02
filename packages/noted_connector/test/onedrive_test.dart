@@ -15,6 +15,7 @@ import 'package:noted_core/noted_core.dart' show noFileStampsForTest;
 import 'package:noted_core/noted_core_read.dart';
 import 'package:noted_sync/noted_sync.dart' show GraphClient;
 
+import '../../noted_core/test/support/files_under.dart';
 import '../../noted_sync/test/fake_graph.dart';
 import '../../noted_sync/test/faulty_disk.dart';
 import 'support/bench.dart';
@@ -106,18 +107,7 @@ void main() {
     expect(data, contains(why));
   }
 
-  List<String> cached() {
-    final at = Directory('${bench.dataPath}/cache');
-    for (var tries = 1;; tries++) {
-      try {
-        return !at.existsSync() ? [] : [for (final f in at.listSync(recursive: true).whereType<File>()) f.path];
-      } on PathNotFoundException {
-        // A folder deleted while it was being listed: list again, since what is left isn't known.
-        if (tries == 100) rethrow;
-        sleep(const Duration(milliseconds: 10));
-      }
-    }
-  }
+  List<String> cached() => [for (final f in filesUnder(Directory('${bench.dataPath}/cache'))) f.path];
 
   void goOffline([int times = 1000]) => microsoft.graph.fail('/v1.0/', lose: true, times: times);
 

@@ -164,12 +164,12 @@ void main() {
     }
   });
 
-  test('a v2 steward box says Noted needs updating, and the file is unchanged', () async {
+  test('a code in a v2 steward box gets the bad-code answer, and the file is unchanged', () async {
     install(version: 2);
     approve();
     final before = File(pagePath(Ids.binderPage)).readAsStringSync();
     final out = await call('create_box', {'page_id': Ids.binderPage, 'content': 'x'});
-    expect(out.text, stewardNeedsUpdateText);
+    expect(out.text, badCodeText);
     expect(File(pagePath(Ids.binderPage)).readAsStringSync(), before);
   });
 

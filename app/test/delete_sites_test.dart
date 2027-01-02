@@ -24,6 +24,8 @@ const String _emptyDir =
 const String _primitive = 'the checked primitive itself';
 
 const List<Site> deleteSites = [
+  ('app/lib/src/update/update_run.dart', 'if (file.existsSync()) file.deleteSync();', 1, _private),
+  ('app/lib/src/update/update_run.dart', 'if (entry.listSync(followLinks: false).isEmpty) entry.deleteSync();', 1, _emptyDir),
   (
     'packages/boxes/attachments/lib/src/image_module.dart',
     'await tmp.delete();',
@@ -88,7 +90,7 @@ const List<Site> deleteSites = [
   ),
   (
     'app/lib/src/notebook.dart',
-    "final r = await _templateLocked(binder, snap, 'delete', () => TemplateStore(dir).delete(item.path, item.identity));",
+    "final r = await _templateLocked(binder, snap, 'delete', () => TemplateStore(dir).delete(item.path, item.identity, expect: check));",
     1,
     'checked: TemplateStore.delete is deleteFileIfMatches with the listed identity',
   ),
@@ -393,6 +395,8 @@ const String _ownTemp =
 const String _rename = 'not a file operation: a rename of a page or a command';
 
 final List<Site> renameSites = [
+  ('app/lib/src/update/update_run.dart', 'tmp.renameSync(path);', 1, _ownTemp),
+  ('app/lib/src/update/app_update.dart', "part.renameSync(joinPath(folder, 'setup.exe'));", 1, _ownTemp),
   for (final call in [
     'Directory(from).renameSync(to);',
     'Link(from).renameSync(to);',
@@ -577,6 +581,11 @@ const String _zipStaging =
     "$_tempMark: an open's private staging folder (.NAME.noted-open-RANDOM from createTemp), created exclusively, renamed by moveExclusive or emptied by deleteFileIfMatches";
 
 const List<Site> writeSites = [
+  ('app/lib/src/update/update_run.dart', 'tmp.writeAsStringSync(text, flush: true);', 1, _appTemp),
+  ('app/lib/src/update/update_run.dart', 'Directory(r).createSync(recursive: true);', 1, _appState),
+  ('app/lib/src/update/update_run.dart', 'Directory(u).createSync();', 1, _appState),
+  ('app/lib/src/update/update_test_hook.dart', 'Directory(folder).createSync(recursive: true);', 1, _appState),
+  ('app/lib/src/update/update_feed.dart', 'final out = part.openSync(mode: FileMode.write);', 1, _appState),
   (
     'app/lib/src/encrypted_access_service.dart',
     'return _copied(clipboard.copy(text, origin: origin, boxId: boxId, pageId: pageId));',
@@ -611,7 +620,7 @@ const List<Site> writeSites = [
     _appState,
   ),
   ('app/lib/src/app_settings.dart', 'f.parent.createSync(recursive: true);', 1, _appState),
-  ('app/lib/src/app_settings.dart', 'tmp.writeAsStringSync(jsonEncode(_raw), flush: true);', 1, _appTemp),
+  ('app/lib/src/app_settings.dart', 'tmp.writeAsStringSync(jsonEncode(next), flush: true);', 1, _appTemp),
   (
     'app/lib/src/attachment_copy.dart',
     'await dir.create(recursive: recursive);',

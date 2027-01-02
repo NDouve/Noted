@@ -9,6 +9,7 @@
 // The tests run on a fake clock: the re-check is due `copyRetireAfter` (an hour)
 // after the start or after the folder became usable.
 
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
@@ -316,16 +317,18 @@ void main() {
 
     // The app dies once the move has copied the entry, before the page is renamed;
     // it starts again, and the page is at its old place with the entry at both.
-    Future<void> crashedMove() async {
+    // [toBinder]: the new place is a binder's folder.
+    Future<void> crashedMove({bool toBinder = false}) async {
       await start();
       there = await Directory('${root.path}${sep}Elsewhere').create();
+      final binder = toBinder ? (await nb.addBinder(there.path)).path : null;
       final dying = nb;
       dying.syncHook = (point, _) async {
         if (point != 'move-rekeyed') return;
         dying.dispose();
         throw StateError('the app died');
       };
-      await expectLater(dying.moveToFolder(pageId, there.path), throwsA(anything));
+      await expectLater(binder == null ? dying.moveToFolder(pageId, there.path) : dying.moveToLocation(pageId, binderPath: binder), throwsA(anything));
       nb = make();
       await nb.load();
       expect(pageFile(pageId).existsSync(), isTrue, reason: 'the page was not moved');
@@ -372,5 +375,351 @@ void main() {
       expect(moved().node(extra.id), isNull, reason: 'the entry was never replayed');
       expect(await entries(), isEmpty);
     });
+
+    test('a box of the copy deleted whose mark is not on disk yet: the old entry still goes with the move', () async {
+      await start();
+      there = await Directory('${root.path}${sep}Elsewhere').create();
+      final store = nb.recoveryStoreForTest!;
+      store.hook = (point) async {
+        if (point == 'mark-landed') throw const FileSystemException('busy');
+      };
+      await deleteExtra();
+      store.hook = null;
+      expect((await entries()).single.consumed!.deleted, isEmpty, reason: 'set-up: the mark was not written');
+      await nb.moveToFolder(pageId, there.path);
+      expect([for (final e in await entries()) e.folder.split(sep).last], ['Elsewhere']);
+      expect((await entries()).single.consumed!.deleted, [extra.id]);
+    });
+
+    // The binder that the broken-off move was for has left its folder, and another
+    // one is in it: the copy that move left is of the first. Its path.
+    Future<String> otherThere() async {
+      await crashedMove(toBinder: true);
+      final first = nb.binders.firstWhere((s) => s.path.endsWith('Elsewhere'));
+      final left = (await entries()).singleWhere((e) => e.folder.endsWith('Elsewhere'));
+      expect(left.binder, first.binder!.id, reason: 'set-up');
+      await nb.removeBinder(first.path);
+      await userMove(there, '${root.path}${sep}Moved');
+      await there.create();
+      File('${there.path}$sep$binderFileName').writeAsStringSync(otherBinder.write());
+      await nb.addBinder(there.path);
+      expect(await entries(), hasLength(2), reason: 'set-up');
+      return left.file.path;
+    }
+
+    test('another binder is at the new place now, and the move is refused: the first one\'s copy stays', () async {
+      final left = await otherThere();
+      final text = File(left).readAsStringSync(), at = nb.binders.firstWhere((s) => s.binder?.id == otherBinder.id).path;
+      nb.syncHook = (point, _) async {
+        if (point == 'move-rekeyed') throw const FileSystemException('refused');
+      };
+      await expectLater(nb.moveToLocation(pageId, binderPath: at), throwsA(anything));
+      nb.syncHook = null;
+      expect(pageFile(pageId).existsSync(), isTrue, reason: 'set-up: nothing was moved');
+      expect(File(left).existsSync(), isTrue);
+      expect(File(left).readAsStringSync(), text);
+      expect([for (final e in await entries()) e.folder.split(sep).last], unorderedEquals(['Work', 'Elsewhere']), reason: 'its own copy went');
+    });
+
+    test('another binder is at the new place now, and gets the page: the first one\'s copy stays, also once the page has its own', () async {
+      final left = await otherThere();
+      final text = File(left).readAsStringSync(), at = nb.binders.firstWhere((s) => s.binder?.id == otherBinder.id).path;
+      await nb.moveToLocation(pageId, binderPath: at);
+      expect({for (final e in await entries()) e.key}, hasLength(2), reason: 'one key, and a mark of the one would be looked up for the other');
+      expect([for (final e in await entries()) e.binder], unorderedEquals([nb.binders.firstWhere((s) => s.path == at).binder!.id, (jsonDecode(text) as Map)['binder']]));
+      await due();
+      await due();
+      expect([for (final e in await entries()) e.file.path], [left], reason: 'the one of the move is retired');
+      expect(File(left).readAsStringSync(), text);
+      expect(moved().node(extra.id), isNotNull);
+    });
+
+    // As [otherThere], and an earlier Noted left a second file with the same key
+    // there, of the binder that is there now: first's path, its path, that binder's folder.
+    Future<({String first, String own, String at})> twoThere() async {
+      final first = await otherThere(), s = nb.binders.firstWhere((s) => s.binder?.id == otherBinder.id);
+      final own = '${File(first).parent.path}$sep${first.split(sep).last.replaceFirst('.entry', '_dup2.entry')}';
+      final json = jsonDecode(File(first).readAsStringSync()) as Map<String, dynamic>;
+      File(own).writeAsStringSync(jsonEncode({...json, 'binder': otherBinder.id}));
+      final there = [for (final e in await entries()) if (e.folder.endsWith('Elsewhere')) e];
+      expect([for (final e in there) e.file.path], unorderedEquals([first, own]), reason: 'set-up');
+      expect({for (final e in there) (e.time, e.baseText, e.pageText)}, hasLength(1), reason: 'set-up: the same edit, kept at the same time');
+      return (first: first, own: own, at: s.path);
+    }
+
+    test('two files of one key are at the new place, and the move is refused: only the page\'s own goes', () async {
+      final two = await twoThere();
+      final text = File(two.first).readAsStringSync();
+      nb.syncHook = (point, _) async {
+        if (point == 'move-rekeyed') throw const FileSystemException('refused');
+      };
+      await expectLater(nb.moveToLocation(pageId, binderPath: two.at), throwsA(anything));
+      nb.syncHook = null;
+      expect(File(two.first).existsSync(), isTrue);
+      expect(File(two.first).readAsStringSync(), text);
+      expect(File(two.own).existsSync(), isFalse);
+      expect([for (final e in await entries()) e.folder.split(sep).last], unorderedEquals(['Work', 'Elsewhere']));
+    });
+
+    test('two files of one key are at the new place, and the page\'s own goes away before the old entry does: the old one stays', () async {
+      final two = await twoThere();
+      nb.recoveryStoreForTest!.hook = (point) async {
+        if (point == 'delete' && File(two.own).existsSync()) File(two.own).deleteSync();
+      };
+      await nb.moveToLocation(pageId, binderPath: two.at);
+      nb.recoveryStoreForTest!.hook = null;
+      expect(File(two.own).existsSync(), isFalse, reason: 'set-up');
+      expect([for (final e in await entries()) e.folder.split(sep).last], unorderedEquals(['Work', 'Elsewhere']));
+    });
+
+    test('two files of one key, and the one of the page\'s binder landed: the other binder\'s stays', () async {
+      final two = await twoThere();
+      final text = File(two.first).readAsStringSync(), own = (await entries()).firstWhere((e) => e.file.path == two.own);
+      nb.recoveryStoreForTest!.markLanded(own.name, own.ai); // as a save does whose entry could not be deleted
+      for (final pass in ['the first pass', 'the second', 'the third']) {
+        await due();
+        expect(File(two.own).existsSync(), isFalse, reason: 'landed');
+        expect(File(two.first).existsSync(), isTrue, reason: 'gone after $pass');
+        expect(File(two.first).readAsStringSync(), text);
+      }
+      await restart();
+      await due();
+      await due();
+      expect(File(two.first).existsSync(), isTrue, reason: 'gone after a restart');
+      expect(File(two.first).readAsStringSync(), text);
+    });
+
+    test('two files of one key, and a box of the page\'s own is deleted: the mark goes into its own file, also for a restart', () async {
+      final two = await twoThere();
+      final text = File(two.first).readAsStringSync();
+      await nb.moveToLocation(pageId, binderPath: two.at);
+      await deleteExtra();
+      expect(File(two.first).readAsStringSync(), text, reason: 'the mark went into the other binder\'s file');
+      expect((await entries()).singleWhere((e) => e.file.path == two.own).consumed!.deleted, [extra.id]);
+      await restart();
+      for (var i = 0; i < 3; i++) {
+        await due();
+      }
+      expect(moved().node(extra.id), isNull, reason: 'the entry was never replayed');
+      expect([for (final e in await entries()) e.file.path], [two.first]);
+      expect(File(two.first).readAsStringSync(), text);
+    });
+
+    test('two files of one key, and the page is deleted, the app closed: the other binder\'s stays, also after the next start', () async {
+      final two = await twoThere();
+      final text = File(two.first).readAsStringSync();
+      await nb.moveToLocation(pageId, binderPath: two.at);
+      await nb.delete(pageId);
+      await nb.discardPendingDelete();
+      expect([for (final e in await entries()) e.file.path], [two.first], reason: 'the page\'s own went');
+      await restart();
+      await due();
+      await due();
+      expect([for (final e in await entries()) e.file.path], [two.first]);
+      expect(File(two.first).readAsStringSync(), text);
+    });
   });
+
+  // Binder A with the merged copy's entry is taken out of the list; a copy of its
+  // folder, which lists a page of the same id, is opened.
+  for (final own in [false, true]) {
+    group('the binder is removed, and a copy of its folder ${own ? 'with an id of its own' : 'with the same id'} is opened', () {
+      late Directory there;
+      late String text;
+
+      File thereFile() => File('${there.path}$sep$pageId.canvas');
+
+      Future<void> copied() async {
+        await start();
+        final e = (await entries()).single;
+        text = e.file.readAsStringSync();
+        nb.questioner = (_, _) async => true;
+        await nb.removeBinder(folder.path);
+        there = await Directory('${root.path}${sep}Copy').create();
+        for (final f in folder.listSync().whereType<File>()) {
+          f.copySync('${there.path}$sep${f.path.split(sep).last}');
+        }
+        if (own) File('${there.path}$sep$binderFileName').writeAsStringSync(otherBinder.write());
+        await nb.addBinder(there.path);
+        expect(nb.binderOfPage(pageId), there.path, reason: 'set-up: the copy lists the page');
+        expect((await entries()).single.file.readAsStringSync(), text, reason: 'set-up');
+      }
+
+      // The first binder is listed again, and a sync client has put its page back as it
+      // was before the merge: the entry is all there is of the copy's box.
+      Future<void> firstAgain(String before) async {
+        await nb.removeBinder(there.path);
+        pageFile(pageId).writeAsStringSync(before);
+        await nb.addBinder(folder.path);
+        await due();
+        await due();
+      }
+
+      for (final restarted in [false, true]) {
+        test('a box deleted in the copy\'s page is not left out of the first one\'s merge${restarted ? ', also after a restart' : ''}', () async {
+          await copied();
+          await nb.open(pageId);
+          final before = writePage(nb.current!.page.removeNode(extra.id));
+          nb.current!.delete(extra.id);
+          await nb.flush();
+          await nb.open(standalone);
+          expect(readPage(thereFile().readAsStringSync()).node(extra.id), isNull, reason: 'set-up');
+          expect((await entries()).single.file.readAsStringSync(), text, reason: 'the mark went into the first binder\'s entry');
+          if (restarted) await restart();
+          await firstAgain(before);
+          expect(onDisk().node(extra.id), isNotNull, reason: 'the box of the copy is lost');
+        });
+      }
+
+      test('a change of the copy\'s page does not start the first one\'s merge again, which a sync client kept undoing', () async {
+        await copied();
+        await nb.removeBinder(there.path);
+        await nb.addBinder(folder.path);
+        final before = writePage(onDisk().removeNode(extra.id));
+        for (var i = 0; i < 8 && !nb.consumedCopiesForTest.values.single; i++) {
+          pageFile(pageId).writeAsStringSync(before);
+          await due();
+        }
+        expect(nb.consumedCopiesForTest.values, [true], reason: 'set-up: no more rounds');
+        await nb.removeBinder(folder.path);
+        await nb.addBinder(there.path);
+        thereFile().writeAsStringSync(before);
+        await nb.checkFile(thereFile().path);
+        expect(nb.consumedCopiesForTest.values, [true]);
+      });
+      test('the copy\'s page is deleted and Noted closed: the first one\'s entry stays, and is merged into its page', () async {
+        await copied();
+        final before = writePage(onDisk().removeNode(extra.id));
+        pageFile(pageId).writeAsStringSync(before); // a sync client put it back: only the entry has the box
+        await nb.delete(pageId);
+        await nb.discardPendingDelete();
+        expect(thereFile().existsSync(), isFalse, reason: 'set-up');
+        expect([for (final e in await entries()) e.file.readAsStringSync()], [text]);
+        await restart();
+        await due();
+        expect([for (final e in await entries()) e.file.readAsStringSync()], [text]);
+        await firstAgain(before);
+        expect(onDisk().node(extra.id), isNotNull, reason: 'the box of the copy is lost');
+      });
+    });
+  }
+
+  // The entry goes where its page goes, so the page's own changes count for it there.
+  for (final (how, renamed, saved) in [
+    ('moved there', false, true),
+    ('as its binder\'s folder was renamed', true, true),
+    ('as its binder\'s folder was renamed, and the list can\'t be saved', true, false),
+  ]) {
+    group('the page is in another folder now, $how: its entry is still its own', () {
+      late String at;
+      Directory block() => Directory('${root.path}${sep}binders.json.tmp');
+
+      NotedPage there() => readPage(File('$at$sep$pageId.canvas').readAsStringSync());
+
+      Future<void> goes() async {
+        await start();
+        at = '${root.path}${sep}Elsewhere';
+        if (!saved) block().createSync();
+        if (renamed) {
+          await userMove(folder, at);
+          await nb.checkFolders();
+          expect(nb.binderOfPage(pageId), at, reason: 'set-up: the folder was followed');
+        } else {
+          await Directory(at).create();
+          await nb.moveToFolder(pageId, at);
+        }
+        expect({for (final e in await entries()) e.folder}, {at, if (!saved) folder.path}, reason: 'set-up: the old one goes once the list is saved');
+      }
+
+      // The list can be saved again, and is.
+      Future<void> saves() async {
+        if (saved) return;
+        await deleteTestFolder(block());
+        await nb.addBinder((await Directory('${root.path}${sep}Third').create()).path); // saves the list
+        await nb.checkFolders();
+      }
+
+      test('a box deleted there stays deleted, and the entry goes', () async {
+        await goes();
+        await nb.open(pageId);
+        nb.current!.delete(extra.id);
+        await nb.flush();
+        await nb.open(standalone);
+        await saves();
+        expect((await entries()).single.consumed!.deleted, [extra.id]);
+        await restart();
+        await due();
+        await due();
+        expect(there().node(extra.id), isNull);
+        expect(await entries(), isEmpty);
+      });
+
+      test('the page deleted there and Noted closed: the entry goes', () async {
+        await goes();
+        await nb.delete(pageId);
+        await nb.discardPendingDelete();
+        await saves();
+        await restart();
+        await due();
+        expect(File('$at$sep$pageId.canvas').existsSync(), isFalse);
+        expect(await entries(), isEmpty);
+      });
+    });
+  }
+
+  // Opens the page, deletes the copy's box, and closes it.
+  Future<void> deleteBox() async {
+    await nb.open(pageId);
+    nb.current!.delete(extra.id);
+    await nb.flush();
+    await nb.open(standalone);
+  }
+
+  for (final restarted in [false, true]) {
+    test('the page file is moved outside Noted to another listed folder while the merge is still to be checked: a box deleted there stays deleted${restarted ? ', also after a restart' : ''}', () async {
+      await start();
+      final at = (await Directory('${root.path}${sep}Elsewhere').create()).path;
+      await nb.addStandaloneFolder(at);
+      final file = File('$at$sep$pageId.canvas');
+      await userMove(pageFile(pageId), file.path);
+      await nb.filesChanged({pageFile(pageId).path, file.path});
+      expect(nb.folderOfPage(pageId), at, reason: 'set-up: the page is listed there');
+      expect((await entries()).single.folder, folder.path, reason: 'set-up: its entry is where it was');
+      await deleteBox();
+      expect((await entries()).single.consumed!.deleted, [extra.id]);
+      if (restarted) await restart();
+      for (var i = 0; i < 3; i++) {
+        await due();
+      }
+      expect(readPage(file.readAsStringSync()).node(extra.id), isNull, reason: 'the merge brought it back');
+      expect(await entries(), isEmpty);
+    });
+  }
+
+  for (final back in [false, true]) {
+    test('the binder folder is renamed twice${back ? ', back to its first name,' : ''} while the list can\'t be saved: a box deleted then stays deleted, and no entry is left', () async {
+      await start();
+      final block = Directory('${root.path}${sep}binders.json.tmp')..createSync();
+      final first = folder.path, mid = '${root.path}${sep}Middle', last = back ? first : '${root.path}${sep}Last';
+      for (final (from, to) in [(first, mid), (mid, last)]) {
+        await userMove(Directory(from), to);
+        await nb.checkFolders();
+        expect(nb.binderOfPage(pageId), to, reason: 'set-up: the folder was followed');
+      }
+      await deleteBox();
+      for (final e in await entries()) {
+        expect(e.consumed!.deleted, [extra.id], reason: 'not noted in the entry for ${e.folder.split(sep).last}');
+      }
+      await deleteTestFolder(block);
+      await nb.addBinder((await Directory('${root.path}${sep}Third').create()).path); // saves the list
+      await nb.checkFolders();
+      expect([for (final e in await entries()) e.folder], [last]);
+      await restart();
+      for (var i = 0; i < 3; i++) {
+        await due();
+      }
+      expect(readPage(File('$last$sep$pageId.canvas').readAsStringSync()).node(extra.id), isNull);
+      expect(await entries(), isEmpty);
+    });
+  }
 }

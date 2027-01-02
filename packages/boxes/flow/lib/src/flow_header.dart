@@ -160,12 +160,12 @@ class FlowHeader extends StatelessWidget {
               onTap: () => onLayout!(data.layoutMode == FlowLayoutMode.auto ? FlowLayoutMode.manual : FlowLayoutMode.auto),
             ),
             _DirectionMenu(key: const ValueKey('flow-direction'), direction: data.direction, palette: palette, onPick: onDirection),
-            Semantics(
-              label: arrangeBlocked ?? 'Auto-arrange',
-              button: true,
-              enabled: arrangeBlocked == null,
-              child: Tooltip(
-                message: arrangeBlocked ?? 'Auto-arrange',
+            NotedTooltip(
+              message: arrangeBlocked ?? 'Auto-arrange',
+              child: Semantics(
+                label: arrangeBlocked ?? 'Auto-arrange',
+                button: true,
+                enabled: arrangeBlocked == null,
                 child: GestureDetector(
                   key: const ValueKey('flow-arrange'),
                   onTap: arrangeBlocked == null ? onArrange : null,
@@ -216,7 +216,7 @@ class _LayoutToggle extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final auto = mode == FlowLayoutMode.auto;
-    return Tooltip(
+    return NotedTooltip(
       message: auto ? 'Noted places the items. Drag one to place them yourself.' : 'You place the items. Tap for automatic layout.',
       child: GestureDetector(
         onTap: onTap,
@@ -250,30 +250,32 @@ class _DirectionMenu extends StatelessWidget {
   };
 
   @override
-  Widget build(BuildContext context) => PopupMenuButton<FlowDirection>(
-    tooltip: 'Direction: ${label(direction)}',
-    enabled: onPick != null,
-    padding: EdgeInsets.zero,
-    onSelected: onPick,
-    itemBuilder: (_) => [
-      for (final d in FlowDirection.values)
-        NotedMenuItem<FlowDirection>(
-          key: ValueKey('flow-direction-${d.value}'),
-          value: d,
-          label: label(d),
-          leading: MenuCheckMark(checked: d == direction),
+  Widget build(BuildContext context) => TooltipAnchor(
+    child: PopupMenuButton<FlowDirection>(
+      tooltip: 'Direction: ${label(direction)}',
+      enabled: onPick != null,
+      padding: EdgeInsets.zero,
+      onSelected: onPick,
+      itemBuilder: (_) => [
+        for (final d in FlowDirection.values)
+          NotedMenuItem<FlowDirection>(
+            key: ValueKey('flow-direction-${d.value}'),
+            value: d,
+            label: label(d),
+            leading: MenuCheckMark(checked: d == direction),
+          ),
+      ],
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 4),
+        child: Icon(
+          switch (direction) {
+            FlowDirection.auto => Icons.compare_arrows,
+            FlowDirection.lr => Icons.arrow_right_alt,
+            FlowDirection.tb => Icons.south,
+          },
+          size: 18,
+          color: palette.mutedText,
         ),
-    ],
-    child: Padding(
-      padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 4),
-      child: Icon(
-        switch (direction) {
-          FlowDirection.auto => Icons.compare_arrows,
-          FlowDirection.lr => Icons.arrow_right_alt,
-          FlowDirection.tb => Icons.south,
-        },
-        size: 18,
-        color: palette.mutedText,
       ),
     ),
   );
@@ -356,7 +358,7 @@ class _ScopeChip extends StatelessWidget {
       constraints: const BoxConstraints(maxWidth: 160),
       child: Text(label, maxLines: 1, overflow: TextOverflow.ellipsis, style: TextStyle(fontSize: 12, color: palette.text)),
     );
-    if (detail != null) text = Tooltip(message: detail!, child: text);
+    if (detail != null) text = NotedTooltip(message: detail!, child: text);
     final m = NotedMetrics.of(context);
     return Padding(
       padding: const EdgeInsets.symmetric(horizontal: 2),
@@ -382,7 +384,7 @@ class _ScopeChip extends StatelessWidget {
               if (onClear == null)
                 const SizedBox(width: 8)
               else
-                Tooltip(
+                NotedTooltip(
                   message: 'Clear filter',
                   child: Semantics(
                     button: true,
@@ -439,7 +441,7 @@ class _ViewButton extends StatelessWidget {
       ),
     );
     // The read view (also drawn offscreen for an export) has no tooltip.
-    if (onTap != null) button = Tooltip(message: label, child: button);
+    if (onTap != null) button = NotedTooltip(message: label, child: button);
     return button;
   }
 }

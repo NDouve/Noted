@@ -3437,6 +3437,19 @@ void main() {
       }
     }
 
+    // A replay of [page] begun after this call, to its end. A pass skips a page
+    // that a background pass (the folder check, a change of the codes, the
+    // backoff) is replaying, and that one may have begun before the test's last
+    // change: it ends first, then a pass runs, then the page is free again (a
+    // background pass that took it in between began after the change too).
+    Future<void> replayPass(Notebook nb, String page) async {
+      Future<void> free() =>
+          until(() => !nb.isBusy(page), what: 'the replay of the page to end', within: const Duration(seconds: 30) * realIoScale);
+      await free();
+      await nb.recoverNowForTest();
+      await free();
+    }
+
     // Discard kept changes once no replay of [page] runs. A background pass makes it refuse as busy, which is
     // right (test 28) but not what these tests are about.
     Future<void> discardWhenIdle(Notebook nb, String page) async {
@@ -3482,7 +3495,7 @@ void main() {
       await service.revoke(t.codeId);
       await folderBack(t.nb, t.file, t.bytes);
 
-      await replay(t.nb);
+      await replayPass(t.nb, t.a);
 
       expect(t.file.readAsBytesSync(), t.bytes, reason: 'the withdrawn write is not published');
       expect(entry.readAsBytesSync(), entryBytes, reason: 'the entry is kept as it was');
@@ -3490,6 +3503,28 @@ void main() {
       expect(t.nb.heldAiWrites.single.pageId, t.a);
       expect(await opensEditable(t.nb, t.a), isTrue);
       expect(t.file.readAsBytesSync(), t.bytes);
+    });
+
+    test('1b. replayPass: a replay begun before it does not count, it runs one more', () async {
+      final t = await kept(backoff: const Duration(minutes: 1));
+      final reached = Completer<void>();
+      final go = Completer<void>();
+      t.nb.syncHook = (point, _) async {
+        if (point != 'recover-reread' || reached.isCompleted) return;
+        reached.complete();
+        await go.future;
+        throw const FileSystemException('the folder was away');
+      };
+      final back = folderBack(t.nb, t.file, null);
+      final older = t.nb.recoverNowForTest();
+      await reached.future;
+      final pass = replayPass(t.nb, t.a);
+      await t.nb.recoverNowForTest(); // a pass asked for after it has met the held page
+      go.complete();
+      await pass;
+      expect(reasons(t.nb), ['the page was deleted or moved']);
+      await back;
+      await older;
     });
 
     test('2. a valid code: the entry replays and retires as before', () async {
@@ -3529,7 +3564,7 @@ void main() {
         final t = await kept();
         await service.setExpires(t.codeId, DateTime.now().subtract(const Duration(minutes: 1)));
         await folderBack(t.nb, t.file, t.bytes);
-        await replay(t.nb);
+        await replayPass(t.nb, t.a);
         expect(t.file.readAsBytesSync(), t.bytes);
         expect(reasons(t.nb), ['expired']);
         expect(entryFiles(), hasLength(1));
@@ -3539,7 +3574,7 @@ void main() {
         final t = await kept();
         await service.setWriterPermission('ba', AiWriterPermission.append);
         await folderBack(t.nb, t.file, t.bytes);
-        await replay(t.nb);
+        await replayPass(t.nb, t.a);
         expect(t.file.readAsBytesSync(), t.bytes);
         expect(reasons(t.nb), ['not permitted']);
       });
@@ -3556,7 +3591,7 @@ void main() {
         final t = await kept();
         await issue('ba'); // retires the old Writer
         await folderBack(t.nb, t.file, t.bytes);
-        await replay(t.nb);
+        await replayPass(t.nb, t.a);
         expect(t.file.readAsBytesSync(), t.bytes);
         expect(reasons(t.nb), ['withdrawn']);
       });
@@ -3573,7 +3608,7 @@ void main() {
       };
       await folderBack(t.nb, t.file, t.bytes);
 
-      await replay(t.nb);
+      await replayPass(t.nb, t.a);
       // The folder check may have started the pass that reaches the publish; wait for it to end.
       await until(() => paused && !t.nb.isBusy(t.a), what: 'the replay to reach the publish and end');
 
@@ -3591,7 +3626,7 @@ void main() {
       final good = codes.readAsStringSync();
       codes.writeAsStringSync('{ not json');
 
-      await replay(t.nb);
+      await replayPass(t.nb, t.a);
 
       expect(t.file.readAsBytesSync(), t.bytes);
       expect(t.nb.heldAiWrites, isEmpty, reason: 'unreadable is not held');
@@ -3607,7 +3642,7 @@ void main() {
       final t = await kept();
       await folderBack(t.nb, t.file, null); // the folder is back, the page file is not
 
-      await replay(t.nb);
+      await replayPass(t.nb, t.a);
 
       expect(t.file.existsSync(), isFalse);
       expect(reasons(t.nb), ['the page was deleted or moved']);
@@ -3659,7 +3694,7 @@ void main() {
           final theirs = utf8.encode(writePage(c.value.$2(readPage(utf8.decode(t.bytes)))));
           await folderBack(t.nb, t.file, theirs);
 
-          await replay(t.nb);
+          await replayPass(t.nb, t.a);
 
           expect(t.file.readAsBytesSync(), theirs);
           expect(reasons(t.nb), [c.value.$1]);
@@ -3745,7 +3780,7 @@ void main() {
       expect(out.kind, KeepKind.kept, reason: out.why);
 
       expect(await opensEditable(t.nb, t.a), isTrue);
-      await replay(t.nb);
+      await replayPass(t.nb, t.a);
 
       expect(t.nb.current!.page.meta.title, 'mine');
       expect(readPage(t.file.readAsStringSync()).meta.title, 'mine');
@@ -3761,7 +3796,7 @@ void main() {
         final t = await kept();
         await service.revoke(t.codeId);
         await folderBack(t.nb, t.file, t.bytes);
-        await replay(t.nb);
+        await replayPass(t.nb, t.a);
         final before = jsonDecode(entryFiles().single.readAsStringSync()) as Map<String, dynamic>;
         return (t: t, binder: folder, before: before);
       }
@@ -3811,7 +3846,7 @@ void main() {
         final t = await kept();
         final theirs = utf8.encode(writePage(readPage(utf8.decode(t.bytes)).removeNode('ba')));
         await folderBack(t.nb, t.file, theirs);
-        await replay(t.nb);
+        await replayPass(t.nb, t.a);
         expect(reasons(t.nb), ['box deleted']);
         final before = jsonDecode(entryFiles().single.readAsStringSync()) as Map<String, dynamic>;
         return (nb: t.nb, a: t.a, binder: folder, before: before, bytes: theirs);
@@ -3852,7 +3887,7 @@ void main() {
         final t = await kept();
         await service.revoke(t.codeId);
         await folderBack(t.nb, t.file, t.bytes);
-        await replay(t.nb);
+        await replayPass(t.nb, t.a);
         final h = t.nb.heldAiWrites.single;
 
         await t.nb.addHeldAiWrite(h.gen);
@@ -3872,7 +3907,7 @@ void main() {
         final h = t.nb.heldAiWrites.single;
 
         await t.nb.addHeldAiWrite(h.gen);
-        await replay(t.nb);
+        await replayPass(t.nb, t.a);
 
         expect(t.nb.current!.page.id, t.a);
         expect(t.nb.trouble.kind, isNot(TroubleKind.preview));
@@ -3905,7 +3940,7 @@ void main() {
         File(recDir().path).deleteSync();
         await userMove(moved, recDir().path);
         t.store.failWrites = null;
-        await replay(t.nb);
+        await replayPass(t.nb, t.a);
         expect(t.nb.heldAiWrites, hasLength(1), reason: 'the entry stays held');
       });
 
@@ -3934,7 +3969,7 @@ void main() {
         final t = await kept();
         await service.revoke(t.codeId);
         await folderBack(t.nb, t.file, null);
-        await replay(t.nb);
+        await replayPass(t.nb, t.a);
         await t.nb.addHeldAiWrite(t.nb.heldAiWrites.single.gen);
         expect(t.file.existsSync(), isFalse);
         expect(reasons(t.nb), ['the page was deleted or moved']);
@@ -4045,7 +4080,7 @@ void main() {
       final t = await kept();
       final theirs = utf8.encode(writePage(readPage(utf8.decode(t.bytes)).removeNode('ba')));
       await folderBack(t.nb, t.file, theirs);
-      await replay(t.nb);
+      await replayPass(t.nb, t.a);
       expect(reasons(t.nb), ['box deleted']);
 
       // A pass over another location only.
@@ -4063,7 +4098,7 @@ void main() {
       final t = await kept();
       await service.revoke(t.codeId);
       await folderBack(t.nb, t.file, t.bytes);
-      await replay(t.nb);
+      await replayPass(t.nb, t.a);
       final asked = <UserQuestion>[];
       var yes = false;
       t.nb.questioner = (q, title) async {
@@ -4147,7 +4182,7 @@ void main() {
         damage(entry);
         final bytes = entry.readAsBytesSync();
         await folderBack(t.nb, t.file, page ? t.bytes : null);
-        await replay(t.nb);
+        await replayPass(t.nb, t.a);
         return (nb: t.nb, a: t.a, file: t.file, entry: entry, entryBytes: bytes);
       }
 
@@ -4172,14 +4207,14 @@ void main() {
         final t = await damaged();
         final before = t.file.readAsBytesSync();
         t.nb.cancelBackoffForTest();
-        await replay(t.nb);
+        await replayPass(t.nb, t.a);
         expect(t.nb.backoffScheduledForTest, isFalse);
         expect(textIn(before), 'old');
         final h = t.nb.heldAiWrites.single;
         expect(h.canAdd, isFalse);
 
         await t.nb.addHeldAiWrite(h.gen);
-        await replay(t.nb);
+        await replayPass(t.nb, t.a);
 
         expect(await opensEditable(t.nb, t.a), isTrue);
         await t.nb.flush();
@@ -4405,7 +4440,7 @@ void main() {
             damage(entryFiles().single);
           }
           await folderBack(t.nb, t.file, t.bytes);
-          await replay(t.nb);
+          await replayPass(t.nb, t.a);
           final held = entryFiles().single;
           final heldBytes = held.readAsBytesSync();
           expect(await opensEditable(t.nb, t.a), isTrue);
@@ -4580,7 +4615,7 @@ void main() {
           final t = await kept();
           await service.revoke(t.codeId);
           await folderBack(t.nb, t.file, t.bytes);
-          await replay(t.nb);
+          await replayPass(t.nb, t.a);
           final entry = entryFiles().single;
           final h = t.nb.heldAiWrites.single;
           late List<int> bytes;
@@ -4998,7 +5033,7 @@ void main() {
             await service.revoke(t.codeId);
           }
           await folderBack(t.nb, t.file, t.bytes);
-          await replay(t.nb);
+          await replayPass(t.nb, t.a);
           final told = <String>[];
           final sub = t.nb.attachmentNotices.listen(told.add);
           t.nb.questioner = (q, title) async {
@@ -5039,7 +5074,7 @@ void main() {
         final t = await kept();
         await service.revoke(t.codeId);
         await folderBack(t.nb, t.file, t.bytes);
-        await replay(t.nb);
+        await replayPass(t.nb, t.a);
         final live = (rows: reasons(t.nb), page: t.file.readAsBytesSync(), editable: await opensEditable(t.nb, t.a));
 
         final again = await restart(t.nb);
@@ -5053,7 +5088,7 @@ void main() {
       test('a held entry (target): the same row, page bytes and editability', () async {
         final t = await kept();
         await folderBack(t.nb, t.file, utf8.encode(writePage(readPage(utf8.decode(t.bytes)).removeNode('ba'))));
-        await replay(t.nb);
+        await replayPass(t.nb, t.a);
         final live = (rows: reasons(t.nb), page: t.file.readAsBytesSync(), editable: await opensEditable(t.nb, t.a));
 
         final again = await restart(t.nb);
@@ -5097,7 +5132,7 @@ void main() {
         t = await kept();
         await service.revoke(t.codeId);
         await folderBack(t.nb, t.file, t.bytes);
-        await replay(t.nb);
+        await replayPass(t.nb, t.a);
       });
       final asked = <UserQuestion>[];
       t.nb.questioner = (q, title) async {
@@ -5130,7 +5165,7 @@ void main() {
         t = await kept();
         final theirs = utf8.encode(writePage(readPage(utf8.decode(t.bytes)).removeNode('ba')));
         await folderBack(t.nb, t.file, theirs);
-        await replay(t.nb);
+        await replayPass(t.nb, t.a);
       });
       await tester.pumpWidget(MaterialApp(home: Home(notebook: t.nb)));
       await tester.pump();
@@ -5166,9 +5201,9 @@ void main() {
       final t = await kept();
       await service.revoke(t.codeId);
       await folderBack(t.nb, t.file, t.bytes);
-      await replay(t.nb);
+      await replayPass(t.nb, t.a);
       t.nb.cancelBackoffForTest();
-      await replay(t.nb);
+      await replayPass(t.nb, t.a);
       expect(t.nb.heldAiWrites, hasLength(1));
       expect(t.nb.backoffScheduledForTest, isFalse);
     });
@@ -5195,8 +5230,8 @@ void main() {
       expect(entryFiles(), hasLength(2));
       t.nb.cancelBackoffForTest();
 
-      await replay(t.nb);
-      await replay(t.nb);
+      await replayPass(t.nb, t.a);
+      await replayPass(t.nb, t.a);
 
       expect(entryFiles(), hasLength(2), reason: 'both wait where they are');
       expect(t.nb.backoffScheduledForTest, isFalse, reason: 'nothing can change by trying again');
@@ -5278,7 +5313,7 @@ void main() {
 
       expect(entryFiles(), isEmpty, reason: 'the discarded AI write is gone');
       t.store.failWrites = null;
-      await replay(t.nb);
+      await replayPass(t.nb, t.a);
       expect(textIn(t.file.readAsBytesSync()), 'old', reason: 'nothing is published');
       await until(() => t.nb.trouble.kind != TroubleKind.preview, what: 'the page to reopen', within: const Duration(seconds: 30) * realIoScale);
       expect(await opensEditable(t.nb, t.a), isTrue);
@@ -5396,7 +5431,7 @@ void main() {
         time: DateTime.now(),
         ai: origin,
       );
-      await replay(t.nb);
+      await replayPass(t.nb, t.a);
       final waiting = entryFiles().where((f) => !samePath(f.path, held.path)).single;
       expect(jsonDecode(waiting.readAsStringSync())['folder'], isPath(folder.path), reason: 'it waits behind the held entry');
       t.nb.questioner = (q, title) async => true;
@@ -5420,7 +5455,7 @@ void main() {
       final t = await kept();
       await service.revoke(t.codeId);
       await folderBack(t.nb, t.file, t.bytes);
-      await replay(t.nb);
+      await replayPass(t.nb, t.a);
       final b = await t.nb.addBinder(folder.path);
       final base = readPage(utf8.decode(t.bytes));
       final out = await t.nb.keepClosedForTest(base.withMeta(base.meta.withTitle('mine')), base, folder.path);
@@ -5430,7 +5465,7 @@ void main() {
       await t.nb.addHeldAiWrite(t.nb.heldAiWrites.single.gen);
 
       for (var i = 0; i < 6 && entryFiles().isNotEmpty; i++) {
-        await replay(t.nb);
+        await replayPass(t.nb, t.a);
       }
 
       expect(entryFiles(), isEmpty);

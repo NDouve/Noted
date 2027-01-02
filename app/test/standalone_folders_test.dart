@@ -11,7 +11,6 @@ import 'package:noted/main.dart';
 import 'package:noted/src/home.dart';
 import 'package:noted/src/notebook.dart';
 import 'package:noted_core/noted_core.dart';
-import 'support/real_io.dart';
 import 'support/settle_saves.dart';
 import 'support/page_save.dart';
 import 'support/notebook_folder.dart';
@@ -242,11 +241,7 @@ void main() {
     late Notebook nb;
 
     Future<void> settle(WidgetTester tester) async {
-      for (var i = 0; i < 6; i++) {
-        await tester.pump(const Duration(milliseconds: 300));
-        await tester.runAsync(() => realIoPause(50));
-      }
-      await letWorkEnd(tester, nb);
+      await settleIdle(tester, [nb], step: const Duration(milliseconds: 300));
       await tester.pumpAndSettle();
     }
 
@@ -266,10 +261,7 @@ void main() {
 
     Future<void> finish(WidgetTester tester) async {
       await tester.pumpWidget(const SizedBox());
-      for (var i = 0; i < 4; i++) {
-        await tester.pump(const Duration(milliseconds: 100));
-        await tester.runAsync(() => realIoPause(30));
-      }
+      await settleIdle(tester, opened, turns: 4);
       for (final nb in [...opened]) {
         await settleSaves(tester, nb);
       }
@@ -277,12 +269,7 @@ void main() {
     }
 
     Future<void> until(WidgetTester tester, bool Function() done) async {
-      final going = inRealTime();
-      while (!done() && going()) {
-        await tester.pump(const Duration(milliseconds: 50));
-        await tester.runAsync(() => realIoPause(30));
-      }
-      if (!done()) fail('Gave up waiting for the condition.');
+      await pumpUntil(tester, done, 'the condition of the test');
       await settle(tester);
     }
 
@@ -300,7 +287,8 @@ void main() {
       await start(tester);
       final before = canvasFiles(pages).length;
       await tester.runAsync(() => tester.tap(find.byTooltip('New page')));
-      await settle(tester);
+      await until(tester, () => canvasFiles(pages).length > before);
+      await settleLong(tester, [nb]);
       expect(find.byType(AlertDialog), findsNothing);
       expect(canvasFiles(pages), hasLength(before + 1));
       expect(nb.standaloneFolders, isEmpty);

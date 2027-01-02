@@ -413,6 +413,7 @@ import 'package:noted_canvas/noted_canvas.dart';
 import 'package:noted_core/noted_core.dart';
 import 'package:noted_sync/noted_sync.dart' show DavIdKind, PullEngine, RoundResult, WebDavClient, WebDavDriver;
 
+import '../../packages/noted_core/test/support/files_under.dart';
 import '../../packages/noted_sync/test/fake_webdav.dart';
 import '../../packages/boxes/encrypted/test/support.dart'
     show FakeEncryptedAccess, encryptedRecord, fakeDerive, noteInner, pageOf, sealBodyFor, sealedData, storedData;
@@ -426,6 +427,7 @@ import 'support/page_save.dart';
 import 'support/notebook_folder.dart';
 import 'support/page_reads.dart';
 import 'support/preservation.dart' show recoveryEntryIsFor;
+import 'support/trouble_log.dart';
 import 'support/user_move.dart';
 
 // ---------------------------------------------------------------------------
@@ -1091,6 +1093,8 @@ class _Run {
   /// that made it, until the notebook's backoff retires it.
   final Set<String> _keptPages = {};
 
+  final TroubleLog _troubles = TroubleLog();
+
   Notebook _make() {
     for (final s in _stores.values) {
       s.forgetChoices();
@@ -1118,6 +1122,7 @@ class _Run {
     readOnlyRoots: pullOnly ? [root.path] : const [],
     );
     n.keptNotices.listen((k) => _keptPages.add(k.pageId));
+    _troubles.watch(n);
     return n;
   }
 
@@ -1210,7 +1215,7 @@ class _Run {
   }
 
   /// What an error that is not a failed expectation leaves for the reader: the
-  /// trace and where the model has each page.
+  /// trace, where the model has each page and what the saves said.
   String _failureNote() {
     final pages = [
       for (final e in model.entries) '${_short(e.key)} ${e.value.loc} parent ${e.value.parent == null ? '-' : _short(e.value.parent!)}',
@@ -1226,7 +1231,7 @@ class _Run {
       return '${t.kind.name}${t.reason.isEmpty ? '' : ' (${t.reason})'}, last refused keep: ${why ?? 'none'}';
     }
 
-    return '--- save trouble ---\n${[for (final n in {nb, ..._spare}) of(n)].join('\n')}';
+    return '${_troubles.describe()}\n--- each notebook ---\n${[for (final n in {nb, ..._spare}) of(n)].join('\n')}';
   }
 
   Future<void> _step(int n) async {
@@ -6985,7 +6990,7 @@ extension _XSteps on _Run {
 
   /// The files of page [id] kept in its set-aside, in place or in the trash.
   int _xKept(String id, String loc, {required bool inPlace}) => inPlace
-      ? _xAside(id, loc).expand((d) => d.listSync(recursive: true)).whereType<File>().length
+      ? _xAside(id, loc).expand(filesUnder).length
       : _xTrash(id).length;
 
   void _xExpectBack(String id) {
@@ -8232,6 +8237,27 @@ void main() {
       );
     }
     expect(found.length, greaterThanOrEqualTo(registered.length + allowed.length), reason: 'an allowlisted name was not found; remove it');
+  });
+
+  test('a check that fails says why the edits were not kept', () async {
+    final run = _Run(917);
+    try {
+      await run.start();
+      final id = run.model.keys.first;
+      await run._openEdit(id);
+      if (run.rec.existsSync()) run.rec.deleteSync(recursive: true);
+      File(run.rec.path).writeAsStringSync('in the way');
+      run.storeOf(run.model[id]!.loc).publishFailures = 5000;
+      await expectLater(
+        run.verify('with nowhere to save'),
+        throwsA(isA<TestFailure>().having((e) => e.message, 'message', allOf(contains('--- save trouble ---'), contains('recoveryFailing, page $id, ')))),
+      );
+      File(run.rec.path).deleteSync();
+      run.storeOf(run.model[id]!.loc).publishFailures = 0;
+      await run.nb.retrySave();
+    } finally {
+      await run.stop();
+    }
   });
 
   test('_resetTried clears every registered counter', () {
@@ -9539,7 +9565,7 @@ void main() {
     // Leaves the move done, the old save held in its retirement read (released
     // by `releaseRead`), the model updated, and returns the page, its added box
     // U and the page's two stores.
-    Future<({String id, String u, Completer<void> releaseRead})> stageDetachedMove(_Run run) async {
+    Future<({String id, String u, Completer<void> releaseRead})> detachMove(_Run run, List<Completer<void>> holds) async {
       final id = run.model.entries.firstWhere((e) => e.value.loc == 'a' && e.value.parent == null && run._subtree(e.key).length == 1).key;
       final m = run.model[id]!;
       final src = run.storeOf('a');
@@ -9561,12 +9587,24 @@ void main() {
         ..stallId = id;
       final atRekeyed = Completer<void>();
       final releaseMove = Completer<void>();
+      final releaseRead = Completer<void>();
+      holds.addAll([stall, releaseMove, releaseRead]);
       run.nb.syncHook = (point, _) async {
         if (point != 'move-rekeyed' || atRekeyed.isCompleted) return;
         atRekeyed.complete();
         await releaseMove.future;
       };
-      final moving = run._moveTo(id, 'pages');
+      // The save waits for its retirement at most half a second, and then lets go of
+      // the page: that time does not pass here, however long the steps below take.
+      final moving = runZoned(
+        () => run._moveTo(id, 'pages'),
+        zoneSpecification: ZoneSpecification(
+          createTimer: (_, parent, zone, d, f) {
+            final by = '${StackTrace.current}'.split('\n').where((l) => l.contains('package:noted/')).firstOrNull ?? '';
+            return parent.createTimer(zone, by.contains('Notebook._retireSoon ') ? const Duration(days: 1) : d, f);
+          },
+        ),
+      );
 
       // 3. At the hook the close-save has timed out and been kept, and the move
       //    has copied the kept entry to the destination's key.
@@ -9575,7 +9613,6 @@ void main() {
 
       // 4-5. The source save is released; its retirement read is done and held.
       final readCaptured = Completer<String>();
-      final releaseRead = Completer<void>();
       src
         ..afterReadId = id
         ..afterReadOnce = (text) async {
@@ -9603,6 +9640,19 @@ void main() {
       expect(run.nb.isBusy(id), isTrue, reason: 'the old save still holds the page');
       await run._verifyDisk('after the move');
       return (id: id, u: u, releaseRead: releaseRead);
+    }
+
+    // [detachMove]; when a step of it fails nothing stays held, so that the run ends with that error.
+    Future<({String id, String u, Completer<void> releaseRead})> stageDetachedMove(_Run run) async {
+      final holds = <Completer<void>>[];
+      try {
+        return await detachMove(run, holds);
+      } on Object {
+        for (final c in holds) {
+          if (!c.isCompleted) c.complete();
+        }
+        rethrow;
+      }
     }
 
     test('move:pendingEdit with a slow save on leaving: pending until the old save ends, then the page settles and takes more edits', () async {

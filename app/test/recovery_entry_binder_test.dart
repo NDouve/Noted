@@ -46,6 +46,46 @@ void main() {
     expect([named.binder, read.binder, meta(read.file)['binder']], [a, a, a]);
   });
 
+  for (final (what, hers) in [('of another binder', b), ('that names no binder', null)]) {
+    test('files of an older Noted with the same edits, one $what: each is found, marked and settled by itself', () async {
+      // Written as such a version does: the store never makes two of these itself.
+      final page = writePage(_page('kept'));
+      String old(String? binder) => jsonEncode({
+        'format': 2,
+        'folder': '/Notes',
+        'pageId': 'p1',
+        'time': t.toIso8601String(),
+        'base': null,
+        'page': page,
+        'binder': ?binder,
+      });
+      now = a;
+      final mine = (await write(store(), 'kept')).file, theirs = File('${mine.path.substring(0, mine.path.length - 6)}_dup2.entry');
+      expect(meta(mine), jsonDecode(old(a)), reason: 'set-up: the format is the same');
+      mine.writeAsStringSync(old(a));
+      theirs.writeAsStringSync(old(hers));
+
+      var s = store();
+      var l = (await s.list()).entries;
+      RecoveryEntry at(File f) => l.singleWhere((e) => e.file.path == f.path);
+      expect({for (final e in l) e.gen}, {s.generationFor('/Notes', t, null, page)}, reason: 'the generation is what it was');
+      s.markLanded(at(mine).name);
+      expect([s.isLanded(at(mine).name), s.isLanded(at(theirs).name)], [true, false]);
+      expect(await s.writeLandedMark(at(mine), const RecoveryLanded.done()), LandedMarkOutcome.published);
+      expect(meta(mine), {...jsonDecode(old(a)) as Map, 'landed': {'done': true}}, reason: 'nothing else is stored');
+      expect(theirs.readAsStringSync(), old(hers));
+
+      // After a restart the mark is found again, for that file alone.
+      s = store();
+      l = (await s.list()).entries;
+      expect([s.isLanded(at(mine).name), s.isLanded(at(theirs).name)], [true, false]);
+      await s.delete(at(mine));
+      expect([mine.existsSync(), theirs.readAsStringSync()], [false, old(hers)]);
+      l = (await store().list()).entries;
+      expect(at(theirs).gen, l.single.gen);
+    });
+  }
+
   test('a write never replaces an entry of another binder', () async {
     final s = store();
     now = a;
@@ -120,4 +160,29 @@ void main() {
     final m = meta(files().single);
     expect([m['folder'], m['binder']], [startsWith('@documents/'), a]);
   });
+
+  // What is asked about an unfinished write is asked for the binder that it is of.
+  for (final newer in [false, true]) {
+    test('an unfinished write of edits that another binder keeps too is asked about as its own, ${newer ? 'going over an older entry' : 'left by a newer one'}', () async {
+      final s = store();
+      now = a;
+      final first = await write(s, 'same', time: later);
+      now = b;
+      final own = await s.write(folder: '/Notes', page: _page('own'), baseText: null, time: newer ? t : later.add(const Duration(minutes: 1)), freshSlot: true);
+      final next = store();
+      final hash = (await next.list()).entries.firstWhere((e) => e.binder == a).key;
+      File('${first.file.path}.1-1.tmp').writeAsStringSync(jsonEncode({...meta(own.file), 'time': later.toIso8601String(), 'page': writePage(_page('same'))}));
+      next.notedBinder = (key) => key == hash ? a : null; // noted for a's entry, by its key
+      final said = <(String, String?)>[];
+      next.mayGo = (going, by, rest, looks) async {
+        for (final h in [going, ?by]) {
+          said.add((readPage(h.page).meta.title, h.binder));
+        }
+        return () => true;
+      };
+      await next.list();
+      expect(said, contains(('same', b)));
+      expect(said, isNot(contains(('same', a))));
+    });
+  }
 }

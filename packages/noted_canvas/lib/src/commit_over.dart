@@ -65,6 +65,9 @@ class EditOver {
 ///
 /// So does a box that came marked encrypted ([staysAsMarked]), with [mine] in one
 /// new box, which takes the next edits too.
+///
+/// With [endContentHistory], no Undo or Redo goes back over [mine] where the box
+/// took it (a passphrase change; [CanvasController.commit]).
 BoxRecord? commitOver(
   CanvasController c,
   BoxRecord base,
@@ -72,6 +75,7 @@ BoxRecord? commitOver(
   BoxCodec<Object?> codec, {
   required int now,
   BoxRecord? placed,
+  bool endContentHistory = false,
 }) {
   final before = c.page;
   var page = before;
@@ -88,7 +92,7 @@ BoxRecord? commitOver(
   final last = theirs.isSealed ? _lastCommitIn(theirs, base) : null;
   if (last != null) page = page.replaceNode(_without(theirs, last));
   if (_sameData(theirs, mine)) {
-    if (!identical(page, before)) c.commitMerged(page);
+    if (endContentHistory || !identical(page, before)) c.commitMerged(page, endContentHistoryOf: endContentHistory ? base.id : null);
     return null;
   }
   final from = page.replaceNode(base);
@@ -106,7 +110,9 @@ BoxRecord? commitOver(
   if (mergeLosesRecord(base: known, mine: edited, theirs: before, merged: merged) != null) {
     return _placeBeside(c, theirs, mine, codec, now, placed);
   }
-  c.commitMerged(merged);
+  final live = merged.node(base.id);
+  final took = live is BoxRecord && !_sameData(live, theirs);
+  c.commitMerged(merged, endContentHistoryOf: endContentHistory && took ? base.id : null);
   return null;
 }
 

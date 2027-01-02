@@ -14,7 +14,6 @@ import 'package:noted_canvas/noted_canvas.dart';
 import 'package:noted_core/noted_core.dart';
 
 import 'fake_store.dart';
-import 'image_page.dart' show realUntil;
 
 BoxRecord _box(BoxCodec<Object?> codec, String id, Object? data, Bounds at) =>
     BoxRecord.create(
@@ -281,14 +280,17 @@ void main() {
   Future<AttachmentConversion?> toFolder(WidgetTester t, PageFolderFakeStore s) =>
       t.runAsync(() => convertPageAttachments(c, s, AttachmentStorage.folder, failedDestinations: s.failedDestinations));
 
-  // Lets real image decoding finish, then rebuilds.
-  Future<void> settleReal(WidgetTester t) async {
-    for (var i = 0; i < 5; i++) {
+  // Lets real file reads and image decoding run, then rebuilds, until [what]
+  // shows [count] times.
+  Future<void> settleUntil(WidgetTester t, Finder what, int count) async {
+    final clock = Stopwatch()..start();
+    while (what.evaluate().length != count && clock.elapsed < const Duration(seconds: 30)) {
       await t.runAsync(
-        () => Future<void>.delayed(const Duration(milliseconds: 50)),
+        () => Future<void>.delayed(const Duration(milliseconds: 20)),
       );
       await t.pump();
     }
+    expect(what, findsNWidgets(count));
   }
 
   testWidgets(
@@ -446,17 +448,16 @@ void main() {
         const Bounds(300, 40, 280, 64),
       );
       await pump(t, nodes: [image, file]);
-      await realUntil(t, () => find.byKey(const ValueKey('still-syncing')).evaluate().length == 2, 'the files to be looked for');
-      await settleReal(t);
-      expect(find.byKey(const ValueKey('still-syncing')), findsNWidgets(2));
+      await settleUntil(t, find.byKey(const ValueKey('still-syncing')), 2);
       expect(find.byKey(const ValueKey('image-box-picture')), findsNothing);
 
-      // Real time: the box reads the file and decodes it.
-      store.arrive('$hash.png', redPng);
-      store.arrive('${contentHash(pdf)}.pdf', pdf);
-      await realUntil(t, () => find.byKey(const ValueKey('image-box-picture')).evaluate().isNotEmpty, 'the picture');
-      await settleReal(t);
-      expect(find.byKey(const ValueKey('still-syncing')), findsNothing);
+      // Real time: the box reads the file, caches its display copy and decodes it.
+      await t.runAsync(() async {
+        store.arrive('$hash.png', redPng);
+        store.arrive('${contentHash(pdf)}.pdf', pdf);
+      });
+      await settleUntil(t, find.byKey(const ValueKey('image-box-picture')), 1);
+      await settleUntil(t, find.byKey(const ValueKey('still-syncing')), 0);
       expect(find.byKey(const ValueKey('image-box-picture')), findsOneWidget);
       expect(find.text(formatByteSize(pdf.length)), findsOneWidget);
       // The display copy was cached outside the page folder.
@@ -2187,6 +2188,35 @@ void main() {
         expect(find.bySemanticsLabel(RegExp('2 edited copies, not imported')), findsOneWidget);
         expect(t.takeException(), isNull);
         semantics.dispose();
+      });
+    }
+
+    // Only the plain size gives way to large text; what the user acts on stays.
+    for (final scale in [1.5, 2.0]) {
+      testWidgets('with text at $scale a box of the usual height keeps the copies line, and its button works', (t) async {
+        t.platformDispatcher.textScaleFactorTestValue = scale;
+        addTearDown(t.platformDispatcher.clearTextScaleFactorTestValue);
+        s.plantEdit('b', contentHash(pdf), 'copy-1', edit);
+        await pump(t, nodes: [fileBox('b')]);
+        await settle(t);
+        expect(t.takeException(), isNull);
+        final box = t.getRect(find.byKey(const ValueKey('file-box')));
+        for (final line in [find.byKey(const ValueKey('file-box-name')), label]) {
+          expect(box.contains(t.getRect(line).topLeft) && t.getRect(line).bottom <= box.bottom, isTrue);
+        }
+        await tapLine(t, label);
+        expect(find.byKey(const ValueKey('import-copy-copy-1')), findsOneWidget);
+        expect(t.takeException(), isNull);
+      });
+
+      testWidgets('with text at $scale a box of the usual height still says its file is missing', (t) async {
+        t.platformDispatcher.textScaleFactorTestValue = scale;
+        addTearDown(t.platformDispatcher.clearTextScaleFactorTestValue);
+        s.lose(file);
+        await pump(t, nodes: [fileBox('b')]);
+        await settle(t);
+        expect(find.byKey(const ValueKey('still-syncing')), findsOneWidget);
+        expect(t.takeException(), isNull);
       });
     }
 

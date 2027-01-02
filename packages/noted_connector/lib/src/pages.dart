@@ -62,8 +62,8 @@ final String _styleHash = base64.encode(sha256.convert(utf8.encode(_style)).byte
 
 // The colours are the design system's (docs/design/tokens.json).
 const String _style = '''
-:root{color-scheme:light dark;--bg:#f4f5f7;--surface:#fff;--border:#dcdfe4;--outline:#717b89;--text:#1b1f24;--muted:#5b6470;--accent:#1f5fd6;--on-accent:#fff;--warn:#b45309;--error:#c62828}
-@media (prefers-color-scheme:dark){:root{--bg:#16181c;--surface:#24282e;--border:#353a42;--outline:#85909e;--text:#e6e8eb;--muted:#a0a8b3;--accent:#7aa7ff;--on-accent:#0f1a2e;--warn:#f0a44b;--error:#ff8a80}}
+:root{color-scheme:light dark;--bg:#e0e7e7;--surface:#fbfdfb;--border:#bfcfca;--outline:#637c77;--text:#17312f;--muted:#435c58;--accent:#116a60;--on-accent:#fff;--warn:#915214;--error:#a52c31}
+@media (prefers-color-scheme:dark){:root{--bg:#141c23;--surface:#27343d;--border:#485862;--outline:#95a7b1;--text:#f1f5f4;--muted:#bac8ce;--accent:#7cd3c6;--on-accent:#102b28;--warn:#ffd08a;--error:#ff9b96}}
 *{box-sizing:border-box}
 body{margin:0;background:var(--bg);color:var(--text);font:16px/1.5 system-ui,sans-serif}
 main{max-width:44rem;margin:0 auto;padding:1.5rem 1rem 3rem;overflow-wrap:anywhere}

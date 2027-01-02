@@ -4,6 +4,7 @@
 
 import 'dart:async';
 import 'dart:io';
+import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
 import 'package:noted_canvas/noted_canvas.dart';
@@ -313,15 +314,25 @@ class _FileBoxState extends State<_FileBox> {
           );
   }
 
+  bool _anyCopy(CopyState state) => (_copies ?? const <CopyEdit>[]).any((e) => e.state == state);
+
+  bool get _copyGone => _anyCopy(CopyState.missing) && !_anyCopy(CopyState.unchanged);
+
+  // Whether the line under the name is only the size: nothing to know or do.
+  bool _onlySize({required bool missing, required AttachmentDownload download}) =>
+      !missing &&
+      download == AttachmentDownload.onDevice &&
+      _edits().isEmpty &&
+      !_anyCopy(CopyState.busy) &&
+      !_copyGone;
+
   // The line under the name: the size, or what is known of the working copies.
   Widget _line(BuildContext context, AttachmentRef ref, {required bool missing, required AttachmentDownload download}) {
     final store = box.attachments;
     final here = !missing && download == AttachmentDownload.onDevice;
     final edits = _edits();
-    final copies = _copies ?? const <CopyEdit>[];
-    bool any(CopyState s) => copies.any((e) => e.state == s);
-    final checking = here && edits.isEmpty && any(CopyState.busy);
-    final gone = here && edits.isEmpty && !checking && any(CopyState.missing) && !any(CopyState.unchanged);
+    final checking = here && edits.isEmpty && _anyCopy(CopyState.busy);
+    final gone = here && edits.isEmpty && !checking && _copyGone;
     final quiet = NotedTypography.of(context).small.copyWith(color: Theme.of(context).colorScheme.onSurfaceVariant);
     return Row(
       children: [
@@ -369,6 +380,10 @@ class _FileBoxState extends State<_FileBox> {
     onPressed: _showEdits,
   );
 
+  // The height of a line of [style] at the user's text size.
+  double _lineHeight(BuildContext context, TextStyle style) =>
+      MediaQuery.textScalerOf(context).scale(style.fontSize!) * style.height!;
+
   // The line under the name: the size, or why there is none yet.
   Widget _sizeLine(
     BuildContext context, {
@@ -390,7 +405,7 @@ class _FileBoxState extends State<_FileBox> {
       style: type.small.copyWith(color: scheme.onSurfaceVariant),
     );
     if (download == AttachmentDownload.failed && error != null && error.isNotEmpty) {
-      return Tooltip(message: error, child: text);
+      return NotedTooltip(message: error, child: text);
     }
     return text;
   }
@@ -420,7 +435,7 @@ class _FileBoxState extends State<_FileBox> {
         overflow: TextOverflow.ellipsis,
         style: type.small,
       );
-      return Tooltip(
+      return NotedTooltip(
         message: 'File not found: $label',
         excludeFromSemantics: true,
         child: Padding(
@@ -471,7 +486,7 @@ class _FileBoxState extends State<_FileBox> {
       );
     }
 
-    return Tooltip(
+    return NotedTooltip(
       message: download == AttachmentDownload.failed
           ? "$label: can't download"
           : download == AttachmentDownload.downloading
@@ -500,19 +515,38 @@ class _FileBoxState extends State<_FileBox> {
                 ),
                 SizedBox(width: m.space3),
                 Expanded(
-                  child: Column(
-                    mainAxisAlignment: MainAxisAlignment.center,
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        label,
-                        key: const ValueKey('file-box-name'),
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: type.bodyStrong,
-                      ),
-                      _line(context, ref, missing: missing, download: download),
-                    ],
+                  child: LayoutBuilder(
+                    builder: (context, constraints) {
+                      final name = type.bodyStrong;
+                      // Retry of a download is a button in the theme's text.
+                      final second = download == AttachmentDownload.onDevice ? type.small : type.bodyStrong;
+                      final room = constraints.maxHeight;
+                      final both = _lineHeight(context, name) + _lineHeight(context, second);
+                      // Where large text leaves room for one line, the size
+                      // gives way to the name. What the user has to know or do
+                      // stays, and the text is as large as fits.
+                      final line = both <= room || !_onlySize(missing: missing, download: download);
+                      final column = Column(
+                        mainAxisAlignment: MainAxisAlignment.center,
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            label,
+                            key: const ValueKey('file-box-name'),
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: name,
+                          ),
+                          if (line) Builder(builder: (c) => _line(c, ref, missing: missing, download: download)),
+                        ],
+                      );
+                      if ((line ? both : _lineHeight(context, name)) <= room) return column;
+                      final unscaled = name.fontSize! * name.height! + (line ? second.fontSize! * second.height! : 0);
+                      return MediaQuery.withClampedTextScaling(
+                        maxScaleFactor: math.max(0.1, room / unscaled),
+                        child: column,
+                      );
+                    },
                   ),
                 ),
               ],

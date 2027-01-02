@@ -8,13 +8,20 @@ version.
 
 Versions are listed newest first.
 
-## 0.35 — 2027-01-01
+## 0.36 — 2027-01-02
 - `BoxModule.dataForTypedText(String text)` in noted_canvas (default null) and `CanvasController.takeTypedText(String boxId)`: after a page is named with Enter, typing starts a box of the default module (0318), made with that data; its editor asks for the text once it has the keyboard. The note gives both.
-- Additive: a member with a default and a member of the host's controller class. Under 0.x `canHost` matches the exact version, so every 0.34 module must be rebuilt for 0.35.
+- Additive: a member with a default and a member of the host's controller class. Under 0.x `canHost` matches the exact version, so every 0.35 module must be rebuilt for 0.36.
 
 Host-only (not the Box API), same change: `CanvasController.offerTypedText`, `dropTypedText`, `newTypedBox`, `withTypedData`, `laidOut` and `addTypedBox`, `PageCanvasState.typeToStart`, `BoxHost.onRequestBounds`, and in noted_core `PageHistory.lastAdded` (the first typing in such a box is one undo step with the box).
 
 Host-only (not the Box API), for the kept page view (0317): `PageCanvas.toolbar` may be null (no toolbar), `PageCanvas.snapshotLabel` names a box without a module by its type, `copySelectedNoteText` in noted_box_note copies what is selected in a note, and `ImageModule.missingLabel` and `FileModule.missingLabel` replace "Still syncing".
+
+## 0.35 — 2027-01-01
+- `BoxModule.privateEditor(canvas, id)` in noted_canvas (run 2027-01-01-01, task 3, 0024), default null: whether box `id` shows private text on that canvas now, as `origin` (the same object until the box locks or its editor is replaced) and `lock` (what the box's own Lock button runs). The canvas asks as a stroke starts in the box and refuses it, with every tool but an eraser. It asks again before it uses `lock` and keeps neither. The encrypted box answers it in every unlocked box, clicked into or not.
+- `commitEndingContentHistory(data)` on `BoxContext` (an extension, `BoxHistoryBoundary`, so classes that implement `BoxContext` need no change): a commit after which no Undo or Redo brings back what the box held before. Steps on the box's place and size, and its adding, stay. Where nothing can promise that (`BoxBinding.commitEndingContentHistory` is null: a preview), nothing is committed. The encrypted box uses it for a passphrase change.
+- Additive: a member with a default, an extension and an optional constructor parameter, so no module has to change. Under 0.x `canHost` matches the exact version, so every 0.34 module must be rebuilt for 0.35. `BoxCodec` is unchanged. Decided by the PM under delegated authority.
+
+Host-only (not the Box API), same change: `CanvasController.privateEditor(String id)` asks the module of a box that is on the page and of an allowed type; `privateBoxChanged()` tells that the answer may have changed, and `privateBoxChanges` passes it on. They replace `setPrivateBox`, `privateBoxLocked`, `lockPrivateBox`, `openPrivateBox`, `leavePrivateBoxes` and `openedPrivateBoxes`. `CanvasController.commit` takes `endContentHistory`, `commitMerged` takes `endContentHistoryOf`, and `takeEndedContentHistory(String id)` tells once whether Undo or Redo lost a step to it. In noted_core, `PageHistory.endContentHistory(String id)`, and `changedElsewhere` takes `own`.
 
 ## 0.34 — 2026-12-27
 - `BoxCodec.attachments(data)` (lane data-safety, class 2), default none: every file the box's data refers to, as `BoxAttachment` (`hash`, the checked `file` name, or `bytes` it embeds that match the hash).
@@ -40,7 +47,7 @@ Host-only (not the Box API), lane data-safety: `ReplaceResult.superseded(keptPat
 
 Host-only (not the Box API), lane data-safety: a publish has three answers in noted_core (additive): `PublishAnswer` (`landed`, `taken`, `unknown`), `publishForAnswer` and `publishNew`, which throws `PublicationUnconfirmed` (not a `FileSystemException`) for `unknown`. `PageStore.saveNew` and `saveNewText`, `BinderStore.create` and `TemplateStore.save` throw it too, and `moveExclusive` gives `MoveOutcome.unknown`. `publishExclusive` keeps its yes and no. `mergeBaseInDoubt` is the base for a merge after a save that gave no answer. No version bump.
 
-Host-only (not the Box API), lane data-safety: `CanvasController.setPrivateBox(String id, {isPrivate, lock})`, `privateBoxLocked(String id)`, `lockPrivateBox(String id)`, `openPrivateBox(String id)`, `leavePrivateBoxes({except})`, `openedPrivateBoxes` and `privateBoxChanges` in noted_canvas (additive): the unlocked encrypted boxes the user is working in. The canvas refuses ink that starts in one (0024), with a notice whose Lock runs `lock`, what the box's own Lock button runs. In memory only. No version bump.
+Host-only (not the Box API), lane data-safety: the canvas refuses ink that starts in an unlocked encrypted box the user is working in (0024), with a notice whose Lock runs what the box's own Lock button runs. Replaced in 0.35. No version bump.
 
 ## 0.33 — 2026-12-30
 - `CanvasController.recordContentStep` in noted_canvas gains the optional `undone`: the step is recorded as one already undone, for what an editor's own undo took away before its session ended, and Redo applies it.
@@ -54,6 +61,10 @@ Host-only (not the Box API), lane data-safety: `CanvasController.setPrivateBox(S
 Host-only (not the Box API), same change: `CanvasController.endEditing(String id)` ends the editing sessions of one box before the host replaces or removes it, and in noted_core `PageHistory.recordUndone` and `PageHistory.discardEmpty` (an empty box taken off the page, undoable when a step still in the history emptied it; never for an encrypted box).
 
 Host-only (not the Box API), same change: `CanvasController.placeInserted`, where `insertBox` puts a box (the canvas moves one that a command centred in the view to a free place), and `CanvasController.areaShower`, what `showArea` asks of the canvas. The canvas showing the page sets both; a module leaves them alone.
+
+Host-only (not the Box API), lane folder-access (design `lane-folder-access`): `TemplateStore.save` and `TemplateStore.delete` in noted_core take an optional `expect:`, the caller's `CoordinationCheck` (0189): a check that no longer holds is `StorageBusy`, with nothing published or deleted. `createFolderExclusiveMade`, `removeMadeFolderIfIntact` and `removeEmptyFolder` take the same: nothing is made (`CreateOutcome.busy`) or removed (`StorageBusy`). `sweepAsideFiles` takes an optional `onRefused:`, called when the coordinator refused the sweep (default null: as before). No module-facing change, no version bump, no saved format change.
+
+Additive members visible to modules, lane look (no version bump; decided by the PM under delegated authority): in noted_canvas `NotedColors.success`, `surfacePanel` and `paperLineStrong` (optional constructor and `copyWith` parameters), the optional `ground` of `displayInkColor`, `notedPaperThemeData()` (the theme an export is drawn in), `NotedMetrics.shadowBox` and `NotedMetrics.focusRing`. No module has to change.
 
 ## 0.32 — 2026-12-30
 - `BoxCodec.mergeFrame({base, baseBounds, mine, mineBounds, theirs, theirsBounds, merged, mergedBounds, positionFromLayout})` (lane bugs-files, task 3, data-integrity R-7), default null: the page merge's own choice stands. `mergePage` chooses a box's content and its bounds apart; a type whose data depends on its bounds answers both, fitted to each other. It is called after both are chosen, only for a codec whose `BoxCodec.fitsFrame` (default false, so other types aren't decoded for it) is true and an unsealed box with a base that isn't in conflict, when both sides changed the box (at least one of them its content) and this device decodes every version. Changed data is committed through the codec under a new revision, or makes a conflict when the box's snapshot isn't its codec's; an exception counts as null. While the managed layout still places the box, the host keeps the position it chose and takes the size and the data. The drawing box answers it. With `fitsFrame`, each version of a box in conflict keeps its own frame.

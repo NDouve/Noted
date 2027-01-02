@@ -12,6 +12,7 @@ import 'package:noted_core/noted_core.dart';
 import 'canvas_controller.dart';
 import 'noted_colors.dart';
 import 'noted_theme.dart';
+import 'noted_tooltip.dart';
 import 'page_ai_merge.dart';
 import 'typed_text_notice.dart';
 
@@ -498,8 +499,10 @@ class _PageIssuesDialogState extends State<PageIssuesDialog> {
             TextButton(
               key: const ValueKey('issues-silence'),
               onPressed: _silence,
-              child: Tooltip(
+              // Inside the button: its node is the tooltip's.
+              child: NotedTooltip(
                 message: 'Take notes now. The issues stay until you settle them.',
+                ownNode: false,
                 child: Text(_single ? 'Close' : 'Silence'),
               ),
             ),

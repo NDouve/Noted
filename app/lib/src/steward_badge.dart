@@ -47,7 +47,7 @@ class StewardInboxBadge extends StatelessWidget {
       if (parts.length > 1) '${parts.take(parts.length - 1).join(', ')} and ${parts.last}' else ...parts,
       if (warn) "The steward can't see this binder",
     ].join('. ');
-    return Tooltip(
+    return NotedTooltip(
       message: tip,
       child: InkWell(
         key: const ValueKey('steward-badge'),

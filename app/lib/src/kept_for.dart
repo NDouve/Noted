@@ -12,7 +12,15 @@ import 'recovery_store.dart';
 /// An entry's file says it ([RecoveryEntry.binder]). For one that doesn't (kept by
 /// an earlier build, or once its binder was out of the list), what is noted here
 /// holds until Noted closes.
+///
+/// Every question about that is asked here ([idOf] and what is made of it), or a
+/// place that compares in its own way takes one binder's edits for another's.
 class KeptFor {
+  KeptFor(this._binderAt);
+
+  // The id of the binder that a folder is listed for, or was last.
+  final String? Function(String folder) _binderAt;
+
   // By [RecoveryEntry.key]: entries that name no binder, and those given to another.
   final Map<String, String> _noted = {};
 
@@ -21,6 +29,24 @@ class KeptFor {
 
   /// The id of the binder [e] was kept for; null: not known.
   String? idOf(RecoveryEntry e) => _noted[e.key] ?? e.binder;
+
+  /// Whether [e] is known to be of another binder than [id] (null: not known, so no).
+  bool isNotOf(RecoveryEntry e, String? id) => {idOf(e), id}.nonNulls.length > 1;
+
+  /// Whether [e] is of another binder than the one its folder is listed for, or was last.
+  bool isAnothers(RecoveryEntry e) => isNotOf(e, _binderAt(e.folder));
+
+  /// Whether [a] and [b] are of one binder; of two that aren't known, yes.
+  bool isSame(RecoveryEntry a, RecoveryEntry b) => idOf(a) == idOf(b);
+
+  /// Asked later: whether [e] is still of the binder it is of now.
+  bool Function() stays(RecoveryEntry e) {
+    final was = idOf(e);
+    return () => idOf(e) == was;
+  }
+
+  /// The one noted here for the entry [key] ([RecoveryStore.notedBinder]).
+  String? noted(String key) => _noted[key];
 
   /// The title binder [id] had when it was taken out of the list; null: not since the start.
   String? goneTitle(String id) => _gone[id];

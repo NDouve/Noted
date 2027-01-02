@@ -6,6 +6,7 @@ import 'dart:async';
 
 import 'package:desktop_drop/desktop_drop.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/scheduler.dart';
 import 'package:flutter/foundation.dart' show ValueListenable, listEquals;
 import 'package:flutter/services.dart';
 import 'package:noted_box_encrypted/noted_box_encrypted.dart' show EncryptedModule;
@@ -24,6 +25,7 @@ import 'export/export_flow.dart';
 import 'export/export_roots.dart';
 import 'icloud_folders.dart';
 import 'folder_wait_note.dart';
+import 'getting_started.dart';
 import 'import/import_flow.dart';
 import 'load_error_view.dart';
 import 'menu_bar.dart';
@@ -44,6 +46,9 @@ import 'onedrive_sync.dart';
 import 'webdav_sync.dart' show WebDavScope;
 import 'settings_menu.dart';
 import 'sidebar_geometry.dart';
+import 'update/app_update.dart';
+import 'update/old_copies_ui.dart';
+import 'update/update_ui.dart';
 import 'window_channel.dart';
 
 /// The snack bar for an attachment notice. A long one (it names a file and
@@ -100,7 +105,10 @@ SnackBar titleNoticeBar(BuildContext context, TitleNotice n, VoidCallback useMin
 
 /// Sidebar with the page tree, and the open page's canvas.
 class Home extends StatefulWidget {
-  const Home({super.key, required this.notebook, this.settings, this.search, this.microsoft, this.window});
+  const Home({super.key, required this.notebook, this.settings, this.search, this.microsoft, this.window, this.update});
+
+  /// The app's own updating (Windows); null: none.
+  final AppUpdate? update;
 
   /// The Windows runner's custom frame, when it is on (its title bar is above
   /// the Navigator): a press on it closes menus, the drawer and Details. Null
@@ -126,6 +134,8 @@ class _HomeState extends State<Home> {
   final _tree = GlobalKey<PageTreeViewState>();
   final _scaffold = GlobalKey<ScaffoldState>();
   final _menu = GlobalKey<AppMenuBarState>();
+  final _drawer = GlobalKey();
+  bool _narrow = false;
   String? _lastChoice;
 
   /// The open page canvas's command registry (for the menu bar); null with no
@@ -239,6 +249,8 @@ class _HomeState extends State<Home> {
     _titles = notebook.titleNotices.listen((n) => _showNotice(n.message, title: n));
     _kept = notebook.keptNotices.listen(_showKept);
     _keptCleared = notebook.keptNoticesCleared.listen(_hideKept);
+    widget.update?.addListener(_updateChanged);
+    WidgetsBinding.instance.addPostFrameCallback((_) => _updateChanged());
     final settings = widget.settings;
     if (settings != null) {
       unawaited(
@@ -305,6 +317,14 @@ class _HomeState extends State<Home> {
       messenger?.hideCurrentSnackBar();
       messenger?.showSnackBar(SnackBar(content: Text(e.message)));
     }
+  }
+
+  // Why an update didn't happen, until it is closed or tried again.
+  final _updateNotice = UpdateNoticeBar();
+
+  void _updateChanged() {
+    final update = widget.update;
+    if (mounted && update != null) _updateNotice.changed(ScaffoldMessenger.maybeOf(context), update);
   }
 
   // A one-line notice about attachments (a file too large to embed). With
@@ -480,6 +500,15 @@ class _HomeState extends State<Home> {
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
+    // A drawer left open by an earlier narrow layout comes back open, and
+    // onDrawerChanged says nothing then.
+    final narrow = isNarrowLayout(context);
+    if (narrow && !_narrow) {
+      SchedulerBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _drawerChanged(_scaffold.currentState?.isDrawerOpen ?? false);
+      });
+    }
+    _narrow = narrow;
     final now = <CloudSync>[?OneDriveScope.maybeOf(context), ?WebDavScope.maybeOf(context)];
     if (listEquals(now, _syncs)) return;
     for (final s in _syncs) {
@@ -598,6 +627,7 @@ class _HomeState extends State<Home> {
     _noticeTimer?.cancel();
     unawaited(_kept?.cancel());
     unawaited(_keptCleared?.cancel());
+    widget.update?.removeListener(_updateChanged);
     _searchCommands.dispose();
     _findRequests.dispose();
     notebook.removeListener(_dropStaleReveal);
@@ -719,12 +749,14 @@ class _HomeState extends State<Home> {
         // On a narrow window the sidebar is a drawer (0129).
         drawer: isNarrowLayout(context)
             ? Drawer(
+                key: _drawer,
                 width: NotedMetrics.of(context).sidebarWidth,
                 shape: const RoundedRectangleBorder(),
                 backgroundColor: NotedColors.of(context).bgSidebar,
                 child: _belowTitleBar(_insetsOnDevice(_sidebar(NotedMetrics.of(context)))),
               )
             : null,
+        onDrawerChanged: _drawerChanged,
         body: _insetsOnDevice(
           Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -747,6 +779,15 @@ class _HomeState extends State<Home> {
     );
   }
 
+  // The drawer covers the window, but an open menu or tooltip would float above
+  // it, cut off from its control in the accessibility tree: the Windows engine
+  // refuses that and keeps a stale tree (see TooltipAnchor).
+  void _drawerChanged(bool isOpen) {
+    if (!isOpen) return;
+    _menu.currentState?.closeForNativePress();
+    Tooltip.dismissAllToolTips();
+  }
+
   // A press on the title bar (a drag, a button, the window menu): the open
   // menus, the narrow drawer and the Details overlay close as on a click-away.
   void _ncPointerDown() {
@@ -765,6 +806,7 @@ class _HomeState extends State<Home> {
     notebook: notebook,
     settings: widget.settings,
     search: _search,
+    update: widget.update,
     microsoft: widget.microsoft,
     treeActions: () => _tree.currentState,
     openDrawer: (then) {
@@ -776,6 +818,7 @@ class _HomeState extends State<Home> {
     },
     canvas: _registry,
     contextMenuOpen: _contextOpen,
+    drawerShown: () => _drawer.currentContext != null,
     panelShown: _panelShown,
     overlayShown: _overlayShown,
     onTogglePanel: _togglePanel,
@@ -902,7 +945,12 @@ class _HomeState extends State<Home> {
               ),
             ),
             if (widget.settings != null)
-              SettingsMenu(settings: widget.settings!, notebook: notebook, microsoft: widget.microsoft),
+              SettingsMenu(
+                settings: widget.settings!,
+                notebook: notebook,
+                microsoft: widget.microsoft,
+                update: widget.update,
+              ),
           ],
         ),
       ),
@@ -960,6 +1008,8 @@ class _HomeState extends State<Home> {
     if (notebook.trouble.isTrouble) SaveTroubleBar(notebook: notebook),
     if (notebook.readOnlyReason != null && notebook.trouble.kind != TroubleKind.preview)
       ReadOnlyBanner(key: const ValueKey('read-only-banner'), reason: notebook.readOnlyReason!),
+    if (widget.settings case final settings?) GettingStartedOffer(notebook: notebook, settings: settings),
+    if (widget.update case final update?) OldCopiesBand(notebook: notebook, update: update),
   ];
 
   // No page is on screen: one is being opened. When that takes long, its folder
@@ -1051,6 +1101,13 @@ class _HomeState extends State<Home> {
     required bool overlay,
     bool desktopShell = false,
   }) {
+    // A page shown from a binder cover, where the window had the focus: the
+    // canvas takes it, as its autofocus can't.
+    if (_keys.hasPrimaryFocus) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted && _keys.hasPrimaryFocus) _canvasKey?.currentState?.focusCanvas();
+      });
+    }
     final canvas = PageCanvas(
       key: _keyFor(current.page.id),
       attachments: notebook.attachments,

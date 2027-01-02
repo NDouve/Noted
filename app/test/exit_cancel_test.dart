@@ -66,4 +66,21 @@ void main() {
       expect(nb.isPendingDelete(again), isFalse);
     },
   );
+
+  test('a page that is read-only for another reason is not saved when the app stays open', () async {
+    final nb = w.make();
+    await nb.load();
+    final id = await nb.createPage(folderPath: w.other.path);
+    await nb.flush();
+    await w.other.rename('${w.root.path}/away');
+    await nb.checkFolders();
+    expect(nb.currentId, id);
+    expect(nb.current!.readOnly, isTrue);
+    expect(w.recFiles(), isEmpty);
+    nb.setExiting(true);
+    nb.setExiting(false);
+    await nb.flush();
+    expect(nb.current!.readOnly, isTrue);
+    expect(w.recFiles(), isEmpty, reason: 'nothing was edited, so nothing is kept');
+  });
 }

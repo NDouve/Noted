@@ -161,6 +161,8 @@ Future<void> openExistingFile(Notebook nb, String raw) async {
         "Noted can't add that page: it is a copy of another page or can't be read.",
       );
     }
+    // Listed by the join, it is the file asked for just the same.
+    if (!wasJoined) await nb.adoptUnlistedPageFile(path, id);
     await nb.open(id);
   } on Object {
     final undo = added;

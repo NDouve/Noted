@@ -13,7 +13,6 @@ import 'package:noted/src/app_settings.dart';
 import 'package:noted/src/home.dart';
 import 'package:noted/src/notebook.dart';
 import 'package:noted_core/noted_core.dart';
-import 'support/real_io.dart';
 import 'support/settle_saves.dart';
 import 'support/notebook_folder.dart';
 import 'support/user_move.dart';
@@ -364,14 +363,11 @@ void main() {
     late AppSettings settings;
 
     Future<void> settle(WidgetTester tester) async {
-      for (var i = 0; i < 6; i++) {
-        await tester.pump(const Duration(milliseconds: 300));
-        await tester.runAsync(() => realIoPause(40));
-      }
+      await settleIdle(tester, [nb], step: const Duration(milliseconds: 300));
     }
 
     Future<void> until(WidgetTester tester, bool Function() done) async {
-      await pumpRealUntil(tester, done, 'the condition');
+      await pumpUntil(tester, done, 'the condition of the test');
       await settle(tester);
     }
 
@@ -391,10 +387,7 @@ void main() {
     Future<void> finish(WidgetTester tester) async {
       await tester.pumpWidget(const SizedBox());
       // Saves started from the widgets hop between the test clock and real IO.
-      for (var i = 0; i < 25; i++) {
-        await tester.pump(const Duration(milliseconds: 100));
-        await tester.runAsync(() => realIoPause(30));
-      }
+      await settleIdle(tester, [nb], turns: 25);
       for (final nb in [...opened]) {
         await settleSaves(tester, nb);
       }
@@ -419,6 +412,7 @@ void main() {
       final before = nb.tree.roots.length;
       await tester.runAsync(() => tester.tap(find.byTooltip('New page')));
       await until(tester, () => nb.tree.roots.length > before);
+      await settleLong(tester, [nb]);
       expect(find.byType(AlertDialog), findsNothing);
       expect(canvasFiles(pages), hasLength(before + 1));
       expect(titleFocused(tester), isTrue);
@@ -440,6 +434,7 @@ void main() {
       expect(find.text('Ctrl+N'), findsOneWidget);
       await tester.runAsync(() => tester.tap(find.text('New page').last));
       await until(tester, () => nb.tree.roots.length > before);
+      await settleLong(tester, [nb]);
       expect(find.byType(AlertDialog), findsNothing);
       expect(titleFocused(tester), isTrue);
       await finish(tester);
@@ -452,6 +447,7 @@ void main() {
       final before = nb.tree.roots.length;
       await ctrlN(tester);
       await until(tester, () => nb.tree.roots.length > before);
+      await settleLong(tester, [nb]);
       expect(canvasFiles(pages), hasLength(before + 1));
       expect(titleFocused(tester), isTrue);
       await finish(tester);
@@ -467,6 +463,7 @@ void main() {
       final before = nb.tree.roots.length;
       await ctrlN(tester);
       await until(tester, () => nb.tree.roots.length > before);
+      await settleLong(tester, [nb]);
       expect(nb.tree.roots.length, before + 1);
       expect(titleFocused(tester), isTrue);
       await finish(tester);
@@ -488,6 +485,7 @@ void main() {
       await start(tester);
       await tester.runAsync(() => tester.tap(find.byTooltip('New binder')));
       await until(tester, () => find.text('Binder cover').evaluate().isNotEmpty);
+      await settleLong(tester, [nb]);
       expect(find.byType(AlertDialog), findsNothing);
       expect(picks, 0);
       expect(find.text('Binder cover'), findsOneWidget);
@@ -531,6 +529,7 @@ void main() {
       final before = canvasFiles(extra).length;
       await tester.runAsync(() => tester.tap(find.byTooltip('New page')));
       await until(tester, () => canvasFiles(extra).length > before);
+      await settleLong(tester, [nb]);
       expect(canvasFiles(extra), hasLength(before + 1));
 
       // The binder folder, the same way.

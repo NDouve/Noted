@@ -11,6 +11,7 @@ import 'package:noted/src/steward_settings_section.dart';
 import 'package:noted_core/noted_core.dart';
 
 import 'support/alias_world.dart';
+import 'support/settle_saves.dart';
 
 // The steward's code list in Binder settings, with a real notebook (0272): a
 // saved name is listed and removable, and Replace offers the old name again.
@@ -23,13 +24,11 @@ void main() {
   });
 
   Future<void> settle(WidgetTester t) async {
-    for (var i = 0; i < 20; i++) {
-      await t.runAsync(
-        () => Future<void>.delayed(const Duration(milliseconds: 50)),
-      );
-      await t.pump(const Duration(milliseconds: 50));
-    }
+    await settleIdle(t, [w.nb], turns: 20, step: const Duration(milliseconds: 50));
   }
+
+  Future<void> untilShown(WidgetTester t, String key) =>
+      pumpUntil(t, () => find.byKey(ValueKey(key)).evaluate().isNotEmpty, key);
 
   Future<String> pumpSection(
     WidgetTester t, {
@@ -84,6 +83,7 @@ void main() {
         }
         await closing;
       });
+      await untilShown(t, 'steward-alias-$id-Second');
       expect(find.byKey(ValueKey('steward-alias-$id-First')), findsOneWidget);
       expect(find.byKey(ValueKey('steward-alias-$id-Second')), findsOneWidget);
       await t.tap(find.byKey(ValueKey('steward-alias-remove-$id-First')));
@@ -95,6 +95,7 @@ void main() {
       await t.tap(find.byKey(ValueKey('steward-alias-remove-$id-First')));
       await settle(t);
       await t.tap(find.byKey(const ValueKey('steward-alias-remove-confirm')));
+      await pumpUntil(t, () => w.aliasNames().length == 1, 'the name to be removed');
       await settle(t);
       expect(w.aliasNames(), {'Second'});
       expect(find.byKey(ValueKey('steward-alias-$id-First')), findsNothing);
@@ -132,6 +133,7 @@ void main() {
       File('${w.aliasDir.path}/$aiAliasFileName').writeAsStringSync('{"format":99,"aliases":{}}');
     });
     await t.tap(find.byKey(const ValueKey('steward-alias-remove-confirm')));
+    await pumpUntil(t, () => errors.isNotEmpty, 'the refusal');
     await settle(t);
     expect(errors, hasLength(1), reason: 'the reason reached the user');
     expect(errors.single, isNotEmpty);

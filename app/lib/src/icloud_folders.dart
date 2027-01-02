@@ -198,7 +198,7 @@ class ChannelCoordinator implements StorageCoordinator {
     try {
       await _channel.invoke(method, {'id': id});
     } on Object catch (e) {
-      debugPrint('Noted: $method($id) failed: $e');
+      debugPrint('Noted: a folder call failed: $method($id): $e');
     }
   }
 

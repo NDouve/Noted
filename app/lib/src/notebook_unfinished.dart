@@ -532,15 +532,12 @@ extension NotebookUnfinishedSaves on Notebook {
 
   Future<bool> _isHeldElsewhere(_Unfinished u) async {
     final id = u.pageId;
-    if (_recovery
-            ?.entriesOfPage(id)
-            .any((e) => textHash(e.pageText) == u.text) ??
-        false) {
-      return true;
-    }
+    final here = {?_loc[id], u.loc};
+    final kept = _recovery?.entriesOfPage(id) ?? const <RecoveryEntry>[];
+    if (kept.any((e) => here.any((loc) => !_ofOtherPage(e, loc)) && textHash(e.pageText) == u.text)) return true;
     // The page file: where the page is listed now, and in the temp's own folder.
     final files = <String>{};
-    for (final loc in {?_loc[id], u.loc}) {
+    for (final loc in here) {
       try {
         files.add(_storeOf(loc).pathFor(id));
       } on NotebookException {
@@ -951,14 +948,13 @@ extension NotebookUnfinishedSaves on Notebook {
         );
     // Its files first: they are in the page's folder.
     final files = AttachmentCopy();
+    var writing = false; // from here the page may be there even if its write fails (0196)
     final from = {_assetsDir(loc, id).path, _assetsDir(savedIn, id).path};
     try {
       for (final dir in from.map(Directory.new)) {
         if (!dir.existsSync()) continue;
         final (:held, :unreadable) = _notDownloadedIn([dir]);
-        if (held.isNotEmpty) {
-          throw _downloadRefusal(held, unreadable: unreadable);
-        }
+        if (held.isNotEmpty) throw _downloadRefusal(held, unreadable: unreadable);
         await _copyDirNotify(
           dir,
           _assetsDir(loc, copy.id),
@@ -969,9 +965,10 @@ extension NotebookUnfinishedSaves on Notebook {
         );
       }
       await _copyRefusal(files);
+      writing = true;
       await _writeNewPage(loc, copy);
     } on Object catch (e) {
-      await removeCreated(files);
+      await removeCreated(files, allow: () => !writing || !_pageMayBeIn(st.directory, copy.id));
       final out = _keptReport(e, [files]);
       if (out is NotebookException) throw out;
       debugPrint('Making a page of an unfinished save failed: $e');
@@ -1018,7 +1015,7 @@ extension NotebookUnfinishedSaves on Notebook {
     if (!await _deleteTemp(u, stillRedundant: _pageHolds(copy, text).holds)) {
       debugPrint('An unfinished save stays beside the page made of it.');
     }
-    await adoptUnlistedPageFile(copy, u.pageId);
+    await adoptUnlistedPageFile(copy, u.pageId, asked: false);
     // A check of the new file may have listed it first: the page is still read
     // from it, not from the damaged one.
     if (_pathId[Notebook._key(copy)] == u.pageId &&

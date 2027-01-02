@@ -203,6 +203,16 @@ void main() {
       expect(find.text('A box landed on another box'), findsOneWidget);
     });
 
+    testWidgets('the Silence button\'s node has its label, tooltip and tap', (t) async {
+      final handle = t.ensureSemantics();
+      await pump(t, controllerOf([landedBox('a'), _conflicted('b', 'mine', 'theirs', y: 300)]));
+      expect(
+        t.getSemantics(find.text('Silence')),
+        isSemantics(label: 'Silence', tooltip: 'Take notes now. The issues stay until you settle them.', hasTapAction: true),
+      );
+      handle.dispose();
+    });
+
     testWidgets('Esc silences, and silence is kept per page for the run', (t) async {
       final c = controllerOf([_conflicted('b', 'mine', 'theirs')]);
       final silence = IssueSilence();

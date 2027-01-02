@@ -16,8 +16,9 @@ import 'package:noted/src/page_tree_view.dart';
 import 'package:noted/src/sidebar_tree_rows.dart';
 import 'package:noted_canvas/noted_canvas.dart' show NotedMenuItem, NotedMessenger, notedThemeData, showTypedTextNotice;
 import 'package:noted_core/noted_core.dart';
+
+import '../../packages/noted_core/test/support/files_under.dart';
 import 'support/busy_retry.dart';
-import 'support/real_io.dart';
 import 'support/settle_saves.dart';
 import 'support/notebook_folder.dart';
 import 'support/user_move.dart';
@@ -172,21 +173,15 @@ void main() {
   late String b;
   late String c;
 
-  /// Lets real file IO finish. Work started from a pumped frame (a menu
-  /// closing) hops between real IO and the test clock, so alternate a few
-  /// times.
+  /// Lets the notebook's work finish. Not for a test that holds some of it:
+  /// that work never ends, so wait with [until] there.
   Future<void> settle(WidgetTester tester) async {
-    for (var i = 0; i < 8; i++) {
-      await tester.pump(const Duration(milliseconds: 400));
-      await tester.runAsync(() => realIoPause(50));
-    }
-    await letWorkEnd(tester, nb);
+    await settleIdle(tester, [nb], turns: 8, step: const Duration(milliseconds: 400));
     await tester.pumpAndSettle();
   }
 
-  /// Alternates the test clock and real IO until [done] (at most 300 rounds,
-  /// each with a real pause of 30 ms, 120 ms on CI: about 9 s, or 36 s on
-  /// CI), then settles. Fails, naming [what], if [done] never becomes true.
+  /// Alternates the test clock and real IO until [done], then settles. Fails,
+  /// naming [what], if [done] never becomes true.
   ///
   /// With [frozenClock] the test clock does not move while waiting (each round
   /// only rebuilds), so a slow machine cannot run a timed widget (a snackbar)
@@ -197,12 +192,7 @@ void main() {
     String what = 'the condition',
     bool frozenClock = false,
   }) async {
-    final going = inRealTime();
-    while (!done() && going()) {
-      await tester.pump(frozenClock ? Duration.zero : const Duration(milliseconds: 50));
-      await tester.runAsync(() => realIoPause(30));
-    }
-    if (!done()) fail('Gave up waiting for $what.');
+    await pumpUntil(tester, done, what, step: frozenClock ? Duration.zero : const Duration(milliseconds: 10));
     if (!frozenClock) await settle(tester);
   }
 
@@ -470,8 +460,7 @@ void main() {
     return Directory('${appDir.path}/deleted-attachments');
   }
 
-  bool trashHasFiles(Directory trash) =>
-      trash.existsSync() && trash.listSync(recursive: true).whereType<File>().isNotEmpty;
+  bool trashHasFiles(Directory trash) => filesUnder(trash).isNotEmpty;
 
   testWidgets('the Deleted bar has a close button and a time limit, even with Undo', (tester) async {
     final app = await tester.runAsync(() => Directory.systemTemp.createTemp('noted_tree_app')) as Directory;
@@ -507,7 +496,8 @@ void main() {
     await settle(tester);
     await tester.tap(find.widgetWithText(OutlinedButton, 'Delete'));
     await tester.pump();
-    await until(tester, () => find.text('Undo').evaluate().isNotEmpty);
+    // The bar of an earlier delete can still be up.
+    await until(tester, () => nb.tree[id] == null && find.text('Undo').evaluate().isNotEmpty);
   }
 
   testWidgets('saveBeforeExit (the exit handler) drops a pending delete and its set-aside attachments',

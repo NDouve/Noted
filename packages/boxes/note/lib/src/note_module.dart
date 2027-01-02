@@ -287,7 +287,7 @@ class _NoteEditorState extends State<_NoteEditor>
     final lock = widget.options.lockSignal;
     if (lock != null) _forgetLock = registerLinkLockSignal(lock);
     lock?.addListener(_lockFired);
-    widget.options.flushSignal?.addListener(_flushInput);
+    widget.options.listen(flush: _flushInput, clearHistory: _clearHistory);
     // A view drawn only to be rasterised for an export is not a box the user
     // works in (Box API 0.18).
     if (!widget.box.offscreen) (_live[widget.box.boxId] ??= []).add(this);
@@ -459,9 +459,8 @@ class _NoteEditorState extends State<_NoteEditor>
   static bool _emptyNote(RawJson data) =>
       const NoteCodec().isEmpty(NoteData(data.decode()! as Map<String, Object?>));
 
-  void _clearHistory(EditorState editor) {
-    editor.undoManager.undoStack.clear();
-    editor.undoManager.redoStack.clear();
+  void _clearHistory([EditorState? editor]) {
+    widget.options.forgetSteps(editor ?? _editor);
     _canvas?.editorHistory.changed();
   }
 
@@ -1139,10 +1138,8 @@ class _NoteEditorState extends State<_NoteEditor>
       if (lock != null) _forgetLock = registerLinkLockSignal(lock);
       lock?.addListener(_lockFired);
     }
-    if (oldWidget.options.flushSignal != widget.options.flushSignal) {
-      oldWidget.options.flushSignal?.removeListener(_flushInput);
-      widget.options.flushSignal?.addListener(_flushInput);
-    }
+    oldWidget.options.stopListening(flush: _flushInput, clearHistory: _clearHistory);
+    widget.options.listen(flush: _flushInput, clearHistory: _clearHistory);
 
     if (oldWidget.box.find != widget.box.find) {
       oldWidget.box.find.removeListener(_findChanged);
@@ -1197,7 +1194,7 @@ class _NoteEditorState extends State<_NoteEditor>
     _forgetLock?.call();
     cancelReadLinkClick(this);
     widget.options.lockSignal?.removeListener(_lockFired);
-    widget.options.flushSignal?.removeListener(_flushInput);
+    widget.options.stopListening(flush: _flushInput, clearHistory: _clearHistory);
     NoteCommandFocus.release(this);
     final live = _live[widget.box.boxId];
     if (live != null && (live..remove(this)).isEmpty) _live.remove(widget.box.boxId);

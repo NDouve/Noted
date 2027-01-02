@@ -8,8 +8,8 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:noted_canvas/noted_canvas.dart';
 import 'package:noted_core/noted_core.dart';
 
-/// Ink that starts in the box with private text the user is working in is
-/// refused, whichever tool makes it (0024).
+/// Ink that starts in a box that shows private text is refused, whichever tool makes
+/// it (0024). The canvas asks the box type each time.
 
 class _Codec extends BoxCodec<String> {
   const _Codec(this.typeId);
@@ -53,6 +53,12 @@ class _Tool extends CanvasTool {
 
 class _Module extends BoxModule<String> {
   _Module(this.typeId, this.tools);
+  /// The boxes that show private text, each with its editor.
+  final Map<String, Object> editors = {};
+  final List<String> locked = [];
+  @override
+  ({Object origin, VoidCallback lock})? privateEditor(CanvasController canvas, String id) =>
+      editors[id] == null ? null : (origin: editors[id]!, lock: () => locked.add(id));
   final String typeId;
   @override
   final List<CanvasTool> tools;
@@ -74,69 +80,52 @@ BoxRecord _box(String id, Bounds at) => BoxRecord.create(
   rev: 'r',
 );
 
-extension on CanvasController {
-  // The opened boxes, or null when there is none.
-  String? get openedPrivateBox => openedPrivateBoxes.isEmpty ? null : openedPrivateBoxes.join(' ');
-}
-
 void main() {
+  late _Module text;
   CanvasController controllerOf(List<CanvasTool> tools) => CanvasController(
     NotedPage.create(
       PageMeta.create(id: 'p', title: '', order: 0),
     ).insertNode(_box('a', const Bounds(100, 100, 200, 100))).insertNode(_box('b', const Bounds(500, 100, 200, 100))),
     ModuleRegistry()
-      ..register(_Module('test.text', const []), isDefault: true)
+      ..register(text = _Module('test.text', const []), isDefault: true)
       ..register(_Module('test.draw', tools)),
   );
 
-  test('a box is opened by a click or the caret, until a lock or a click outside it', () {
+  test('the box type answers, for a box on the page that it may run', () {
     final c = controllerOf(const []);
-    addTearDown(c.dispose);
-    var told = 0;
+    var told = 0, changes = 0;
     c
       ..addListener(() => told++)
-      ..openPrivateBox('a');
-    expect(c.openedPrivateBox, isNull);
-    c.setPrivateBox('a', isPrivate: true);
-    expect(c.openedPrivateBox, isNull, reason: 'not clicked since');
-    c.openPrivateBox('a');
-    c.leavePrivateBoxes(except: {'a'});
-    expect(c.openedPrivateBox, 'a');
-    c.leavePrivateBoxes(except: {});
-    expect((c.openedPrivateBox, told), (null, 0));
-    c.setEditing('a', true);
-    c.leavePrivateBoxes(except: {});
-    expect(c.openedPrivateBox, 'a', reason: 'the caret is still in it');
-    c.setEditing('a', false);
-    expect(c.openedPrivateBox, 'a', reason: 'no click has left it');
-    c.setEditing('b', true);
-    expect(c.openedPrivateBox, 'a', reason: 'the caret in another box is no click');
-    c
-      ..setPrivateBox('b', isPrivate: true)
-      ..openPrivateBox('b');
-    expect(c.openedPrivateBoxes, {'a', 'b'});
-    c.setPrivateBox('a', isPrivate: false);
-    expect(c.openedPrivateBox, 'b');
-    c.setPrivateBox('a', isPrivate: true);
-    expect(c.openedPrivateBoxes, {'a', 'b'}, reason: 'it came back without a lock');
-    c
-      ..privateBoxLocked('a')
-      ..setPrivateBox('a', isPrivate: false)
-      ..setPrivateBox('a', isPrivate: true);
-    expect(c.openedPrivateBox, 'b');
+      ..privateBoxChanges.addListener(() => changes++);
+    expect(c.privateEditor('a'), isNull);
+    final origin = text.editors['a'] = Object();
+    c.privateBoxChanged();
+    expect((told, changes), (0, 1), reason: 'it may be told in a build');
+    expect(c.privateEditor('a')!.origin, same(origin));
+    c.privateEditor('a')!.lock();
+    expect((text.locked.join(), c.privateEditor('b')), ('a', null));
+    c.disallowedTypes = {'test.text'};
+    expect(c.privateEditor('a'), isNull);
+    c.disallowedTypes = const {};
+    expect(c.privateEditor('a'), isNotNull);
+    c.applyExternal(c.page.removeNode('a'), save: false);
+    expect(c.privateEditor('a'), isNull);
+    text.editors['b'] = Object();
+    expect(c.privateEditor('b'), isNotNull);
+    c.dispose();
+    expect(c.privateEditor('b'), isNull);
+    c.privateBoxChanged();
   });
 
   for (final role in StylusRole.values) {
-    testWidgets('a tool of role ${role.name} ${role == StylusRole.eraser ? 'works in' : 'is refused in'} the opened box', (t) async {
+    testWidgets('a tool of role ${role.name} ${role == StylusRole.eraser ? 'works in' : 'is refused in'} a box with private text', (t) async {
       final tool = _Tool('t', role);
       final c = controllerOf([tool]);
       final tools = CanvasToolSelection()..select(tool);
       addTearDown(tools.dispose);
       await t.pumpWidget(MaterialApp(home: Scaffold(body: PageCanvas(controller: c, tools: tools))));
       await t.pump();
-      c
-        ..setPrivateBox('a', isPrivate: true)
-        ..openPrivateBox('a');
+      text.editors['a'] = Object();
       final canvas = t.state<PageCanvasState>(find.byType(PageCanvas));
       Future<void> press(Offset page) async => t.tapAt(
         t.getTopLeft(find.byKey(PageCanvas.overlayKey)) + canvas.view!.toScreen(page),

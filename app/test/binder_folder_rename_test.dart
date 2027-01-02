@@ -1400,6 +1400,19 @@ void main() {
       expect(titleOn('${at('Work')}$sep${w.page}.canvas'), 'Late title');
     });
 
+    test('Cancel at a question after the open page was saved leaves that page editable', () async {
+      final w = await closed();
+      w.nb.questioner = (_, _) async => false;
+      final h = await unlisted(w.nb, w.path, 'own');
+      final done = w.nb.rename(w.page, 'Late title')..ignore();
+      w.nb.current!.createBoxAt(const Bounds(40, 40, 0, 0));
+      expect(await w.nb.prepareToExit(limit: const Duration(milliseconds: 200)), isFalse);
+      expect(w.nb.current!.readOnly, isFalse);
+      h.go.complete();
+      await done;
+      await settled(w.nb);
+    });
+
     for (final how in ['own', 'found']) {
       test('two quick writes to a closed page while its folder moves: the last is saved ($how)', () async {
         final w = await closed();

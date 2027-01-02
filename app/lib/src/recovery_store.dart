@@ -10,6 +10,9 @@ import 'package:flutter/foundation.dart' show debugPrint, visibleForTesting;
 import 'package:noted_core/noted_core.dart';
 
 import 'device_storage.dart';
+import 'entry_names.dart';
+
+export 'verify_recovered.dart';
 
 /// The folder for recovery entries: `recovery` next to `binders.json`, the
 /// app settings folder.
@@ -98,7 +101,8 @@ class RecoveryEntry {
     this.ai,
     this.consumed,
     this.binder,
-  ]);
+    String? name,
+  ]) : _name = name;
 
   /// The id of the binder whose edits these are (host-only, not part of [gen]);
   /// null for a page of no binder, or if it wasn't known.
@@ -138,6 +142,7 @@ class RecoveryEntry {
   final NotedPage page;
   final String _stem;
   final Directory _dir;
+  final String? _name;
 
   /// The entry's file.
   File get file => File('${_dir.path}${Platform.pathSeparator}$_stem.entry');
@@ -146,9 +151,12 @@ class RecoveryEntry {
   /// entries with the same [gen] hold the same edits.
   late final String gen = RecoveryStore._generationOf(storedFolder, time, baseText, pageText);
 
-  /// Names this entry: its [gen] with the authority it is kept under (0235).
-  late final String key = keyOf(gen, ai);
-  static String keyOf(String gen, RecoveryAiOrigin? ai) => ai == null ? gen : '$gen ${jsonEncode(ai.toJson())}';
+  /// Its [gen], numbered if another binder's entry has that name ([EntryNames]). Never stored.
+  late final String name = _name ?? gen;
+
+  /// Names this entry: its [name] with the authority it is kept under (0235).
+  late final String key = keyOf(name, ai);
+  static String keyOf(String name, RecoveryAiOrigin? ai) => ai == null ? name : '$name ${jsonEncode(ai.toJson())}';
 }
 
 /// The `landed` key of an entry file (an optional key of format 2): a fact about
@@ -390,7 +398,7 @@ class RecoveryConsumed {
 /// cleaned up, and its file stays as it is until the user deletes it
 /// ([RecoveryTx.deleteDamagedAi]) or its page.
 class DamagedAiWrite {
-  const DamagedAiWrite._(this.path, this.identity, this.folder, this.pageId, this.title);
+  const DamagedAiWrite._(this.path, this.identity, this.folder, this.binder, this.pageId, this.title);
 
   /// The entry's file.
   final String path;
@@ -398,12 +406,12 @@ class DamagedAiWrite {
   /// The file's content when it was listed.
   final ContentIdentity identity;
 
-  /// The folder the write was kept for, as [RecoveryEntry.folder].
+  /// The folder the write was kept for and the binder it names, as in [RecoveryEntry].
   final String folder;
-  final String pageId;
+  final String? binder;
 
-  /// The page's title in the entry.
-  final String title;
+  /// The page, and its title in the entry.
+  final String pageId, title;
 
   /// Names this file with exactly this content, for as long as the app runs.
   String get key => 'damaged-ai-${contentHash(utf8.encode(jsonEncode([path, identity.length, identity.sha256])))}';
@@ -552,7 +560,7 @@ class RecoveryListing {
 
 // A parsed entry file.
 /// What one entry file holds, for [EntryGuard].
-typedef HeldPage = ({String folder, String pageId, String page, String? base});
+typedef HeldPage = ({String folder, String pageId, String page, String? base, String? binder});
 
 /// Asked before an entry's file goes: whether [going] may be unlinked, replaced
 /// by [by] (null: nothing takes its place) or marked done, which has it deleted
@@ -711,7 +719,8 @@ class RecoveryStore {
   EntryGuard? mayGo;
 
   /// The id of the binder that a folder is listed for, or was last: a new entry names it.
-  String? Function(String folder)? binderOf;
+  /// [notedBinder]: the one known for the entry of a key, before the one its file names.
+  String? Function(String folder)? binderOf, notedBinder;
 
   // [also]: entries on disk that the index may not have yet.
   // [looks]: as in [EntryGuard].
@@ -736,13 +745,12 @@ class RecoveryStore {
   // What the other entries of the page in the same folder hold on the disk now: one
   // page id can be in two folders, and each lands in its own.
   List<HeldPage> _othersOf(HeldPage going, String path) {
-    final out = <HeldPage>[], here = entriesFor(going.folder, going.pageId);
-    final binder = here.where((x) => x.file.path == path).firstOrNull?.binder;
-    for (final x in here) {
-      if (x.file.path == path || _apart(x.binder, binder)) continue;
+    final out = <HeldPage>[];
+    for (final x in entriesFor(going.folder, going.pageId)) {
+      if (x.file.path == path) continue;
       try {
-        final e = _parse(x.file.readAsStringSync());
-        if (e.id == going.pageId) out.add((folder: e.folder, pageId: e.id, page: e.text, base: e.base));
+        final e = _heldBy(_parse(x.file.readAsStringSync(), path: x.file.path));
+        if (e.pageId == going.pageId && !_apart(e.binder, going.binder)) out.add(e);
       } on Object {
         // Gone or unreadable: it holds nothing.
       }
@@ -750,8 +758,8 @@ class RecoveryStore {
     return out;
   }
 
-  static HeldPage _heldBy(_Env e) => (folder: e.folder, pageId: e.id, page: e.text, base: e.base);
-  static HeldPage _heldByEntry(RecoveryEntry e) => (folder: e.folder, pageId: e.pageId, page: e.pageText, base: e.baseText);
+  HeldPage _heldBy(_Env e, [String? path]) => (folder: e.folder, pageId: e.id, page: e.text, base: e.base, binder: notedBinder?.call(_keyOfEnv(e, path)) ?? e.binder);
+  HeldPage _heldByEntry(RecoveryEntry e) => (folder: e.folder, pageId: e.pageId, page: e.pageText, base: e.baseText, binder: notedBinder?.call(e.key) ?? e.binder);
 
   static int _tmpCounter = 0;
   static final Map<String, Future<void>> _chains = {};
@@ -1118,7 +1126,15 @@ class RecoveryStore {
   // stored in its file.
   static String _generationOf(String storedFolder, DateTime time, String? base, String pageText) =>
       contentHash(utf8.encode(jsonEncode([storedFolder, time.toUtc().toIso8601String(), base, pageText])));
-  static String _keyOfEnv(_Env e) => RecoveryEntry.keyOf(_generationOf(e.folder, e.time, e.base, e.text), e.ai);
+
+  // What the entry in each file is called ([RecoveryEntry.name]); [path]: where [e] is, if it doesn't say.
+  final EntryNames _names = EntryNames();
+  String _nameOf(_Env e, [String? path]) {
+    final hash = _generationOf(e.folder, e.time, e.base, e.text), at = path ?? e.path;
+    return at == null ? hash : _names.of(hash, _stemOf(at), e.binder);
+  }
+
+  String _keyOfEnv(_Env e, [String? path]) => RecoveryEntry.keyOf(_nameOf(e, path), e.ai);
 
   /// The generation hash of an entry for [resolvedFolder] (a path of this
   /// container) with these parts: the hash of the entry [write] would make.
@@ -1199,28 +1215,28 @@ class RecoveryStore {
       if (e.pageId == pageId) e,
   ];
 
-  /// Whether generation [gen] of authority [ai] landed in its page but is still on disk.
-  bool isLanded(String gen, [RecoveryAiOrigin? ai]) => _landed.contains((gen, ai));
+  /// Whether the entry [name] ([RecoveryEntry.name]) of authority [ai] landed in its page but is still on disk.
+  bool isLanded(String name, [RecoveryAiOrigin? ai]) => _landed.contains((name, ai));
 
   /// Whether the entry [key] ([RecoveryEntry.key]) still brings its edits back: it is
   /// in the index and did not land, and its file, read again now, holds exactly what
   /// the index has, marks included. Synchronous, for the guard of a delete that
-  /// this entry justifies ([guardRetire]).
-  bool holdsNow(String key) {
-    final e = _index.where((x) => x.key == key).firstOrNull;
-    return e != null && !isLanded(e.gen, e.ai) && !e.isDone && _stillHolds(e.file.path, _envOf(e));
+  /// this entry justifies ([guardRetire]). [file]: the one in that file.
+  bool holdsNow(String key, [String? file]) {
+    final e = _index.where((x) => x.key == key && (file == null || x.file.path == file)).firstOrNull;
+    return e != null && !isLanded(e.name, e.ai) && !e.isDone && _stillHolds(e.file.path, _envOf(e));
   }
 
-  /// Marks [gen] of authority [ai] as landed: open and replay delete it and merge nothing.
-  void markLanded(String gen, [RecoveryAiOrigin? ai]) {
-    _landed.add((gen, ai));
-    _retireTwin(gen, ai);
+  /// Marks [name] of authority [ai] as landed: open and replay delete it and merge nothing.
+  void markLanded(String name, [RecoveryAiOrigin? ai]) {
+    _landed.add((name, ai));
+    _retireTwin(name, ai);
   }
 
   /// The landed generations that are still in the index.
   List<RecoveryEntry> get landedEntries => [
     for (final e in _index)
-      if (isLanded(e.gen, e.ai)) e,
+      if (isLanded(e.name, e.ai)) e,
   ];
 
   void _indexPut(RecoveryEntry e) {
@@ -1237,8 +1253,8 @@ class RecoveryStore {
   }
 
   void _indexRemove(RecoveryEntry e) {
-    _index.removeWhere((x) => x.file.path == e.file.path && x.gen == e.gen);
-    if (!_index.any((x) => x.gen == e.gen && x.ai == e.ai)) _landed.remove((e.gen, e.ai));
+    _index.removeWhere((x) => x.file.path == e.file.path && x.name == e.name);
+    if (!_index.any((x) => x.name == e.name && x.ai == e.ai)) _landed.remove((e.name, e.ai));
   }
 
   static int _fnv(String s) {
@@ -1498,7 +1514,7 @@ class RecoveryStore {
       return (entry: _entryOf(env, checked(env), stem), damagedAi: null);
     } on _DamagedAiOrigin catch (e) {
       final page = checked(e.env);
-      return (entry: null, damagedAi: DamagedAiWrite._(path, ContentIdentity.ofBytes(bytes), resolveStoredPath(e.env.folder, windows: windows), e.env.id, page.meta.title));
+      return (entry: null, damagedAi: DamagedAiWrite._(path, ContentIdentity.ofBytes(bytes), resolveStoredPath(e.env.folder, windows: windows), e.env.binder, e.env.id, page.meta.title));
     }
   }
 
@@ -1633,7 +1649,7 @@ class RecoveryStore {
         // Nor is a merged copy's entry by a write without its mark, or another binder's.
         if (_apart(e.binder, binder) || passOver.contains(held) || (e.ai != null && ai == null) || (e.consumed != null && consumed == null)) continue;
         selectedKey = held;
-        replaced = (_generationOf(e.folder, e.time, e.base, e.text), e.ai);
+        replaced = (_nameOf(e), e.ai);
         if (replaceable != null && !replaceable.contains(selectedKey)) {
           if (beside) {
             selectedKey = null;
@@ -1644,7 +1660,7 @@ class RecoveryStore {
         }
         // One that holds what this write doesn't stays: the write goes beside it,
         // and whether it may go is asked once the edits are on the disk.
-        mayReplace = await _askMayGo(_heldBy(e), f.path, null, (folder: folder, pageId: page.id, page: text, base: baseText));
+        mayReplace = await _askMayGo(_heldBy(e), f.path, null, (folder: folder, pageId: page.id, page: text, base: baseText, binder: binder));
         if (!mayReplace()) {
           mayReplace = null;
           selectedKey = null;
@@ -1681,6 +1697,7 @@ class RecoveryStore {
       ai,
       consumed,
       binder,
+      _names.of(_generationOf(stored, time, baseText, text), _stemOf(target.path), binder),
     );
     // The generation this one replaced is retired, and so is its old-form twin.
     if (replaced != null) {
@@ -2024,11 +2041,11 @@ class RecoveryStore {
         // What the pair holds and the entry that stands for it may not: its base.
         final heldBase = already || timeSuperseded ? _baseOf(holder) : m.base;
         final mayGo = await _askMayGo(
-          (folder: m.folder, pageId: m.id, page: text, base: m.base),
+          (folder: m.folder, pageId: m.id, page: text, base: m.base, binder: null),
           pageFile.path,
           looks,
           null,
-          [(folder: m.folder, pageId: m.id, page: text, base: heldBase)],
+          [(folder: m.folder, pageId: m.id, page: text, base: heldBase, binder: null)],
         );
         if (tx?.abandoned ?? false) throw const RecoveryTimeout();
         if (!mayGo()) {
@@ -2156,7 +2173,7 @@ class RecoveryStore {
             if (_standsFrom(e, env.rawKey, env.text, env.base, env.timeOk ? env.time : null)) {
               // Older, but it may hold what the entry only refers to: then it
               // takes the next free name.
-              final mayGo = await _askMayGo(_heldBy(env), f.path, looks, _heldBy(e));
+              final mayGo = await _askMayGo(_heldBy(env, f.path), f.path, looks, _heldBy(e));
               if (!mayGo()) {
                 if (looks == null) break; // for a listing that may look
                 continue;
@@ -2171,11 +2188,11 @@ class RecoveryStore {
             if (e.rawKey == env.rawKey && e.timeOk && env.time.isAfter(e.time)) {
               // The copies its writer made of what [e] alone holds let it be replaced:
               // beside it, both would be merged. The first listing has no index yet.
-              final others = [for (final x in envs!) if (x.id == env.id && x.key == env.key && x.path != target.path) _heldBy(x)];
-              final mayGo = await _askMayGo(_heldBy(e), target.path, looks, _heldBy(env), others);
+              final others = [for (final x in envs!) if (x.id == env.id && x.key == env.key && x.path != target.path) _heldBy(x)]..removeWhere((x) => _apart(x.binder, _heldBy(env, f.path).binder));
+              final mayGo = await _askMayGo(_heldBy(e), target.path, looks, _heldBy(env, f.path), others);
               if (!mayGo()) continue;
               await _settleTmp(f, text, target.path, e, replace: true, mayGo: mayGo);
-              _noteReplaced(target.path, _keyOfEnv(e), _keyOfEnv(env));
+              _noteReplaced(target.path, _keyOfEnv(e), _keyOfEnv(env, target.path));
               envs = null;
               break;
             }
@@ -2279,6 +2296,7 @@ class RecoveryStore {
     env.ai,
     env.consumed,
     env.binder,
+    _nameOf(env, stem),
   );
 
   // The envelope [e] was listed from.
@@ -2312,6 +2330,7 @@ class RecoveryStore {
     e.ai,
     consumed,
     binder,
+    e.name,
   );
 
   Future<RecoveryListing> _listNow(RecoveryTx tx, FolderLooks? looks) async {
@@ -2367,7 +2386,7 @@ class RecoveryStore {
     if (tx.abandoned) throw const RecoveryTimeout();
     await _listOnce(entries, oldBytes, tx);
     for (final e in entries) {
-      if (_landedOld.contains((e.gen, e.ai))) _landed.add((e.gen, e.ai));
+      if (_landedOld.contains((e.name, e.ai))) _landed.add((e.name, e.ai));
     }
     _setDamagedAi(damagedAi);
     _setIndex(entries, complete: problems.isEmpty && damaged.isEmpty);
@@ -2415,7 +2434,7 @@ class RecoveryStore {
           if (!r.deleted && r.outcome != DeleteOutcome.absent) continue; // changed: keep listing it
         } on FileSystemException {
           // Can't be deleted now: listed once all the same, and landed with its twin.
-          (_twinOf[keep.key] ??= {}).add(other.gen);
+          (_twinOf[keep.key] ??= {}).add(other.name);
           (_aliasFile[other.key] ??= {}).add(other.file.path);
         }
         entries.remove(other);
@@ -2525,7 +2544,7 @@ class RecoveryStore {
         continue; // reported by the listing
       }
       if (!_isOldForm(env.folder)) continue;
-      final oldGen = _generationOf(env.folder, env.time, env.base, env.text);
+      final oldGen = _nameOf(env, old.path);
       // A generation that landed (the replay could not delete its entry) is
       // left for deletion, never re-keyed into a new generation that would
       // replay again.
@@ -2575,7 +2594,7 @@ class RecoveryStore {
       if (r.outcome == DeleteOutcome.changed || r.outcome == DeleteOutcome.changedKept) return;
     } on FileSystemException {
       // The twin exists: this generation is one, and lands once.
-      (_twinOf[RecoveryEntry.keyOf(newGen, env.ai)] ??= {}).add(oldGen);
+      (_twinOf[_keyOfEnv(back)] ??= {}).add(oldGen);
       (_aliasFile[RecoveryEntry.keyOf(oldGen, env.ai)] ??= {}).add(old.path);
     }
   }
@@ -2645,11 +2664,11 @@ class RecoveryStore {
       ..clear()
       ..addAll(entries);
     _indexed = true;
-    final gens = {for (final e in entries) (e.gen, e.ai)};
+    final gens = {for (final e in entries) (e.name, e.ai)};
     if (complete) _landed.removeWhere((g) => !gens.contains(g));
     // A done mark is a landed generation (found again after a restart).
     for (final e in entries) {
-      if (e.isDone) markLanded(e.gen, e.ai);
+      if (e.isDone) markLanded(e.name, e.ai);
     }
     // The settle marks are adopted here, in the same synchronous step as the
     // fill, before anything reads the new index (P6).
@@ -2693,7 +2712,7 @@ class RecoveryStore {
   // The envelope of [bytes] read from [f], if [list] would accept it.
   _Env? _envOfBytes(File f, List<int> bytes) {
     try {
-      final env = _parse(utf8.decode(bytes));
+      final env = _parse(utf8.decode(bytes), path: f.path);
       _checkIdentity(_stemOf(f.path), _rawName(env.folder, env.id), env.id, readPage(env.text), env.base);
       return env;
     } on Object {
@@ -2703,8 +2722,7 @@ class RecoveryStore {
 
   // Whether [env] is [entry]: its generation, kept under the same AI authority
   // or under none (0235: the generation leaves the `ai` key out).
-  static bool _holds(_Env env, RecoveryEntry entry) =>
-      env.ai == entry.ai && _generationOf(env.folder, env.time, env.base, env.text) == entry.gen;
+  bool _holds(_Env env, RecoveryEntry entry) => _keyOfEnv(env) == entry.key;
 
   // Step A: publishes [entry]'s file with [mark] set (cleared when null), only
   // while it holds the bytes just read and the same generation. [stillAllowed]
@@ -2728,6 +2746,7 @@ class RecoveryStore {
       return no(LandedMarkOutcome.failed);
     }
     final f = entry.file;
+    if (binder != null) _names.given(entry.gen, entry._stem, binder);
     _Env? publishedOver; // what a try that may have landed was made from
     for (var attempt = 0; attempt < 2; attempt++) {
       final List<int> bytes;
@@ -2826,7 +2845,7 @@ class RecoveryStore {
 
   // The index's copy of [entry] holds what [_markNow] wrote: [binder], else [consumed], else [mark].
   void _indexMarked(RecoveryEntry entry, RecoveryLanded? mark, RecoveryConsumed? consumed, String? binder) {
-    final at = _index.indexWhere((x) => x.file.path == entry.file.path && x.gen == entry.gen);
+    final at = _index.indexWhere((x) => x.file.path == entry.file.path && x.name == entry.name);
     if (at < 0) return;
     final e = _index[at];
     _index[at] = _marked(e, landed: binder == null && consumed == null ? mark : e.landed, consumed: binder == null && consumed != null ? consumed : e.consumed, binder: binder ?? e.binder);
@@ -2867,8 +2886,10 @@ class RecoveryStore {
           // must not get its mark.
           final same = slots
               .where((s) => s.env.key == env.key && s.env.id == env.id && s.env.text == env.text && s.env.base == env.base && s.env.ai == env.ai)
-              .where((s) => !_doneBefore(s.env, env) && !_doneBefore(env, s.env));
-          final slot = same.where((s) => s.env.rawKey == env.rawKey && s.env.timeOk == env.timeOk && s.env.time == env.time).firstOrNull ?? same.where((s) => !_apart(s.env.binder, env.binder)).firstOrNull;
+              .where((s) => !_apart(s.env.binder, env.binder) && !_doneBefore(s.env, env) && !_doneBefore(env, s.env));
+          final own = same.where((s) => s.env.rawKey == env.rawKey && s.env.timeOk == env.timeOk && s.env.time == env.time);
+          // Two binders can hold it: the slot it was left beside is its own.
+          final slot = own.where((s) => s.stem == stem).firstOrNull ?? own.firstOrNull ?? same.firstOrNull;
           if (slot == null) continue;
           // The merged-copy mark is not part of what the slot holds: one the
           // leftover has and the slot lacks is carried to the slot first.
@@ -2890,7 +2911,7 @@ class RecoveryStore {
           // (one it got since, for example from another leftover, is no loss).
           final now = await _peek(File(slot.env.path!));
           if (now == null || now.key != env.key || now.id != env.id || now.text != env.text || now.base != env.base || now.ai != env.ai) continue;
-          if (now.rawKey != slot.env.rawKey || now.timeOk != slot.env.timeOk || now.time != slot.env.time) continue;
+          if (_apart(now.binder, env.binder) || now.rawKey != slot.env.rawKey || now.timeOk != slot.env.timeOk || now.time != slot.env.time) continue;
           final consumed = carriesConsumed ? env.consumed : slot.env.consumed;
           if (consumed != null && now.consumed != consumed) continue;
           if (now.landed == null && (env.landed ?? slot.env.landed) != null) continue;
@@ -2944,7 +2965,7 @@ class RecoveryStore {
       case LandedMarkOutcome.published:
         break;
     }
-    markLanded(entry.gen, entry.ai);
+    markLanded(entry.name, entry.ai);
     note(RetireOutcome.deleted);
     final remaining = {...aliases};
     for (final ag in aliases) {
@@ -2956,7 +2977,7 @@ class RecoveryStore {
     }
     if (remaining.isNotEmpty) {
       _twinOf[entry.key] = remaining;
-      _retireTwin(entry.gen, entry.ai);
+      _retireTwin(entry.name, entry.ai);
       return;
     }
     if (_aliasMayBeUnknown(entry.pageId)) {
@@ -3001,7 +3022,7 @@ class RecoveryStore {
       final bytes = await file.readAsBytes();
       final env = _envOfBytes(file, bytes);
       if (env == null) return false;
-      if (_generationOf(env.folder, env.time, env.base, env.text) != gen) return true;
+      if (_nameOf(env) != gen) return true;
       // An entry of its own now, which landed nowhere: the next listing offers it.
       if (env.ai != ai) return true;
       final r = await (deleteForTest ?? deleteFileIfUnchanged)(path, bytes);
@@ -3097,7 +3118,7 @@ class RecoveryStore {
         _indexRemove(entry);
         note(RetireOutcome.gone);
       case LandedMarkOutcome.published:
-        markLanded(entry.gen, entry.ai);
+        markLanded(entry.name, entry.ai);
         note(RetireOutcome.deleted);
     }
   }
@@ -3171,7 +3192,7 @@ class RecoveryStore {
       }
       return;
     }
-    if (e.text == entry.pageText && e.base == entry.baseText && e.time == entry.time && e.ai == entry.ai) {
+    if (_holds(e, entry)) {
       await hook?.call('delete');
       if (tx?.abandoned ?? false) throw const RecoveryTimeout();
       final mayGo = byUser ? null : await _askMayGo(_heldBy(e), f.path, tx?.looks, null, [if (twin != null) _heldByEntry(twin)]);
@@ -3234,7 +3255,7 @@ class RecoveryStore {
       // Only the bytes that were read above: a file put in the slot since stays.
       final r = await deleteFileIfMatches(f.path, bytes: bytes, stillRedundant: () => guardsHold() && !(tx?.abandoned ?? false));
       if (r.deleted || r.outcome == DeleteOutcome.absent) {
-        _retireTwin(entry.gen, entry.ai);
+        _retireTwin(entry.name, entry.ai);
         _indexRemove(entry);
         note(r.deleted ? RetireOutcome.deleted : RetireOutcome.gone);
         return;
@@ -3374,12 +3395,12 @@ class RecoveryTx {
   /// What [RecoveryStore.mayGo] says of [entry] now. With [by], what is about to
   /// take its place: new edits, so no page folder is looked at.
   Future<bool> mayGo(RecoveryEntry entry, {HeldPage? by}) async =>
-      (await store._askMayGo(RecoveryStore._heldByEntry(entry), entry.file.path, by == null ? looks : null, by))();
+      (await store._askMayGo(store._heldByEntry(entry), entry.file.path, by == null ? looks : null, by))();
 
   /// As [mayGo], of one version [entry] holds, asked as an entry with no base
   /// and not as a kept copy; nothing is said for [entry] itself.
   Future<bool> pageMayGo(RecoveryEntry entry, String page, {HeldPage? by}) async => (await store._askMayGo(
-    (folder: entry.folder, pageId: entry.pageId, page: page, base: null),
+    (folder: entry.folder, pageId: entry.pageId, page: page, base: null, binder: store._heldByEntry(entry).binder),
     entry.file.path,
     by == null ? looks : null,
     by,
@@ -3411,76 +3432,4 @@ class RecoveryTx {
     await store.hook?.call('verify');
     return store._verifyNow(entry, consumed);
   }
-}
-
-/// Checks a recovered page [result] (read back from disk) against the three
-/// pages it came from. Returns null if it is sound, else why not:
-///
-/// - every box of [theirs] is still there, unless [mine] deleted it and
-///   [theirs] had not changed it since [base];
-/// - every box of [mine] is still there, unless [theirs] removed it while
-///   [mine] hadn't changed it since [base];
-/// - a box that [mine] changed keeps [mine]'s content verbatim, or is
-///   conflicted (the other version recorded), or was merged by its codec;
-///   what must not happen is that [theirs]'s version silently replaces it. One
-///   that differs only by its revision ([sameButRevision]) has no edit to lose.
-String? verifyRecoveredPage({
-  required NotedPage base,
-  required NotedPage mine,
-  required NotedPage? theirs,
-  required NotedPage result,
-}) {
-  if (result.id != mine.id) return 'the page id changed';
-  final out = {for (final n in result.nodes) n.id: n};
-  final baseById = {for (final n in base.nodes) n.id: n};
-  final theirsById = {for (final n in theirs?.nodes ?? const <CanvasNode>[]) n.id: n};
-  final mineIds = {for (final n in mine.nodes) n.id};
-  for (final id in theirsById.keys) {
-    if (out.containsKey(id)) continue;
-    // A box the edits deleted, which the saved file still had as it was in
-    // the base, is meant to be gone.
-    final b = baseById[id];
-    final deletedHere = b != null && !mineIds.contains(id) && theirsById[id]!.toRaw() == b.toRaw();
-    if (!deletedHere) return 'box $id of the saved file is missing';
-  }
-  for (final m in mine.nodes) {
-    final b = baseById[m.id];
-    final x = out[m.id];
-    final changed = b == null || b.toRaw() != m.toRaw();
-    if (x == null) {
-      if (!changed && theirs != null && !theirsById.containsKey(m.id)) continue; // removed there
-      return 'box ${m.id} is missing';
-    }
-    if (!changed || x.toRaw() == m.toRaw()) continue;
-    // A label [mine] changed is kept (the label merge rule keeps a changed
-    // mine, task 6), also in a conflicted result; a sealed result keeps its
-    // own.
-    if (m is BoxRecord && b is BoxRecord && x is BoxRecord && !x.isSealed && m.rawLabel?.text != b.rawLabel?.text) {
-      if (x.rawLabel?.text != m.rawLabel?.text) return 'the label of box ${m.id} was lost';
-    }
-    if (x is BoxRecord && x.isConflicted) continue;
-    final t = theirsById[m.id];
-    if (t == null || x.toRaw() != t.toRaw()) continue;
-    if (sameButRevision(m, x) || b != null && sameButRevision(m, b)) continue;
-    // A box sealed there keeps its own label.
-    if (x is BoxRecord && x.isSealed && m is BoxRecord && sameBoxContent(m, x)) continue;
-    return 'the edit of box ${m.id} was lost';
-  }
-  return null;
-}
-
-/// Whether [a] and [b] are one box that differs at most in its revision and who
-/// made it when: written twice with the same result, such as a file moved to
-/// the page's folder and back, or moved there on two devices.
-bool sameButRevision(CanvasNode a, CanvasNode b) {
-  if (a is! BoxRecord || b is! BoxRecord) return a.toRaw() == b.toRaw();
-  RawJson rest(BoxRecord x) {
-    var noted = x.noted;
-    for (final k in const ['rev', 'baseRev', 'at', 'device']) {
-      noted = noted.remove(k);
-    }
-    return noted.toRaw();
-  }
-
-  return a.fields.remove('noted').toRaw() == b.fields.remove('noted').toRaw() && rest(a) == rest(b);
 }

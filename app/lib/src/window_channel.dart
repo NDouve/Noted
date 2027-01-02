@@ -108,12 +108,27 @@ class WindowChannel {
   /// caption button or the window menu): close menus as on a click-away.
   void Function()? onNcPointerDown;
 
+  void Function()? _onCloseRequested;
+
+  /// From here on the runner calls [onCloseRequested] for every WM_CLOSE (the
+  /// close button, Alt+F4, the taskbar) and leaves the window open: closing it
+  /// is the app's to do. Flutter's own exit request (`onExitRequested`) isn't
+  /// sent while the process has a second top-level window, hidden ones
+  /// included: Windows leaves one ('WorkerW') after every file dialog, and the
+  /// window then closed without a save.
+  Future<void> takeClose(void Function() onCloseRequested) {
+    _onCloseRequested = onCloseRequested;
+    return _invoke('takeClose');
+  }
+
   Future<void> _onCall(MethodCall call) async {
     if (call.method == 'state' && call.arguments is Map) {
       state = WindowFrameState.fromMap(call.arguments as Map<Object?, Object?>);
       onState?.call(state);
     } else if (call.method == 'ncPointerDown') {
       onNcPointerDown?.call();
+    } else if (call.method == 'closeRequested') {
+      _onCloseRequested?.call();
     }
   }
 

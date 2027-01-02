@@ -348,7 +348,7 @@ class _TrackerItemDialogState extends State<TrackerItemDialog> {
     runSpacing: 4,
     children: [
       for (final (v, label, tip) in entries)
-        Tooltip(
+        NotedTooltip(
           message: tip,
           child: ChoiceChip(
             key: ValueKey('$keyPrefix-${v ?? 'none'}'),
@@ -467,7 +467,7 @@ class _TrackerItemDialogState extends State<TrackerItemDialog> {
         _label('Phase'),
         Align(
           alignment: Alignment.centerLeft,
-          child: Tooltip(
+          child: NotedTooltip(
             message: 'Turn this top-level item into a Later phase. Unsaved edits above stay in this dialog.',
             child: OutlinedButton(
               key: const ValueKey('flow-make-phase'),

@@ -2,7 +2,7 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-// WebDAV in the app's shell: About and the settings menu offered with a WebDAV
+// WebDAV in the app's shell: About's section with a WebDAV
 // controller and no Microsoft account, the whole app's tree, the guard's question in Home, and what starts
 // when Noted owns its data.
 
@@ -24,6 +24,7 @@ import 'support/onedrive_world.dart';
 import 'support/real_io.dart';
 import 'support/webdav_world.dart';
 import 'support/notebook_folder.dart';
+import 'support/settle_saves.dart';
 
 void main() {
   late WebDavWorld w;
@@ -67,7 +68,7 @@ void main() {
   );
 
   testWidgets(
-    'the settings menu offers About with a WebDAV controller alone, and not with neither',
+    'the settings menu offers About, with its WebDAV section only where there is a controller',
     (t) async {
       await build(t);
       final settings = AppSettings(null);
@@ -90,7 +91,9 @@ void main() {
       );
       await t.tap(find.byKey(const ValueKey('settings-menu')));
       await t.pumpAndSettle();
-      expect(find.byKey(const ValueKey('settings-about')), findsNothing);
+      await t.tap(find.byKey(const ValueKey('settings-about')));
+      await t.pumpAndSettle();
+      expect(find.byKey(const ValueKey('dav-section')), findsNothing);
       await finish(t);
     },
   );
@@ -127,7 +130,7 @@ void main() {
       w.runner.guardQuestion = q;
       await t.runAsync(() => w.sync.start());
       await t.pumpWidget(scoped(Home(notebook: w.nb)));
-      await t.runAsync(() => realIoPause(50));
+      await pumpUntil(t, () => find.text('WebDAV says 1 page was removed.').evaluate().isNotEmpty, 'the guard question');
       await t.pumpAndSettle();
       expect(find.text('WebDAV says 1 page was removed.'), findsOneWidget);
       expect(find.text('OneDrive says 1 page was removed.'), findsNothing);
@@ -183,6 +186,7 @@ void main() {
           settings: AppSettings(file),
         );
         expect(await cleaner.cleanKeychainOnce(), isTrue);
+        // no-fixed-wait: a negative check, the start's own step deletes no second time.
         await Future<void>.delayed(const Duration(milliseconds: 20));
         expect(deletes, 1);
       },

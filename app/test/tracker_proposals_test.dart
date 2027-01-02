@@ -100,19 +100,6 @@ void main() {
     return null;
   }
 
-  // The readings that the set-up's own changes ask for a moment later (the steward's
-  // among them, which tells the listeners) are over.
-  Future<void> quiet() async {
-    final still = Stopwatch()..start();
-    void told() => still.reset();
-    nb.addListener(told);
-    await until(() {
-      if (nb.trackerBusyForTest || nb.inFlightForTest != null) still.reset();
-      return still.elapsedMilliseconds > 300;
-    }, what: 'the readings after the set-up');
-    nb.removeListener(told);
-  }
-
   Future<AiLinkResponse> tool(String code, String op, [Map<String, Object?> args = const {}]) =>
       nb.handleAiLink(AiLinkSteward(code: code, session: 's', app: 'Test', stewardOp: op, args: args));
 
@@ -208,6 +195,24 @@ void main() {
 
   TrackerProposalStatus statusOf(String page, String box, String id) =>
       nb.trackerProposalsFor(page, box).firstWhere((v) => v.proposal.id == id).state.status;
+
+  // The setup's page saves ask for a steward reading 100 ms later (no seam
+  // shows that timer), and a reading always tells the notebook's listeners.
+  // Waits until every reading asked for has ended, so that what a listener
+  // hears next is the test's own.
+  Future<void> setupEnded() async {
+    final asked = NotebookSteward.refreshedForTest = [];
+    addTearDown(() => NotebookSteward.refreshedForTest = null);
+    bool idle() => !nb.trackerBusyForTest && nb.inFlightForTest == null;
+    int before;
+    do {
+      await until(idle, what: 'the work the setup started');
+      before = asked.length;
+      // no-fixed-wait: not a guess: timers fire in order, so one of the same length set now ends after any set before.
+      await Future<void>.delayed(const Duration(milliseconds: 100));
+      await until(idle, what: 'the readings the setup asked for');
+    } while (asked.length > before);
+  }
 
   group('approve and reject', () {
     late String code, page, box;
@@ -1224,7 +1229,7 @@ void main() {
       await nb.flush();
       expect(nb.trackerProposalsFor(page, box).map((v) => v.proposal.id), ['synced001'], reason: 'no refresh call: the check of the file did it');
       expect(nb.trackerPendingCount(binderPath), 1);
-      await quiet();
+      await setupEnded();
       var told = 0;
       void listener() => told++;
       nb.addListener(listener);
@@ -1238,7 +1243,7 @@ void main() {
     test('N-1: a member that is no array tells nobody however often it is read', () async {
       final text = savedBinder().write();
       File('$binderPath/$binderFileName').writeAsStringSync(text.replaceFirst(RegExp(r'\}\s*$'), ',"trackerProposals":"x"}\n'));
-      await quiet();
+      await setupEnded();
       var told = 0;
       void listener() => told++;
       nb.addListener(listener);
@@ -1829,6 +1834,7 @@ void main() {
       final id = idOf(await propose(code, page, box, [_idea]));
       await nb.refreshTrackerProposals(binderPath);
       await nb.rejectTrackerProposal(binderPath, id);
+      await setupEnded();
       var told = 0;
       void listener() => told++;
       nb.addListener(listener);
