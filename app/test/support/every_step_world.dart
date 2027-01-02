@@ -613,6 +613,15 @@ void _shownWithFiles(World w) {
   }
 }
 
+/// Whether the recovery entry [f] is one of [p] and holds its words.
+bool _keeps(File f, StartPage p) {
+  final entry = jsonDecode(f.readAsStringSync()) as Map<String, Object?>;
+  return entry['pageId'] == p.id &&
+      readPage(entry['page']! as String).nodes.whereType<BoxRecord>().any(
+        (b) => b.snapshotText == p.marker,
+      );
+}
+
 /// Every page is listed, and its file and attachments are in one folder.
 void _together(World w) {
   for (final p in w.pagesAtStart) {
@@ -621,8 +630,8 @@ void _together(World w) {
     if (folder == null) {
       final entry = RegExp('recovery/${p.id}-[0-9a-f]+\\.entry\$');
       if (w.operation.mayWait.contains(p.id) &&
-          Directory('${w.real}/app/recovery').listSync().any(
-            (f) => entry.hasMatch(f.path.replaceAll(r'\', '/')),
+          Directory('${w.real}/app/recovery').listSync().whereType<File>().any(
+            (f) => entry.hasMatch(f.path.replaceAll(r'\', '/')) && _keeps(f, p),
           )) {
         continue;
       }

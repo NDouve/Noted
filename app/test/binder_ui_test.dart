@@ -159,10 +159,12 @@ void main() {
     await tester.tap(find.byKey(const ValueKey('cover-title')));
     await tester.pump();
     await tester.tap(find.byKey(ValueKey('cover-color-${binderPalette[4]}')));
-    await settle(tester);
 
-    // The folder may have taken the title by now.
-    final saved = await tester.runAsync(() => BinderStore(Directory(nb.binders.single.path)).read());
+    // The folder follows the binder's new name.
+    await until(tester, () => nb.binders.single.path.endsWith('Projects'));
+    final renamed = Directory(nb.binders.single.path);
+    expect(renamed.path, endsWith('Projects'));
+    final saved = await tester.runAsync(() => BinderStore(renamed).read());
     final got = (saved! as BinderFound).binder;
     expect([got.title, got.owner, got.description, got.color], [
       'Projects',
