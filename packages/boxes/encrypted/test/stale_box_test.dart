@@ -304,6 +304,91 @@ void main() {
       await frames(t);
     });
 
+    // Text typed in the box, with a step to undo, to redo, or both.
+    Future<EditorState> typed(WidgetTester t, {bool undone = false}) async {
+      final editor = await edit(t);
+      await editor.insertTextAtCurrentSelection('ONE');
+      await t.pump(const Duration(seconds: 2));
+      if (undone) editor.undoManager.undo();
+      await frames(t);
+      return editor;
+    }
+
+    // The notice is on screen [times] (0 or 1) with none waiting behind it.
+    Future<void> said(WidgetTester t, int times) async {
+      await frames(t);
+      final notice = find.text(encryptedHistoryEndedNotice);
+      expect(notice, findsNWidgets(times));
+      if (times == 0) return;
+      final bar = t.widget<SnackBar>(find.ancestor(of: notice, matching: find.byType(SnackBar)));
+      expect((bar.duration, bar.showCloseIcon), (const Duration(seconds: 20), true));
+      ScaffoldMessenger.of(key.currentContext!).removeCurrentSnackBar();
+      await t.pumpAndSettle();
+      expect(notice, findsNothing, reason: 'said once');
+    }
+
+    Future<BoxRecord> rewrappedElsewhere(CanvasController c, {String? body}) async {
+      final kdf = KdfParams.create(salt: newSalt(), memory: 64, iterations: 1);
+      var data = storedData(c.page, 'e');
+      if (body != null) data = data.withBody(sealBodyFor(dataKey, data, body));
+      return encryptedRecord('e', wrappedBy(data, await fakeKek('third passphrase', kdf), kdf), y: 400, rev: 'r-2');
+    }
+
+    for (final undone in [false, true]) {
+      testWidgets('only the editor had ${undone ? 'a Redo' : 'an Undo'}: the change says so', (t) async {
+        await ready(t);
+        await typed(t, undone: undone);
+        expect((c.canUndo, c.canRedo), (false, false), reason: 'nothing in the page history');
+        await t.tap(k('enc-rewrap'));
+        await said(t, 1);
+      });
+    }
+
+    testWidgets('the page and the editor both had steps: said once', (t) async {
+      await stepped(t);
+      await typed(t);
+      await t.tap(k('enc-rewrap'));
+      await said(t, 1);
+    });
+
+    testWidgets('neither had a step: nothing is said', (t) async {
+      await ready(t);
+      await edit(t);
+      await t.tap(k('enc-rewrap'));
+      await said(t, 0);
+    });
+
+    for (final body in [null, 'theirs']) {
+      testWidgets('a synced passphrase${body == null ? '' : ' with a new body'} ends the editor\'s steps: said once', (t) async {
+        await ready(t);
+        await typed(t);
+        sync(c, await rewrappedElsewhere(c, body: body));
+        await said(t, 1);
+      });
+    }
+
+    testWidgets('a synced passphrase, then typing before the frame: said once', (t) async {
+      await ready(t);
+      final editor = await typed(t);
+      sync(c, await rewrappedElsewhere(c));
+      await editor.insertTextAtCurrentSelection('TWO');
+      await said(t, 1);
+    });
+
+    testWidgets('a synced passphrase with no step to lose: nothing is said', (t) async {
+      await ready(t);
+      await edit(t);
+      sync(c, await rewrappedElsewhere(c));
+      await said(t, 0);
+    });
+
+    testWidgets('a synced body under the same passphrase: nothing is said', (t) async {
+      await ready(t);
+      await typed(t);
+      sync(c, encryptedRecord('e', moved.withBody(sealBodyFor(dataKey, moved, 'theirs')), y: 400, rev: 'r-2'));
+      await said(t, 0);
+    });
+
     testWidgets('the editor\'s own Undo and Redo end with it; the text, the caret and the next steps don\'t', (t) async {
       for (final elsewhere in [false, true]) {
         final rewrap = await ready(t);

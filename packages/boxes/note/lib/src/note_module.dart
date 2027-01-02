@@ -428,9 +428,7 @@ class _NoteEditorState extends State<_NoteEditor>
       const NoteCodec().isEmpty(NoteData(data.decode()! as Map<String, Object?>));
 
   void _clearHistory([EditorState? editor]) {
-    final steps = (editor ?? _editor)?.undoManager;
-    steps?.undoStack.clear();
-    steps?.redoStack.clear();
+    widget.options.forgetSteps(editor ?? _editor);
     _canvas?.editorHistory.changed();
   }
 

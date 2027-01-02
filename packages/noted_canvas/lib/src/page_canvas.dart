@@ -58,7 +58,7 @@ const double autoPanMaxSpeed = 3000;
 
 /// Said when ink starts in an unlocked encrypted box (0024).
 const String inkInPrivateBoxNotice =
-    'Handwriting can\'t be encrypted yet, so nothing was drawn. To draw over this box, lock it first.';
+    'Handwriting can’t be encrypted yet, so nothing was drawn. To draw over this box, lock it first.';
 
 /// A page's freeform canvas (0002, 0003).
 ///

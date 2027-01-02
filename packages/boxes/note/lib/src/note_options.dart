@@ -41,6 +41,7 @@ final class NoteEditorOptions {
     this.lockSignal,
     this.flushSignal,
     this.clearHistorySignal,
+    this.stepsForgotten,
     this.privateInput = false,
     this.documentCurrent,
     this.cutRefused,
@@ -88,6 +89,9 @@ final class NoteEditorOptions {
   /// text, caret and generation. It may fire in a build. Null: never.
   final Listenable? clearHistorySignal;
 
+  /// Called when the editor forgets steps it had, to undo or redo. Never their text.
+  final VoidCallback? stepsForgotten;
+
   /// Whether the host's record still holds what this editor shows. A Cut
   /// deletes only while it returns true (a sync may have replaced the record
   /// while the Cut waited for its copy). Null: always.
@@ -118,6 +122,15 @@ final class NoteEditorOptions {
 
 /// Binding an editor to the signals of its host.
 extension NoteEditorSignals on NoteEditorOptions {
+  /// Empties the Undo and Redo of [editor], telling [stepsForgotten] if it had steps.
+  void forgetSteps(EditorState? editor) {
+    final steps = editor?.undoManager;
+    if (steps == null) return;
+    if (steps.undoStack.isNonEmpty || steps.redoStack.isNonEmpty) stepsForgotten?.call();
+    steps.undoStack.clear();
+    steps.redoStack.clear();
+  }
+
   void listen({required VoidCallback flush, required VoidCallback clearHistory}) {
     flushSignal?.addListener(flush);
     clearHistorySignal?.addListener(clearHistory);
