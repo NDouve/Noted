@@ -779,7 +779,11 @@ String? consumedCopyHeld(
     final same = sameBoxVersion(d, c);
     final end = d.id == c.id ? ownEnds[c.id] : null;
     final derived = _derivedFrom(d, c) || (end != null && d.rev == end.rev && sameBoxContent(d, end));
-    return same || derived || _records(d, c);
+    if (same || derived || _records(d, c)) return true;
+    // Recorded with another place or size, it is open and offered all the same,
+    // and merging it again would put it over the version shown. Never a sealed
+    // one: such a record may lack the seal.
+    return !c.isSealed && d.conflicts.any((k) => !k.deleted && k.node != null && _nodeIsVersion(k.node!, c));
   }
 
   String? holds(BoxRecord c, BoxRecord d) {

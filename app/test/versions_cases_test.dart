@@ -492,6 +492,30 @@ void main() {
     }
   });
 
+  // Keep the other version also takes the dropped side's revocations, so the kept
+  // box is a new revision made from the version taken.
+  group('(h) Keep the other version on an AI box whose settings are merged', () {
+    keeps('the version kept stays shown, with the code taken away', (w) async {
+      final device = w.devices[0] as NotebookDevice;
+      final page = readPage(device.read(_file)!);
+      final r = _aiBox('R', 'r-r', revoked: false);
+      final c = _aiBox('C', 'r-c', revoked: true);
+      final edited = r.withContent(data: c.data!, dataVersion: c.dataVersion, snapshotText: c.snapshotText, newRev: 'r-c', device: 'B', at: 1);
+      await w.leave(0);
+      await putBack(w, 0, writePage(page.insertNode(edited.withConflicts([BoxConflict.other(node: r.toRaw(), at: 1)]))));
+      device.put('p/$firstPage-PCB.canvas', writePage(page.insertNode(edited)));
+      await device.arrived(['p/$firstPage-PCB.canvas']);
+      await w.open(0, firstPage, isQuiet: false);
+      expect(await w.settle(0, 'ai', Choice.keepOther, isQuiet: false), isTrue);
+      await w.leave(0, isQuiet: false);
+      await w.wait(0, const Duration(minutes: 10));
+      final after = readPage(device.read(_file)!).node('ai')! as BoxRecord;
+      expect(after.snapshotText, r.snapshotText, reason: 'the version kept is shown');
+      expect(_isRevoked(device.read(_file)!), isTrue);
+      expect(after.baseRev, r.rev, reason: 'the settings were merged in');
+    });
+  });
+
   // These never have more than one kept edit of a page, so nothing here says what
   // happens to two.
   group('(g) in part: one kept edit of a page, and the page moved', () {
@@ -551,6 +575,23 @@ void main() {
       await w.older(0, _file, kept);
       await w.wait(0, const Duration(minutes: 2));
     });
+
+    // B merged A's copy too, so B has a mark of it: its page records the copy's
+    // version, and the re-check mustn't put that over the one kept on A.
+    for (final restarts in [false, true]) {
+      keeps('both devices merged the copy: the other version kept on one stays on the other${restarts ? ', after a restart' : ''}', (w) async {
+        await w.typeOver(0, _code);
+        await w.move(1, _code);
+        for (final d in [1, 0, 1, 0, 1, 1]) {
+          await w.deliver(d);
+        }
+        expect(await w.settle(0, _code, Choice.keepOther), isTrue);
+        await w.deliver(0);
+        await w.deliver(1);
+        if (restarts) await w.restart(1);
+        await w.wait(1, const Duration(minutes: 2));
+      });
+    }
 
     // Nothing in the files says yet that a choice was made, so merging the copy
     // again is what brings back the version the other device kept.

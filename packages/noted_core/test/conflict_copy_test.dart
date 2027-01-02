@@ -620,6 +620,27 @@ void main() {
       expect(consumedCopyHeld(pageOf([other]), copy, topOfChain: false), isNotNull);
     });
 
+    test('a version recorded at another place is held, not a sealed one nor a deletion', () {
+      // The box on disk shows another version and records a's, moved since.
+      BoxRecord recording(String deleted) => BoxRecord.create(
+        id: 'a',
+        typeId: 'test.plain',
+        dataVersion: 1,
+        bounds: const Bounds(0, 0, 100, 50),
+        data: RawJson.encode('other'),
+        snapshotText: 'snap:other',
+        rev: 'r-other',
+      ).withConflicts([
+        BoxConflict.tryRead(
+          RawJson.parse('{"node":${a.withBounds(const Bounds(8, 4, 100, 50)).toRaw().text},"at":1$deleted}'),
+        )!,
+      ]);
+      expect(consumedCopyHeld(pageOf([recording('')]), pageOf([a]), topOfChain: false), isNull);
+      final sealed = a.withSeal(BoxSeal(rev: a.rev, at: 5, by: 'steward'));
+      expect(consumedCopyHeld(pageOf([recording('')]), pageOf([sealed]), topOfChain: false), isNotNull);
+      expect(consumedCopyHeld(pageOf([recording(',"deleted":true')]), pageOf([a]), topOfChain: false), isNotNull);
+    });
+
     test('equal revs without the copy\'s recorded conflict fail, with it pass', () {
       final copy = pageOf([conflicted]);
       expect(conflicted.rev, a.rev);
