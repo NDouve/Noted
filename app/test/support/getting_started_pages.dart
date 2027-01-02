@@ -543,8 +543,10 @@ final List<GuidePage> guidePages = () {
         'A binder is an ordinary folder, with one .canvas file for each page and a folder of '
             'attached files beside a page that has them.',
         'To back it up, copy the folder or save it as one .zip file.',
+        'To remove this guide, choose Remove from sidebar in the binder\'s Binder options menu; '
+            'its folder stays on disk until you delete it.',
       ],
-      introHeight: 104,
+      introHeight: 125,
       example: (top) => [
         code(
           _box(20),
