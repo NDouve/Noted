@@ -392,10 +392,54 @@ class CanvasController extends ChangeNotifier {
     return true;
   }
 
+  (String, String Function())? _typed;
+
+  // The box made for typed text, until its editing is first recorded.
+  String? _typedBox;
+
+  /// Host only. [text] gives what was typed before box [id]'s editor had the
+  /// keyboard, the box having been made for it (0318).
+  void offerTypedText(String id, String Function() text) {
+    _typed = (id, text);
+    _typedBox = id;
+  }
+
+  /// Host only. The editor never took the offered text (the box holds it).
+  void dropTypedText() => _typed = _typedBox = null;
+
+  /// The text box [id] was made of by typing, once, or null (Box API 0.36,
+  /// additive). A module that gives [BoxModule.dataForTypedText] asks once its
+  /// editor has the keyboard and a caret: the box holds the text already, and
+  /// the editor puts the caret after it.
+  String? takeTypedText(String id) {
+    final typed = _typed;
+    if (typed == null || typed.$1 != id) return null;
+    _typed = null;
+    return typed.$2();
+  }
+
   /// Creates a box of the default type with its top-left corner at [at].
   /// Throws a [StateError] on a read-only controller.
   BoxRecord createBoxAt(Bounds at) {
     if (_readOnly) throw StateError('The page is read-only.');
+    final box = _newBox(at);
+    addTypedBox(box, open: true);
+    return box;
+  }
+
+  /// Host only. A box of the default type at [at] holding [data], not in the
+  /// page (0318).
+  BoxRecord newTypedBox(Bounds at, Object? data) => withTypedData(_newBox(at), data);
+
+  /// Host only. [box], made by [newTypedBox], with [data] instead.
+  BoxRecord withTypedData(BoxRecord box, Object? data) =>
+      commitBox(box, modules.defaultModule.codec, data, device: deviceName, at: _stampTime);
+
+  /// Host only. [box] where the page's layout would put it.
+  BoxRecord laidOut(BoxRecord box) => _reflowed(_page.insertNode(box)).node(box.id)! as BoxRecord;
+
+  // A new box of the default type with its top-left corner at [at].
+  BoxRecord _newBox(Bounds at) {
     final codec = modules.defaultModule.codec;
     // On a managed page a click-created note gets a layout: the area from the
     // click's x and its place in the flow from the click's y.
@@ -414,13 +458,21 @@ class CanvasController extends ChangeNotifier {
         BoxLayout(area: area, order: orderKeyForY(_page, at.y)).toRaw(),
       );
     }
-    _history.record(PageChange.added(box.id));
-    _focusViewId = null;
-    _selectedId = box.id;
-    _multi.clear();
-    _autofocusId = box.id;
-    _set(_page.insertNode(box));
     return box;
+  }
+
+  /// Host only. Puts [box] on the page as one undo step; with [open] it is
+  /// selected and its editor takes the keyboard.
+  void addTypedBox(BoxRecord box, {required bool open}) {
+    if (_readOnly) return;
+    _history.record(PageChange.added(box.id));
+    if (open) {
+      _focusViewId = null;
+      _selectedId = box.id;
+      _multi.clear();
+      _autofocusId = box.id;
+    }
+    _set(_page.insertNode(box));
   }
 
   /// Selects box [id] alone (or nothing), which also ends a multi-selection.
@@ -1021,6 +1073,13 @@ class CanvasController extends ChangeNotifier {
       SchedulerBinding.instance.addPostFrameCallback((_) => _draftsEndedIn(id));
       SchedulerBinding.instance.scheduleFrame();
     }
+    // Its first editing session is over, or dropped: after this turn, in which
+    // it may still record its step, a later edit is a step of its own.
+    if (id != null && id == _typedBox) {
+      scheduleMicrotask(() {
+        if (_typedBox == id && !_editorCommits.containsValue(id)) _typedBox = null;
+      });
+    }
     if (_editorCommits.isNotEmpty) return;
     SchedulerBinding.instance.addPostFrameCallback((_) => _notify());
     SchedulerBinding.instance.scheduleFrame();
@@ -1044,6 +1103,13 @@ class CanvasController extends ChangeNotifier {
   /// before its session ended, and Redo applies it.
   bool recordContentStep(String id, BoxEdit undo, {bool undone = false}) {
     if (_disposed || _page.node(id) is! BoxRecord) return false;
+    // The first typing in a note made by typing (0318) is one step with the
+    // note: undoing its addition takes the text too.
+    if (!undone && id == _typedBox && _history.lastAdded(id)) {
+      _typedBox = null;
+      _notify();
+      return true;
+    }
     final change = PageChange.content(id, undo);
     undone ? _history.recordUndone(change) : _history.record(change);
     _notify();

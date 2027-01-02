@@ -266,4 +266,54 @@ void main() {
     await swap();
     expect((nb.heldPagesFor(folder), nb.binderHasUnsavedEdits(folder), nb.editWaits(folder, page)), (0, false, false));
   });
+
+  group('edits of the first binder are on screen, and the other binder has a page of the same id:', () {
+    // The edits, kept before the other binder came: as [change] makes them.
+    Future<void> left([PageMeta Function(PageMeta m)? change]) async {
+      final p = titled('Of Work');
+      await store().write(folder: folder, page: p.withMeta(change?.call(p.meta) ?? p.meta), baseText: text, time: DateTime.utc(2026), freshSlot: true);
+      await swap();
+    }
+
+    Future<void> show() async {
+      await replay();
+      await nb.openKept(nb.recoveryDamaged.firstWhere((u) => nb.canOpenKept(u.path)).path);
+      expect((nb.current!.page.meta.title, nb.currentId == page), ('Of Work', false), reason: 'set-up');
+    }
+
+    test('the pages under that page keep their AI access, also after the edits are left', () async {
+      await left();
+      await nb.setBinderAiAccess(folder, AiAccess.open);
+      await nb.setAiAccess(page, AiAccess.open);
+      final under = await nb.createPage(parentId: page);
+      await nb.open(loose);
+      await nb.flush();
+      expect(nb.aiAccessFor(under).value, AiAccess.open, reason: 'set-up');
+      await show();
+      expect(nb.aiAccessFor(under).value, AiAccess.open);
+      await nb.open(loose);
+      expect(nb.aiAccessFor(under).value, AiAccess.open);
+    });
+
+    test('a box type that is off on the page above the edits is off on them', () async {
+      final above = PageMeta.create(id: newId(), title: 'Above', order: 5).withBoxType(aiBoxTypeId, false);
+      await left((m) => m.withParent(above.id));
+      File('$work/${above.id}.canvas').writeAsStringSync(writePage(NotedPage.create(above)));
+      await nb.filesChanged({'$work/${above.id}.canvas'});
+      await nb.checkFolders();
+      expect(nb.disallowedBoxTypesFor(above.id), {aiBoxTypeId}, reason: 'set-up');
+      expect(nb.disallowedBoxTypesFor(page), isEmpty, reason: 'set-up');
+      await show();
+      expect(nb.disallowedBoxTypesFor(nb.currentId!), {aiBoxTypeId});
+      expect(nb.current!.disallowedTypes, contains(aiBoxTypeId));
+    });
+
+    test('the binder\'s choice of what AI may do counts for the edits', () async {
+      await left((m) => m.withAiAccess(AiAccess.open));
+      await nb.setBinderAiAccess(folder, AiAccess.guarded);
+      await nb.flush();
+      await show();
+      expect(nb.aiAccessFor(nb.currentId!).value, AiAccess.guarded);
+    });
+  });
 }

@@ -822,6 +822,7 @@ void main() {
 
     test('a folder that cannot be read refuses a delete whole, with the can-not-be-read text', () async {
       final (nb, a, _) = await scanned();
+      await nb.attachments?.scanIdle; // the open page's own scan asks for what it can't read
       final src = assetsOf(pages, a);
       put(src, name, good);
       put(Directory('${src.path}${sep}sub'), name2, good2);

@@ -430,7 +430,7 @@ void main() {
       final missed = service.log.entries().where((e) => e.op == AiActivityOp.approvalMissed).toList();
       expect(missed, hasLength(1));
       expect(missed.single.result, 'timeout');
-      expect(missed.single.extra['asked'], startsWith('confirm settings for'));
+      expect(missed.single.extra['asked'], 'confirm settings for box $box');
       expect(missed.single.extra['id'], matches(RegExp(r'^[0-9a-f]{16}$')));
       expect(flashes.first, isTrue);
       expect(flashes.last, isTrue, reason: 'the flash is kept after a miss');
@@ -483,11 +483,16 @@ void main() {
     int total() => missed().fold(0, (n, e) => n + (e.extra['count'] as int? ?? 1));
     List<int> counts() => [for (final e in missed()) e.extra['count'] as int? ?? 1];
 
+    // By its id, never its first line, which is the user's text (R-3).
+    void namedById(({String code, String a, String b}) t) =>
+        expect([for (final e in missed()) e.extra['asked']], unorderedEquals(['confirm settings for box ${t.a}', 'confirm settings for box ${t.b}']));
+
     test('on a write: one notice per box, and a repeat merges', () async {
       final t = await twoUnconfirmed();
       expectCode(await move(t.code, t.a), AiLinkCode.timeout);
       expectCode(await move(t.code, t.b), AiLinkCode.timeout);
       expect(counts(), [1, 1]);
+      namedById(t);
       expectCode(await move(t.code, t.a), AiLinkCode.timeout);
       expect(counts(), [1, 2]);
     });
@@ -528,6 +533,7 @@ void main() {
         await until(() => total() > before, what: 'the missed approval record');
       }
       expect(counts(), [1, 1]);
+      namedById(t);
     });
 
     test('at startup, after Noted was closed: one notice per box', () async {
@@ -546,6 +552,7 @@ void main() {
       await until(() => total() == 2, what: 'both missed approval records');
       expect(asked.where((r) => r.closedApp), hasLength(2));
       expect(counts(), [1, 1]);
+      namedById(t);
     });
   });
 

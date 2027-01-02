@@ -771,9 +771,7 @@ void main() {
       });
     }
 
-    test('a page code, which the box\'s settings don\'t decide, reads the page as before', () async {
-      setSettings(settingsWith());
-      record('encrypted');
+    test('a page code, which the box\'s settings don\'t decide, reads nothing of the box, and the rest of the page', () async {
       File('${data.path}/ai-access.json').writeAsStringSync(
         jsonEncode({
           'format': 1,
@@ -782,9 +780,49 @@ void main() {
           ],
         }),
       );
-      final out = await toolbox().readPage(Ids.aiOpen, code: token(_id));
-      expect(out.isError, isFalse, reason: out.text);
-      expect(out.text, contains('okapi from A'));
+      final before = File(path()).readAsStringSync();
+      for (final key in ['encrypted', 'cipher', null]) {
+        for (final depth in [1, 2]) {
+          File(path()).writeAsStringSync(before);
+          setSettings(settingsWith());
+          record(key, depth: depth);
+          final where = '$key at depth $depth';
+          // With the page's code, and the Open page without one.
+          for (final code in [token(_id), null]) {
+            final t = toolbox();
+            final page = await t.readPage(Ids.aiOpen, code: code), box = await t.readBox('aiA', code: code), found = await t.search('okapi', code: code);
+            for (final out in [await t.listPages(code: code), page, box, found]) {
+              expect(out.isError, isFalse, reason: out.text);
+              if (key != null) expect(out.text, isNot(contains('okapi from A')), reason: where);
+            }
+            expect(page.text, allOf(contains('okapi note'), contains('okapi from B')), reason: where);
+            expect(found.text, allOf(contains('okapi note'), contains('okapi from B')), reason: where);
+            if (key == null) {
+              for (final out in [page, box, found]) {
+                expect(out.text, contains('okapi from A'));
+              }
+              expect(box.text, contains('revision: '));
+              continue;
+            }
+            expect(page.text, contains('**encrypted** · box `aiA`\n\n[encrypted box]\n'), reason: where);
+            expect(box.text, '**encrypted** · box `aiA`\n\n[encrypted box]', reason: where);
+          }
+        }
+      }
+    });
+
+    test('is in no merge request and has no revision, whichever version has the mark', () async {
+      final before = File(path()).readAsStringSync();
+      for (final key in [null, 'encrypted', 'cipher']) {
+        for (final depth in [1, 2]) {
+          File(path()).writeAsStringSync(before);
+          setSettings(settingsWith());
+          record(key, depth: depth);
+          final tools = NotedTools(await NotedLibrary.load(data));
+          expect(tools.conflictVersions(Ids.aiOpen, 'aiA'), key == null ? isNotNull : isNull, reason: '$key at depth $depth');
+          expect(tools.contentRevision(aiA()), key == null ? isNotNull : isNull, reason: '$key at depth $depth');
+        }
+      }
     });
   });
 }

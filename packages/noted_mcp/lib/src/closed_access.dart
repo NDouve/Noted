@@ -12,7 +12,9 @@ import 'package:noted_core/noted_core_read.dart';
 import 'closed_write_result.dart';
 import 'closed_writer.dart';
 import 'library.dart';
+import 'rollover_plan.dart';
 import 'running_probe.dart';
+import 'steward_watch.dart';
 import 'tools.dart';
 
 part 'closed_newer.dart';
@@ -1278,14 +1280,30 @@ final class ClosedAccess {
   // reading ([LibraryPage.disallowed]: every copy above the page counts, and a
   // page the library refuses for a field that is there twice, which no chain
   // built here reaches), and by the chain. [header]: the page's own header as
-  // its bytes hold it now, if not the library's.
+  // its bytes hold it now, if not the library's; no when it was moved since.
   bool _typeAllowed(NotedLibrary library, LibraryPage page, String typeId, {PageMeta? header}) =>
+      !_moved(page, header) &&
       !page.disallowed.contains(typeId) &&
       effectiveBoxTypeAllowed(
         typeId,
         [header ?? page.page.meta, ..._chain(library, page).metas.skip(1)],
         binder: page.location.binder,
       ).allowed;
+
+  // Whether [header], [page]'s as its bytes hold it now, names another parent
+  // than the library's: the chain built here isn't the page's own then.
+  static bool _moved(LibraryPage page, PageMeta? header) => header != null && header.parentId != page.page.meta.parentId;
+
+  // Why the steward doesn't reach [page] with [header] as its own header, by the
+  // chain as it is now; null if it does.
+  AiLinkError? _reachRefusal(NotedLibrary library, LibraryPage page, PageMeta header) {
+    final chain = [header, ..._chain(library, page).metas.skip(1)];
+    return !_moved(page, header) &&
+            stewardReaches(effectiveAiAccess(chain, binder: page.location.binder).value) &&
+            !library.isAmbiguous(header.id)
+        ? null
+        : AiLinkError(AiLinkCode.noBox, stewardNotReachableText);
+  }
 
   _Chain _chain(NotedLibrary library, LibraryPage page) {
     final same = {
@@ -1373,7 +1391,7 @@ final class ClosedAccess {
     // A children field of an unknown shape is kept as it is: refused, not rewritten.
     if (aiWriteRefusal(json, aiWrite) != null) return AiLinkCode.notWritable;
     final next = applyAiWrite(json, aiWrite);
-    final device = _computerName();
+    final device = computerName();
     final String? spliced;
     try {
       spliced = spliceBoxContent(
@@ -1710,7 +1728,7 @@ final class ClosedAccess {
         await NotedLibrary.stewardPageFiles(identity, l.path, (page) {
           final listed = library.page(page.id);
           final chain = [page.meta, if (listed != null) ..._chain(library, listed).metas.skip(1)];
-          if (listed != null && listed.disallowed.contains(stewardBoxTypeId)) return false;
+          if (listed != null && (_moved(listed, page.meta) || listed.disallowed.contains(stewardBoxTypeId))) return false;
           return effectiveBoxTypeAllowed(stewardBoxTypeId, chain, binder: l.binder).allowed;
         }),
       );
@@ -1943,11 +1961,7 @@ final class ClosedAccess {
     if (!plan.checkReach) return null;
     final entry = parsed == null ? null : _inBinder(library, parsed.id, checked.binder);
     if (parsed == null || entry == null) return _error(AiLinkCode.noBox);
-    final chain = [parsed.meta, ..._chain(library, entry).metas.skip(1)];
-    if (!stewardReaches(effectiveAiAccess(chain, binder: entry.location.binder).value) || library.isAmbiguous(parsed.id)) {
-      return AiLinkError(AiLinkCode.noBox, stewardNotReachableText);
-    }
-    return null;
+    return _reachRefusal(library, entry, parsed.meta);
   }
 
   // The bytes of [text], keeping a leading byte order mark as it was.
@@ -1979,7 +1993,7 @@ final class ClosedAccess {
     }
 
     final notReachable = AiLinkError(AiLinkCode.noBox, stewardNotReachableText);
-    final device = _computerName();
+    final device = computerName();
     final at = device == null ? null : _clock().millisecondsSinceEpoch;
 
     // The inbox record with [change] applied, as a plan.
@@ -2228,9 +2242,7 @@ final class ClosedAccess {
       if (mode != null && mode != 'ops') return AiLinkError(AiLinkCode.badRequest, 'A flow box takes no mode (or "ops").');
     }
     if (op == 'create_flow_box') {
-      if (!_typeAllowed(library, page, flowTypeId)) {
-        return _error(AiLinkCode.notWritable);
-      }
+      if (!_typeAllowed(library, page, flowTypeId)) return _error(AiLinkCode.notWritable);
       final view = str('view') ?? FlowView.roadmap.value;
       final probe = stewardNewFlowData(flowOps, code: c.code.id, view: view, stewardId: c.stewardId);
       if (probe is FlowOpError) return AiLinkError(AiLinkCode.badRequest, probe.message);
@@ -2244,9 +2256,7 @@ final class ClosedAccess {
           final parsed = text == null ? null : _parse(text);
           if (text == null || parsed == null || parsed.id != page.id) return _error(AiLinkCode.noBox);
           // The header just read, not the library's: a restriction written since.
-          if (!_typeAllowed(library, page, flowTypeId, header: parsed.meta)) {
-            return _error(AiLinkCode.notWritable);
-          }
+          if (!_typeAllowed(library, page, flowTypeId, header: parsed.meta)) return _error(AiLinkCode.notWritable);
           final made = stewardNewFlowData(flowOps, code: c.code.id, view: view, stewardId: c.stewardId);
           if (made is! FlowOpsApplied) return _error(AiLinkCode.saveFailed);
           final record = _managedNew(
@@ -2275,9 +2285,7 @@ final class ClosedAccess {
       if (args['content'] != null || args['ops'] != null || args['view'] != null) {
         return AiLinkError(AiLinkCode.badRequest, stewardAiStartsEmptyText);
       }
-      if (!_typeAllowed(library, page, aiBoxTypeId)) {
-        return _error(AiLinkCode.notWritable);
-      }
+      if (!_typeAllowed(library, page, aiBoxTypeId)) return _error(AiLinkCode.notWritable);
       final id = newId ?? _newRev();
       return _StewardPlan(
         path: page.path!,
@@ -2288,9 +2296,7 @@ final class ClosedAccess {
           final parsed = text == null ? null : _parse(text);
           if (text == null || parsed == null || parsed.id != page.id) return _error(AiLinkCode.noBox);
           // The header just read, not the library's: a restriction written since.
-          if (!_typeAllowed(library, page, aiBoxTypeId, header: parsed.meta)) {
-            return _error(AiLinkCode.notWritable);
-          }
+          if (!_typeAllowed(library, page, aiBoxTypeId, header: parsed.meta)) return _error(AiLinkCode.notWritable);
           final data = stewardNewAiData(c.code.id, stewardId: c.stewardId);
           final record = _managedNew(
             parsed,
@@ -2315,9 +2321,7 @@ final class ClosedAccess {
     }
     if (op == 'create_box') {
       final content = str('content') ?? '';
-      if (!_typeAllowed(library, page, 'noted.note')) {
-        return _error(AiLinkCode.notWritable);
-      }
+      if (!_typeAllowed(library, page, 'noted.note')) return _error(AiLinkCode.notWritable);
       final id = newId ?? _newRev();
       return _StewardPlan(
         path: page.path!,
@@ -2328,9 +2332,7 @@ final class ClosedAccess {
           final parsed = text == null ? null : _parse(text);
           if (text == null || parsed == null || parsed.id != page.id) return _error(AiLinkCode.noBox);
           // The header just read, not the library's: a restriction written since.
-          if (!_typeAllowed(library, page, 'noted.note', header: parsed.meta)) {
-            return _error(AiLinkCode.notWritable);
-          }
+          if (!_typeAllowed(library, page, 'noted.note', header: parsed.meta)) return _error(AiLinkCode.notWritable);
           final data = stewardNewNoteData(content, code: c.code.id, stewardId: c.stewardId);
           final record = _managedNew(
             parsed,
@@ -2589,14 +2591,15 @@ final class ClosedAccess {
 
   // Why the steward's box write can't touch [box] of [parsed] at all: it is
   // encrypted, not supported, conflicted, or its type is disallowed on the page
-  // as the bytes hold it. Null: it can.
+  // as the bytes hold it. Null: it can. A recorded version's mark is a conflict first.
   AiLinkError? _writableRefusal(BoxRecord box, NotedPage parsed, LibraryPage page, _Chain chain) {
-    if (isEncrypted(box) || !isSupportedBox(box, page.disallowed)) return _error(AiLinkCode.notWritable);
-    if (!effectiveBoxTypeAllowed(box.typeId, [parsed.meta, ...chain.metas.skip(1)], binder: page.location.binder).allowed) {
+    if (isEncryptedBox(box) || !isSupportedBox(box, page.disallowed)) return _error(AiLinkCode.notWritable);
+    if (_moved(page, parsed.meta) ||
+        !effectiveBoxTypeAllowed(box.typeId, [parsed.meta, ...chain.metas.skip(1)], binder: page.location.binder).allowed) {
       return _error(AiLinkCode.notWritable);
     }
     if (blocksAiWrite(box)) return AiLinkError(AiLinkCode.conflict, aiConflictText(box));
-    return null;
+    return isEncrypted(box) ? _error(AiLinkCode.notWritable) : null;
   }
 
   // Whether [box]'s data reads as its module reads it ([boxDataReads]). Decoded
@@ -2898,7 +2901,8 @@ final class ClosedAccess {
       path: page.path!,
       result: {'page': page.id, 'box': boxId, 'archive_page': archive.id},
       build: (_) => _error(AiLinkCode.saveFailed),
-      rollover: _RolloverPlan(
+      rollover: RolloverPlan(
+        library: library,
         live: page,
         archive: archive,
         boxId: boxId,
@@ -2925,17 +2929,14 @@ final class ClosedAccess {
 
   // The archive page as [bytes] hold it: still reached by this binder's steward
   // with the chain as it is now, and still allowing the box's type.
-  Future<AiLinkError?> _rolloverArchiveCheck(_StewardChecked c, _RolloverPlan r, List<int> bytes, String typeId) async {
-    final library = await NotedLibrary.load(dataDir);
+  Future<AiLinkError?> _rolloverArchiveCheck(_StewardChecked c, RolloverPlan r, List<int> bytes, String typeId) async {
+    final library = r.library = await NotedLibrary.load(dataDir);
     final text = _text(bytes);
     final parsed = text == null ? null : _parse(text);
     final entry = parsed == null ? null : _inBinder(library, parsed.id, c.binder);
     if (parsed == null || entry == null || parsed.id != r.archive.id) return _error(AiLinkCode.noBox);
-    final chain = [parsed.meta, ..._chain(library, entry).metas.skip(1)];
-    if (!stewardReaches(effectiveAiAccess(chain, binder: entry.location.binder).value) || library.isAmbiguous(parsed.id)) {
-      return AiLinkError(AiLinkCode.noBox, stewardNotReachableText);
-    }
-    if (!_typeAllowed(library, entry, typeId, header: parsed.meta)) {
+    if (_reachRefusal(library, entry, parsed.meta) case final why?) return why;
+    if (!_typeAllowed(library, entry, typeId, header: parsed.meta) || !r.allowedOnDisk(parsed.meta, typeId)) {
       return AiLinkError(AiLinkCode.notWritable, 'The archive page does not allow this kind of box.');
     }
     if (archiveCopyRefusal(parsed) case final why?) return AiLinkError(AiLinkCode.notWritable, why);
@@ -2944,13 +2945,13 @@ final class ClosedAccess {
 
   // The live box's type as the live page [bytes] and the chain above it allow it
   // now (the header and the ancestors are read again, 0111, 0166).
-  Future<AiLinkError?> _rolloverLiveTypeCheck(_StewardChecked c, _RolloverPlan r, List<int> bytes, String typeId) async {
-    final library = await NotedLibrary.load(dataDir);
+  Future<AiLinkError?> _rolloverLiveTypeCheck(_StewardChecked c, RolloverPlan r, List<int> bytes, String typeId) async {
+    final library = r.library = await NotedLibrary.load(dataDir);
     final text = _text(bytes);
     final parsed = text == null ? null : _parse(text);
     final entry = parsed == null ? null : _inBinder(library, parsed.id, c.binder);
     if (parsed == null || entry == null || parsed.id != r.live.id) return _error(AiLinkCode.noBox);
-    if (!_typeAllowed(library, entry, typeId, header: parsed.meta)) return _error(AiLinkCode.notWritable);
+    if (!_typeAllowed(library, entry, typeId, header: parsed.meta) || !r.allowedOnDisk(parsed.meta, typeId)) return _error(AiLinkCode.notWritable);
     return null;
   }
 
@@ -2975,7 +2976,7 @@ final class ClosedAccess {
     required void Function() onCopy,
   }) async {
     final r = plan.rollover!;
-    final device = _computerName();
+    final device = computerName();
     final code = checked.code.id;
     final writer = ClosedWriter(dataDir: dataDir, folders: library.folders)..isGranted = granted;
     final archivePath = r.archive.path!;
@@ -3048,9 +3049,12 @@ final class ClosedAccess {
       copyId = built.box.id;
       rolloverId = r.rolloverId;
       blocks = built.blocks;
+      final watch = StewardWatch(dataDir, r, checked.binder);
       final lastCopy = await _rolloverLastCheck(token, op, args, plan, null, checked, r, arch0.bytes, box0.typeId);
       if (lastCopy != null) return lastCopy;
-      final copied = await writer.replacePage(archivePath, expected: arch0.bytes, text: utf8.encode(out), alive: alive, mayCommit: () => mayCommit(File(archivePath).parent.path), abandonCommit: abandonCommit);
+      if (rolloverSeam != null) await rolloverSeam!('archive-writer', writer);
+      final copied = await writer.replacePage(archivePath, expected: arch0.bytes, text: utf8.encode(out), alive: alive, mayCommit: () => watch.stands(r.library) && mayCommit(File(archivePath).parent.path), abandonCommit: abandonCommit);
+      if (watch.changed) return attempt == 0 ? null : _error(AiLinkCode.busy);
       switch (copied) {
         case PageReplace.done:
           // A file has changed: from here the time limit no longer applies
@@ -3067,16 +3071,17 @@ final class ClosedAccess {
       }
     }
     onCopy(); // every refusal from here says a copy may be there ([ClosedWriteResult.copyMade])
+    bool above(PageMeta m) => r.allowedOnDisk(m, box0.typeId);
     bool archiveHoldsNow() =>
-        ClosedWriter.archiveHoldsFileSync(archivePath, pageId: r.archive.id, boxId: copyId, typeId: box0.typeId, blocks: blocks, rollover: rolloverId);
+        ClosedWriter.archiveHoldsFileSync(archivePath, pageId: r.archive.id, boxId: copyId, typeId: box0.typeId, blocks: blocks, rollover: rolloverId, allowedAbove: above);
     if (rolloverSeam != null) await rolloverSeam!('copied', writer);
 
     // ---- verify, from a fresh read of the archive file ----
     final unverified = AiLinkError(AiLinkCode.busy, aiRolloverUnverifiedText);
     final arch1 = await _readPageFile(archivePath);
-    if (arch1 == null || !archiveHolds(arch1.page, boxId: copyId, typeId: box0.typeId, blocks: blocks, rollover: rolloverId) || arch1.page.id != r.archive.id) {
-      return unverified;
-    }
+    if (arch1 == null || arch1.page.id != r.archive.id) return unverified;
+    if (await _rolloverArchiveCheck(checked, r, arch1.bytes, box0.typeId) case final off?) return off; // before the copy is decoded
+    if (!archiveHolds(arch1.page, boxId: copyId, typeId: box0.typeId, blocks: blocks, rollover: rolloverId, allowedAbove: above)) return unverified;
     if (rolloverSeam != null) await rolloverSeam!('verified', writer);
 
     // ---- clear: re-read, check again, publish; retried on a changed file ----
@@ -3119,10 +3124,11 @@ final class ClosedAccess {
         return AiLinkError(AiLinkCode.notWritable, e.message);
       }
       if (out == null) return _error(AiLinkCode.saveFailed);
+      final watch = StewardWatch(dataDir, r, checked.binder);
       final last = await _rolloverLastCheck(token, op, args, plan, live.bytes, checked, r, null, box.typeId);
       if (last != null) return last;
-      // The archive file read once more, right before the live file moves, and
-      // again right before the old bytes are retired.
+      // The archive file, what is above both pages and the steward's files, read once more right before the live file moves, and
+      // the archive's again right before the old bytes are retired.
       final w = ClosedWriter(dataDir: dataDir, folders: library.folders)..isGranted = granted;
       if (rolloverSeam != null) await rolloverSeam!('live-writer', w);
       var held = true; // the archive held the copy when last asked
@@ -3132,7 +3138,7 @@ final class ClosedAccess {
         expected: live.bytes,
         text: utf8.encode(out),
         alive: alive,
-        mayCommit: () => clearing = (held = archiveHoldsNow()) && mayCommit(File(livePath).parent.path),
+        mayCommit: () => clearing = (held = archiveHoldsNow()) && r.allowedOnDisk(live.page.meta, box.typeId) && watch.stands(r.library) && mayCommit(File(livePath).parent.path),
         abandonCommit: () {
           clearing = false;
           if (!archiveWritten) abandonCommit();
@@ -3150,6 +3156,7 @@ final class ClosedAccess {
           continue;
         case PageReplace.busy || PageReplace.unconfirmed || PageReplace.refused:
           if (!held) return unverified;
+          if (watch.changed) continue; // nothing moved: every check again, on the files as they are
           if (clearing) return AiLinkError(AiLinkCode.busy, aiPublicationUnsureText);
           return _error(res == PageReplace.refused ? AiLinkCode.saveFailed : AiLinkCode.busy);
       }
@@ -3167,7 +3174,7 @@ final class ClosedAccess {
     _StewardPlan plan,
     List<int>? liveBytes,
     _StewardChecked checked,
-    _RolloverPlan r,
+    RolloverPlan r,
     List<int>? archiveBytes,
     String typeId,
   ) async {
@@ -3182,18 +3189,6 @@ final class ClosedAccess {
     final arch = await _readPageFile(r.archive.path!);
     if (arch == null) return _error(AiLinkCode.noBox);
     return _rolloverArchiveCheck(checked, r, arch.bytes, typeId);
-  }
-
-  // The computer's name, as the app stamps it on an edit.
-  static String? _computerName() {
-    String? name;
-    try {
-      name = Platform.localHostname;
-    } on Object {
-      name = null;
-    }
-    if (name == null || name.isEmpty) name = Platform.environment['COMPUTERNAME'];
-    return name == null || name.isEmpty ? null : name;
   }
 }
 
@@ -3329,7 +3324,7 @@ class _StewardPlan {
   });
 
   /// Set for `rollover_box`: the two-file operation ([ClosedAccess._rolloverHeld]).
-  final _RolloverPlan? rollover;
+  final RolloverPlan? rollover;
 
   /// Whether the target page must still be reached on the bytes about to be
   /// published (false for the inbox, reached through the code whatever its
@@ -3346,26 +3341,4 @@ class _StewardPlan {
 
   /// The new bytes from the bytes read under the hold, or an [AiLinkError].
   final Object Function(List<int> bytes) build;
-}
-
-// What a closed rollover_box works on (task 8).
-class _RolloverPlan {
-  _RolloverPlan({
-    required this.live,
-    required this.archive,
-    required this.boxId,
-    required this.reason,
-    required this.rolloverId,
-    required this.copyId,
-  });
-
-  final LibraryPage live;
-  final LibraryPage archive;
-  final String boxId;
-  final String reason;
-
-  /// The fresh id of this invocation (`seal.rollover`), and the new archive
-  /// box's id.
-  final String rolloverId;
-  final String copyId;
 }

@@ -49,6 +49,15 @@ void main() {
       expect([for (final e in b.log) (e.code, e.op, e.result)], [(idTrips, 'read_page', 'ok'), (idTrips, 'list_pages', 'ok')]);
     });
 
+    test('a range of no form is refused before its Reader code is asked: nothing in the log', () async {
+      b.choose([b.grant('Trips')]);
+      for (final range in refusedRanges) {
+        final r = await b.call('read_box', {'box_id': 'n11', 'page_id': Ids.binderPriv, 'range': range});
+        expect(r, (text: refusedRangeText, error: true), reason: range);
+      }
+      expect(b.log, isEmpty);
+    });
+
     test('list_binder gives id, title, parent, order and binder of the visible pages, of every chosen binder', () async {
       b.choose([b.grant('Trips'), b.grant('Taxes')]);
       final r = await b.call('list_binder');

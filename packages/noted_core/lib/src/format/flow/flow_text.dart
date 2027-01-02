@@ -268,6 +268,30 @@ String _filterLinks(String text, String? Function(String href)? linkTarget, bool
       .replaceAllMapped(anyCase ? _bareNotedAnyCase : _bareNoted, (m) => linkTarget(m.group(0)!) ?? '');
 }
 
+/// [data] with the links in the texts an AI reads filtered: notes, an exit line and
+/// a brief of each item, and the tracker's review. [linkTarget] and [anyCase] are as
+/// for [flowAiText].
+FlowData flowWithLinks(FlowData data, String? Function(String href) linkTarget, {bool anyCase = false}) {
+  String f(String s) => _filterLinks(s, linkTarget, anyCase);
+  Object? filtered(Object? v) => v is String
+      ? f(v)
+      : v is Map
+      ? {for (final e in v.entries) e.key: filtered(e.value)}
+      : v;
+  final shown = data.withRecords(FlowKind.item, [
+    for (final i in data.items)
+      // Notes, an exit line and a brief carry text a hidden page's link could be in.
+      i.withFields({
+        if (i.notes != null) 'notes': f(i.notes!),
+        if (i.fields['exit'] is String) 'exit': f(i.fields['exit']! as String),
+        if (i.fields['brief'] is Map) 'brief': filtered(i.fields['brief']),
+      }),
+  ]);
+  final review = shown.top[flowReviewKey];
+  if (review is! Map || review['text'] is! String) return shown;
+  return shown.withTop({flowReviewKey: {...review, 'text': f(review['text']! as String)}});
+}
+
 /// What an AI reads of a flow box: the snapshot, with its links as sentences,
 /// then the canonical data in a fenced `json` block, both without `settings`.
 /// The fence is one backtick longer than the longest run
@@ -285,27 +309,7 @@ String flowAiText(
   List<TrackerProposalView> proposals = const [],
 }) {
   var shown = data.top.containsKey(flowSettingsKey) ? data.withTop(const {flowSettingsKey: null}) : data;
-  if (linkTarget != null) {
-    String f(String s) => _filterLinks(s, linkTarget, anyCase);
-    Object? filtered(Object? v) => v is String
-        ? f(v)
-        : v is Map
-        ? {for (final e in v.entries) e.key: filtered(e.value)}
-        : v;
-    shown = shown.withRecords(FlowKind.item, [
-      for (final i in shown.items)
-        // Notes, an exit line and a brief carry text a hidden page's link could be in.
-        i.withFields({
-          if (i.notes != null) 'notes': f(i.notes!),
-          if (i.fields['exit'] is String) 'exit': f(i.fields['exit']! as String),
-          if (i.fields['brief'] is Map) 'brief': filtered(i.fields['brief']),
-        }),
-    ]);
-    final review = shown.top[flowReviewKey];
-    if (review is Map && review['text'] is String) {
-      shown = shown.withTop({flowReviewKey: {...review, 'text': f(review['text']! as String)}});
-    }
-  }
+  if (linkTarget != null) shown = flowWithLinks(shown, linkTarget, anyCase: anyCase);
   final json = const JsonEncoder.withIndent('  ').convert(shown.toJson());
   var longest = 0;
   for (final m in RegExp('`+').allMatches(json)) {

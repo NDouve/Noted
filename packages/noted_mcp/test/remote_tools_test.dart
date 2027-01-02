@@ -662,10 +662,52 @@ void main() {
       final (_, hits) = await w.call('search', {'query': 'okapi'});
       expect(jsonEncode(hits), allOf(contains('there'), isNot(contains(_hiddenPage)), isNot(contains(_hiddenBox))));
       // The hidden sheet answers as no box, whatever the range.
-      for (final range in [null, 'A1', 'nonsense']) {
+      for (final range in [null, 'A1', 'Costs!A1']) {
         expect(await w.call('read_box', {'box_id': _hiddenBox, 'range': ?range}), ('no_such_box', null));
       }
+      // One that is no range is refused for every box, there or not.
+      for (final id in [_hiddenBox, 's1', 'nowhere']) {
+        expect(await w.call('read_box', {'box_id': id, 'range': 'nonsense'}), ('invalid_arguments', refusedRangeText));
+      }
       expect((await w.call('read_box', {'box_id': _hiddenBox, 'range': 'A1'}, key: _phrase)).$2, contains('Costs!A1\n'));
+    });
+
+    test('a box that records a version marked encrypted gives nothing, whatever its type, and the others stay', () async {
+      final boxes = [
+        box('note', 'noted.note', simpleNote('Okapi secret'), _at),
+        box('ai', aiBoxTypeId, aiBoxData('Okapi secret'), _at),
+        box('code', 'noted.code', {'language': 'plain', 'text': 'Okapi secret'}, _at),
+        box('sheet', 'noted.sheet', _sheet('secret'), _at),
+        box('plan', 'noted.plan', {'v': 1}, _at, snapshot: 'Okapi secret'),
+        box('image', 'noted.image', {
+          'image': {'name': 'k.png', 'size': 3, 'hash': 'h', 'file': 'h.png'},
+          'alt': 'Okapi secret',
+        }, _at),
+      ];
+      for (final (key, depth) in [('encrypted', 1), ('cipher', 1), ('encrypted', 2), (null, 1), (null, 2)]) {
+        final where = '$key at depth $depth';
+        final (w, _, _) = world([
+          page(
+            _page,
+            'Trip page',
+            nodes: [
+              for (final b in boxes) withMarkedVersion(b, key, depth: depth),
+              box('open', 'noted.note', simpleNote('Okapi in the open'), _row(1)),
+            ],
+          ),
+        ], []);
+        final whole = '${(await w.call('read_page', {'page_id': _page})).$2}';
+        final hits = jsonEncode((await w.call('search', {'query': 'okapi'})).$2);
+        for (final text in [whole, hits]) {
+          expect(text, contains('Okapi in the open'), reason: where);
+          expect(text, key == null ? contains('secret') : isNot(contains('secret')), reason: where);
+        }
+        for (final b in boxes) {
+          final (status, text) = await w.call('read_box', {'box_id': b.id});
+          expect(status, 'ok');
+          expect(text, key == null ? contains('secret') : '**encrypted** · box `${b.id}`\n\n[encrypted box]', reason: '${b.id}, $where');
+        }
+      }
     });
 
     test('a match says where in the box it is', () async {
@@ -1450,6 +1492,26 @@ void main() {
       expect([for (final e in w.log) (e.op, e.result)], List.filled(refusedSearches.length, ('search', 'invalid_arguments')));
       expect(await w.call('search', {'query': _word}, key: _phrase), ('storage_unavailable', 'A fixed sentence.'));
       expect(asked, 1);
+    });
+
+    test('a read_box that is refused for its range is so before the key, the storage and the library', () async {
+      final s = _Served(_binder('Trips'), [_note(_page, 'Tents', _box, _word)]);
+      var asked = 0;
+      final w = _World([s])
+        ..onFolders = () {
+          asked++;
+          throw const StorageUnavailable('A fixed sentence.');
+        };
+      w.grants = [w.grant(s, Permission.read, w.bound(Fallback.nothing))];
+      for (final range in refusedRanges) {
+        expect(await w.call('read_box', {'box_id': _box, 'range': range}, key: _phrase), ('invalid_arguments', refusedRangeText));
+      }
+      expect((asked, w.derived), (0, 0));
+      expect([for (final e in w.log) (e.op, e.result)], List.filled(refusedRanges.length, ('read_box', 'invalid_arguments')));
+      for (final range in ['Budget!A1', ' ']) {
+        expect(await w.call('read_box', {'box_id': _box, 'range': range}, key: _phrase), ('storage_unavailable', 'A fixed sentence.'));
+      }
+      expect(asked, 2);
     });
 
     test('a search of over 32 words and phrases or 1,000 characters is refused with the limit, without the query', () async {

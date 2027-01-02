@@ -775,11 +775,17 @@ extension NotebookFolders on Notebook {
 
   // Looks for every binder whose folder isn't there, once.
   Future<void> _findMissing() async {
-    if (!_binders.values.any((b) => b.missing)) return;
+    // Asked before the queue: a silent drive holds no check of another folder (0316). The folder check looks again.
+    final missing = [for (final b in _binders.values) if (b.missing) b];
+    if (missing.isEmpty) return;
+    final silent = <BinderSection>{};
+    await _inFlight('missing binders question', () => Future.wait([
+      for (final b in missing) _folderAnswers(Directory(b.path).parent.path).then((a) => a ? null : silent.add(b)),
+    ]));
     try {
       await _queued(() async {
         for (final b in _binders.values.toList()) {
-          if (b.missing) await _findRenamed(b);
+          if (b.missing && !silent.contains(b)) await _findRenamed(b);
         }
       });
     } on Object catch (e) {
@@ -880,7 +886,7 @@ extension NotebookFolders on Notebook {
     final away = titleAwayIn(page);
     final locked = away == null && isReadOnlyPage(page) ? binderKeyOf(_loc[page]!) : null;
     final at = away ?? locked ?? awayIn;
-    if (at == null || (away == null && _placeOf(at) == null)) return false;
+    if (at == null || (away == null && _placeOfKey(at) == null)) return false;
     _heldTitles.hold((at, page), title, was);
     if (away == null && locked == null) _spawnOutside(() => unawaited(checkFolders()));
     return true;
@@ -909,14 +915,15 @@ extension NotebookFolders on Notebook {
     final loc = _locShown(page);
     if (loc == null) return false;
     try {
-      return !_storeOf(loc).directory.existsSync();
+      final dir = _storeOf(loc).directory;
+      return !_gate.isSilent(dir.path) && !dir.existsSync(); // silence isn't missing (0316)
     } on NotebookException {
       return true;
     }
   }
 
   // The listed binder or folder whose key (see [binderKeyOf]) is [key], or null.
-  String? _placeOf(String key) =>
+  String? _placeOfKey(String key) =>
       [..._binders.keys, ..._folders.keys, _standalone].where((loc) => binderKeyOf(loc) == key).firstOrNull;
 
   // Where [page] is, also while it is only on screen.
@@ -1000,7 +1007,8 @@ extension NotebookFolders on Notebook {
 
   // Whether the binder with the key [at] is back without [page] ([pageGoneFrom]); null: can't be told now.
   Future<bool?> _pageGone(String at, String page) async {
-    final s = _binders[_placeOf(at)];
+    if (_placeOfKey(at) case final path? when !await _folderAnswers(path)) return null;
+    final s = _binders[_placeOfKey(at)];
     if (_disposed || _exiting || s == null || !s.available || s.missing || _isLocked(s.path)) return null;
     return pageGoneFrom(s.path, page, (path) => _pathId[Notebook._key(path)]).then((gone) => _disposed || _exiting ? null : gone);
   }
@@ -1796,6 +1804,7 @@ extension NotebookFolders on Notebook {
       }
       if (access.statusOf(Directory(path).parent.path) != null) return KeepsName.noAccess;
     }
+    if (_gate.isSilent(path)) return KeepsName.noAnswer; // asked again at each folder check
     if (FileSystemEntity.typeSync('$path${Platform.pathSeparator}.git', followLinks: false) != FileSystemEntityType.notFound) return KeepsName.gitHere;
     return null;
   }
@@ -1812,7 +1821,7 @@ extension NotebookFolders on Notebook {
       Binder(:final title) when folderNameFits(_folderName(path), title) => KeepsName.hasTitle,
       _ => _renameBlocker(section, open: true),
     };
-    if (why != null) return (text: why, passes: why == KeepsName.inUse || why == KeepsName.changesHere);
+    if (why != null) return (text: why, passes: why == KeepsName.inUse || why == KeepsName.changesHere || why == KeepsName.noAnswer);
     // Nothing in Noted is in the way: what stopped the last try, if anything did.
     final note = _names.noteOf(_binderIds[Notebook._key(path)]!, _folderName(path), binder!.title);
     return note == null ? null : (text: note.reason, passes: note.passes);
@@ -1827,6 +1836,7 @@ extension NotebookFolders on Notebook {
     if (_coverTypingPath == path) _takeCoverTyping();
     await _tryCovers(path);
     await _flushSaves();
+    await _folderAnswers(path); // a silent drive is a reason to keep the name
     final section = _binders[path];
     if (section == null || id == null) throw const NotebookException('That binder is not available.');
     if (_renameBlocker(section, open: true) case final why?) throw NotebookException(why);
@@ -1875,7 +1885,9 @@ extension NotebookFolders on Notebook {
       final path = s?.path, title = s?.binder?.title;
       if (path == null || title == null) return;
       // Most folders aren't Noted's to name: found out before anything waits for this.
-      if (await _folderFits(path, title)) {
+      if (!await _folderAnswers(path)) {
+        again = true;
+      } else if (await _folderFits(path, title)) {
         _names.fits(id);
         _names.kept(id,_folderName(path), FolderNameNote(KeepsName.hasTitle, title: title, passes: false));
       } else if (await _names.mayFollow(id, _folderName(path), title, appTemplatesDirectory)) {
@@ -1921,6 +1933,7 @@ extension NotebookFolders on Notebook {
   // One `_checking` job, in the caller's turn at naming.
   Future<RenameEnd> _renameNow(String id, {required bool byUser}) async {
     const done = (reason: null, again: false);
+    if (_binderWithId(id)?.path case final path?) await _folderAnswers(path); // a silent drive is a reason below
     final section = _binderWithId(id);
     if (section == null) return const (reason: 'That binder is not available.', again: false);
     if (_renameBlocker(section) case final why?) return (reason: why, again: true);

@@ -178,6 +178,24 @@ void main() {
     expect(await b.call('describe_code'), chooseOf(['Mine', 'Yours']));
   });
 
+  test('describe_code: an Organize name is never offered, and one that is given is sent', () async {
+    b.steward('Trips', Ids.binderPage, idSteward);
+    b.choose([b.grant('Trips')]);
+    const organize = AiLinkResponse.described(kind: 'binder', id: 'b', role: 'organize');
+    final f = await b.run((_) => organize.encode());
+    b.names({'Mine': idTrips, 'Steward': idSteward});
+    expect((await b.call('describe_code')).error, isFalse);
+    expect((f.requests.single as AiLinkDescribeCode).code, token(idTrips));
+    f.lines.clear();
+    b.names({'Steward': idSteward});
+    expect((await b.call('describe_code')).text, contains(badCodeText));
+    expect(f.requests, isEmpty);
+    // The server passes on what the app says of one that is given.
+    final given = await b.call('describe_code', {'code_alias': 'Steward'});
+    expect(jsonDecode(given.text), {'kind': 'binder', 'id': 'b', 'role': 'organize', 'expires': null});
+    expect((f.requests.single as AiLinkDescribeCode).code, token(idSteward));
+  });
+
   group('the steward tools', () {
     test('one Organize name fits: its page is written; list_binder with it is the answer of today', () async {
       b.steward('Trips', Ids.binderPage, idSteward);

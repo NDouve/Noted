@@ -581,6 +581,10 @@ class IcloudFolders extends ChangeNotifier {
   final Map<String, CloudAccess> _access = {}; // by entry key
   final Map<String, CloudRootCheck> _checks = {}; // by entry key, iCloud roots only
   final Map<String, String> _registered = {}; // entry key -> registered real path
+
+  /// The real paths of the registered iCloud folders.
+  List<String> get registeredRoots => [..._registered.values];
+
   final Map<String, DateTime> _lastTried = {};
   Future<void> _serial = Future<void>.value();
   Future<void>? _started;

@@ -15,6 +15,7 @@ import 'binder_folder_name.dart';
 /// Why a binder's folder keeps its name, and what to do about it.
 abstract final class KeepsName {
   static const inUse = 'The folder is in use. Try again.';
+  static const noAnswer = "The drive isn't responding. Try again.";
   static const mayBeRenamed = 'The folder may have been renamed, but another one is there now. Check the folder before trying again.';
   static const cantRename = "The drive or network folder it is on doesn't let Noted rename this folder, so it keeps its name.";
   static const keptHere = "This binder has kept edits, so its folder can't be renamed yet. Try again once they are saved in their pages.";

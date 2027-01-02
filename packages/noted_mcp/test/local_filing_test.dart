@@ -457,6 +457,96 @@ void main() {
       expect(f.entries, ['text of one']);
     });
 
+    group('beside the log, where Noted keeps the receipts while it shortens it:', () {
+      File log() => File('${b().data.path}/$aiMcpLogFileName');
+      File beside() => File('${log().path}$inboxReceiptsFileSuffix');
+      // The log as a stop in the middle of the overwrite leaves it: no receipt whole.
+      void tear() => log().writeAsStringSync(log().readAsStringSync().replaceAll('"$inboxReceiptOp"', '"inbox_rec{'));
+
+      test('an entry whose receipt is only there is not filed again', () async {
+        expect(await f.file('one'), ('filed', null));
+        beside().writeAsStringSync(b().rawLog);
+        tear();
+        f.inbox.writeAsStringSync(before);
+        final kept = beside().readAsBytesSync();
+        expect(await f.file('one'), ('already_filed', null));
+        expect(f.entries, ['kept']);
+        expect(beside().readAsBytesSync(), kept, reason: 'only Noted writes it');
+      });
+
+      test('an older row left in the log doesn\'t count over it', () async {
+        expect(await f.file('one'), ('filed', null));
+        beside().writeAsStringSync(b().rawLog);
+        final row = f.receipts.last;
+        final older = InboxReceiptRow(
+          time: row.time.subtract(const Duration(seconds: 1)),
+          connection: row.connection,
+          binder: row.binder,
+          folder: row.folder,
+          entry: row.entry,
+          content: row.content,
+          made: row.made,
+          label: row.label,
+          eol: row.eol,
+          version: row.version,
+          state: AiEntryState.voided,
+        );
+        log().writeAsStringSync('${older.encode()}\n');
+        f.inbox.writeAsStringSync(before);
+        expect(await f.file('one'), ('already_filed', null));
+        expect(f.entries, ['kept']);
+      });
+
+      test('that can\'t be read: unknown, and nothing is filed', () async {
+        f.inbox.writeAsStringSync(before);
+        Directory(beside().path).createSync();
+        expect(await f.file('one'), ('unknown', LocalFiling.logBusy));
+        expect(f.entries, ['kept']);
+        Directory(beside().path).deleteSync();
+        expect(await f.file('one'), ('filed', null));
+      });
+
+      test('with the log held by another process it is looked at too', () async {
+        await f.crash('may', 'drop');
+        await b().connect();
+        f.filing.lockWait = Duration.zero;
+        beside().writeAsStringSync(b().rawLog);
+        tear();
+        final lock = await RunningLock.holdLog(b().data);
+        expect(await f.file('may'), ('unknown', LocalFiling.logBusy));
+        expect((await f.file('new')).$1, Platform.isWindows ? 'unknown' : 'not_filed');
+        await lock.release();
+      });
+
+      test('a log shortened while it is read without its lock: unknown', () async {
+        await f.crash('may', 'drop');
+        await b().connect();
+        f.filing.lockWait = Duration.zero;
+        final whole = b().rawLog;
+        tear();
+        f.filing.whileReading = () => log().writeAsStringSync(whole);
+        final lock = await RunningLock.holdLog(b().data);
+        expect(await f.file('new'), ('unknown', LocalFiling.logBusy));
+        // Lines added meanwhile say no less.
+        f.filing.whileReading = () => log().writeAsStringSync('{"other":1}\n', mode: FileMode.append);
+        expect((await f.file('new')).$1, Platform.isWindows ? 'unknown' : 'not_filed');
+        await lock.release();
+      });
+    });
+
+    test('the clock set back between two rows: the later one still counts', () async {
+      f.now = DateTime.now().add(const Duration(hours: 2));
+      await f.file('one');
+      await b().connect();
+      f.now = DateTime.now().add(const Duration(hours: 2));
+      f.filing.afterReceipt = (state) => f.now = DateTime.now();
+      expect(await f.file('two'), ('filed', null));
+      f.filing.afterReceipt = null;
+      f.inbox.writeAsStringSync(before);
+      expect(await f.file('two'), ('already_filed', null));
+      expect(f.entries, ['kept']);
+    });
+
     test('a receipt counts for 90 days once finished', () async {
       await f.file('one');
       f.now = DateTime.now().add(const Duration(days: 89));

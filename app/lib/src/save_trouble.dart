@@ -478,6 +478,10 @@ enum UserQuestion {
   /// title is how many pages). They stay kept. True: remove.
   removeWithKeptChanges,
 
+  /// As [removeWithKeptChanges], when changes of another binder, which had the folder
+  /// before, are kept there too (the title is the whole text). True: remove.
+  removeWithOthersKept,
+
   /// Removing a binder or folder while titles typed for its pages wait for it (the
   /// title names each in quotes). True: remove, and lose them.
   removeWithHeldTitles,

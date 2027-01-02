@@ -725,10 +725,15 @@ class AiLinkAuthority {
       }
     }
     // An Organize code reads as a binder Reader (0239): the pages its steward
-    // reaches.
-    if (first.error == AiLinkCode.badCode && request is AiLinkAccess) {
-      final steward = await _verifySteward(request.code);
-      if (steward.error == null) return _stewardAccess(request, deadline, open);
+    // reaches. Expired, it is told so, approved or not, as a tool is (0108); else
+    // it is described once approved, and otherwise answers as no code.
+    if (first.error == AiLinkCode.badCode && (request is AiLinkAccess || request is AiLinkDescribeCode)) {
+      final (hit: _, code: organize, :error) = await _verifySteward(request.code);
+      if (request is AiLinkAccess && error == null) return _stewardAccess(request, deadline, open);
+      if (organize != null && (error == AiLinkCode.expired || request is AiLinkDescribeCode && organize.isApproved && (error == null || error == AiLinkCode.busy))) {
+        _log(request, organize, error?.wire ?? 'ok');
+        return error == null ? AiLinkDescribed.of(organize) : AiLinkResponse.error(error);
+      }
     }
     if (first.error != null) {
       final known = first.known;
@@ -811,12 +816,7 @@ class AiLinkAuthority {
       case AiLinkAccess():
         response = await _access(request, code, deadline, open);
       case AiLinkDescribeCode():
-        response = AiLinkResponse.described(
-          kind: code.target.kindName,
-          id: code.target.id,
-          role: code.roleName,
-          expires: code.expires?.toUtc().toIso8601String(),
-        );
+        response = AiLinkDescribed.of(code);
       case AiLinkMergeRequests():
         response = await _mergeRequests(request, code, deadline, open);
       case AiLinkProposeMerge():
@@ -972,7 +972,7 @@ class AiLinkAuthority {
         recheck: recheck,
         request: req,
         confirmAutoCommit: (name, level, {replaceIn}) =>
-            _askAutoCommit(_appName(req), code, name, level, deadline, key: _boxKey(req.args['page_id'], req.args['box_id']), replaceIn: replaceIn),
+            _askAutoCommit(_appName(req), code, name, level, deadline, page: req.args['page_id'], box: req.args['box_id'], replaceOthers: replaceIn != null),
       ),
     );
   }
@@ -1085,6 +1085,7 @@ class AiLinkAuthority {
           target: stewardCode.target,
           autoCommitName: _cleanField(p.boxName).isEmpty ? 'empty' : _cleanField(p.boxName, ellipsis: true),
           autoCommitLevel: StewardLevel.organize,
+          autoCommitIn: p.ask.box,
           missedKey: _boxKey(p.ask.page, p.ask.box),
           cut: cut.future,
           cutoffAt: deadline.subtract(cutoffMargin),
@@ -1405,12 +1406,10 @@ class AiLinkAuthority {
     return done(AiLinkResponse.error(AiLinkCode.wrongRole));
   }
 
-  // Asks whether the steward of [code] may add to the note box named [name],
-  // whose auto-commit was set on another computer (B8). [AiConfirmAnswer.missed]:
-  // a displayed question nobody answered; [AiConfirmAnswer.unshown]: no room or time
-  // to ask (busy, not a refusal). With [replaceIn], the box's id, it asks about
-  // the right to replace the user's text there.
-  Future<AiConfirmAnswer> _askAutoCommit(String app, AiCode code, String name, StewardLevel level, DateTime deadline, {required String key, bool closedApp = false, String? replaceIn}) async {
+  // Asks whether the steward of [code] may add to (or, [replaceOthers], replace the
+  // user's text in) the box named [name], as set on another computer (B8).
+  // [AiConfirmAnswer.unshown]: no room or time to ask (busy, not a refusal).
+  Future<AiConfirmAnswer> _askAutoCommit(String app, AiCode code, String name, StewardLevel level, DateTime deadline, {required Object? page, required Object? box, bool closedApp = false, bool replaceOthers = false}) async {
     if (!_canWait(code.id)) return AiConfirmAnswer.unshown;
     _enter(code.id);
     try {
@@ -1425,8 +1424,9 @@ class AiLinkAuthority {
         target: code.target,
         autoCommitName: name,
         autoCommitLevel: level,
-        replaceIn: replaceIn,
-        missedKey: key,
+        autoCommitIn: '$box',
+        replaceOthers: replaceOthers,
+        missedKey: _boxKey(page, box),
       );
       return switch (answer) {
         _Answer.allowed => AiConfirmAnswer.allowed,
@@ -1499,7 +1499,7 @@ class AiLinkAuthority {
         }
       }
       for (final b in await host.aiUnconfirmedAutoCommits(hit)) {
-        if (await _askAutoCommit(app, code, b.name, b.level, DateTime.now().add(timings.deadline), key: _boxKey(b.page, b.box), closedApp: true) == AiConfirmAnswer.allowed) {
+        if (await _askAutoCommit(app, code, b.name, b.level, DateTime.now().add(timings.deadline), page: b.page, box: b.box, closedApp: true) == AiConfirmAnswer.allowed) {
           // Lowered by the user while it was asked: that holds.
           if (!(await host.aiUnconfirmedAutoCommits(hit)).any((n) => n.page == b.page && n.box == b.box && n.level == b.level)) continue;
           try {
@@ -1914,7 +1914,9 @@ class AiLinkAuthority {
     String? stewardBinder,
     String? autoCommitName,
     StewardLevel autoCommitLevel = StewardLevel.write,
-    String? replaceIn,
+    // The id of the box [autoCommitName] names, for what is saved of a missed one.
+    String? autoCommitIn,
+    bool replaceOthers = false,
     List<AiWriterCodeRow>? writerCodes,
     // Exactly what is asked about, where the missed line can read the same for
     // another box or permission; the level asked for is added to it.
@@ -1942,7 +1944,7 @@ class AiLinkAuthority {
         stewardBinder: stewardBinder,
         autoCommitName: autoCommitName,
         autoCommitLevel: autoCommitLevel,
-        replaceOthers: replaceIn != null,
+        replaceOthers: replaceOthers,
         writerCodes: writerCodes,
         cut: cut,
         cutoffAt: cutoffAt,
@@ -1963,8 +1965,8 @@ class AiLinkAuthority {
             writeMode: writeMode,
             reachName: info.reachName,
             stewardBinder: stewardBinder,
-            autoCommitName: autoCommitName,
-            replaceIn: replaceIn,
+            autoCommitIn: autoCommitIn,
+            replaceOthers: replaceOthers,
             writerCodes: writerCodes,
           ),
           key: missedKey == null ? null : jsonEncode([missedKey, autoCommitLevel.name]),
@@ -2249,8 +2251,8 @@ class AiLinkAuthority {
     String? writeMode,
     String? reachName,
     String? stewardBinder,
-    String? autoCommitName,
-    String? replaceIn,
+    String? autoCommitIn,
+    bool replaceOthers = false,
     List<AiWriterCodeRow>? writerCodes,
   }) {
     final String text;
@@ -2264,11 +2266,9 @@ class AiLinkAuthority {
           '(${r.permissionText}${r.closedWrites ? ', also while Noted is closed' : ''}) ${r.box == 'empty' ? 'an empty box' : '"${r.box.replaceAll('"', "'")}"'}',
       ]..sort();
       return 'Writer codes for ${writerCodes.length == 1 ? 'one box' : '${writerCodes.length} boxes'}: ${boxes.join(', ')}';
-    } else if (replaceIn != null) {
-      // The box by its id: its first line is the text the right is about.
-      text = 'may replace text you wrote in box $replaceIn';
-    } else if (autoCommitName != null) {
-      text = 'confirm settings for ${_cleanField(autoCommitName)}';
+    } else if (autoCommitIn != null) {
+      // The box by its id: its first line is the user's own text.
+      text = '${replaceOthers ? 'may replace text you wrote in' : 'confirm settings for'} box $autoCommitIn';
     } else if (stewardBinder != null) {
       text = 'Organize in ${_cleanField(stewardBinder)}';
     } else if (perWrite) {

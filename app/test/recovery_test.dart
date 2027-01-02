@@ -866,6 +866,125 @@ void main() {
       });
     }
 
+    // Codex verification of T1, round 3, R-18 and R-19: a parent shown as a
+    // recovery preview holds its children as any parent whose file can't be read.
+    group('a parent shown with what is kept in recovery', () {
+      late String binderId;
+      late String parent;
+      late String child;
+      late String grandchild;
+      late File file;
+      late String openText; // the parent's file, Open
+      late String guardedText; // the same, Guarded
+      late Notebook nb;
+
+      Notebook replayStops() => make()
+        ..syncHook = (point, _) async {
+          if (point == 'recover-reread') throw const FileSystemException('the replay stops');
+        };
+
+      // Open binder > parent (Open) > child > grandchild, the last two inheriting.
+      setUp(() async {
+        nb = replayStops();
+        await nb.load();
+        final b = await nb.addBinder((await Directory('${root.path}/B').create()).path);
+        binderId = b.binder!.id;
+        await nb.setBinderAiAccess(b.path, AiAccess.open);
+        parent = await nb.createPage(binderPath: b.path);
+        child = await nb.createPage(parentId: parent);
+        grandchild = await nb.createPage(parentId: child);
+        await nb.setAiAccess(parent, AiAccess.open);
+        await nb.open(grandchild);
+        await nb.flush();
+        file = Directory(b.path).listSync(recursive: true).whereType<File>().singleWhere((f) => f.path.endsWith('$parent.canvas'));
+        openText = file.readAsStringSync();
+        final p = readPage(openText);
+        guardedText = writePage(p.withMeta(p.meta.withAiAccess(AiAccess.guarded)));
+      });
+
+      // The app starts with an edit of the parent kept, and shows it.
+      Future<void> preview() async {
+        quit(nb);
+        final base = readPage(openText);
+        await RecoveryStore(rec).write(
+          folder: file.parent.path,
+          page: base.withMeta(base.meta.withTitle('Kept')),
+          baseText: openText,
+          time: DateTime.now(),
+        );
+        nb = replayStops();
+        await nb.load();
+        await nb.open(parent);
+        expect(nb.trouble.kind, TroubleKind.preview);
+        expect(nb.aiAccessFor(child).value, AiAccess.open);
+      }
+
+      // Every step is looked at before the test fails.
+      Future<void> heldAfterEach(List<(String, Future<void> Function())> steps) async {
+        final loose = <String>[];
+        for (final (what, step) in steps) {
+          await step();
+          final access = nb.aiAccessFor(child).value;
+          final readable = nb.aiReadablePages(AiCodeTarget.binder(binderId)).contains(child);
+          printOnFailure('$what: ${access.name}, ${readable ? 'readable' : 'not readable'}');
+          if (access != AiAccess.guarded || readable) loose.add(what);
+        }
+        expect(loose, isEmpty, reason: 'steps that leave the child open to AI');
+      }
+
+      test('its file gone: its children are Guarded', () async {
+        await preview();
+        await heldAfterEach([
+          ('gone, checked', () async {
+            file.deleteSync();
+            await nb.checkFile(file.path);
+          }),
+          ('checked again', () => nb.checkFile(file.path)),
+          ('folder check', nb.checkFolders),
+        ]);
+      });
+
+      test('its file not downloaded, then a Guarded version, checked twice: its children are Guarded', () async {
+        addTearDown(() => debugDatalessPaths = null);
+        await preview();
+        await heldAfterEach([
+          ('not downloaded, checked', () async {
+            debugMarkDataless(file.path);
+            await nb.checkFile(file.path);
+          }),
+          ('Guarded, checked', () async {
+            debugUnmarkDataless(file.path);
+            file.writeAsStringSync(guardedText);
+            await nb.checkFile(file.path);
+          }),
+          ('checked again', () => nb.checkFile(file.path)),
+          ('folder check', nb.checkFolders),
+        ]);
+      });
+
+      // Not from the review: here the branch is looser than main.
+      test('refused for a field twice while edited, closed, repaired Guarded and opened as a preview: its children are Guarded', () async {
+        file.writeAsStringSync(guardedText);
+        await nb.checkFile(file.path);
+        await nb.open(parent);
+        await nb.setAiAccess(parent, AiAccess.open); // not saved: saves wait for flush
+        await heldAfterEach([
+          ('a field twice, checked', () async {
+            addPageField(file, '"nodes":[]');
+            await nb.checkFile(file.path);
+          }),
+          ('closed', () => nb.open(grandchild)),
+          ('repaired Guarded, opened', () async {
+            file.writeAsStringSync(guardedText);
+            await nb.open(parent);
+            expect(nb.trouble.kind, TroubleKind.preview);
+          }),
+          ('folder check', nb.checkFolders),
+          ('folder check again', nb.checkFolders),
+        ]);
+      });
+    });
+
     // Reviewer, RV-2: a kept move is on the screen, the file (and the tree)
     // still has the page under another parent.
     test('a preview whose kept header moves the page under a page with a field twice: the restrictions of both parents count', () async {
