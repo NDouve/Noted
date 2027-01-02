@@ -4,10 +4,13 @@
 
 // The "Getting started" sample binder (desktop only): an asset the app opens
 // as File › Open binder from .zip… would, and the first-start offer of it.
-// The asset is made by test/support/getting_started_sample.dart.
+// A fresh copy beside the first is the same asset with ids and a title of its
+// own. The asset is made by test/support/getting_started_sample.dart.
 
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
 import 'package:noted_canvas/noted_canvas.dart';
@@ -21,6 +24,8 @@ import 'binder_zip/zip_check.dart';
 import 'binder_zip/zip_extract.dart' show createNewFile;
 import 'device_storage.dart';
 import 'export/export_roots.dart';
+import 'import/import_limits.dart';
+import 'import/zip_reader.dart';
 import 'notebook.dart';
 
 /// The sample binder's id, the same in every copy of the asset.
@@ -28,8 +33,12 @@ const String gettingStartedBinderId = '6e6f746564000000';
 
 const String gettingStartedAsset = 'assets/samples/getting-started.zip';
 
-// The folder the asset holds the binder in.
+// The folder the asset holds the binder in, and its title.
 const String _folderName = 'Getting started';
+
+// The start of the binder id and of every page id in the asset, and of nothing
+// else in it.
+const String _idPrefix = '6e6f74656400';
 
 /// Where the asset is unpacked from. Tests replace it.
 @visibleForTesting
@@ -52,7 +61,35 @@ void _answerOffer(ScaffoldMessengerState? messenger, AppSettings? settings) {
 /// else a new one opened from the app's own `.zip` into that folder. A failure
 /// is said in a snack bar. Nothing is made while the binder file in the folder
 /// of the sample's name can't be read. Asking for it answers the first-start offer.
-Future<void> openGettingStarted(BuildContext context, Notebook notebook) async {
+Future<void> openGettingStarted(BuildContext context, Notebook notebook) =>
+    _asked(context, notebook, (bundle) async {
+      final listed = notebook.binders
+          .where((b) => b.available && b.binder?.id == gettingStartedBinderId)
+          .firstOrNull;
+      if (listed != null) {
+        notebook.showCover(listed.path);
+        return null;
+      }
+      // Listed but unavailable: left to the zip flow, which says so.
+      final earlier = notebook.listedBinderTitle(gettingStartedBinderId) == null
+          ? await _inFolder(() => _earlierCopy(notebook.defaultBinderFolderPath))
+          : null;
+      return earlier == null ? (await _open(notebook, bundle)).message : await _addBack(notebook, earlier);
+    });
+
+/// Opens a fresh copy of the "Getting started" binder beside whatever is there,
+/// as "Getting started 2", then 3, and so on, with ids of its own. Nothing else
+/// is changed. Failures and the first-start offer as [openGettingStarted].
+Future<void> startGettingStartedAgain(BuildContext context, Notebook notebook) =>
+    _asked(context, notebook, (bundle) async => (await _open(notebook, bundle, again: true)).message);
+
+// Runs [open] and says what it returns, or why it failed. Nothing while another
+// is running for [notebook].
+Future<void> _asked(
+  BuildContext context,
+  Notebook notebook,
+  Future<String?> Function(AssetBundle bundle) open,
+) async {
   if (!binderZipSupported) return;
   // Taken before the first await: the caller's widget may be gone after it.
   final messenger = ScaffoldMessenger.maybeOf(context);
@@ -62,18 +99,7 @@ Future<void> openGettingStarted(BuildContext context, Notebook notebook) async {
   String? message;
   try {
     notebook.binderZipRefuseWhileHeld();
-    final listed = notebook.binders
-        .where((b) => b.available && b.binder?.id == gettingStartedBinderId)
-        .firstOrNull;
-    if (listed != null) {
-      notebook.showCover(listed.path);
-      return;
-    }
-    // Listed but unavailable: left to the zip flow, which says so.
-    final earlier = notebook.listedBinderTitle(gettingStartedBinderId) == null
-        ? await _inFolder(() => _earlierCopy(notebook.defaultBinderFolderPath))
-        : null;
-    message = earlier == null ? (await _open(notebook, bundle)).message : await _addBack(notebook, earlier);
+    message = await open(bundle);
   } on BinderZipException catch (e) {
     message = e.message;
   } on NotebookException catch (e) {
@@ -84,7 +110,7 @@ Future<void> openGettingStarted(BuildContext context, Notebook notebook) async {
   } finally {
     _opening.remove(notebook);
   }
-  if (messenger != null && messenger.mounted) {
+  if (message != null && messenger != null && messenger.mounted) {
     messenger.showSnackBar(SnackBar(content: Text(message), showCloseIcon: true));
   }
 }
@@ -140,7 +166,86 @@ Future<String> _addBack(Notebook notebook, String path) async {
   return 'Opened "${section.title}".';
 }
 
-Future<BinderZipOpened> _open(Notebook notebook, AssetBundle bundle) async {
+// The first "Getting started N", from 2, that no listed binder has as its title
+// and nothing in [parent] has as its name.
+Future<String> _freeTitle(Notebook notebook, String parent) async {
+  final taken = {
+    for (final b in notebook.binders) b.title.toLowerCase(),
+    await for (final e in Directory(parent).list(followLinks: false))
+      e.uri.pathSegments.lastWhere((s) => s.isNotEmpty).toLowerCase(),
+  };
+  var n = 2;
+  while (taken.contains('$_folderName $n'.toLowerCase())) {
+    n++;
+  }
+  return '$_folderName $n';
+}
+
+// The files of [asset] as a binder titled [title] with ids of its own: by their
+// path in a `.zip`. Only the binder file and the pages are rewritten, and in
+// them only the ids (and the title).
+Map<String, Uint8List> _ownCopy(Uint8List asset, String title) {
+  final zip = ZipReader(asset, ImportLimits.desktop);
+  final prefix = newId().substring(0, _idPrefix.length);
+  String own(String text) => text.replaceAll(_idPrefix, prefix);
+  return {
+    for (final name in zip.names)
+      '$title/${own(name.substring(name.indexOf('/') + 1))}': switch (name.split('/').last) {
+        binderFileName => utf8.encode(Binder.parse(own(utf8.decode(zip.read(name)!))).withTitle(title).write()),
+        final n when n.endsWith(PageStore.extension) => utf8.encode(own(utf8.decode(zip.read(name)!))),
+        _ => zip.read(name)!,
+      },
+  };
+}
+
+// [files] as a `.zip`: stored, names in UTF-8.
+Uint8List _zip(Map<String, Uint8List> files) {
+  final out = BytesBuilder();
+  final central = BytesBuilder();
+  Uint8List record(int length, int signature, void Function(ByteData) fill) {
+    final d = ByteData(length)..setUint32(0, signature, Endian.little);
+    fill(d);
+    return d.buffer.asUint8List();
+  }
+
+  for (final MapEntry(key: path, value: bytes) in files.entries) {
+    final name = utf8.encode(path);
+    // What both records of an entry say: version 2.0, UTF-8, stored, 1 January
+    // 1980, the CRC, both sizes and the name's length.
+    void common(ByteData d, int at) => d
+      ..setUint16(at, 20, Endian.little)
+      ..setUint16(at + 2, 0x800, Endian.little)
+      ..setUint16(at + 8, 0x21, Endian.little)
+      ..setUint32(at + 10, zipCrc32(bytes), Endian.little)
+      ..setUint32(at + 14, bytes.length, Endian.little)
+      ..setUint32(at + 18, bytes.length, Endian.little)
+      ..setUint16(at + 22, name.length, Endian.little);
+    final offset = out.length;
+    central
+      ..add(record(46, 0x02014b50, (d) {
+        d.setUint16(4, 20, Endian.little);
+        common(d, 6);
+        d.setUint32(42, offset, Endian.little);
+      }))
+      ..add(name);
+    out
+      ..add(record(30, 0x04034b50, (d) => common(d, 4)))
+      ..add(name)
+      ..add(bytes);
+  }
+  final start = out.length;
+  final size = central.length;
+  out
+    ..add(central.takeBytes())
+    ..add(record(22, 0x06054b50, (d) => d
+      ..setUint16(8, files.length, Endian.little)
+      ..setUint16(10, files.length, Endian.little)
+      ..setUint32(12, size, Endian.little)
+      ..setUint32(16, start, Endian.little)));
+  return out.takeBytes();
+}
+
+Future<BinderZipOpened> _open(Notebook notebook, AssetBundle bundle, {bool again = false}) async {
   final parent = notebook.defaultBinderFolderPath;
   final refused = notebook.binderZipParentRefusal(parent);
   if (refused != null) throw NotebookException(refused);
@@ -151,11 +256,13 @@ Future<BinderZipOpened> _open(Notebook notebook, AssetBundle bundle) async {
     throw const NotebookException('The default binder folder was not found. Choose another one in Settings.');
   }
   final data = await bundle.load(gettingStartedAsset);
+  final bytes = data.buffer.asUint8List(data.offsetInBytes, data.lengthInBytes);
+  final title = again ? await _inFolder(() => _freeTitle(notebook, parent)) : null;
   final temp = await gettingStartedTempRoot().createTemp('noted-sample-');
   final zip = '${temp.path}${Platform.pathSeparator}getting-started.zip';
   ContentIdentity? written;
   try {
-    createNewFile(zip, data.buffer.asUint8List(data.offsetInBytes, data.lengthInBytes), (id) => written = id);
+    createNewFile(zip, title == null ? bytes : _zip(_ownCopy(bytes, title)), (id) => written = id);
     return await BinderZipOpen(
       notebook,
       zipPath: zip,

@@ -723,6 +723,198 @@ void main() {
     await close(t);
   });
 
+  Future<void> again(WidgetTester t) async {
+    var done = false;
+    unawaited(startGettingStartedAgain(t.element(find.byType(Scaffold).first), nb).then((_) => done = true));
+    await until(t, () => done, 'the new copy');
+  }
+
+  BinderSection binderTitled(String title) => nb.binders.singleWhere((b) => b.title == title);
+
+  // The copy in [folder] is the shipped sample but for its title and ids.
+  void expectOwnCopy(String folder, String title) {
+    final made = gettingStartedSample();
+    final id = Binder.parse(File('$folder$_sep$binderFileName').readAsStringSync()).id;
+    final prefix = id.substring(0, 12);
+    expect(prefix, isNot('6e6f74656400'));
+    String shipped(String text) => text.replaceAll(prefix, '6e6f74656400');
+    final files = {
+      for (final f in Directory(folder).listSync(recursive: true).whereType<File>())
+        shipped('Getting started/${f.path.substring(folder.length + 1).replaceAll(_sep, '/')}'): f.readAsBytesSync(),
+    };
+    expect(files.keys.toSet(), made.keys.toSet());
+    for (final MapEntry(key: name, value: bytes) in files.entries) {
+      if (name.endsWith(binderFileName)) {
+        expect(shipped(utf8.decode(bytes)), utf8.decode(made[name]!).replaceFirst('"Getting started"', '"$title"'));
+      } else if (name.endsWith(PageStore.extension)) {
+        // No id of the shipped sample is left, so none of its pages is linked to.
+        expect(utf8.decode(bytes), isNot(contains('6e6f74656400')), reason: name);
+        expect(shipped(utf8.decode(bytes)), utf8.decode(made[name]!), reason: name);
+      } else {
+        expect(bytes, made[name], reason: name);
+      }
+    }
+  }
+
+  testWidgets('Help > Getting started: new copy leaves the changed copy as it is and opens a fresh one', (t) async {
+    await start(t);
+    final first = await openSample(t);
+    unawaited(nb.open(startPageId));
+    await until(t, () => nb.currentId == startPageId, 'Start here');
+    var renamed = false;
+    unawaited(nb.rename(startPageId, 'My own title').then((_) => nb.flush()).then((_) => renamed = true));
+    await until(t, () => renamed, 'the edit');
+    final before = contents(first.path);
+
+    await t.tap(find.byKey(const ValueKey('menu-top-Help')));
+    await t.pumpAndSettle();
+    await t.tap(find.byKey(const ValueKey('menu-app.help.gettingStartedCopy')));
+    await until(t, () => find.textContaining('Opened "Getting started 2"').evaluate().isNotEmpty, 'the notice');
+
+    final copy = binderTitled('Getting started 2');
+    expect(nb.cover?.path, copy.path);
+    expect(copy.binder!.aiAccess, AiAccess.guarded);
+    expect(binderFolders(), ['Getting started', 'Getting started 2']);
+    expect(nb.binders, hasLength(2));
+    expect(contents(first.path), before);
+    expectOwnCopy(copy.path, 'Getting started 2');
+    expect(tempLeft(), isEmpty);
+
+    // Every link of the fresh copy opens a page of the fresh copy.
+    final links = [
+      for (final f in Directory(copy.path).listSync().whereType<File>())
+        if (f.path.endsWith(PageStore.extension))
+          for (final m in RegExp(r'noted:(?:page|box)/[0-9a-f]+').allMatches(f.readAsStringSync()))
+            parseNotedLink(m[0]!)!.id,
+    ];
+    expect(links, isNotEmpty);
+    for (final id in links.toSet()) {
+      expect(nb.binderOfPage(id), copy.path, reason: id);
+    }
+
+    await again(t);
+    expect(binderFolders(), ['Getting started', 'Getting started 2', 'Getting started 3']);
+    final ids = {for (final b in nb.binders) b.binder!.id};
+    expect(ids, hasLength(3));
+
+    // "Getting started" is still the first.
+    await openAgain(t);
+    expect(nb.cover?.path, first.path);
+    expect(nb.binders, hasLength(3));
+    await close(t);
+  });
+
+  for (final how in ['removed from the sidebar', 'renamed', 'not there']) {
+    testWidgets('a new copy is made when the first is $how', (t) async {
+      await start(t);
+      Map<String, List<int>> before = {};
+      var folder = '';
+      if (how != 'not there') {
+        final first = await openSample(t);
+        folder = first.path;
+        if (how == 'renamed') {
+          var done = false;
+          unawaited(nb.updateBinder(first.path, title: 'Mine').then((_) => nb.flush()).then((_) => done = true));
+          await until(t, () => done && !Directory(first.path).existsSync(), 'the new title');
+          await settle(t);
+          folder = nb.binders.single.path;
+        } else {
+          await removeSample(t, first);
+        }
+        before = contents(folder);
+      }
+
+      await again(t);
+      expect(nb.cover?.title, 'Getting started 2');
+      expectOwnCopy(nb.cover!.path, 'Getting started 2');
+      if (folder.isNotEmpty) expect(contents(folder), before);
+      expect(nb.binders, hasLength(how == 'renamed' ? 2 : 1));
+
+      await openAgain(t);
+      expect(nb.cover?.binder?.id, gettingStartedBinderId);
+      await close(t);
+    });
+  }
+
+  testWidgets('a new copy takes the first number no listed binder and no folder has', (t) async {
+    final folder = Directory('${device.binders.path}${_sep}GETTING STARTED 2')..createSync(recursive: true);
+    File('${folder.path}${_sep}mine.txt').writeAsStringSync('mine');
+    await start(t);
+    await openAgain(t);
+    // Listed under this title, in a folder of another name.
+    var done = false;
+    unawaited(nb.updateBinder(nb.cover!.path, title: 'Getting started 3').then((_) => nb.flush()).then((_) => done = true));
+    await until(t, () => done, 'the title');
+    expect(nb.binders.single.path, isNot(endsWith('Getting started 3')));
+
+    await again(t);
+    expect(nb.cover?.title, 'Getting started 4');
+    expect(nb.cover?.path, endsWith('${_sep}Getting started 4'));
+    expect(contents(folder.path).values.single, utf8.encode('mine'));
+    await close(t);
+  });
+
+  testWidgets('two calls for a new copy at once make one', (t) async {
+    await start(t);
+    final context = t.element(find.byType(Scaffold).first);
+    var done = 0;
+    unawaited(startGettingStartedAgain(context, nb).then((_) => done++));
+    unawaited(startGettingStartedAgain(context, nb).then((_) => done++));
+    await until(t, () => done == 2, 'both calls');
+    await settle(t);
+    expect(nb.binders, hasLength(1));
+    expect(device.binders.listSync(), hasLength(1));
+    await close(t);
+  });
+
+  testWidgets('a new copy answers a waiting offer', (t) async {
+    await start(t);
+    await t.tap(find.byKey(const ValueKey('menu-top-Help')));
+    await t.pumpAndSettle();
+    await t.tap(find.byKey(const ValueKey('menu-app.help.gettingStartedCopy')));
+    await until(t, () => find.textContaining('Opened "Getting started 2"').evaluate().isNotEmpty, 'the notice');
+    expect(offer, findsNothing);
+    expect(device.settings().gettingStartedOfferPending, isFalse);
+    await close(t);
+  });
+
+  Future<void> againSaying(WidgetTester t, String notice) async {
+    await again(t);
+    await until(t, () => find.text(notice).evaluate().isNotEmpty, notice);
+    expect(nb.binders, isEmpty);
+    expect(tempLeft(), isEmpty);
+  }
+
+  testWidgets('a new copy says when the default binder folder can\'t be used', (t) async {
+    device.binders.parent.createSync(recursive: true);
+    File(device.binders.path).writeAsStringSync('mine');
+    await start(t);
+    await againSaying(t, unusable);
+    expect(File(device.binders.path).readAsStringSync(), 'mine');
+    await close(t);
+  });
+
+  testWidgets('a new copy says when the default binder folder can\'t be listed', (t) async {
+    await start(t);
+    await IOOverrides.runWithIOOverrides(() => againSaying(t, unusable), _Unlisted(nb.defaultBinderFolderPath));
+    await close(t);
+  });
+
+  testWidgets('a new copy is not made in a chosen default binder folder that is missing', (t) async {
+    await start(t);
+    final gone = '${device.root.path}${_sep}gone';
+    settings.defaultBinderFolder = gone;
+    await againSaying(t, 'The default binder folder was not found. Choose another one in Settings.');
+    expect(Directory(gone).existsSync(), isFalse);
+    await close(t);
+  });
+
+  testWidgets('a new copy of a damaged asset says why and leaves no temporary file', (t) async {
+    await start(t, bundle: _BadBundle());
+    await againSaying(t, "This .zip can't be opened as a binder: it can't be read.");
+    await close(t);
+  });
+
   testWidgets('a failed open says why and leaves no temporary file', (t) async {
     await start(t, bundle: _BadBundle());
     await t.tap(openButton);

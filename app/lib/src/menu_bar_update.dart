@@ -8,6 +8,7 @@ part of 'menu_bar.dart';
 extension on AppMenuBarState {
   List<_Entry> _help() => [
     if (binderZipSupported) _appItem(AppCommands.helpGettingStarted),
+    if (binderZipSupported) _appItem(AppCommands.helpGettingStartedCopy),
     _appItem(AppCommands.helpShortcuts),
     if (widget.microsoft != null) _appItem(AppCommands.helpAccounts),
     _appItem(AppCommands.helpReportProblem),

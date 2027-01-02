@@ -395,6 +395,17 @@ class AppMenuBarState extends State<AppMenuBar> {
           },
         ),
       );
+      r.register(
+        Command(
+          id: AppCommands.helpGettingStartedCopy,
+          label: 'Getting started: new copy',
+          icon: Icons.library_add_rounded,
+          invoke: () {
+            unawaited(startGettingStartedAgain(context, widget.notebook));
+            widget.settings?.answerGettingStartedOffer();
+          },
+        ),
+      );
     }
     final update = widget.update;
     if (update != null) {
